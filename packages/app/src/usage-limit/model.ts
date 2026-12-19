@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
@@ -122,6 +123,34 @@ export function formatUsageLimitReset(
   const reset = new Date(iso);
   if (!Number.isFinite(reset.getTime()) || reset.getTime() <= clock.now.getTime()) return null;
   return formatClockTime(reset, clock, !isSameDay(reset, clock.now, clock.timeZone));
+}
+
+export interface UsageLimitHoldSummary {
+  /** Compact formatted reset time when known and still in the future (e.g. "4:00 PM"). */
+  resetTime: string | null;
+  /** Short tooltip / legend heading (e.g. "Usage limit · resets 4:00 PM"). */
+  heading: string;
+  /** Supporting line naming the account and automatic resume state. */
+  description: string;
+}
+
+/** Formats concise tooltip and legend copy for an actively quota-held thread or workspace. */
+export function formatUsageLimitHoldSummary(input: {
+  resetsAt?: string | null;
+  account?: string | null;
+  clock: UsageLimitClock;
+  t: TFunction;
+}): UsageLimitHoldSummary {
+  const { t } = input;
+  const resetTime = formatUsageLimitReset(input.resetsAt ?? undefined, input.clock);
+  const account = input.account?.trim() || t("sidebar.statusBucket.usageLimitThisAccount");
+  const heading = resetTime
+    ? t("sidebar.statusBucket.usageLimitAt", { time: resetTime })
+    : t("sidebar.statusBucket.usageLimit");
+  const description = resetTime
+    ? t("sidebar.statusBucket.usageLimitHeldAt", { account, time: resetTime })
+    : t("sidebar.statusBucket.usageLimitHeld", { account });
+  return { resetTime, heading, description };
 }
 
 /** One run of stops in the conversation, drawn as one line on its first stop. */

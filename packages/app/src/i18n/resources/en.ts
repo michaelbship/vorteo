@@ -2141,6 +2141,11 @@ export const en = {
       working: "Working",
       done: "Idle",
       waiting: "Waiting",
+      usageLimit: "Usage limit",
+      usageLimitAt: "Usage limit · resets {{time}}",
+      usageLimitHeld: "{{account}} reached its limit. Resumes automatically when the limit resets.",
+      usageLimitHeldAt: "{{account}} reached its limit. Resumes automatically at {{time}}.",
+      usageLimitThisAccount: "This account",
     },
     threads: {
       show: "Show {{count}} threads",

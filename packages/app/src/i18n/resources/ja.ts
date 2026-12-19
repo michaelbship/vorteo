@@ -1549,6 +1549,11 @@ export const ja: TranslationResources = {
       working: "実行中",
       done: "アイドル",
       waiting: "待機中",
+      usageLimit: "利用上限",
+      usageLimitAt: "利用上限 · {{time}} にリセット",
+      usageLimitHeld: "{{account}} が上限に達しました。上限がリセットされると自動で再開します。",
+      usageLimitHeldAt: "{{account}} が上限に達しました。{{time}} に自動で再開します。",
+      usageLimitThisAccount: "このアカウント",
     },
     threads: {
       show: "{{count}} 件のスレッドを表示",

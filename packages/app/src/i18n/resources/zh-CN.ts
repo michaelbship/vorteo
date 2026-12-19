@@ -1610,6 +1610,11 @@ export const zhCN: TranslationResources = {
       working: "运行中",
       done: "空闲",
       waiting: "等待中",
+      usageLimit: "用量限制",
+      usageLimitAt: "用量限制 · {{time}} 重置",
+      usageLimitHeld: "{{account}} 已达到限制。限制重置后自动继续。",
+      usageLimitHeldAt: "{{account}} 已达到限制。将于 {{time}} 自动继续。",
+      usageLimitThisAccount: "此账户",
     },
     threads: {
       show: "显示 {{count}} 个线程",

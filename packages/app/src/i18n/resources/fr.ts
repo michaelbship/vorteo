@@ -1572,6 +1572,12 @@ export const fr: TranslationResources = {
       working: "En cours",
       done: "Inactif",
       waiting: "En attente",
+      usageLimit: "Limite d'utilisation",
+      usageLimitAt: "Limite d'utilisation · réinitialisée à {{time}}",
+      usageLimitHeld:
+        "{{account}} a atteint sa limite. Reprend automatiquement à la réinitialisation de la limite.",
+      usageLimitHeldAt: "{{account}} a atteint sa limite. Reprend automatiquement à {{time}}.",
+      usageLimitThisAccount: "Ce compte",
     },
     threads: {
       show: "Afficher {{count}} fils",

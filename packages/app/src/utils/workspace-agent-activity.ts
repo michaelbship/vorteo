@@ -1,4 +1,5 @@
 import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
+import { hasActiveUsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { openQuestionCount } from "@/open-questions/model";
@@ -66,6 +67,15 @@ export function deriveThreadStateBucket(agent: Agent): SidebarStateBucket {
     pendingPermissionCount: agent.pendingPermissions.length,
     requiresAttention: agent.requiresAttention,
     attentionReason: agent.attentionReason,
+    usageLimitHeld: isUsageLimitHeld(agent),
+  });
+}
+
+/** Held at a usage limit and going to continue by itself once its account resets. */
+function isUsageLimitHeld(agent: Agent): boolean {
+  return hasActiveUsageLimitHold({
+    usageLimitHold: agent.usageLimitHold,
+    quotaPausedAt: agent.quotaPausedAt,
   });
 }
 
@@ -78,6 +88,10 @@ export interface WorkspaceThreadRow {
   migratedFromDev?: boolean;
   /** When it entered its state, as far as the app knows: newest first within a state. */
   enteredAt: Date;
+  /** When the usage limit of a `quota_held` thread resets, when the provider said. */
+  quotaResetsAt?: string | null;
+  /** The account a `quota_held` thread waits on. */
+  quotaProvider?: string | null;
 }
 
 const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
@@ -115,13 +129,20 @@ function threadRow(agent: Agent, hasWorkingSubagent: boolean): WorkspaceThreadRo
   const reviewSteps = (agent.tasks ?? []).filter(
     (task) => task.status === "review" && !task.completed,
   ).length;
+  // A thread with nothing else to show that waits on its account's reset shows the held clock.
+  const held = bucket === "done" && isUsageLimitHeld(agent);
+  let state: SidebarStatusKeyState = showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket;
+  if (held) state = "quota_held";
   return {
     agentId: agent.id,
     title: agent.title ?? null,
-    state: showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket,
+    state,
     openQuestions: openQuestionCount(agent.questions),
     migratedFromDev: isMigratedFromDevAgent(agent),
     enteredAt: agent.attentionTimestamp ?? agent.updatedAt,
+    ...(held
+      ? { quotaResetsAt: agent.usageLimitHold?.resetsAt ?? null, quotaProvider: agent.provider }
+      : {}),
   };
 }
 
@@ -218,7 +239,9 @@ export function sameWorkspaceThreadRows(
       row.state === other.state &&
       row.openQuestions === other.openQuestions &&
       Boolean(row.migratedFromDev) === Boolean(other.migratedFromDev) &&
-      row.enteredAt.getTime() === other.enteredAt.getTime()
+      row.enteredAt.getTime() === other.enteredAt.getTime() &&
+      row.quotaResetsAt === other.quotaResetsAt &&
+      row.quotaProvider === other.quotaProvider
     );
   });
 }

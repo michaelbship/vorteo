@@ -394,6 +394,31 @@ describe("workspace thread rows", () => {
     ]);
   });
 
+  it("shows a thread held at a usage limit as held, never as failed, with its reset", () => {
+    const resetsAt = "2026-01-01T05:00:00.000Z";
+    const held = (id: string, status: Agent["status"], hold: Partial<Agent["usageLimitHold"]>) => ({
+      ...agent({ id, workspaceId: "w", status, updatedAt: "2026-01-01T00:01:00.000Z" }),
+      usageLimitHold: { stoppedAt: "2026-01-01T00:00:00.000Z", attempts: 0, ...hold },
+    });
+    const agents = new Map(
+      [
+        held("waiting", "idle", { resetsAt }),
+        held("stopped-on-error", "error", { resetsAt }),
+        held("released", "idle", { releasedAt: "2026-01-01T00:02:00.000Z" }),
+        held("opted-out", "error", { optOut: true }),
+      ].map((entry) => [entry.id, entry as Agent]),
+    );
+    const rows = new Map(buildWorkspaceThreadRows(agents, "w").map((row) => [row.agentId, row]));
+    expect(rows.get("waiting")).toMatchObject({
+      state: "quota_held",
+      quotaResetsAt: resetsAt,
+      quotaProvider: "codex",
+    });
+    expect(rows.get("stopped-on-error")?.state).toBe("quota_held");
+    expect(rows.get("released")?.state).toBe("done");
+    expect(rows.get("opted-out")?.state).toBe("failed");
+  });
+
   it("puts the newest first within a state and counts each thread's open questions", () => {
     const agents = new Map(
       [

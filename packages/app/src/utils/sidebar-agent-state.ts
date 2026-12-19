@@ -44,9 +44,11 @@ export const STATUS_BUCKET_ORDER: readonly SidebarStateBucket[] = [
 
 /**
  * A state anything you can talk to again can be in: a thread, a workspace, a sub-agent or a
- * Factory role. The five a status mark draws, plus waiting on something that is not you.
+ * Factory role. The five a status mark draws, plus waiting on something that is not you, and
+ * held at a usage limit until its account resets (it then continues by itself). Both sort with
+ * the bucket they belong to (Idle), so neither is a bucket of its own.
  */
-export type SidebarStatusKeyState = SidebarStateBucket | "waiting";
+export type SidebarStatusKeyState = SidebarStateBucket | "waiting" | "quota_held";
 
 /**
  * Every state, in the order the hover key lists them. Waiting (an idle thread held up by someone
@@ -58,6 +60,7 @@ export const STATUS_KEY_ORDER: readonly SidebarStatusKeyState[] = [
   "attention",
   "running",
   "waiting",
+  "quota_held",
   "done",
 ] as const;
 
@@ -67,6 +70,7 @@ export const AGENT_STATE_WORD_KEYS = {
   attention: "sidebar.statusBucket.readyToReview",
   running: "sidebar.statusBucket.working",
   waiting: "sidebar.statusBucket.waiting",
+  quota_held: "sidebar.statusBucket.usageLimit",
   done: "sidebar.statusBucket.done",
 } as const satisfies Record<SidebarStatusKeyState, string>;
 
@@ -100,14 +104,15 @@ export function agentStateFromStatus(status: string): SidebarStateBucket | null 
 }
 
 /** What a status mark looks like, without the colours a theme gives it. */
-export type StatusMarkShape = "alert" | "cross" | "dot" | "ring" | "hourglass";
+export type StatusMarkShape = "alert" | "cross" | "dot" | "ring" | "hourglass" | "clock";
 
 /**
  * What a mark's colour says. Colour reports an outcome or a request: amber needs the owner, red
- * failed, green went well. Everything that asks nothing of the owner is grey, and the accent is
- * never a status.
+ * failed, green went well. A thread held at a usage limit is amber too, but drawn as a clock, so
+ * it never reads as a request or a failure. Everything that asks nothing of the owner is grey,
+ * and the accent is never a status.
  */
-export type StatusMarkTone = "needs_you" | "failed" | "went_well" | "quiet" | "faint";
+export type StatusMarkTone = "needs_you" | "failed" | "went_well" | "held" | "quiet" | "faint";
 
 export interface StatusMark {
   shape: StatusMarkShape;
@@ -126,6 +131,7 @@ const STATUS_MARKS = {
   attention: { shape: "dot", tone: "went_well", live: false },
   running: { shape: "ring", tone: "quiet", live: true },
   waiting: { shape: "hourglass", tone: "quiet", live: false },
+  quota_held: { shape: "clock", tone: "held", live: false },
   done: { shape: "dot", tone: "faint", live: false },
 } as const satisfies Record<SidebarStatusKeyState, StatusMark>;
 

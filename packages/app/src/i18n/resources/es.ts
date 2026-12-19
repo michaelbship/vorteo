@@ -1685,6 +1685,12 @@ export const es: TranslationResources = {
       working: "En ejecución",
       done: "Inactivo",
       waiting: "En espera",
+      usageLimit: "Límite de uso",
+      usageLimitAt: "Límite de uso · se restablece a las {{time}}",
+      usageLimitHeld:
+        "{{account}} alcanzó su límite. Se reanuda automáticamente cuando se restablezca el límite.",
+      usageLimitHeldAt: "{{account}} alcanzó su límite. Se reanuda automáticamente a las {{time}}.",
+      usageLimitThisAccount: "Esta cuenta",
     },
     threads: {
       show: "Mostrar {{count}} hilos",

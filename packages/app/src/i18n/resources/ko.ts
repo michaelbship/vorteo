@@ -1538,6 +1538,13 @@ export const ko: TranslationResources = {
       working: "실행 중",
       done: "대기 중",
       waiting: "보류 중",
+      usageLimit: "사용량 한도",
+      usageLimitAt: "사용량 한도 · {{time}}에 초기화",
+      usageLimitHeld:
+        "{{account}}이(가) 한도에 도달했습니다. 한도가 초기화되면 자동으로 다시 시작합니다.",
+      usageLimitHeldAt:
+        "{{account}}이(가) 한도에 도달했습니다. {{time}}에 자동으로 다시 시작합니다.",
+      usageLimitThisAccount: "이 계정",
     },
     threads: {
       show: "스레드 {{count}}개 보기",

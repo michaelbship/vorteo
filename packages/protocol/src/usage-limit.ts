@@ -35,6 +35,18 @@ export const UsageLimitHoldSchema = z.object({
 
 export type UsageLimitHold = z.infer<typeof UsageLimitHoldSchema>;
 
+/**
+ * Active usage-limit hold summary carried on a workspace descriptor for pre-hydration parity
+ * before full agent snapshots finish loading.
+ */
+export const WorkspaceQuotaHoldSchema = z.object({
+  resetsAt: z.string().optional(),
+  provider: z.string().optional(),
+});
+export type WorkspaceQuotaHold = z.infer<typeof WorkspaceQuotaHoldSchema>;
+
+export { hasActiveUsageLimitHold } from "./usage-limit-hold.js";
+
 export const AgentUsageLimitResumeActionSchema = z.enum(["resume_now", "dont_resume"]);
 export type AgentUsageLimitResumeAction = z.infer<typeof AgentUsageLimitResumeActionSchema>;
 

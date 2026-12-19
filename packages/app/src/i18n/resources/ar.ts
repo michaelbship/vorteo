@@ -1551,6 +1551,11 @@ export const ar: TranslationResources = {
       working: "قيد العمل",
       done: "عاطل",
       waiting: "في الانتظار",
+      usageLimit: "حد الاستخدام",
+      usageLimitAt: "حد الاستخدام · يُعاد ضبطه {{time}}",
+      usageLimitHeld: "بلغ {{account}} حده. يستأنف تلقائيًا عند إعادة ضبط الحد.",
+      usageLimitHeldAt: "بلغ {{account}} حده. يستأنف تلقائيًا في {{time}}.",
+      usageLimitThisAccount: "هذا الحساب",
     },
     threads: {
       show: "عرض {{count}} من المحادثات",

@@ -1594,6 +1594,12 @@ export const ptBR: TranslationResources = {
       working: "Em execução",
       done: "Ocioso",
       waiting: "Aguardando",
+      usageLimit: "Limite de uso",
+      usageLimitAt: "Limite de uso · redefine às {{time}}",
+      usageLimitHeld:
+        "{{account}} atingiu o limite. Retoma automaticamente quando o limite for redefinido.",
+      usageLimitHeldAt: "{{account}} atingiu o limite. Retoma automaticamente às {{time}}.",
+      usageLimitThisAccount: "Esta conta",
     },
     threads: {
       show: "Mostrar {{count}} conversas",

@@ -1556,6 +1556,12 @@ export const ru: TranslationResources = {
       working: "В работе",
       done: "Простаивает",
       waiting: "Ждёт других",
+      usageLimit: "Лимит использования",
+      usageLimitAt: "Лимит использования · сброс в {{time}}",
+      usageLimitHeld:
+        "{{account}} исчерпал лимит. Работа продолжится автоматически после сброса лимита.",
+      usageLimitHeldAt: "{{account}} исчерпал лимит. Работа продолжится автоматически в {{time}}.",
+      usageLimitThisAccount: "Этот аккаунт",
     },
     threads: {
       show: "Показать потоки: {{count}}",

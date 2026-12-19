@@ -138,7 +138,9 @@ describe("statusKeyEntries", () => {
 
   it("keeps the states a mark can show in the order the status groups use", () => {
     const shown = statusKeyEntries("waiting").map((entry) => entry.state);
-    expect(shown.filter((state) => state !== "waiting")).toEqual(STATUS_BUCKET_ORDER);
+    const buckets = shown.filter((state) => state !== "waiting" && state !== "quota_held");
+    expect(buckets).toEqual(STATUS_BUCKET_ORDER);
+    expect(shown.slice(-3)).toEqual(["waiting", "quota_held", "done"]);
   });
 });
 

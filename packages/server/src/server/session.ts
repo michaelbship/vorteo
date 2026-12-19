@@ -9,7 +9,7 @@ import { isPrivateAcceptanceWorkspace } from "./agent/private-acceptance-workspa
 import { randomBytes } from "node:crypto";
 import { normalizeGitOptions } from "./worktree-session.js";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
-import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import { hasActiveUsageLimitHold, type UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { SidebarStateStore } from "./sidebar-state/store.js";
 import type { AgentProfileSwitchResult, HeldRestart } from "@getpaseo/protocol/messages";
 import { previewAutomaticPrimary } from "./system-project/launch-selection.js";
@@ -9354,6 +9354,10 @@ export class Session {
             pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
             requiresAttention: agent.requiresAttention,
             attentionReason: agent.attentionReason ?? null,
+            usageLimitHeld: hasActiveUsageLimitHold({
+              usageLimitHold: agent.usageLimitHold,
+              quotaPausedAt: agent.quotaPausedAt,
+            }),
           });
         case "created_at":
           return Date.parse(agent.createdAt);

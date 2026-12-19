@@ -212,6 +212,7 @@ import {
   AgentUsageLimitSetResumeResponseSchema,
   ClaudeModelFamilySchema,
   UsageLimitHoldSchema,
+  WorkspaceQuotaHoldSchema,
 } from "./usage-limit.js";
 import {
   CoordinatorBootstrapListRequestSchema,
@@ -5884,6 +5885,10 @@ export const WorkspaceDescriptorPayloadSchema = z
     status: WorkspaceStateBucketSchema,
     // Older daemons omit this timestamp. Missing and explicit null have the same meaning.
     statusEnteredAt: z.string().nullable().optional().default(null),
+    // COMPAT(workspaceQuotaHold): added 2026-12-19; older daemons omit it and older apps ignore it.
+    // Present when a workspace's highest non-idle activity is an active usage-limit hold so the
+    // app can render the amber clock before agent snapshots hydrate without changing `status`.
+    quotaHold: WorkspaceQuotaHoldSchema.nullable().optional(),
     activityAt: z.string().nullable(),
     createdAt: z.string().optional(),
     lastUserMessageAt: z.string().nullable().optional(),
