@@ -2,7 +2,7 @@ import type { PluginThemeColors, PluginThemeContribution } from "@getpaseo/plugi
 
 // The theme's display name, the only place it is written in code. The two themes are named from
 // it. The plugin id (its folder, manifest and built-in list entry) is separate; see the guide.
-const THEME_NAME = "Showcase";
+const THEME_NAME = "Strata";
 
 // Compact desktop sizes: 10px panels, 6px controls and tabs, a 42px header. Touch and narrow
 // windows ignore them, and the heights grow when the interface text is enlarged.
