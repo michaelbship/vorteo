@@ -57,7 +57,7 @@ import {
   taskCardStyles,
 } from "./task-card-styles";
 import type { SurfaceDepthLevel } from "@/styles/depth";
-import { useIsDepthDeclared, useIsDockedChrome } from "@/appearance/shape";
+import { useIsDepthDeclared, useIsDockedChrome, useIsHairlineAffordance } from "@/appearance/shape";
 
 function CardSurfaceContext({
   report,
@@ -568,8 +568,14 @@ export function TaskCardTitle({ children }: { children: string }) {
 
 export function TaskCardActions({ children }: { children: ReactNode }) {
   const tile = useContext(CardTileContext);
+  const touch = useVortonTouch();
+  const hairline = useIsHairlineAffordance();
   if (tile.compact && tile.width < 320) return null;
-  return <View style={taskCardStyles.actions}>{children}</View>;
+  return (
+    <View style={[taskCardStyles.actions, hairline && !touch && taskCardStyles.hairlineActions]}>
+      {children}
+    </View>
+  );
 }
 
 interface TaskCardActionProps extends Omit<
@@ -582,6 +588,31 @@ interface TaskCardActionProps extends Omit<
   selected?: boolean;
 }
 
+function taskCardActionStyle({
+  iconOnly,
+  docked,
+  hairline,
+  touch,
+  selected,
+}: {
+  iconOnly: boolean;
+  docked: boolean;
+  hairline: boolean;
+  touch: boolean;
+  selected: boolean | undefined;
+}) {
+  const pointerIcon = iconOnly && !touch;
+  return [
+    taskCardStyles.headingAction,
+    docked && !touch && taskCardStyles.dockedHeadingAction,
+    iconOnly && taskCardStyles.iconAction,
+    pointerIcon && docked && taskCardStyles.dockedIconAction,
+    pointerIcon && hairline && taskCardStyles.hairlineIconAction,
+    iconOnly && touch && taskCardStyles.touchAction,
+    selected && taskCardStyles.selectedAction,
+  ];
+}
+
 /** Heading actions share one visual contract; callers supply behavior and content only. */
 export function TaskCardAction({
   iconOnly = false,
@@ -591,6 +622,7 @@ export function TaskCardAction({
 }: TaskCardActionProps) {
   const touch = useVortonTouch();
   const docked = useIsDockedChrome();
+  const hairline = useIsHairlineAffordance();
   const tile = useContext(CardTileContext);
   if (tile.compact && tile.width < 320) return null;
   const toggle = selected !== undefined;
@@ -600,14 +632,7 @@ export function TaskCardAction({
       aria-pressed={toggle ? selected : undefined}
       variant={selected ? "secondary" : "ghost"}
       size={touch ? "md" : "sm"}
-      style={[
-        taskCardStyles.headingAction,
-        docked && !touch && taskCardStyles.dockedHeadingAction,
-        iconOnly && taskCardStyles.iconAction,
-        iconOnly && docked && !touch && taskCardStyles.dockedIconAction,
-        iconOnly && touch && taskCardStyles.touchAction,
-        selected && taskCardStyles.selectedAction,
-      ]}
+      style={taskCardActionStyle({ iconOnly, docked, hairline, touch, selected })}
       textStyle={taskCardStyles.headingActionText}
     />
   );

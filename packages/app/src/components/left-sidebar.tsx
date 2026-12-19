@@ -25,7 +25,11 @@ import { ThemePreviewGrid } from "@/screens/settings/appearance/theme-preview-gr
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useVortonTouch } from "@/vorton-touch";
-import { SIDEBAR_TOUCH_CONTROL_HEIGHT, useIsDockedChrome } from "@/appearance/shape";
+import {
+  SIDEBAR_TOUCH_CONTROL_HEIGHT,
+  useIsDockedChrome,
+  useIsHairlineAffordance,
+} from "@/appearance/shape";
 
 import { router, usePathname } from "expo-router";
 import { useVortonCompatibilityCallout } from "./vorton-compatibility-callout";
@@ -143,6 +147,16 @@ import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 import { useCreateSidebarFolderAction } from "@/sidebar-folders/actions";
 import { ROOT_FOLDER_SCOPE } from "@/sidebar-folders/tree";
 import { focusSidebarProject } from "@/sidebar-focus/context";
+
+/** Space between a hairline toolbar's framed buttons. */
+const HAIRLINE_TOOLBAR_GAP = 4;
+
+/** The width one toolbar button takes; hairline toolbars space their framed buttons apart. */
+function sidebarToolbarButtonSize(touch: boolean, controlHeight: number, hairline: boolean) {
+  return (
+    (touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : controlHeight) + (hairline ? HAIRLINE_TOOLBAR_GAP : 0)
+  );
+}
 
 type SidebarTheme = Theme;
 
@@ -432,6 +446,7 @@ function FooterIconButton({
 }) {
   const touch = useVortonTouch();
   const rail = useSidebarWidth() <= 96;
+  const hairline = useIsHairlineAffordance();
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   const isCompact = useIsCompactFormFactor();
   const iconSize = isCompact ? theme.iconSize.lg : theme.iconSize.md;
@@ -441,12 +456,13 @@ function FooterIconButton({
   const buttonStyle = useMemo(
     () => [
       styles.footerIconButton,
+      hairline && !rail && styles.footerIconButtonHairline,
       (touch || rail) && styles.touchIconButton,
       hoverable && styles.footerIconHoverable,
       hoverable && styles.footerIconTint,
       active && styles.activeIconButton,
     ],
-    [touch, rail, active, hoverable],
+    [touch, rail, hairline, active, hoverable],
   );
   // On web an idle glyph strokes with the button's CSS color, which brightens on hover.
   let iconColor = theme.colors.foregroundMuted;
@@ -606,9 +622,14 @@ function SidebarToolbar({
     [theme.iconSize.sm, theme.colors.foregroundMuted],
   );
   const width = useSidebarWidth();
+  const hairline = useIsHairlineAffordance();
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
-  const toolbarButtonSize = touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : theme.shape.sidebarControlHeight;
+  const toolbarButtonSize = sidebarToolbarButtonSize(
+    touch,
+    theme.shape.sidebarControlHeight,
+    hairline,
+  );
   const toolbarWidth = useRef(width - SIDEBAR_TOOLBAR_GROUP_GAP * 2);
   const [fit, setFit] = useState(() =>
     sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
@@ -641,11 +662,12 @@ function SidebarToolbar({
   const moreStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.footerIconButton,
+      hairline && !rail && styles.footerIconButtonHairline,
       (touch || rail) && styles.touchIconButton,
       styles.footerIconHoverable,
       pressed && styles.hoveredIconButton,
     ],
-    [touch, rail],
+    [touch, rail, hairline],
   );
   const more = useMemo(
     () => (
@@ -822,6 +844,7 @@ function SidebarToolbar({
             : [
                 styles.sidebarFooter,
                 styles.sidebarToolbar,
+                hairline && styles.sidebarToolbarHairline,
                 touch && styles.touchToolbar,
                 inlineUnistylesStyle({ paddingLeft: besideWindow.inset }),
               ]
@@ -842,7 +865,11 @@ function SidebarToolbar({
             <SidebarMenuToggle
               insideSidebar
               testID="sidebar-collapse"
-              style={[styles.footerIconButton, touch && styles.touchIconButton]}
+              style={[
+                styles.footerIconButton,
+                hairline && styles.footerIconButtonHairline,
+                touch && styles.touchIconButton,
+              ]}
             />
           )}
           <ToolbarOrder
@@ -1674,6 +1701,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1.5],
+  },
+  footerIconButtonHairline: {
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+  },
+  sidebarToolbarHairline: {
+    gap: HAIRLINE_TOOLBAR_GAP,
   },
   footerIconButton: {
     borderRadius: theme.shape.controlRadius,

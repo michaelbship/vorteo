@@ -94,6 +94,8 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     separator: { borderTopWidth: theme.borderWidth[1], borderTopColor: theme.colors.divider },
     rowText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
     actions: { flexDirection: "row", alignItems: "center", gap: 0, flexShrink: 0 },
+    // Hairline themes space their framed heading actions apart.
+    hairlineActions: { gap: 4 },
     headingAction: {
       borderRadius: theme.shape.panelRadius,
       height: FLOATING_PANEL_CONTROL_HEIGHT,
@@ -144,6 +146,16 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       borderRadius: theme.shape.controlRadius,
       height: DOCKED_CARD_ACTION_SIZE,
       minHeight: DOCKED_CARD_ACTION_SIZE,
+    },
+    // A framed icon action for hairline themes, at rest as well as on hover.
+    hairlineIconAction: {
+      width: DOCKED_CARD_ACTION_SIZE,
+      height: DOCKED_CARD_ACTION_SIZE,
+      minHeight: DOCKED_CARD_ACTION_SIZE,
+      borderRadius: theme.shape.controlRadius,
+      backgroundColor: theme.colors.iconButtonRestingBackground,
+      borderWidth: theme.borderWidth[1],
+      borderColor: theme.colors.iconButtonRestingBorder,
     },
     dockedIconAction: {
       width: DOCKED_CARD_ACTION_SIZE,
