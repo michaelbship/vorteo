@@ -493,6 +493,74 @@ describe("workspace registries", () => {
     });
   });
 
+  // A colour claim once planned from a read taken before the write, so an owner's choice saved
+  // meanwhile was moved, and a failed second write left the first in place.
+  test("saves a colour and the automatic colours it moves in one write, from current records", async () => {
+    let pauseNextWrite = false;
+    let failNextWrite = false;
+    let releaseWrite!: () => void;
+    let writeStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    const registry = new FileBackedProjectRegistry(
+      path.join(tmpDir, "projects", "colour-projects.json"),
+      logger,
+      {
+        writeRecords: async (filePath, records) => {
+          if (failNextWrite) {
+            failNextWrite = false;
+            throw new Error("disk full");
+          }
+          if (pauseNextWrite) {
+            pauseNextWrite = false;
+            writeStarted();
+            await release;
+          }
+          await writeJsonFileAtomic(filePath, records);
+        },
+      },
+    );
+    function project(projectId: string, color: string) {
+      return createPersistedProjectRecord({
+        projectId,
+        rootPath: `/tmp/${projectId}`,
+        kind: "git",
+        displayName: projectId,
+        color,
+        colorChosen: false,
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      });
+    }
+    await registry.upsert(project("orchard", "blue"));
+    await registry.upsert(project("harbor", "green"));
+
+    // The owner picks pink for harbor while orchard's claim on green waits behind it.
+    pauseNextWrite = true;
+    const pink = registry.setProjectColor("harbor", "pink", "2026-03-02T00:00:00.000Z");
+    await started;
+    const claim = registry.setProjectColor("orchard", "green", "2026-03-03T00:00:00.000Z");
+    releaseWrite();
+    await Promise.all([pink, claim]);
+    expect(await registry.get("harbor")).toMatchObject({ color: "pink", colorChosen: true });
+    expect(await registry.get("orchard")).toMatchObject({ color: "green", colorChosen: true });
+
+    // A claim whose write fails changes neither project.
+    failNextWrite = true;
+    await expect(
+      registry.setProjectColor("harbor", "green", "2026-03-04T00:00:00.000Z"),
+    ).rejects.toThrow("disk full");
+    expect(await registry.get("harbor")).toMatchObject({ color: "pink", colorChosen: true });
+    expect(await registry.get("orchard")).toMatchObject({ color: "green", colorChosen: true });
+    await expect(
+      registry.setProjectColor("missing", "blue", "2026-03-05T00:00:00.000Z"),
+    ).resolves.toBeNull();
+  });
+
   test("publishes only project mutations that change the persisted lifecycle", async () => {
     await projectRegistry.initialize();
     const mutations: Array<{

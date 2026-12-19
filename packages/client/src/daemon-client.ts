@@ -145,6 +145,7 @@ import type {
   DirectorySuggestionsResponse,
   PaseoWorktreeListResponse,
   PaseoWorktreeArchiveResponse,
+  ProjectColor,
   ProjectIconSource,
   ProjectIconResponse,
   ProjectIconGetResponse,
@@ -4658,6 +4659,21 @@ export class DaemonClient {
       message: { type: "project.icon.set.request", projectId, source },
     });
     if (!payload.accepted) throw new Error(payload.error ?? "setProjectIcon rejected");
+  }
+
+  async setProjectColor(
+    projectId: string,
+    color: string | null,
+    requestId?: string,
+  ): Promise<{ color: ProjectColor | null }> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.color.set.response">(
+      {
+        requestId,
+        message: { type: "project.color.set.request", projectId, color },
+      },
+    );
+    if (!payload.accepted) throw new Error(payload.error ?? "setProjectColor rejected");
+    return { color: payload.color };
   }
 
   async removeProject(

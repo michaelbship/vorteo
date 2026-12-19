@@ -15,7 +15,7 @@ import { hasActiveUsageLimitHold, type WorkspaceQuotaHold } from "@getpaseo/prot
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { SortablePager } from "./pagination/sortable-pager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
-import { resolveProjectDisplayName } from "./workspace-registry.js";
+import { resolveProjectColorPayload, resolveProjectDisplayName } from "./workspace-registry.js";
 import {
   deriveTerminalActivityStatusBucket,
   type TerminalActivity,
@@ -638,15 +638,29 @@ export class WorkspaceDirectory {
       .filter(
         (project) => !project.archivedAt && !projectIdsWithActiveWorkspaces.has(project.projectId),
       )
-      .map((project) => ({
-        projectId: project.projectId,
-        projectKey: project.projectKey ?? undefined,
-        projectDisplayName: resolveProjectDisplayName(project),
-        projectCustomName: project.customName ?? null,
-        projectCustomIconRevision: project.customIconRevision ?? null,
-        projectRootPath: project.rootPath,
-        projectKind: project.kind,
-      }));
+      .map((project) => {
+        const descriptor: {
+          projectId: string;
+          projectKey: string | undefined;
+          projectDisplayName: string;
+          projectCustomName: string | null;
+          projectCustomIconRevision: string | null;
+          projectColor?: { name: string | null; chosen: boolean };
+          projectRootPath: string;
+          projectKind: PersistedProjectRecord["kind"];
+        } = {
+          projectId: project.projectId,
+          projectKey: project.projectKey ?? undefined,
+          projectDisplayName: resolveProjectDisplayName(project),
+          projectCustomName: project.customName ?? null,
+          projectCustomIconRevision: project.customIconRevision ?? null,
+          projectRootPath: project.rootPath,
+          projectKind: project.kind,
+        };
+        const projectColor = resolveProjectColorPayload(project);
+        if (projectColor) descriptor.projectColor = projectColor;
+        return descriptor;
+      });
   }
 
   async listObservationTargets(): Promise<
