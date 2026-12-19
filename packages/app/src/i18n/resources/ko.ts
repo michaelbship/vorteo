@@ -1746,6 +1746,8 @@ export const ko: TranslationResources = {
       openQuestions: "열린 질문 {{count}}개",
       migratedFromDevBadge: "가져옴",
       migratedFromDevTooltip: "가져온 대화",
+      pin: "스레드 고정",
+      unpin: "스레드 고정 해제",
     },
     display: {
       showBackground: "백그라운드 표시",

@@ -1813,6 +1813,8 @@ export const ptBR: TranslationResources = {
       openQuestions: "{{count}} perguntas abertas",
       migratedFromDevBadge: "Importada",
       migratedFromDevTooltip: "Conversa importada",
+      pin: "Fixar conversa",
+      unpin: "Desafixar conversa",
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",

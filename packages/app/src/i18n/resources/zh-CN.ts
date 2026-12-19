@@ -1798,6 +1798,8 @@ export const zhCN: TranslationResources = {
       openQuestions: "{{count}} 个待回答问题",
       migratedFromDevBadge: "已导入",
       migratedFromDevTooltip: "已导入的对话",
+      pin: "固定线程",
+      unpin: "取消固定线程",
     },
     display: {
       showBackground: "显示后台工作区",

@@ -1793,6 +1793,8 @@ export const fr: TranslationResources = {
       openQuestions: "{{count}} questions ouvertes",
       migratedFromDevBadge: "Importée",
       migratedFromDevTooltip: "Conversation importée",
+      pin: "Épingler le fil",
+      unpin: "Désépingler le fil",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
