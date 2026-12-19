@@ -73,11 +73,13 @@ function findPathParent(
   return undefined;
 }
 
-function nestDirectories(input: {
+interface NestDirectoriesInput {
   nodesByKey: ReadonlyMap<string, DirectoryNode>;
   repositoriesByProject: ReadonlyMap<string, DirectoryNode[]>;
   worktreeProjects: ReadonlyMap<DirectoryNode, string[]>;
-}): DirectoryNode[] {
+}
+
+function nestDirectories(input: NestDirectoriesInput): DirectoryNode[] {
   const { nodesByKey, repositoriesByProject, worktreeProjects } = input;
   const sortedNodes = [...nodesByKey.values()].sort(compareNodes);
   const parents = new Map<DirectoryNode, DirectoryNode>();
@@ -109,10 +111,12 @@ function nestDirectories(input: {
   return roots;
 }
 
-export function groupByDirectory(input: {
+interface GroupByDirectoryInput {
   records: readonly DirectoryRecordInput[];
   threads: readonly DirectoryThreadInput[];
-}): DirectoryNode[] {
+}
+
+export function groupByDirectory(input: GroupByDirectoryInput): DirectoryNode[] {
   const recordsByDirectory = new Map<string, DirectoryRecordInput[]>();
   for (const record of input.records) {
     if (record.hidden || record.workspaceDirectory === "") continue;

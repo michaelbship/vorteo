@@ -29,10 +29,12 @@ function countMovingParents(agentId: string, movingParents: ReadonlyMap<string, 
   return seen.size - 1;
 }
 
-export function planMerge(input: {
+interface PlanMergeInput {
   node: Pick<DirectoryNode, "kind" | "recordIds">;
   agents: readonly MergeAgent[];
-}): MergePlan {
+}
+
+export function planMerge(input: PlanMergeInput): MergePlan {
   const { node, agents } = input;
   if (node.kind === "worktree") return { kind: "refused", reason: "worktree" };
   if (node.recordIds.length < 2) return { kind: "refused", reason: "single-record" };
@@ -69,11 +71,18 @@ export function samePlan(left: PlannedMerge, right: PlannedMerge): boolean {
   });
 }
 
-export function mayArchiveEmptyRecord(input: {
+interface ArchiveRecord {
+  id: string;
+  archivingAt: string | null;
+}
+
+interface ArchiveEmptyRecordInput {
   node: Pick<DirectoryNode, "kind" | "recordIds"> | undefined;
-  record: { id: string; archivingAt: string | null } | undefined;
+  record: ArchiveRecord | undefined;
   hasUnarchivedThread: boolean;
-}): boolean {
+}
+
+export function mayArchiveEmptyRecord(input: ArchiveEmptyRecordInput): boolean {
   const { node, record, hasUnarchivedThread } = input;
   if (!node || !record || node.kind === "worktree") return false;
   if (record.archivingAt || hasUnarchivedThread) return false;

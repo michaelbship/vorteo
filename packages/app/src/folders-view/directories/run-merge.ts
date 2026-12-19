@@ -1,14 +1,21 @@
 import type { MergePlan } from "./merge-plan";
 
-export interface MergeResult {
-  moved: string[];
-  refused: { agentId: string; message: string }[];
+interface RefusedMove {
+  agentId: string;
+  message: string;
 }
 
-export async function runMerge(input: {
+export interface MergeResult {
+  moved: string[];
+  refused: RefusedMove[];
+}
+
+interface RunMergeInput {
   plan: Extract<MergePlan, { kind: "plan" }>;
   moveAgent: (agentId: string, workspaceId: string) => Promise<void>;
-}): Promise<MergeResult> {
+}
+
+export async function runMerge(input: RunMergeInput): Promise<MergeResult> {
   const moved: MergeResult["moved"] = [];
   const refused: MergeResult["refused"] = [];
   for (const { agentId, to } of input.plan.moves) {

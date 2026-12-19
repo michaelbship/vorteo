@@ -10,11 +10,13 @@ import {
   type DirectoryThreadInput,
 } from "./by-directory";
 
-export function buildDirectories(input: {
+interface BuildDirectoriesInput {
   serverId: string;
   workspaces: ReadonlyMap<string, WorkspaceDescriptor> | undefined;
   agents: ReadonlyMap<string, Agent> | undefined;
-}): DirectoryNode[] {
+}
+
+export function buildDirectories(input: BuildDirectoriesInput): DirectoryNode[] {
   const { serverId, workspaces, agents } = input;
   const records: DirectoryRecordInput[] = [];
   for (const workspace of workspaces?.values() ?? []) {
@@ -44,10 +46,12 @@ export function buildDirectories(input: {
   return groupByDirectory({ records, threads });
 }
 
-export function useDirectories(serverId: string): {
+interface DirectoriesSnapshot {
   nodes: DirectoryNode[];
   agents: Map<string, Agent> | undefined;
-} {
+}
+
+export function useDirectories(serverId: string): DirectoriesSnapshot {
   const workspaces = useSessionStore((state) => state.sessions[serverId]?.workspaces);
   const agents = useSessionStore((state) => state.sessions[serverId]?.agents);
   const nodes = useMemo(
