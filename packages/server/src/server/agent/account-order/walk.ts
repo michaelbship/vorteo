@@ -41,6 +41,12 @@ export interface ThreadAtBoundary {
    * it. Such an account is judged for billing on every turn, like a destination.
    */
   readonly chosenByOrder?: boolean;
+  /**
+   * False for a family whose move starts a new session from a summary: such a thread moves only
+   * after its provider refused it at a usage limit (a recorded stop), never early on a reading.
+   * Absent means it moves at 1% left.
+   */
+  readonly movesBeforeRefusal?: boolean;
 }
 
 interface Binding {
@@ -63,7 +69,14 @@ export type Capacity =
 export type MoveDecision =
   | {
       readonly kind: "stay";
-      readonly reason: "order-off" | "left-out" | "room" | "unmeasured" | "resets-soon" | "no-room";
+      readonly reason:
+        | "order-off"
+        | "left-out"
+        | "room"
+        | "unmeasured"
+        | "resets-soon"
+        | "no-room"
+        | "not-refused";
     }
   | {
       readonly kind: "move";
@@ -123,6 +136,8 @@ export function decideMove({ order, rows, thread, nowMs }: MoveInput): MoveDecis
   if (!here.ready) return { kind: "stay", reason: "unmeasured" };
   const current = capacityOf(here, nowMs);
   if (current.kind !== "limited") return { kind: "stay", reason: current.kind };
+  if (thread.movesBeforeRefusal === false && here.stop === null)
+    return { kind: "stay", reason: "not-refused" };
   if (current.resetAtMs !== null && current.resetAtMs - nowMs <= NATURAL_RESET_WAIT_MS)
     return { kind: "stay", reason: "resets-soon" };
 

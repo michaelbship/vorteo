@@ -158,7 +158,7 @@ class FakeSession implements AgentSession {
     return { turnId: this.turnId };
   }
 
-  failTurn(error: string, code?: string): void {
+  failTurn(error: string, code?: string, usageLimit?: { unproductive?: boolean }): void {
     if (!this.turnId) return;
     for (const listener of this.listeners)
       listener({
@@ -167,6 +167,7 @@ class FakeSession implements AgentSession {
         turnId: this.turnId,
         error,
         ...(code ? { code } : {}),
+        ...(usageLimit ? { usageLimit } : {}),
       });
     this.turnId = undefined;
   }
@@ -4717,6 +4718,7 @@ async function ownerSendFixture(options: OwnerSendFixtureOptions = {}) {
     manager,
     resetsAt,
     waits,
+    turns,
     refreshStudioPaid,
     refreshSample,
     expireUsage,
@@ -5545,6 +5547,181 @@ test.each([
   },
 );
 
+test.each([
+  // Paid has room on its plan, so the launch rule takes it, as a new launch would.
+  { firstTurn: "refused before any work", endsOn: "claude-paid" },
+  { firstTurn: "completed", endsOn: "claude" },
+  { firstTurn: "refused with moves on", endsOn: "claude-paid" },
+] as const)(
+  "a new routed thread whose first turn was $firstTurn and then stops at its limit ends on $endsOn",
+  async ({ firstTurn, endsOn }) => {
+    const { createRefusedLaunchRecovery } = await import("../account-order/refused-launch.js");
+    const { readProfileRouteFacts } = await import("../account-order/profile-facts.js");
+    const { withProfileModels } = await import("@getpaseo/protocol/agent-profile");
+    const { workdir, logger, home, model, manager, setMoves, turns, waits } =
+      await ownerSendFixture({ studioPaidFromStart: true });
+    try {
+      setMoves(firstTurn === "refused with moves on");
+      const planner = withProfileModels(
+        { id: "shared-profile/claude/planner", name: "Planner", provider: "claude" },
+        [{ provider: "claude", model }],
+      );
+      const library = { version: 2, profiles: [planner], defaultProfileId: null, aliases: {} };
+      const options = {
+        ...turns,
+        getSettings: () => ({ ...turns.getSettings(), profileLibrary: library }),
+      } as AccountOrderTurnOptions;
+      manager.setRefusedLaunchRecovery(
+        createRefusedLaunchRecovery(options, (input) =>
+          readProfileRouteFacts({ options, ...input }),
+        ),
+      );
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model },
+        undefined,
+        {},
+      );
+      manager.markProfileRoutedLaunch(agent.id, { profileId: planner.id, provider: "claude" });
+      await startAgentRun(manager, agent.id, "Start the work", logger);
+      await waitForAgentRunStartWithTimeout(manager, agent.id);
+      if (firstTurn === "completed") home.sessions[0]?.completeTurn("Work started");
+      else
+        home.sessions[0]?.failTurn("Usage limit reached.", "quota_exhausted", {
+          unproductive: true,
+        });
+      await expect.poll(() => manager.hasInFlightRun(agent.id)).toBe(false);
+      await manager.flush();
+      // A later stop on a thread that already ran is an ordinary stop: it waits for its reset.
+      if (firstTurn === "completed")
+        await manager.updateUsageLimitHold(agent.id, () => ({
+          stoppedAt: new Date().toISOString(),
+          attempts: 0,
+        }));
+      const stoppedAt = manager.getAgent(agent.id)?.config.usageLimitHold?.stoppedAt;
+      const calls = continuationQueue(manager, async () => "queued");
+      const moved = await manager.continueUsageLimitOnNextAccount(agent.id, "Continue.");
+      expect(moved).toBe(firstTurn !== "completed");
+      expect(waits).toHaveLength(0);
+      expect(manager.getAgent(agent.id)?.provider).toBe(endsOn);
+      if (moved) {
+        // Queued under the stop's own key before the switch, as for an account-order move.
+        expect(calls).toEqual([{ key: `${stoppedAt}-0`, providerAtCall: "claude" }]);
+        expect(manager.getAgent(agent.id)?.profileSwitches?.at(-1)?.marker).toMatchObject({
+          reason: "auto",
+          from: { provider: "claude" },
+          to: { provider: "claude-paid", model },
+        });
+        expect(manager.getAgent(agent.id)?.config.usageLimitHold).toBeUndefined();
+      }
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a thread of any provider family stopped at its limit continues on the next account of that family", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "account-order-family-"));
+  const logger = createTestLogger();
+  const storage = new TestStorage(join(workdir, "agents"), logger);
+  await storage.initialize();
+  const home = new FakeClient("codex");
+  const studio = new FakeClient("codex-studio");
+  studio.features = [{ type: "toggle", id: "fast_mode", label: "Fast", value: true }];
+  const model = "gpt-test";
+  for (const client of [home, studio])
+    client.catalog.models = [{ provider: client.provider, id: model, label: "Model" }];
+  const manager = new AgentManager({
+    clients: { codex: home, "codex-studio": studio },
+    providerDefinitions: {
+      codex: { enabled: true },
+      "codex-studio": { enabled: true, derivedFromProviderId: "codex" },
+    },
+    registry: storage,
+    logger,
+  });
+  const settings = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    providers: { codex: { label: "Home" }, "codex-studio": { extends: "codex", label: "Studio" } },
+  });
+  const fetchedAt = new Date(Date.now() - 30_000).toISOString();
+  const resetsAt = new Date(Date.now() + 90 * 60_000).toISOString();
+  const readOrder = () => ({
+    kind: "stored" as const,
+    revision: 1,
+    order: {
+      version: 1 as const,
+      enabled: true,
+      rows: [{ account: "codex" }, { account: "codex-studio" }],
+      afterLast: "wait" as const,
+    },
+  });
+  const turns: AccountOrderTurnOptions = {
+    store: { read: async () => readOrder(), readNow: readOrder },
+    getSettings: () => settings,
+    // Home is out; Studio's fresh reading shows room.
+    readUsage: () => ({
+      fetchedAt,
+      providers: [home, studio].map(({ provider }, index) => ({
+        providerId: provider,
+        displayName: provider,
+        status: "available",
+        fetchedAt,
+        windows: [{ id: "weekly", label: "Weekly", remainingPct: index === 0 ? 0 : 60, resetsAt }],
+      })),
+    }),
+    readProviders: async () =>
+      [home, studio].map(({ provider, catalog }) => ({
+        provider,
+        enabled: true,
+        status: "ready",
+        models: catalog.models,
+      })),
+    switchDependencies: {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      getSharedProviderConfig: () => settings,
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(input) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    },
+  };
+  manager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(turns), {
+    hasCandidate: (record, deferWait) => hasAccountOrderCandidate(turns, record, deferWait),
+    load: async () => {},
+  });
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model, featureValues: { fast_mode: true } },
+      undefined,
+      {},
+    );
+    const stoppedAt = new Date(Date.now() - 60_000).toISOString();
+    await manager.updateUsageLimitHold(agent.id, () => ({ stoppedAt, attempts: 0 }));
+    const calls = continuationQueue(manager, async () => "queued");
+    expect(await manager.continueUsageLimitOnNextAccount(agent.id, "Continue.")).toBe(true);
+    expect(manager.getAgent(agent.id)?.provider).toBe("codex-studio");
+    expect(calls).toEqual([{ key: `${stoppedAt}-0`, providerAtCall: "codex" }]);
+    expect(manager.getAgent(agent.id)?.profileSwitches?.at(-1)?.marker).toMatchObject({
+      reason: "auto",
+      from: { provider: "codex" },
+      to: { provider: "codex-studio", model },
+    });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a failed continuation write leaves the thread on its account with its stop kept", async () => {
   const { workdir, model, manager } = await ownerSendFixture();
   try {
@@ -5812,5 +5989,70 @@ test("a resume handle's own metadata cannot attach Nodes to the thread it resume
     expect(resumed.config.hostExcluded).toBeUndefined();
   } finally {
     cleanup();
+  }
+});
+
+test("usage rollover queues once and switches through the saved profile to its next model", async () => {
+  const { createRefusedLaunchRecovery } = await import("../account-order/refused-launch.js");
+  const { readProfileRouteFacts } = await import("../account-order/profile-facts.js");
+  const { withProfileModels } = await import("@getpaseo/protocol/agent-profile");
+  const { workdir, model, manager, turns, studio, waits } = await ownerSendFixture({
+    studioPaidFromStart: true,
+  });
+  try {
+    const next = "claude-sonnet-4-6";
+    studio.catalog.models = [{ provider: studio.provider, id: next, label: next }];
+    const profile = withProfileModels(
+      { id: "shared-profile/claude/planner", name: "Planner", provider: "claude" },
+      [
+        { provider: "claude", model },
+        { provider: "claude", model: next },
+      ],
+    );
+    const getSettings = () => ({
+      ...turns.getSettings(),
+      usageRollover: { nextModel: true, gateways: "never" as const },
+      profileLibrary: {
+        version: 2 as const,
+        profiles: [profile],
+        defaultProfileId: null,
+        aliases: {},
+      },
+    });
+    const options = {
+      ...turns,
+      getSettings,
+      switchDependencies: { ...turns.switchDependencies, getSharedProviderConfig: getSettings },
+    };
+    manager.setRefusedLaunchRecovery(
+      createRefusedLaunchRecovery(options, (input) => readProfileRouteFacts({ options, ...input })),
+    );
+    const agent = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: workdir,
+        model,
+        profileLaunch: { profile, providerType: "claude" },
+      },
+      undefined,
+      {},
+    );
+    const stoppedAt = new Date().toISOString();
+    await manager.updateUsageLimitHold(agent.id, () => ({ stoppedAt, attempts: 0 }));
+    const calls = continuationQueue(manager, async () => "queued");
+    expect(await manager.continueUsageLimitOnNextAccount(agent.id, "Continue.")).toBe(true);
+    expect(calls).toEqual([{ key: stoppedAt + "-0", providerAtCall: "claude" }]);
+    expect(manager.getAgent(agent.id)?.config).toMatchObject({
+      provider: studio.provider,
+      model: next,
+      profileLaunch: { profile: { id: profile.id } },
+    });
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold).toBeUndefined();
+    expect(waits).toHaveLength(0);
+    expect(await manager.readJournal(agent.id)).toHaveLength(1);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
   }
 });

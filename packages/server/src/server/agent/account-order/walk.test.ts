@@ -34,6 +34,7 @@ function select(
     enabled?: boolean;
     leftUntil?: ReadonlyMap<string, number>;
     chosenByOrder?: boolean;
+    movesBeforeRefusal?: boolean;
   } = {},
 ) {
   const order: AccountOrder = {
@@ -51,10 +52,28 @@ function select(
       model: MODEL,
       leftUntil: options.leftUntil ?? new Map(),
       ...(options.chosenByOrder ? { chosenByOrder: true } : {}),
+      ...(options.movesBeforeRefusal === undefined
+        ? {}
+        : { movesBeforeRefusal: options.movesBeforeRefusal }),
     },
     nowMs: NOW,
   });
 }
+
+test("a family whose move starts a new session moves only after its provider refused the thread", () => {
+  const next = account("next", 80);
+  // A reading at 0% is not a refusal: an account allowed past its plan keeps running.
+  expect(select([account("home", 0), next], { movesBeforeRefusal: false })).toEqual({
+    kind: "stay",
+    reason: "not-refused",
+  });
+  const refused = account("home", 0, { stop: { resetsAt: at(120) } });
+  expect(select([refused, next], { movesBeforeRefusal: false })).toMatchObject({
+    kind: "move",
+    toProviderId: "next",
+    why: "out",
+  });
+});
 
 test("moves at 1% on the binding window and follows the stored order", () => {
   const session = { ...window(1), id: "session", label: "Session" };

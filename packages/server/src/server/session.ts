@@ -997,6 +997,23 @@ interface ClientActivity {
   appVisibilityChangedAt: Date;
 }
 
+/** Whether a rollover change turns paid moves (next model and listed gateways) on. */
+function raisesPaidMoves(
+  current: { nextModel: boolean; gateways: string } | undefined,
+  change: { nextModel?: boolean; gateways?: string } | undefined,
+): boolean {
+  if (!change) return false;
+  const after = {
+    nextModel: change.nextModel ?? current?.nextModel ?? true,
+    gateways: change.gateways ?? current?.gateways ?? "never",
+  };
+  return allowsPaidMoves(after) && !allowsPaidMoves(current);
+}
+
+function allowsPaidMoves(value: { nextModel?: boolean; gateways?: string } | undefined): boolean {
+  return value?.nextModel === true && value.gateways === "profile";
+}
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly executionNodes?: ExecutionNodeRegistry;
@@ -3278,7 +3295,7 @@ export class Session {
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchCreationMessage(msg, source) ??
       this.dispatchAgentLifecycleMessage(msg, source) ??
-      this.dispatchAgentConfigMessage(msg) ??
+      this.dispatchAgentConfigMessage(msg, source) ??
       this.dispatchCheckoutMessage(msg) ??
       this.dispatchWorkspaceLifecycleMessage(msg) ??
       this.dispatchWorkspaceFileMessage(msg, source) ??
@@ -4184,7 +4201,10 @@ export class Session {
     }
   }
 
-  private dispatchAgentConfigMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentConfigMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "set_agent_mode_request":
         return this.agentConfigSession.handleSetAgentModeRequest(msg);
@@ -4218,7 +4238,7 @@ export class Session {
       case "daemon.update.request":
         return this.daemonSession.handleUpdateRequest(msg);
       case "set_daemon_config_request":
-        return this.setDaemonConfig(msg);
+        return this.setDaemonConfig(msg, source);
       case "read_project_config_request":
         return this.projectConfigSession.handleReadProjectConfigRequest(msg);
       case "write_project_config_request":
@@ -7359,11 +7379,23 @@ export class Session {
    */
   private async setDaemonConfig(
     msg: Extract<SessionInboundMessage, { type: "set_daemon_config_request" }>,
+    source?: object,
   ): Promise<void> {
     const { presetFence, ...rest } = msg.config;
+    // Letting an unattended move land on a pay-per-use gateway spends money, so turning that on
+    // needs the full owner fence: the owner's app with the daemon password on a direct socket.
+    // Paid moves are on when the next model is on and gateways are "profile"; either control can
+    // be what turns them on, so the check is on the result, not on one field. Lowering, or
+    // sending the choice unchanged, needs only the owner's app below.
+    this.refuseUnfencedPaidMoves(rest.usageRollover, source);
     if (!isOwnerAppClient(this.clientType)) {
       if (Object.hasOwn(rest, "accountQuotaPolicy"))
         throw new Error("Only the owner's app can change the account quota policy.");
+      // An agent or a command-line client must never switch model moves or gateway spending on.
+      if (Object.hasOwn(rest, "usageRollover"))
+        throw new Error(
+          "Only the owner's app can change what happens when a thread runs out of usage.",
+        );
       const changesAutomatic = Object.values(rest.providers ?? {}).some((provider) =>
         Object.hasOwn(provider, "automaticPrimary"),
       );
@@ -7375,6 +7407,9 @@ export class Session {
         throw new Error("Only the owner's app can change automatic primary account eligibility.");
     }
     if (Object.hasOwn(msg.config, "presetFence")) await this.savePresetFence(presetFence ?? null);
+    // The stored choice may have changed while the fence was saved; judge it again just before the
+    // write, which does not wait for anything before applying it.
+    this.refuseUnfencedPaidMoves(rest.usageRollover, source);
     const config =
       Object.keys(rest).length > 0
         ? await this.daemonConfigStore.patchFromClient(rest)
@@ -7383,6 +7418,19 @@ export class Session {
       type: "set_daemon_config_response",
       payload: { requestId: msg.requestId, config },
     });
+  }
+
+  private refuseUnfencedPaidMoves(
+    change: Parameters<typeof raisesPaidMoves>[1],
+    source: object | undefined,
+  ): void {
+    if (
+      raisesPaidMoves(this.daemonConfigStore.get().usageRollover, change) &&
+      !this.canMutateExecutionNodes(source)
+    )
+      throw new Error(
+        "Allowing moves onto pay-per-use gateways needs the owner's app connected to the Host with its password.",
+      );
   }
 
   private async savePresetFence(requested: PresetFencePolicy | null): Promise<void> {

@@ -21,6 +21,8 @@ import {
   DaemonTimeZoneSchema,
   InstallationAccountOrderMovesSchema,
   DaemonPaidUsageSchema,
+  UsageRolloverPatchSchema,
+  UsageRolloverSchema,
   InstallationProjectPolicySchema,
   InstallationResourceBindingsSchema,
 } from "./installation-settings.js";
@@ -534,6 +536,11 @@ export const MutableDaemonConfigSchema = z
     // keyed by this daemon's local account ids. Daemons that know the setting always report the
     // key, so a coordinator projects it only to them. Stored beside config.json, never in it.
     paidUsage: DaemonPaidUsageSchema.optional(),
+    // COMPAT(usageRollover): added 2026-12-19. "When a thread runs out of usage": whether a stopped
+    // thread continues on its profile's next model, and whether it may move onto a pay-per-use
+    // gateway. Daemons that know the setting always report the key; older clients ignore it.
+    // Stored beside config.json, never in it.
+    usageRollover: UsageRolloverSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     sharedProviderPreferences: SharedProviderPreferencesSchema.optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
@@ -583,6 +590,7 @@ export const MutableDaemonConfigPatchSchema = z
     accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
     paidUsage: DaemonPaidUsageSchema.optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
+    usageRollover: UsageRolloverPatchSchema.optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     features: SpeechSettingsPatchSchema.optional(),

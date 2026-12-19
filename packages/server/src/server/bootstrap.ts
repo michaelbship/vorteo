@@ -1,5 +1,7 @@
 import { isAccountOrderHoldError } from "./agent/account-order/hold-error.js";
 import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
+import { readUsageRolloverFile } from "./agent/account-order/usage-rollover-file.js";
+import { createRefusedLaunchRecovery } from "./agent/account-order/refused-launch.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
 import {
   createDashboardCollector,
@@ -900,6 +902,8 @@ export async function createPaseoDaemon(
     paidUsage: await readStartupPaidUsage(config.paseoHome, baseMutableConfig, (message) =>
       logger.warn(message),
     ),
+    // Kept outside config.json; see usage-rollover-file.ts.
+    usageRollover: await readUsageRolloverFile(config.paseoHome, (message) => logger.warn(message)),
   };
   const speechService = createSpeechService({
     logger,
@@ -2064,6 +2068,13 @@ export async function createPaseoDaemon(
       await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
     },
   });
+  // A new thread its account refused for quota before any work follows its profile's route again.
+  agentManager.setRefusedLaunchRecovery(
+    createRefusedLaunchRecovery(
+      accountOrderTurns,
+      createAgentCommandDependencies.readProfileRouteFacts,
+    ),
+  );
   // A queue held on its own account also wakes when the order has a move for its thread.
   accountQuotaGate.setAccountOrderMoveCheck((agentId) => agentManager.hasAccountOrderMove(agentId));
   agentManager.setAccountOrderReservationCheck(

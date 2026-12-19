@@ -21,6 +21,7 @@ import {
 } from "./context.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
+import type { CrossProviderRescueContext } from "./cross-provider.js";
 import { randomUUID } from "node:crypto";
 
 export interface ProfileSwitchBatchSelection {
@@ -95,6 +96,7 @@ export type ProfileSwitchDependencies = CreateAgentCommandDependencies & {
 
 export interface ProfileSwitchOptions {
   expectedQuotaModel?: string;
+  expectedQuotaProvider?: string;
   /** Instructions retained ahead of the carried context, such as a daemon role charter. */
   standingInstructions?: string;
   actor?: { kind: "agent" | "principal" | "daemon"; id: string; label?: string };
@@ -390,6 +392,15 @@ async function prepareCommand(
         rows: await agentManager.readStoredSwitchHistory(record, history),
       };
   const settings = dependencies.getSharedProviderConfig?.();
+  const crossProviderRescue: CrossProviderRescueContext | undefined =
+    preservedSettings && !recordedContextOnly
+      ? {
+          sourceConfig,
+          sourcePersistenceProvider: record.persistence?.provider,
+          explicitTargetSelected: Boolean(target.profileId || target.model),
+          sharedProviders: settings?.providers,
+        }
+      : undefined;
   const from = switchOrigin(target, record, live?.runtimeInfo, sourceConfig);
   const config = await resolveCommandTarget({
     dependencies,
@@ -398,6 +409,7 @@ async function prepareCommand(
     source: sourceConfig,
     sourceModel: sourceSwitchModel(expectedSource, record),
     preservedSettings,
+    crossProviderRescue,
   });
   // Recovery can use cached model sizes without waiting for catalog discovery.
   const targetModels = await dependencies.providerSnapshotManager
@@ -414,6 +426,7 @@ async function prepareCommand(
     validateScope: options.validateScope,
     expectedSource,
     preservedSettings: recordedContextOnly ? undefined : preservedSettings,
+    crossProviderRescue,
     storedSource,
     config,
     targetModels,
@@ -434,12 +447,18 @@ async function prepareCommand(
         context,
       }),
   };
-  if (options.expectedQuotaModel && input.config.model !== options.expectedQuotaModel)
+  assertQuotaTarget(options, input.config);
+  return { dryRun: false as const, input, record, settings };
+}
+
+function assertQuotaTarget(options: ProfileSwitchOptions, config: AgentSessionConfig): void {
+  if (options.expectedQuotaProvider && config.provider !== options.expectedQuotaProvider)
+    throw new ProfileSwitchError("The account changed after quota selection.", "source-changed");
+  if (options.expectedQuotaModel && config.model !== options.expectedQuotaModel)
     throw new ProfileSwitchError(
       "The model changed after quota selection. Select the account again.",
       "source-changed",
     );
-  return { dryRun: false as const, input, record, settings };
 }
 
 /**
@@ -477,8 +496,17 @@ async function resolveCommandTarget(input: {
   source: AgentSessionConfig;
   sourceModel: string | undefined;
   preservedSettings: AgentProfileSwitchInput["preservedSettings"];
+  crossProviderRescue?: CrossProviderRescueContext;
 }): Promise<AgentSessionConfig> {
-  const { dependencies, target, options, source, sourceModel, preservedSettings } = input;
+  const {
+    dependencies,
+    target,
+    options,
+    source,
+    sourceModel,
+    preservedSettings,
+    crossProviderRescue,
+  } = input;
   if (options.workerRecovery && source.quotaReserve)
     throw new ProfileSwitchError(
       "This worker has a quota reserve. Reopen it through the owner's quota controls.",
@@ -500,6 +528,7 @@ async function resolveCommandTarget(input: {
           sourceModel,
           settings: preservedSettings,
           frozenWorker: preserveProfile ? source.profileLaunch : undefined,
+          rescueContext: crossProviderRescue,
         }
       : undefined,
   );

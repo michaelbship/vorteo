@@ -7337,6 +7337,10 @@ test.each([
     name: "replace quota policy",
     patch: { accountQuotaPolicy: { version: 1, ladder: {}, accounts: {} } },
   },
+  {
+    name: "enable gateway rollover",
+    patch: { usageRollover: { nextModel: true, gateways: "profile" as const } },
+  },
   { name: "clear quota policy", patch: { accountQuotaPolicy: null } },
   {
     name: "write automatic primary eligibility",
@@ -7355,7 +7359,13 @@ test.each([
   const daemonConfigStore = { get: vi.fn(() => config), patchFromClient };
   const messages: unknown[] = [];
   const cli = createSessionForTest({ clientType: "cli", messages, daemonConfigStore });
-  const owner = createSessionForTest({ clientType: "browser", daemonConfigStore });
+  const owner = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    daemonConfigStore,
+  });
+  const ownerSocket = {};
+  owner.setSourceCredential(ownerSocket, "password");
   try {
     const request: SessionInboundMessage = {
       type: "set_daemon_config_request",
@@ -7370,11 +7380,96 @@ test.each([
         payload: expect.objectContaining({ requestId: request.requestId }),
       }),
     );
-    await owner.handleMessage(request);
+    await owner.handleMessage(request, ownerSocket);
     expect(patchFromClient).toHaveBeenCalledExactlyOnceWith(request.config);
   } finally {
     await cli.cleanup();
     await owner.cleanup();
+  }
+});
+
+// Raising gateway spending needs the full owner fence.
+test.each([
+  { name: "an app socket on the local credential", credential: "local" as const, routed: false },
+  { name: "a routed owner app", credential: "password" as const, routed: true },
+  { name: "an app on a passwordless daemon", credential: "open" as const, routed: false },
+])("$name cannot let moves land on pay-per-use gateways", async ({ credential, routed }) => {
+  const config = { mcp: { injectIntoAgents: false }, providers: {} };
+  const patchFromClient = vi.fn(async () => config);
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    messages,
+    daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+  });
+  const socket = {};
+  session.setSourceCredential(socket, credential);
+  session.setSourceRouted(socket, routed);
+  try {
+    await session.handleMessage(
+      {
+        type: "set_daemon_config_request",
+        requestId: "raise-gateways",
+        config: { usageRollover: { nextModel: true, gateways: "profile" } },
+      },
+      socket,
+    );
+    expect(patchFromClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ requestId: "raise-gateways" }),
+      }),
+    );
+    // Lowering stays open to the owner's app on any socket.
+    const lower = { usageRollover: { nextModel: false, gateways: "never" as const } };
+    await session.handleMessage(
+      { type: "set_daemon_config_request", requestId: "lower", config: lower },
+      socket,
+    );
+    expect(patchFromClient).toHaveBeenCalledExactlyOnceWith(lower);
+  } finally {
+    await session.cleanup();
+  }
+});
+
+// Turning the next model back on while a profile's
+// gateways are allowed raises paid moves too, so it needs the owner fence like the gateway choice.
+test("an unfenced socket cannot turn paid moves on through the next-model control", async () => {
+  const config = {
+    mcp: { injectIntoAgents: false },
+    providers: {},
+    usageRollover: { nextModel: false, gateways: "profile" as const },
+  };
+  const patchFromClient = vi.fn(async () => config);
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    messages,
+    daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+  });
+  const socket = {};
+  session.setSourceCredential(socket, "local");
+  try {
+    await session.handleMessage(
+      {
+        type: "set_daemon_config_request",
+        requestId: "next-model-on",
+        config: { usageRollover: { nextModel: true } },
+      },
+      socket,
+    );
+    expect(patchFromClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ requestId: "next-model-on" }),
+      }),
+    );
+  } finally {
+    await session.cleanup();
   }
 });
 
