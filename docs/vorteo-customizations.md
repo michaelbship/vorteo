@@ -1,5 +1,7 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-18): The client's hello test now expects the `profile_switch_stop_turn` capability that out-of-date tab detection added. Test only; the reload notice and the switch refusal are unchanged.
+
 Maintenance review (2026-12-18) for 26.12.1800 verified that a switch preserves old segments, recent history, and all 1,100 messages in a conversation larger than the former limit.
 
 Maintenance review (2026-12-18): A fallback switch no longer has a size limit. Its history segment saves the rows a reload replays exactly and shortens tool calls older than that window to about 4 KB each; messages and plans are never cut. A synthetic thread with 5,771 full-size tool calls now writes a 70 MB segment where it wrote 340 MB, and a reload replays the same rows. Reloads skip older rows without parsing them. Segments already on disk are unchanged. README overview and onboarding are unchanged. Review correction before release: the shared item limiter takes the item alone again, so mapping a list through it cannot read the array index as a budget, and the archive copy uses a separate shortener. The size floor skips properties JSON omits. Both have a regression case in the existing limiter suite.
