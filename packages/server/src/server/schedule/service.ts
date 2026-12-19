@@ -338,6 +338,7 @@ type ScheduleAgentManager = Pick<
     | "getRegisteredProviderIds"
     | "hydrateTimelineFromProvider"
     | "needsTimelineHydration"
+    | "restoreAgentFromRecord"
     | "resumeAgentFromPersistence"
     | "retryTimelineHydration"
     | "runAgent"

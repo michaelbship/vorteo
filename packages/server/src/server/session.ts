@@ -154,10 +154,12 @@ import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech/speech
 import type { TurnDetectionProvider } from "./speech/turn-detection-provider.js";
 import {
   buildConfigOverrides,
+  buildSessionConfig,
   isStoredAgentProviderAvailable,
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
 } from "./persistence-hooks.js";
+import { projectQueueGoalState } from "./message-queue/goal-hold.js";
 import {
   AgentNotFoundError,
   TimelineHistoryRetryError,
@@ -244,6 +246,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   ManagedAgent,
+  SavedTimelineRows,
 } from "./agent/agent-manager.js";
 import { createAgentCommand } from "./agent/create-agent/create.js";
 import {
@@ -8764,6 +8767,20 @@ export class Session {
     }
   }
 
+  private async readControlChecklist(agentId: string) {
+    if (this.agentManager.getAgent(agentId)) {
+      return this.agentManager.readChecklist(agentId);
+    }
+    const record = await this.agentStorage.get(agentId);
+    if (this.agentManager.getAgent(agentId)) {
+      return this.agentManager.readChecklist(agentId);
+    }
+    if (!record) {
+      throw new AgentNotFoundError(agentId);
+    }
+    return structuredClone(record.tasks ?? []);
+  }
+
   private async handleChecklistRequest(
     msg: Extract<
       SessionInboundMessage,
@@ -8775,19 +8792,20 @@ export class Session {
         ? "agent.checklist.get.response"
         : "agent.checklist.mutate.response";
     try {
-      const load =
-        msg.type === "agent.checklist.get.request"
-          ? ensureAgentLoaded
-          : ensureUnarchivedAgentLoaded;
-      await load(msg.agentId, {
+      if (msg.type === "agent.checklist.get.request") {
+        const tasks = await this.readControlChecklist(msg.agentId);
+        this.emit({
+          type,
+          payload: { agentId: msg.agentId, requestId: msg.requestId, tasks, error: null },
+        });
+        return;
+      }
+      await ensureUnarchivedAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
         logger: this.sessionLogger,
       });
-      const tasks =
-        msg.type === "agent.checklist.get.request"
-          ? this.agentManager.readChecklist(msg.agentId)
-          : await this.agentManager.mutateChecklist(msg.agentId, msg.mutation);
+      const tasks = await this.agentManager.mutateChecklist(msg.agentId, msg.mutation);
       this.emit({
         type,
         payload: { agentId: msg.agentId, requestId: msg.requestId, tasks, error: null },
@@ -9059,6 +9077,45 @@ export class Session {
     }
   }
 
+  private async readAgentGoalState(
+    agentId: string,
+  ): Promise<import("@getpaseo/protocol/agent-goals").AgentGoalState> {
+    if (this.agentManager.getAgent(agentId)) {
+      return this.agentManager.readAgentGoal(agentId);
+    }
+    const record = await this.agentStorage.get(agentId);
+    if (!record) {
+      throw new AgentNotFoundError(agentId);
+    }
+    const providerFamily = this.agentManager.providerFamily?.(record.provider) ?? record.provider;
+    if (providerFamily !== "codex") {
+      throw new Error("This provider does not support goals");
+    }
+    if (record.queueGoalHold?.phase === "held") {
+      return projectQueueGoalState(
+        {
+          status: "ready",
+          goal: record.queueGoalHold.goal,
+          observedAt: resolveStoredAgentUpdatedAt(record),
+        },
+        record.queueGoalHold,
+      );
+    }
+    if (!record.persistence?.sessionId && !record.queueGoalHold) {
+      return {
+        status: "ready",
+        goal: null,
+        observedAt: resolveStoredAgentUpdatedAt(record),
+      };
+    }
+    await ensureAgentLoaded(agentId, {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      logger: this.sessionLogger,
+    });
+    return this.agentManager.readAgentGoal(agentId);
+  }
+
   private async handleAgentGoalRequest(
     msg: Extract<
       SessionInboundMessage,
@@ -9071,20 +9128,20 @@ export class Session {
       "agent.goal.clear.request": "agent.goal.clear.response",
     } as const;
     try {
-      const load =
-        msg.type === "agent.goal.get.request" ? ensureAgentLoaded : ensureUnarchivedAgentLoaded;
-      await load(msg.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
       let state: import("@getpaseo/protocol/agent-goals").AgentGoalState;
-      if (msg.type === "agent.goal.set.request") {
-        state = await this.setAgentGoalWithContext(msg);
-      } else if (msg.type === "agent.goal.clear.request") {
-        state = await this.agentManager.clearAgentGoal(msg.agentId);
+      if (msg.type === "agent.goal.get.request") {
+        state = await this.readAgentGoalState(msg.agentId);
       } else {
-        state = await this.agentManager.readAgentGoal(msg.agentId);
+        await ensureUnarchivedAgentLoaded(msg.agentId, {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.sessionLogger,
+        });
+        if (msg.type === "agent.goal.set.request") {
+          state = await this.setAgentGoalWithContext(msg);
+        } else {
+          state = await this.agentManager.clearAgentGoal(msg.agentId);
+        }
       }
       this.emit({
         type: responseType[msg.type],
@@ -9129,6 +9186,27 @@ export class Session {
     });
   }
 
+  private buildPassiveCommandConfig(stored: StoredAgentRecord): AgentSessionConfig | null {
+    const baseConfig = buildSessionConfig(stored, {
+      validProviders: this.providerSnapshotManager.listRegisteredProviderIds({
+        enabledOnly: true,
+      }),
+    });
+    if (!baseConfig) {
+      return null;
+    }
+    return {
+      ...baseConfig,
+      ...(stored.config?.skillSnapshot ? { skillSnapshot: stored.config.skillSnapshot } : {}),
+      ...(stored.config?.factoryReviewHead
+        ? { factoryReviewHead: stored.config.factoryReviewHead }
+        : {}),
+      ...(stored.config?.factoryCodexBoundary
+        ? { factoryCodexBoundary: stored.config.factoryCodexBoundary }
+        : {}),
+    };
+  }
+
   private async handleListCommandsRequest(
     msg: Extract<SessionInboundMessage, { type: "list_commands_request" }>,
   ): Promise<void> {
@@ -9140,18 +9218,41 @@ export class Session {
 
     try {
       const existing = this.agentManager.getAgent(agentId);
-      const stored = existing ? null : await this.agentStorage.get(agentId);
-      const agent =
-        existing || (stored && !stored.archivedAt)
-          ? await ensureAgentLoaded(agentId, {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              logger: this.sessionLogger,
-            })
-          : null;
+      if (existing) {
+        if (existing.session?.listCommands) {
+          const commands = dedupeSlashCommands(await existing.session.listCommands());
+          if (existing.config) {
+            this.agentManager.recordCachedCommands?.(existing.config, commands);
+          }
+          this.emit({
+            type: "list_commands_response",
+            payload: {
+              agentId,
+              commands,
+              error: null,
+              requestId,
+            },
+          });
+          return;
+        }
+        this.emit({
+          type: "list_commands_response",
+          payload: {
+            agentId,
+            commands: [],
+            error: "Agent does not support listing commands",
+            requestId,
+          },
+        });
+        return;
+      }
 
-      if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands(await agent.session.listCommands());
+      const stored = await this.agentStorage.get(agentId);
+      if (stored && !stored.archivedAt) {
+        const sessionConfig = this.buildPassiveCommandConfig(stored);
+        const commands = sessionConfig
+          ? dedupeSlashCommands(await this.agentManager.listPassiveCommands(sessionConfig))
+          : [];
         this.emit({
           type: "list_commands_response",
           payload: {
@@ -9164,7 +9265,7 @@ export class Session {
         return;
       }
 
-      if (!agent && draftConfig) {
+      if (draftConfig) {
         const sessionConfig: AgentSessionConfig = {
           provider: draftConfig.provider,
           cwd: expandTilde(draftConfig.cwd),
@@ -9195,7 +9296,7 @@ export class Session {
         payload: {
           agentId,
           commands: [],
-          error: agent ? `Agent does not support listing commands` : `Agent not found: ${agentId}`,
+          error: `Agent not found: ${agentId}`,
           requestId,
         },
       });
@@ -12492,62 +12593,64 @@ export class Session {
     return unreadable && isStoredAgentProviderAvailable(record, registeredProviders);
   }
 
-  private async fetchControlTimeline(
+  private buildSavedTimelineSource(
     agentId: string,
-    options: AgentTimelineFetchOptions,
+    saved: StoredAgentRecord,
     retryHistory: boolean,
-    includeAgent = true,
-  ): Promise<{
-    agentPayload: AgentSnapshotPayload | null;
-    provider: AgentSnapshotPayload["provider"];
-    fetchedControlTimeline: AgentTimelineFetchResult;
-  }> {
+  ): {
+    loadLegacyRows: () => Promise<
+      import("./agent/agent-timeline-store-types.js").AgentTimelineRow[]
+    >;
+    useRetainedTimeline: boolean;
+  } {
+    const persistence = saved.persistence?.sessionId ? saved.persistence : null;
+    return {
+      loadLegacyRows: () =>
+        loadTimelineHistory(
+          this.agentManager,
+          agentId,
+          "saved",
+          async () => {
+            const children: ProviderSubagentHistoryEvent[] = [];
+            const rows = await this.agentManager.readStoredSwitchHistory(
+              persistence ? saved : { ...saved, persistence: null },
+              persistence
+                ? this.providerSnapshotManager.readSessionHistory(persistence, {
+                    ...buildConfigOverrides(saved),
+                    provider: saved.provider,
+                    cwd: saved.cwd,
+                  })
+                : (async function* () {})(),
+              (event) => children.push(event),
+            );
+            this.agentManager.restoreSavedProviderSubagents(agentId, children);
+            return rows;
+          },
+          retryHistory,
+        ),
+      // A thread closed in this process (idle release, upgrade drain) still holds its complete
+      // timeline. Serving it keeps the epoch clients follow and the one the thread resumes
+      // with; a transcript read would answer in a row-hash epoch and reset every client.
+      useRetainedTimeline:
+        (!persistence && !saved.profileSwitches?.length) ||
+        this.agentManager.hasCompleteRetainedTimeline(agentId),
+    };
+  }
+
+  private async resolveControlTimeline<T>(params: {
+    agentId: string;
+    retryHistory: boolean;
+    readSaved: (
+      saved: StoredAgentRecord,
+      registeredProviders: readonly AgentSnapshotPayload["provider"][],
+    ) => Promise<T>;
+    readLive: (agent: ManagedAgent) => Promise<T>;
+  }): Promise<T> {
+    const { agentId, retryHistory, readSaved, readLive } = params;
     const { live, record } = await this.readControlTimelineSource(agentId);
     const registeredProviders = this.providerSnapshotManager.listRegisteredProviderIds({
       enabledOnly: true,
     });
-    const fetchSaved = async (saved: StoredAgentRecord) => {
-      const persistence = saved.persistence?.sessionId ? saved.persistence : null;
-      const agentPayload = includeAgent
-        ? this.buildStoredAgentPayload(saved, new Set(registeredProviders))
-        : null;
-      const fetchedControlTimeline = await this.agentManager.fetchSavedTimeline(
-        agentId,
-        options,
-        () =>
-          loadTimelineHistory(
-            this.agentManager,
-            agentId,
-            "saved",
-            async () => {
-              const children: ProviderSubagentHistoryEvent[] = [];
-              const rows = await this.agentManager.readStoredSwitchHistory(
-                persistence ? saved : { ...saved, persistence: null },
-                persistence
-                  ? this.providerSnapshotManager.readSessionHistory(persistence, {
-                      ...buildConfigOverrides(saved),
-                      provider: saved.provider,
-                      cwd: saved.cwd,
-                    })
-                  : (async function* () {})(),
-                (event) => children.push(event),
-              );
-              this.agentManager.restoreSavedProviderSubagents(agentId, children);
-              return rows;
-            },
-            retryHistory,
-          ),
-        {
-          // A thread closed in this process (idle release, upgrade drain) still holds its complete
-          // timeline. Serving it keeps the epoch clients follow and the one the thread resumes
-          // with; a transcript read would answer in a row-hash epoch and reset every client.
-          useRetainedTimeline:
-            (!persistence && !saved.profileSwitches?.length) ||
-            this.agentManager.hasCompleteRetainedTimeline(agentId),
-        },
-      );
-      return { agentPayload, provider: saved.provider, fetchedControlTimeline };
-    };
     // Reading history never resumes a thread. A resumed thread stays registered with its
     // whole history resident, so a client paging every saved thread could exhaust the heap.
     // Sending a message or another interactive request loads it. Providers without a reliable
@@ -12559,7 +12662,7 @@ export class Session {
       !this.readsHistoryPassively(record.persistence.provider);
     if (!live && record && !loadsForHistory) {
       try {
-        return await fetchSaved(record);
+        return await readSaved(record, registeredProviders);
       } catch (error) {
         // A thread created and never prompted, or whose transcript is gone, replays nothing.
         // The saved reader refuses that so an account switch never treats a lost transcript
@@ -12583,13 +12686,43 @@ export class Session {
     if (!agent) {
       const latest = await this.agentStorage.get(agentId);
       if (!latest) throw new AgentNotFoundError(agentId);
-      return fetchSaved(latest);
+      return readSaved(latest, registeredProviders);
     }
-    return {
-      agentPayload: includeAgent ? await this.buildAgentPayload(agent) : null,
-      provider: agent.provider,
-      fetchedControlTimeline: this.agentManager.fetchTimeline(agentId, options),
-    };
+    return readLive(agent);
+  }
+
+  private async fetchControlTimeline(
+    agentId: string,
+    options: AgentTimelineFetchOptions,
+    retryHistory: boolean,
+    includeAgent = true,
+  ): Promise<{
+    agentPayload: AgentSnapshotPayload | null;
+    provider: AgentSnapshotPayload["provider"];
+    fetchedControlTimeline: AgentTimelineFetchResult;
+  }> {
+    return this.resolveControlTimeline({
+      agentId,
+      retryHistory,
+      readSaved: async (saved, registeredProviders) => {
+        const agentPayload = includeAgent
+          ? this.buildStoredAgentPayload(saved, new Set(registeredProviders))
+          : null;
+        const savedSource = this.buildSavedTimelineSource(agentId, saved, retryHistory);
+        const fetchedControlTimeline = await this.agentManager.fetchSavedTimeline(
+          agentId,
+          options,
+          savedSource.loadLegacyRows,
+          { useRetainedTimeline: savedSource.useRetainedTimeline },
+        );
+        return { agentPayload, provider: saved.provider, fetchedControlTimeline };
+      },
+      readLive: async (agent) => ({
+        agentPayload: includeAgent ? await this.buildAgentPayload(agent) : null,
+        provider: agent.provider,
+        fetchedControlTimeline: this.agentManager.fetchTimeline(agentId, options),
+      }),
+    });
   }
 
   private async readControlTimelineSource(agentId: string) {
@@ -12748,20 +12881,14 @@ export class Session {
     source?: object,
   ): Promise<void> {
     try {
-      await ensureAgentLoaded(msg.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
-      const rows = await this.agentManager.getTimelineRows(msg.agentId);
-      const { epoch } = this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
-      });
+      const { epoch, rows } = await this.readControlTimelineRows(msg.agentId);
       const result = await searchTimeline({ rows, query: msg.query, cursor: msg.cursor });
+      const liveAfter = this.agentManager.getAgent(msg.agentId);
       if (
+        liveAfter &&
+        !this.agentManager.needsTimelineHydration(msg.agentId) &&
         this.agentManager.fetchTimeline(msg.agentId, { direction: "tail", limit: 1 }).epoch !==
-        epoch
+          epoch
       ) {
         throw new Error("History changed; search again");
       }
@@ -12796,22 +12923,34 @@ export class Session {
     }
   }
 
+  private async readControlTimelineRows(agentId: string): Promise<SavedTimelineRows> {
+    return this.resolveControlTimeline({
+      agentId,
+      retryHistory: false,
+      readSaved: async (saved) => {
+        const savedSource = this.buildSavedTimelineSource(agentId, saved, false);
+        return this.agentManager.readSavedTimelineRows(agentId, savedSource.loadLegacyRows, {
+          useRetainedTimeline: savedSource.useRetainedTimeline,
+        });
+      },
+      readLive: async () => {
+        const rows = await this.agentManager.getTimelineRows(agentId);
+        const timeline = this.agentManager.fetchTimeline(agentId, {
+          direction: "tail",
+          limit: 1,
+        });
+        return { epoch: timeline.epoch, rows };
+      },
+    });
+  }
+
   private async handleAgentTimelineListPromptsRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.timeline.list_prompts.request" }>,
     source?: object,
   ): Promise<void> {
     try {
-      await ensureAgentLoaded(msg.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
-      const rows = await this.agentManager.getTimelineRows(msg.agentId);
-      const timeline = this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
-      });
-      const index = buildTimelinePromptIndex(timeline.epoch, rows, msg.afterSeq);
+      const { epoch, rows } = await this.readControlTimelineRows(msg.agentId);
+      const index = buildTimelinePromptIndex(epoch, rows, msg.afterSeq);
       this.emitForSource(
         {
           type: "agent.timeline.list_prompts.response",
@@ -12825,10 +12964,12 @@ export class Session {
         source,
       );
     } catch (error) {
-      this.sessionLogger.error(
-        { err: error, agentId: msg.agentId },
-        "Failed to handle agent.timeline.list_prompts.request",
-      );
+      if (!(error instanceof TimelineHistoryRetryError)) {
+        this.sessionLogger.error(
+          { err: error, agentId: msg.agentId },
+          "Failed to handle agent.timeline.list_prompts.request",
+        );
+      }
       this.emitForSource(
         {
           type: "agent.timeline.list_prompts.response",

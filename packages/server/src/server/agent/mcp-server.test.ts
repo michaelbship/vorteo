@@ -709,6 +709,7 @@ function buildAgentManagerSpies() {
     needsTimelineHydration: vi.fn().mockReturnValue(false),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
+    restoreAgentFromRecord: vi.fn(),
     resumeAgentFromPersistence: vi.fn(),
     hydrateTimelineFromProvider: vi.fn().mockResolvedValue(undefined),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),

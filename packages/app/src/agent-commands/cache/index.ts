@@ -12,6 +12,32 @@ export const sessionCommandQueryPolicy = {
   refetchOnWindowFocus: false,
 } as const;
 
+export function isAgentLiveStatus(status: string | undefined): boolean {
+  return status !== undefined && status !== "closed";
+}
+
+export function shouldRefreshSessionCommandsOnWake(
+  previousStatus: string | undefined,
+  nextStatus: string | undefined,
+): boolean {
+  return previousStatus === "closed" && isAgentLiveStatus(nextStatus);
+}
+
+/**
+ * Passive reads for unloaded threads can return an empty catalog on a cold daemon. Avoid pinning
+ * that empty result for the 10-minute session TTL so waking or revisiting a live thread immediately
+ * loads its full slash-command catalog.
+ */
+export function resolveSessionCommandStaleTime(input: {
+  status: string | undefined;
+  cachedCount: number | undefined;
+}): number {
+  if (input.status === "closed" || input.cachedCount === 0) {
+    return 0;
+  }
+  return sessionCommandQueryPolicy.staleTime;
+}
+
 export interface AgentCommandsDraftConfig {
   provider: AgentProvider;
   cwd: string;
