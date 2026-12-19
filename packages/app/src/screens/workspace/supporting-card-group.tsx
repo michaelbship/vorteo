@@ -1,6 +1,8 @@
 import { PanePortal } from "@/panels/pane-context";
 import { cardGridGroupStyle } from "@/agent-stream/card-grid";
 import { useSidebarSpacing } from "@/styles/sidebar-spacing";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { DOCKED_CARD_COLUMN_PADDING } from "@/styles/floating-panel";
 import { StyleSheet } from "react-native-unistyles";
 import type { ReactNode } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
@@ -29,6 +31,7 @@ export function SupportingCardGroup({
   resizeHandle?: ReactNode;
 }) {
   const { headerHeight } = useSidebarSpacing();
+  const docked = useIsDockedChrome();
   const supportingHost = `${hostName}${inline ? ":inline-cards" : ""}:supporting`;
   return (
     <>
@@ -40,13 +43,13 @@ export function SupportingCardGroup({
       <RetainedPanel active={visible} style={style} testID="workspace-supporting-cards">
         {renderHeader ? (
           <View
-            style={[styles.header, { height: headerHeight }]}
+            style={[styles.header, { height: headerHeight }, docked && styles.dockedHeader]}
             testID="workspace-supporting-toolbar"
           >
             {renderHeader()}
           </View>
         ) : null}
-        <View style={styles.body}>
+        <View style={[styles.body, docked && styles.dockedBody]}>
           <CardColumn>
             <PortalHost name={hostName} />
             <PortalHost name={`${hostName}:supporting`} />
@@ -68,5 +71,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 0,
     flexShrink: 0,
   },
+  dockedHeader: {
+    backgroundColor: theme.colors.depthWorkspace,
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: theme.colors.border,
+  },
   body: { flex: 1, minHeight: 0 },
+  dockedBody: { padding: DOCKED_CARD_COLUMN_PADDING },
 }));

@@ -9,6 +9,7 @@ import {
 } from "@/composer/editing-session";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useVortonTouch } from "@/vorton-touch";
+import { useIsDockedChrome } from "@/appearance/shape";
 import {
   View,
   Text,
@@ -2233,6 +2234,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       void handleStopRealtimeVoice();
     }, [handleStopRealtimeVoice]);
 
+    const docked = useIsDockedChrome();
     const showFullscreenButton = shouldShowFullscreenControl(
       touch,
       readOnly,
@@ -2245,6 +2247,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         styles.inputWrapper,
         taskCardStyles.surface,
         isWeb && !touch && !isFullscreen && styles.desktopInputSurface,
+        docked && !isFullscreen && !mobileComposer.enabled && styles.dockedInputSurface,
         touch && !mobileComposer.enabled && styles.touchInputSurface,
         mobileComposer.enabled && { paddingBottom: mobileComposer.bottomPadding },
         // The mobile surface is transparent, so a shadow would only draw a stray edge line.
@@ -2256,6 +2259,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
       [
         inputWrapperStyle,
+        docked,
         touch,
         readOnly,
         surfacePresentation.input.opacity,
@@ -2748,6 +2752,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
       md: theme.spacing[4] - TOOLBAR_OVERHANG,
     },
     gap: theme.spacing[2] - DESKTOP_TEXT_OFFSET,
+  },
+  // A docked frame's composer: the card shade, tighter corners and padding.
+  dockedInputSurface: {
+    backgroundColor: theme.colors.depthCard,
+    borderColor: theme.colors.depthCardBorder,
+    borderRadius: theme.borderRadius.xl,
+    paddingTop: { xs: theme.spacing[2], md: 10 },
+    paddingBottom: { xs: theme.spacing[2], md: 8 },
+    paddingHorizontal: { xs: theme.spacing[3], md: 12 },
   },
   // Lifts the composer off the chat it sits under on phones.
   inputWrapperCompact: {

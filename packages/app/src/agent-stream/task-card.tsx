@@ -57,7 +57,7 @@ import {
   taskCardStyles,
 } from "./task-card-styles";
 import type { SurfaceDepthLevel } from "@/styles/depth";
-import { useIsDepthDeclared } from "@/appearance/shape";
+import { useIsDepthDeclared, useIsDockedChrome } from "@/appearance/shape";
 
 function CardSurfaceContext({
   report,
@@ -189,6 +189,16 @@ function useFixedFooter(fixedFooter: ReactNode, spacingInset: number) {
   return { footerHeight, footer };
 }
 
+/** A scrolled body rules off the header; a docked card always does while its body is open. */
+function showHeaderDivider(
+  panelHeight: number | "fill" | undefined,
+  bodyVisible: boolean,
+  scrolled: boolean,
+  docked: boolean,
+): boolean {
+  return bodyVisible && (docked || (panelHeight === undefined && scrolled));
+}
+
 /** Fit sidebar cards to their shared height budget; embedded cards cap at half the viewport. */
 function TaskCardView({
   insets = 0,
@@ -221,6 +231,7 @@ function TaskCardView({
 }) {
   const { tile, setWidth, rootStyle, onOrderLayout } = useCardTile(bodyVisible);
   const depthDeclared = useIsDepthDeclared();
+  const docked = useIsDockedChrome();
   const compact = tile.compact;
   const divider = useScrollDivider();
   const { inset: panelInset, onLayout: onPanelLayout } = usePanelSpacing();
@@ -361,7 +372,9 @@ function TaskCardView({
                 style={[
                   taskCardStyles.headerDivider,
                   {
-                    opacity: panelHeight === undefined && bodyVisible && divider.scrolled ? 1 : 0,
+                    opacity: showHeaderDivider(panelHeight, bodyVisible, divider.scrolled, docked)
+                      ? 1
+                      : 0,
                   },
                 ]}
               />
@@ -455,6 +468,7 @@ function ContentTaskCard({
 }: TaskCardProps) {
   const { inset, onLayout } = usePanelSpacing();
   const depthDeclared = useIsDepthDeclared();
+  const docked = useIsDockedChrome();
   const bodyInset = flushFrame ? 0 : (flushBody ? 0 : TASK_CARD_BODY_INSET) + inset;
   const parts = Children.toArray(children);
   const isHeader = (part: ReactNode) => isValidElement(part) && part.type === TaskCardHeader;
@@ -476,6 +490,9 @@ function ContentTaskCard({
           ]}
         >
           {parts.filter(isHeader)}
+          {docked && bodyVisible && !flushFrame && parts.some(isHeader) ? (
+            <View pointerEvents="none" style={taskCardStyles.headerDivider} />
+          ) : null}
         </View>
         <View
           testID={testID ? `${testID}-body` : undefined}
@@ -513,6 +530,7 @@ export function TaskCardHeader({
   hoverless?: boolean;
 }) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const tile = useContext(CardTileContext);
   const stacked = tile.compact && tile.width < 100;
   const parts = Children.toArray(children);
@@ -526,6 +544,7 @@ export function TaskCardHeader({
         testID={testID}
         style={[
           taskCardStyles.header,
+          docked && !touch && !stacked && taskCardStyles.dockedHeader,
           fullWidthHover && taskCardStyles.headerInteractive,
           fullWidthHover && taskCardStyles.headerHoverable,
           staticHeading && [taskCardStyles.staticHeader, touch && taskCardStyles.touchStaticHeader],
@@ -571,6 +590,7 @@ export function TaskCardAction({
   ...props
 }: TaskCardActionProps) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const tile = useContext(CardTileContext);
   if (tile.compact && tile.width < 320) return null;
   const toggle = selected !== undefined;
@@ -582,7 +602,9 @@ export function TaskCardAction({
       size={touch ? "md" : "sm"}
       style={[
         taskCardStyles.headingAction,
+        docked && !touch && taskCardStyles.dockedHeadingAction,
         iconOnly && taskCardStyles.iconAction,
+        iconOnly && docked && !touch && taskCardStyles.dockedIconAction,
         iconOnly && touch && taskCardStyles.touchAction,
         selected && taskCardStyles.selectedAction,
       ]}

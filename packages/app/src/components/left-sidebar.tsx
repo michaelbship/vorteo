@@ -25,7 +25,7 @@ import { ThemePreviewGrid } from "@/screens/settings/appearance/theme-preview-gr
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useVortonTouch } from "@/vorton-touch";
-import { SIDEBAR_TOUCH_CONTROL_HEIGHT } from "@/appearance/shape";
+import { SIDEBAR_TOUCH_CONTROL_HEIGHT, useIsDockedChrome } from "@/appearance/shape";
 
 import { router, usePathname } from "expo-router";
 import { useVortonCompatibilityCallout } from "./vorton-compatibility-callout";
@@ -87,11 +87,14 @@ import {
   SIDEBAR_TOOLBAR_GROUP_GAP,
   sidebarToolbarFit,
 } from "./sidebar/sidebar-toolbar-fit";
-import { floatingPanelStyles } from "@/styles/floating-panel";
+import { DOCKED_SIDEBAR_GAP, floatingPanelStyles } from "@/styles/floating-panel";
 import { COMPACT_RAIL_MARGIN, SIDEBAR_OUTER_GAP } from "@/stores/panel-store/state";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 
-import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
+import {
+  resolveDesktopSidebarPanels,
+  resolveDesktopSidebarWidth,
+} from "@/components/desktop-sidebar-layout";
 import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
   SIDEBAR_RESIZE_FAIL_OFFSET,
@@ -1169,6 +1172,7 @@ function DesktopSidebar({
   active,
 }: DesktopSidebarProps) {
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
+  const docked = useIsDockedChrome();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
   const rowMode = useWorkspaceRowMode();
@@ -1181,6 +1185,8 @@ function DesktopSidebar({
   const [measuredWidth, setMeasuredWidth] = useState(() => resizePresentationWidth(sidebarWidth));
   const [resizePressed, setResizePressed] = useState(false);
   const compact = resizePressed ? measuredWidth <= 96 : savedCompact;
+  // The footer moves into the docked lower box; the parts and their order stay the same.
+  const twoPanel = resolveDesktopSidebarPanels({ docked, compact }).length === 2;
   const setCompact = usePanelStore((state) => state.setSidebarCompact);
   const expandSidebar = useCallback(() => {
     setCompact(false);
@@ -1284,10 +1290,11 @@ function DesktopSidebar({
   const desktopSidebarStyle = useMemo(
     () => [
       staticStyles.desktopSidebar,
+      docked && staticStyles.desktopSidebarDocked,
       !active && staticStyles.desktopSidebarHidden,
       resizeAnimatedStyle,
     ],
-    [active, resizeAnimatedStyle],
+    [active, docked, resizeAnimatedStyle],
   );
   const {
     inset: spacingInset,
@@ -1305,15 +1312,23 @@ function DesktopSidebar({
   );
   useLayoutEffect(() => reportCompact(compact), [compact, reportCompact]);
   const desktopSidebarBorderStyle = useMemo(
-    () => [
-      floatingPanelStyles.surface,
-      inlineUnistylesStyle({
-        flex: 1,
-        padding: compact ? 0 : spacingInset,
-        paddingTop: insetsTop + (compact ? 0 : panelHeaderInset(spacingInset)),
-      }),
-    ],
-    [insetsTop, compact, spacingInset],
+    () =>
+      // Docked: a flush column closed by a 1px line. Expanded, it holds two boxes on the thread
+      // shade; the collapsed rail is one panel in the sidebar tone.
+      docked
+        ? [
+            compact ? styles.dockedRail : styles.dockedColumn,
+            inlineUnistylesStyle({ paddingTop: insetsTop + (compact ? 0 : DOCKED_SIDEBAR_GAP) }),
+          ]
+        : [
+            floatingPanelStyles.surface,
+            inlineUnistylesStyle({
+              flex: 1,
+              padding: compact ? 0 : spacingInset,
+              paddingTop: insetsTop + (compact ? 0 : panelHeaderInset(spacingInset)),
+            }),
+          ],
+    [docked, insetsTop, compact, spacingInset],
   );
 
   const navigation = useMemo(() => <SidebarNavRows style={styles.scrollingNavGroup} />, []);
@@ -1365,6 +1380,20 @@ function DesktopSidebar({
       </Text>
     </View>
   ) : null;
+  const sidebarTop = (
+    <View style={styles.sidebarDragArea}>
+      <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
+        {devBadge}
+      </DesktopSidebarTopRow>
+      {hasActiveProjectFilter ? (
+        <View style={styles.sidebarModeRow}>
+          <Button variant="ghost" size="sm" onPress={showAllProjects}>
+            All projects
+          </Button>
+        </View>
+      ) : null}
+    </View>
+  );
   const desktopWorkspaceContent =
     isInitialLoad && !hasActiveHostFilter ? (
       <>
@@ -1430,31 +1459,24 @@ function DesktopSidebar({
             </>
           ) : (
             <>
-              <View style={styles.sidebarDragArea}>
-                <DesktopSidebarTopRow
-                  toolbar={toolbar}
-                  controlHeight={theme.shape.sidebarControlHeight}
-                >
-                  {devBadge}
-                </DesktopSidebarTopRow>
-                {hasActiveProjectFilter ? (
-                  <View style={styles.sidebarModeRow}>
-                    <Button variant="ghost" size="sm" onPress={showAllProjects}>
-                      All projects
-                    </Button>
+              <DockedSidebarBox box={twoPanel ? "upper" : null}>{sidebarTop}</DockedSidebarBox>
+
+              <DockedSidebarBox box={twoPanel ? "lower" : null}>
+                <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
+                {twoPanel ? (
+                  <View style={styles.dockedFooter}>
+                    <SidebarBottomFooter surface="sidebar" />
                   </View>
                 ) : null}
-              </View>
-
-              <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
+              </DockedSidebarBox>
             </>
           )}
 
-          <SidebarBottomFooter surface={compact ? "rail" : "sidebar"} />
+          {twoPanel ? null : <SidebarBottomFooter surface={compact ? "rail" : "sidebar"} />}
 
           <SidebarResizeHandle
             edge="right"
-            floating
+            floating={!docked}
             onPointerDown={handlePointerResize}
             gesture={resizeGesture}
             pressed={resizePressed}
@@ -1463,6 +1485,25 @@ function DesktopSidebar({
         </View>
       </Animated.View>
     </SidebarPresentation>
+  );
+}
+
+/** One of the docked sidebar's two boxes; without a box its children render as they are. */
+function DockedSidebarBox({
+  box,
+  children,
+}: {
+  box: "upper" | "lower" | null;
+  children: ReactNode;
+}) {
+  if (!box) return children;
+  return (
+    <View
+      style={box === "upper" ? styles.dockedUpperBox : styles.dockedLowerBox}
+      testID={`sidebar-docked-${box}-box`}
+    >
+      {children}
+    </View>
   );
 }
 
@@ -1479,12 +1520,60 @@ const staticStyles = RNStyleSheet.create({
     // Keep the gutter grip above the adjacent composited scroller for touch hit-testing.
     zIndex: 10,
   },
+  desktopSidebarDocked: {
+    margin: 0,
+  },
   desktopSidebarHidden: {
     display: "none",
   },
 });
 
 const styles = StyleSheet.create((theme) => ({
+  // The docked sidebar: two framed boxes, DOCKED_SIDEBAR_GAP apart, on the thread shade.
+  dockedColumn: {
+    flex: 1,
+    minHeight: 0,
+    backgroundColor: theme.colors.depthThread,
+    padding: DOCKED_SIDEBAR_GAP,
+    gap: DOCKED_SIDEBAR_GAP,
+    borderRightWidth: theme.borderWidth[1],
+    borderRightColor: theme.colors.border,
+  },
+  dockedRail: {
+    flex: 1,
+    minHeight: 0,
+    backgroundColor: theme.colors.depthWorkspace,
+    borderRightWidth: theme.borderWidth[1],
+    borderRightColor: theme.colors.border,
+  },
+  // The upper box holds the toolbar row in the outermost shade.
+  dockedUpperBox: {
+    flexShrink: 0,
+    backgroundColor: theme.colors.depthInstall,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    borderRadius: theme.shape.panelRadius,
+    overflow: "hidden",
+    paddingHorizontal: 6,
+    paddingTop: 4,
+  },
+  // The lower box holds the list, then the footer, in the sidebar shade.
+  dockedLowerBox: {
+    flex: 1,
+    minHeight: 0,
+    backgroundColor: theme.colors.depthWorkspace,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    borderRadius: theme.shape.panelRadius,
+    overflow: "hidden",
+    paddingHorizontal: 4,
+    paddingTop: 4,
+  },
+  dockedFooter: {
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.divider,
+    paddingBottom: 4,
+  },
   narrowNavigation: { gap: 2, padding: 2 },
   narrowNavigationRow: { justifyContent: "flex-start", minHeight: 36 },
   // The same margin sits above the first button as on either side of it.

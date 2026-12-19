@@ -15,7 +15,7 @@ Theme identity includes surfaces and shell textures. The appearance catalog reco
 semantic adapters in `packages/app/src/styles/theme.ts` keep working text,
 status signals and terminal output readable.
 
-Two token groups beyond the palette describe how the chrome looks, so an appearance can change it
+Token groups beyond the palette describe how the chrome looks, so an appearance can change it
 without a mode switch: every component renders the same tree and reads tokens.
 
 - **Shape tokens** (`theme.shape`): panel and control radii, sidebar control, header, split-button
@@ -25,6 +25,14 @@ without a mode switch: every component renders the same tree and reads tokens.
   targets stay 44px, and compact heights grow with the interface text size up to the default.
   Layout math that cannot live in a stylesheet reads active values with `useThemeDimension()`.
   Toolbar fit uses the same button size as the rendered controls, including the fixed touch target.
+- **Frame, control style and depth** (`theme.chrome`, `theme.affordance`, `theme.depth`): whether
+  panels float or dock flush with 1px lines, whether clickable controls show a resting hairline
+  frame, and whether the theme declared five depth shades. Every built-in appearance floats, uses
+  stock controls and declares no depth; a plugin theme may set each. Code asks
+  `useIsDockedChrome()`, `useIsHairlineAffordance()` and `useIsDepthDeclared()`, never which theme
+  is on, and the answer changes paint and spacing only: the same controls exist in the same order.
+  Docked sizes are the `DOCKED_*` constants beside `FLOATING_PANEL_INSET`; header heights still
+  come from `theme.shape`.
 - **Signal tokens** (`footnote*`, `glyph*`, `artworkFilter`): how loudly diff stats, CI and
   service footnotes, the merged pull-request glyph, the context meter and project icons speak.
   Built-in appearances keep them in the text tones and show project icons in grayscale; a

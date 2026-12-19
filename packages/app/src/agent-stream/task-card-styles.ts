@@ -1,7 +1,11 @@
 import { createContext } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import type { SurfaceDepthLevel } from "@/styles/depth";
-import { FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
+import {
+  DOCKED_CARD_ACTION_SIZE,
+  DOCKED_CARD_HEADER_HEIGHT,
+  FLOATING_PANEL_CONTROL_HEIGHT,
+} from "@/styles/floating-panel";
 import { hoverStyle } from "@/styles/hover";
 import {
   LIST_ROW_HEIGHT,
@@ -133,6 +137,20 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     staticHeader: { paddingHorizontal: TASK_CARD_ICON_CENTER - 10, gap: theme.spacing[2] },
     touchStaticHeader: { paddingHorizontal: 12 },
     touchHeader: { height: 44 },
+    // Docked frame: compact card headers and heading actions with the theme's control corners.
+    dockedHeader: { height: DOCKED_CARD_HEADER_HEIGHT, borderRadius: theme.shape.controlRadius },
+    dockedAccordionTrigger: { height: DOCKED_CARD_HEADER_HEIGHT },
+    dockedHeadingAction: {
+      borderRadius: theme.shape.controlRadius,
+      height: DOCKED_CARD_ACTION_SIZE,
+      minHeight: DOCKED_CARD_ACTION_SIZE,
+    },
+    dockedIconAction: {
+      width: DOCKED_CARD_ACTION_SIZE,
+      height: DOCKED_CARD_ACTION_SIZE,
+      minHeight: DOCKED_CARD_ACTION_SIZE,
+      borderRadius: theme.shape.controlRadius,
+    },
     touchAccordionTrigger: { height: 44 },
     accordionTrigger: {
       // The enclosing disclosure owns horizontal flex; this button has a fixed height.

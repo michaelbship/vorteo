@@ -9,6 +9,7 @@ import {
   canDesktopAppSidebarShare,
   resolveDesktopAppChromeLayout,
   resolveDesktopAppContentMinimum,
+  resolveDesktopSidebarPanels,
   resolveDesktopSidebarVisibility,
   resolveDesktopSidebarWidth,
 } from "@/components/desktop-sidebar-layout";
@@ -159,6 +160,18 @@ describe("desktop sidebar layout", () => {
         viewportWidth: 751,
       }),
     ).toBe(true);
+  });
+
+  // A docked frame splits the expanded sidebar into two boxes without adding, dropping or
+  // reordering anything; the rail and every floating sidebar stay one panel.
+  it("groups the same sidebar parts, in the same order, into one panel or two docked boxes", () => {
+    const floating = resolveDesktopSidebarPanels({ docked: false, compact: false });
+    const docked = resolveDesktopSidebarPanels({ docked: true, compact: false });
+    expect(floating).toHaveLength(1);
+    expect(docked).toEqual([["toolbar"], ["list", "footer"]]);
+    expect(docked.flat()).toEqual(floating.flat());
+    expect(resolveDesktopSidebarPanels({ docked: true, compact: true })).toHaveLength(1);
+    expect(resolveDesktopSidebarPanels({ docked: false, compact: true })).toHaveLength(1);
   });
 });
 

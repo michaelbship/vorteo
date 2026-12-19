@@ -111,3 +111,19 @@ export function canDesktopAppSidebarShare(input: {
     input.contentMinimumWidth
   );
 }
+
+/** The parts of the expanded desktop sidebar, top to bottom. */
+export type DesktopSidebarPart = "toolbar" | "list" | "footer";
+
+/**
+ * How the desktop sidebar groups its parts into panels. A floating frame draws one panel. A docked
+ * frame draws two boxes on an expanded sidebar: the toolbar above the list and the footer. The
+ * parts and their order are the same either way, and the collapsed rail is one panel in both.
+ */
+export function resolveDesktopSidebarPanels(input: {
+  docked: boolean;
+  compact: boolean;
+}): DesktopSidebarPart[][] {
+  if (!input.docked || input.compact) return [["toolbar", "list", "footer"]];
+  return [["toolbar"], ["list", "footer"]];
+}

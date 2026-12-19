@@ -57,6 +57,7 @@ import { SupportingCardsContext } from "@/screens/workspace/supporting-cards-con
 import { COLUMN_BREAKPOINT } from "@/agent-stream/columns/geometry";
 import { SupportingCardGroup } from "@/screens/workspace/supporting-card-group";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { useIsDockedChrome, useThemeDimension } from "@/appearance/shape";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
@@ -306,8 +307,10 @@ export function SplitContainer({
     }),
     [cardsAgentId, cardHostName, renderExplorerSidebarDock],
   );
+  const docked = useIsDockedChrome();
   const { toolbarMenuHost, toolbarContext, sharedToolbarStyle, measureToolbar } =
     useSharedToolbarGeometry(
+      docked,
       renderExplorerSidebarDock,
       explorerSidebarWidth,
       workspaceShellWidth,
@@ -323,14 +326,17 @@ export function SplitContainer({
   const mainColumnWindowChromeCorners = renderExplorerSidebarDock
     ? removeWindowChromeCorner(inheritedWindowChromeCorners, "top-right")
     : inheritedWindowChromeCorners;
-  const mainColumnStyle = styles.mainColumn;
+  const mainColumnStyle = docked ? [styles.mainColumn, styles.mainColumnDocked] : styles.mainColumn;
   const explorerSidebarDockStyle = useMemo(
     () => [
       styles.explorerSidebarDock,
+      docked && styles.explorerSidebarDockDocked,
       // The width changes on every drag frame; keep it out of the shared stylesheet.
-      inlineUnistylesStyle({ width: explorerSidebarWidth - FLOATING_PANEL_INSET * 2 }),
+      inlineUnistylesStyle({
+        width: docked ? explorerSidebarWidth : explorerSidebarWidth - FLOATING_PANEL_INSET * 2,
+      }),
     ],
-    [explorerSidebarWidth],
+    [docked, explorerSidebarWidth],
   );
   const previewExplorerSidebarResize = useCallback(
     (_groupId: string, sizes: number[]) => {
@@ -368,6 +374,7 @@ export function SplitContainer({
       renderExplorerSidebarDock ? (
         <ResizeHandle
           sidebar
+          floating={!docked}
           testID="workspace-explorer-sidebar-resize-handle"
           direction="horizontal"
           hitAreaAlignment="end"
@@ -381,6 +388,7 @@ export function SplitContainer({
       ) : null,
     [
       renderExplorerSidebarDock,
+      docked,
       explorerSidebarDockSizes,
       workspaceShellWidth,
       previewExplorerSidebarResize,
@@ -885,6 +893,7 @@ const SplitPaneView = memo(function SplitPaneView({
     [onTogglePaneMaximized, paneId],
   );
   const leadingWindowInset = useContext(LeadingWindowInsetContext);
+  const docked = useIsDockedChrome();
   return (
     <RenderProfile id={`SplitPaneView:${pane.id}`}>
       <View
@@ -896,7 +905,7 @@ const SplitPaneView = memo(function SplitPaneView({
         <WindowChromeSafeArea
           placement="inline"
           leadingPadding={leadingWindowInset.paneId === pane.id ? leadingWindowInset.width : 0}
-          style={styles.paneTabs}
+          style={docked ? [styles.paneTabs, styles.paneTabsDocked] : styles.paneTabs}
         >
           <TitlebarDragRegion />
           <WorkspaceDesktopTabsRow
@@ -1026,6 +1035,7 @@ function topRightToolbarPane(node: SplitNode | null): string | null {
 }
 
 function useSharedToolbarGeometry(
+  docked: boolean,
   renderExplorerSidebarDock: boolean,
   explorerSidebarWidth: number,
   workspaceShellWidth: number,
@@ -1060,6 +1070,7 @@ function useSharedToolbarGeometry(
       paneId,
     ],
   );
+  const headerHeight = useThemeDimension("headerHeight");
   const sharedToolbarStyle = useMemo(
     () => [
       styles.sharedToolbar,
@@ -1068,8 +1079,10 @@ function useSharedToolbarGeometry(
         maxWidth: Math.max(80, workspaceShellWidth - 120 - windowInset),
         opacity: toolbarWidth > 0 ? 1 : 0,
       },
+      // Docked: flush in the header row, above its 1px rule, in the tab row's tone.
+      docked && [styles.sharedToolbarDocked, { right: windowInset, height: headerHeight - 1 }],
     ],
-    [workspaceShellWidth, toolbarWidth, windowInset],
+    [docked, headerHeight, workspaceShellWidth, toolbarWidth, windowInset],
   );
   return { toolbarMenuHost, toolbarContext, sharedToolbarStyle, measureToolbar };
 }
@@ -1126,6 +1139,13 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     minHeight: 0,
   },
+  mainColumnDocked: {
+    paddingTop: 0,
+  },
+  sharedToolbarDocked: {
+    top: 0,
+    backgroundColor: theme.colors.depthWorkspace,
+  },
   explorerSidebarDock: {
     flexGrow: 0,
     flexBasis: "auto",
@@ -1135,6 +1155,16 @@ const styles = StyleSheet.create((theme) => ({
     margin: FLOATING_PANEL_INSET,
     marginTop: FLOATING_PANEL_INSET + 1,
     marginBottom: FLOATING_PANEL_INSET,
+  },
+  // Flush against the thread, closed by a 1px line.
+  explorerSidebarDockDocked: {
+    minWidth: 240,
+    margin: 0,
+    marginTop: 0,
+    marginBottom: 0,
+    borderLeftWidth: theme.borderWidth[1],
+    borderLeftColor: theme.colors.border,
+    backgroundColor: theme.colors.depthThread,
   },
   group: {
     flex: 1,
@@ -1164,6 +1194,12 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 2,
     position: "relative",
     minWidth: 0,
+  },
+  // The tab row takes the sidebar tone, closed by a 1px rule.
+  paneTabsDocked: {
+    backgroundColor: theme.colors.depthWorkspace,
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: theme.colors.border,
   },
   paneContent: {
     position: "relative",

@@ -8,6 +8,7 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useVortonTouch } from "@/vorton-touch";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverStyle } from "@/styles/hover";
 import {
   TASK_CARD_ICON_CENTER,
@@ -168,15 +169,18 @@ function triggerStyle({
   touch,
   compactTile,
   stacked,
+  docked = false,
 }: {
   sidebarRow?: boolean;
   hoverless?: boolean;
   touch: boolean;
   compactTile: boolean;
   stacked: boolean;
+  docked?: boolean;
 }) {
   return [
     taskCardStyles.accordionTrigger,
+    docked && !touch && !sidebarRow && taskCardStyles.dockedAccordionTrigger,
     styles.trigger,
     sidebarRow && !touch && styles.sidebarRowTrigger,
     !hoverless && styles.hoverable,
@@ -266,6 +270,7 @@ export function CardDisclosure({
   titleTag?: DisclosureTitleTag;
 }) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const tile = useContext(CardTileContext);
   const parentOwnsHover = useContext(TaskCardHeaderHoverContext);
   const [width, setWidth] = useState(Infinity);
@@ -303,6 +308,7 @@ export function CardDisclosure({
             touch,
             compactTile,
             stacked,
+            docked,
           })}
           accessibilityRole="button"
           accessibilityLabel={label}

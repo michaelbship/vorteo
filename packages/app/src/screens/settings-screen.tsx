@@ -89,6 +89,7 @@ import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
 import { hoverStyle } from "@/styles/hover";
 import { floatingPanelStyles, FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { thinkingToneSource } from "@/audio/thinking-tone";
 import { toErrorMessage } from "@/utils/error-messages";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
@@ -763,15 +764,17 @@ function SettingsSidebar({
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
   const insets = useSafeAreaInsets();
   const isDesktop = layout === "desktop";
+  const docked = useIsDockedChrome();
   // Settings keeps its own narrow width instead of following the workspace sidebar's, which
   // the owner sizes for long workspace names. The split layout reserves this width.
   const outerContainerStyle = useMemo(
     () => [
-      isDesktop && floatingPanelStyles.surface,
-      isDesktop && sidebarStyles.floatingContainer,
+      isDesktop && !docked && floatingPanelStyles.surface,
+      isDesktop && !docked && sidebarStyles.floatingContainer,
+      isDesktop && docked && sidebarStyles.dockedContainer,
       isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer,
     ],
-    [isDesktop],
+    [docked, isDesktop],
   );
   const innerContainerStyle = useMemo(
     () => [{ flex: 1 }, isDesktop ? { paddingTop: insets.top } : null],
@@ -1618,6 +1621,13 @@ const desktopStyles = StyleSheet.create({
 const sidebarStyles = StyleSheet.create((theme) => ({
   floatingContainer: {
     margin: FLOATING_PANEL_INSET,
+    overflow: "hidden",
+  },
+  // Flush against the window edge, closed by a 1px line, in the sidebar tone.
+  dockedContainer: {
+    borderRightWidth: theme.borderWidth[1],
+    borderRightColor: theme.colors.border,
+    backgroundColor: theme.colors.depthWorkspace,
     overflow: "hidden",
   },
   desktopContainer: {
