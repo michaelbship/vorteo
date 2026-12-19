@@ -15,6 +15,9 @@ import {
   type SandTrack,
   useHourglassFrameStyle,
 } from "./review-wait-hourglass-frame";
+import { usePageAttended } from "@/utils/page-attention";
+import { statusMarkEasing } from "@/utils/status-mark-motion.web";
+import { useWebAnimationActive } from "@/utils/web-animation-active";
 
 // Linear between keyframes: drain and pile must move at one rate to stay mirrors of each other,
 // and the stream's gravity curve is already sampled into its keyframes.
@@ -36,15 +39,13 @@ const FLIP: Keyframe[] = FLIP_TRACK.offsets.map((offset, index) => ({
   easing: offset === FLIP_START ? "cubic-bezier(0.45, 0, 0.55, 1)" : "linear",
 }));
 
-function prefersReducedMotion(): boolean {
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-}
-
 /**
  * Every hourglass runs on the document timeline from one fixed epoch, like the busy ring, so
- * rows that mount at different times still drain together.
+ * rows that mount at different times still drain together. When it should not move (reduced
+ * motion, a hidden tab or panel, or an unattended page) it holds the first frame, as native does
+ * under reduced motion: a full top bulb, no pile and no stream.
  */
-function useSandLoop(keyframes: Keyframe[]): RefCallback<NativeView> {
+function useSandLoop(keyframes: Keyframe[], running: boolean): RefCallback<NativeView> {
   const element = useRef<HTMLElement | null>(null);
   const setElement = useCallback((instance: NativeView | null) => {
     element.current = instance instanceof HTMLElement ? instance : null;
@@ -54,33 +55,37 @@ function useSandLoop(keyframes: Keyframe[]): RefCallback<NativeView> {
     if (!target) return;
     const animation = target.animate(keyframes, {
       duration: SAND_PERIOD_MS,
+      // Steps apply to the whole loop; the flip's own easing still shapes the turn inside them.
+      easing: statusMarkEasing(SAND_PERIOD_MS),
       iterations: Number.POSITIVE_INFINITY,
     });
-    if (prefersReducedMotion()) {
-      // Hold the first frame, matching native: a full top bulb, no pile and no stream.
+    if (running) {
+      animation.startTime = 0;
+    } else {
       animation.pause();
       animation.currentTime = 0;
-    } else {
-      animation.startTime = 0;
     }
     return () => animation.cancel();
-  }, [keyframes]);
+  }, [keyframes, running]);
   return setElement;
 }
 
-/** Web hourglass. Reduced motion holds the sand at rest in the top bulb. */
+/** Web hourglass. Reduced motion and an unattended page hold the sand at rest in the top bulb. */
 export const ReviewWaitHourglass = memo(function ReviewWaitHourglass({
   muted = false,
 }: {
   muted?: boolean;
 }) {
   const frameStyle = useHourglassFrameStyle();
-  const drain = useSandLoop(DRAIN);
-  const drainCounter = useSandLoop(DRAIN_COUNTER);
-  const pile = useSandLoop(PILE);
-  const pileCounter = useSandLoop(PILE_COUNTER);
-  const stream = useSandLoop(STREAM);
-  const flip = useSandLoop(FLIP);
+  // Waiting can last hours; an unattended page holds the sand still instead of drawing frames.
+  const attended = usePageAttended();
+  const running = useWebAnimationActive() && attended;
+  const drain = useSandLoop(DRAIN, running);
+  const drainCounter = useSandLoop(DRAIN_COUNTER, running);
+  const pile = useSandLoop(PILE, running);
+  const pileCounter = useSandLoop(PILE_COUNTER, running);
+  const stream = useSandLoop(STREAM, running);
+  const flip = useSandLoop(FLIP, running);
   return (
     <View style={frameStyle}>
       <View ref={flip} style={layers.flip}>
