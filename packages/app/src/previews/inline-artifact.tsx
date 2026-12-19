@@ -24,7 +24,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useSessionStore } from "@/stores/session-store";
-import { ArtifactLinkContext, LiveLinkContext } from "./artifact-link-context";
+import { ArtifactLinkContext } from "./artifact-link-context";
 import { thumbnailUrl, groupByLineage, requireArtifactVersion, type PreviewLineage } from "./model";
 import { kindLabel, PreviewThumb } from "./parts";
 import { useArtifactReview } from "./use-artifact-review";
@@ -34,7 +34,6 @@ import {
   usePreviewsHttpBase,
   usePreviewsSupported,
 } from "./use-previews";
-import { useServiceWindow } from "./service-window";
 import { SNAPSHOT_FRAME_AVAILABLE } from "./snapshot-frame";
 import { PreviewZoom } from "./zoom";
 
@@ -124,7 +123,6 @@ function ThreadArtifactsProvider({
     return agent?.workspaceId;
   });
   const workspaceId = gallery?.versions[0]?.workspaceId ?? agentWorkspaceId;
-  const { tryOpen, resolve, viewer } = useServiceWindow(serverId, agentWorkspaceId ?? workspaceId);
   const { markSeen } = useArtifactReview({ serverId, agentId, workspaceId, gallery });
   const httpBase = usePreviewsHttpBase(serverId);
   const actions = usePreviewsActions(serverId, agentId, httpBase);
@@ -166,7 +164,6 @@ function ThreadArtifactsProvider({
     setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId: version.id });
   });
   const openInPlace = useStableEvent((version: PreviewVersion) => {
-    if (version.kind === "url" && version.liveUrl) return tryOpen(version.liveUrl, version.title);
     if (version.kind === "image" && version.hasThumbnail && httpBase) {
       const uri = thumbnailUrl(httpBase, version.id);
       markVersionSeen(version);
@@ -179,11 +176,8 @@ function ThreadArtifactsProvider({
   });
   const openLink = useStableEvent(async (versionId: string) => {
     const cached = gallery?.versions.find((version) => version.id === versionId);
-    const embedded =
-      cached &&
-      (cached.kind === "image" ||
-        isPage(cached) ||
-        (cached.kind === "url" && resolve(cached.liveUrl)));
+    // Live service links are never embedded: they open in the browser like any other link.
+    const embedded = cached && (cached.kind === "image" || isPage(cached));
     if (httpBase && !embedded) {
       actions.openInBrowser(versionId, markVersionSeen, openInPlace);
       return;
@@ -211,8 +205,7 @@ function ThreadArtifactsProvider({
   return (
     <ArtifactLinkContext.Provider value={openLink}>
       <ThreadArtifactsContext.Provider value={value}>
-        <LiveLinkContext.Provider value={tryOpen}>{children}</LiveLinkContext.Provider>
-        {viewer}
+        {children}
         {image && <AttachmentLightbox source={image} onClose={closeImage} />}
         {zoom && zoomLineage ? (
           <PreviewZoom

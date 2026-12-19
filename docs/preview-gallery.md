@@ -21,7 +21,7 @@ Publishing returns a link such as `vorteo-artifact:<version id>` and a ready-mad
 
 On a direct web or desktop connection, clicking a saved web page or slide deck opens it in the full window. The page handles its own scrolling and touch gestures. The floating strip has **Open in browser**, **More** and **Close**. Under **More**, choose a corner to move the strip away from page controls. You can also compare versions, rate the page, read comments or remove a version. Opening and closing this panel keeps the current page in place.
 
-Links to a running private service can also open in the full window from the conversation or Live previews. The exact HTTPS origin must match one ready broker reservation on this Host, in the current workspace. The viewer keeps the path, query and fragment. The sandbox can prevent sign-in, storage or scripts that require a same-origin page. Use **Open in browser** if the page is blank or blocks embedding. Other service links keep their usual browser behavior.
+Links to a running private service always open in your browser, from the conversation and from Live previews. A managed preview is a whole application with its own sign-in, storage and full-screen layout, and the in-app viewer's sandbox restricts all three. Only saved pages, slide decks and images open inside Vorteo.
 
 Opening the browser viewer needs a direct connection to the daemon. Over a relay the tile says so, and Enlarge and links show what that connection can: the title, kind and versions. An app without this support treats the link as one it cannot open and ignores the click.
 
