@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -418,6 +418,47 @@ describe("generateStructuredAgentResponseWithFallback", () => {
         },
       }),
     ).rejects.toBeInstanceOf(StructuredAgentFallbackError);
+  });
+
+  it("sets toolAccess none on lean metadata calls only under strict repository isolation unless explicitly requested", async () => {
+    const manager = Object.assign(
+      createManager([{ provider: "claude-account-1", available: true, error: null }]),
+      { supportsToolLessLaunch: (provider: string) => provider.startsWith("claude") },
+    );
+    const run = async (toolAccess?: "none") => {
+      let seen: { leanMetadata?: boolean; toolAccess?: string } | undefined;
+      await generateStructuredAgentResponseWithFallback({
+        manager,
+        prompt: "Return JSON",
+        schema,
+        providers: [{ provider: "claude-account-1", model: "haiku" }],
+        agentConfigOverrides: {
+          title: "Metadata",
+          internal: true,
+          ...(toolAccess ? { toolAccess } : {}),
+        },
+        lean: true,
+        runner: async (runOptions) => {
+          seen = {
+            leanMetadata: runOptions.agentConfig.leanMetadata,
+            toolAccess: runOptions.agentConfig.toolAccess,
+          };
+          return { summary: "ok" };
+        },
+      });
+      return seen;
+    };
+
+    try {
+      vi.stubEnv("PASEO_REPOSITORY_ISOLATION", "");
+      expect(await run()).toEqual({ leanMetadata: true, toolAccess: undefined });
+      expect(await run("none")).toEqual({ leanMetadata: true, toolAccess: "none" });
+
+      vi.stubEnv("PASEO_REPOSITORY_ISOLATION", "strict");
+      expect(await run()).toEqual({ leanMetadata: true, toolAccess: "none" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
