@@ -247,6 +247,7 @@ describe("tool call detail-level projection", () => {
         thoughtCount: 0,
         editedFileCount: 1,
         commandCount: 1,
+        failedCommandCount: 0,
         readFileCount: 2,
         searchCount: 0,
         otherToolCount: 0,
@@ -281,7 +282,7 @@ describe("tool call detail-level projection", () => {
     });
   });
 
-  it("counts unique edited files and every shell command in overview", () => {
+  it("counts unique edited files, every shell command and the failed ones in overview", () => {
     const calls = [
       toolCall("1", { type: "edit", filePath: "/repo/a.ts" }),
       toolCall("2", { type: "edit", filePath: "/repo/a.ts" }),
@@ -289,14 +290,17 @@ describe("tool call detail-level projection", () => {
       toolCall("4", { type: "shell", command: "npm test" }),
       toolCall("5", { type: "shell", command: "npm run lint" }),
       toolCall("6", { type: "read", filePath: "/repo/c.ts" }),
+      toolCall("7", { type: "shell", command: "npm run test:e2e" }, { status: "failed" }),
     ];
 
     const result = project({ level: "overview", head: calls });
 
+    // The folded line says how many commands failed ("ran 3 commands (1 failed)").
     expect(result.groupsByHostId.get("1")).toMatchObject({
       summary: {
         editedFileCount: 2,
-        commandCount: 2,
+        commandCount: 3,
+        failedCommandCount: 1,
         readFileCount: 1,
         otherToolCount: 0,
       },

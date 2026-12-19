@@ -2874,6 +2874,11 @@ export const ru: TranslationResources = {
       one: "выполнена {{count}} команда",
       other: "выполнены команды ({{count}})",
     },
+    failedCommands: {
+      one: "{{count}} с ошибкой",
+      other: "{{count}} с ошибкой",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "прочитан {{count}} файл",
       other: "прочитаны файлы ({{count}})",

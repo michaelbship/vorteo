@@ -2968,6 +2968,11 @@ export const es: TranslationResources = {
       one: "ejecutó {{count}} comando",
       other: "ejecutó {{count}} comandos",
     },
+    failedCommands: {
+      one: "{{count}} falló",
+      other: "{{count}} fallaron",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "leyó {{count}} archivo",
       other: "leyó {{count}} archivos",

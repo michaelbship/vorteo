@@ -2792,13 +2792,18 @@ export const ko: TranslationResources = {
   toolCallGroup: {
     thought: "생각함",
     editedFiles: {
-      one: "{{count}} 파일을 편집했습니다.",
-      other: "{{count}} 파일을 편집했습니다.",
+      one: "{{count}} 파일을 편집했습니다",
+      other: "{{count}} 파일을 편집했습니다",
     },
     commands: {
-      one: "{{count}} 명령을 실행했습니다.",
-      other: "{{count}} 명령을 실행했습니다.",
+      one: "{{count}} 명령을 실행했습니다",
+      other: "{{count}} 명령을 실행했습니다",
     },
+    failedCommands: {
+      one: "{{count}}개 실패",
+      other: "{{count}}개 실패",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "파일 {{count}}개 읽음",
       other: "파일 {{count}}개 읽음",

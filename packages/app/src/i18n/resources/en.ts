@@ -3426,6 +3426,11 @@ export const en = {
       one: "ran {{count}} command",
       other: "ran {{count}} commands",
     },
+    failedCommands: {
+      one: "{{count}} failed",
+      other: "{{count}} failed",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "read {{count}} file",
       other: "read {{count}} files",
