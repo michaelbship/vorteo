@@ -1720,7 +1720,9 @@ const styles = StyleSheet.create((theme) => ({
     ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
   },
   selectorActiveButton: {
-    backgroundColor: `${String(theme.colors.accent)}20`,
+    // A derived token: on web the stylesheet sees the accent as a CSS variable, and appending
+    // alpha digits to one is invalid CSS, so this tint never painted.
+    backgroundColor: theme.colors.accentSelection,
   },
   iconButtonHovered: {
     backgroundColor: theme.colors.surface2,
