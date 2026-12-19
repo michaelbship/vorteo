@@ -15,6 +15,7 @@ import {
 import { panelHeaderInset, usePanelSpacing } from "@/styles/use-panel-spacing";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { useVortonTouch } from "@/vorton-touch";
+import { isWeb } from "@/constants/platform";
 import {
   Children,
   createContext,
@@ -231,6 +232,7 @@ function TaskCardView({
 }) {
   const { tile, setWidth, rootStyle, onOrderLayout } = useCardTile(bodyVisible);
   const depthDeclared = useIsDepthDeclared();
+  const liftOverflow = isWeb && depthDeclared ? ("visible" as const) : ("hidden" as const);
   const docked = useIsDockedChrome();
   const compact = tile.compact;
   const divider = useScrollDivider();
@@ -312,9 +314,11 @@ function TaskCardView({
         reduceMotion: ReduceMotion.System,
       }),
       flexShrink: 0,
-      overflow: "hidden" as const,
+      // A declared depth lifts light cards with a shadow outside the card; on web the card's own
+      // surface clips its content, so the animated wrapper must not clip that lift away.
+      overflow: liftOverflow,
     }),
-    [maxHeight, dragging],
+    [maxHeight, dragging, liftOverflow],
   );
   const reportGridLayout = useTileLayout(id);
   const onGridLayout = useCallback(
