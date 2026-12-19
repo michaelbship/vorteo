@@ -245,6 +245,36 @@ daemons can omit it. This check describes known model compatibility, not whether
 CLI matches its vendor's latest release. An unreadable version does not establish that a CLI is
 outdated. Providers with replacement model catalogs retain their existing discovery behavior.
 
+## Claude instructions across resumes
+
+Claude Code records a thread's system prompt and tool descriptions on the thread's first request
+and sends that record on every later request and resume, whatever a later launch passes. Claude
+Code 2.1.330+ does this by default; 2.1.246 does not record. The record travels with the
+transcript, so a fork, an account move, a LiteLLM gateway thread, an import, and a thread moved
+to another folder keep it too. Left alone, the instructions the daemon appends at launch
+would reach only new threads, and a resumed thread would keep its first day's instructions, tool
+descriptions, and memory folder until a compaction in a launch that already had the new ones.
+
+Every Claude and Claude-backed gateway thread launch therefore passes Claude Code's own
+`--system-prompt-snapshot off`. Claude Code then renders the prompt from the current launch on
+each request and leaves a record already in the transcript unread. Nothing in the transcript is
+edited. The argument must be on every launch: one launch without it brings the first record back.
+
+- **Cost.** A prompt that is unchanged stays byte-identical across turns and across a resume, so
+  the prompt cache is unaffected. After an update that changes the appended instructions, or a
+  Claude Code update, each open thread's next turn reads its context uncached once.
+- **Older Claude Code.** An executable that does not know the argument refuses to start when
+  given it. The daemon reads the executable's own help once per executable file, shares the
+  answer between launches, and sends the argument only when the help lists it. An executable that
+  cannot be read, fails, or takes longer than five seconds counts as not accepting it, launches
+  as before, and is named once in the daemon log; an unreadable answer is asked again after a
+  minute.
+- **Opting out.** A `system-prompt-snapshot` entry in a provider's `extraArgs` wins, so `on`
+  restores Claude Code's default for that provider.
+- **Later.** `systemPrompt.snapshot: false` in the Claude Agent SDK does the same from 0.3.330
+  and is ignored by older Claude Code. When the SDK dependency reaches that version the option
+  can replace the argument and the help check.
+
 ## Provider-native session options
 
 The provider owns validation and application of the opaque record in
