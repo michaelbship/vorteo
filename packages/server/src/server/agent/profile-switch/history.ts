@@ -5,7 +5,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import type { AgentStreamEvent, AgentProvider, AgentTimelineItem } from "../agent-sdk-types.js";
 import { ownerCommandTimelineId } from "../agent-messages/index.js";
-import { jsonSizeFloor, limitAgentTimelineItemContent } from "../agent-timeline-content.js";
+import { jsonSizeFloor, shortenAgentTimelineItem } from "../agent-timeline-content.js";
 import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 
 export const ProfileSwitchRecordSchema = z.object({
@@ -83,7 +83,7 @@ function replayWindowStart(rows: readonly AgentTimelineRow[], from: number, budg
 /** Messages, plans and every other row stay whole; only a tool call's bulk is shortened. */
 function archiveItem(item: AgentTimelineItem): AgentTimelineItem {
   if (item.type !== "tool_call" || item.detail.type === "plan") return item;
-  return limitAgentTimelineItemContent(item, ARCHIVED_TOOL_CALL_BUDGET);
+  return shortenAgentTimelineItem(item, ARCHIVED_TOOL_CALL_BUDGET);
 }
 
 /**

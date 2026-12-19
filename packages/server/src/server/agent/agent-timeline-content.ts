@@ -125,14 +125,8 @@ function cut(value: unknown, depth: number, state: CutState): unknown {
   return value;
 }
 
-/**
- * Returns the item itself when it fits its budget; otherwise a copy with its largest strings cut.
- * The default budget is the one every stored item meets. A smaller one shortens it further.
- */
-export function limitAgentTimelineItemContent(
-  item: AgentTimelineItem,
-  budget = item.type === "tool_call" ? TOOL_CALL_BUDGET : ITEM_BUDGET,
-): AgentTimelineItem {
+/** Returns the item itself when it fits `budget`; otherwise a copy with its largest strings cut. */
+function limitToBudget(item: AgentTimelineItem, budget: number): AgentTimelineItem {
   const size: ItemSize = { nodeCost: 0, stringLengths: [], tooDeep: false };
   measure(item, 0, size);
   let stringTotal = 0;
@@ -150,6 +144,22 @@ export function limitAgentTimelineItemContent(
 }
 
 /**
+ * Bounds an item to the budget every stored item meets. It takes the item alone, so it is safe
+ * as an array callback: `items.map(limitAgentTimelineItemContent)`.
+ */
+export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTimelineItem {
+  return limitToBudget(item, item.type === "tool_call" ? TOOL_CALL_BUDGET : ITEM_BUDGET);
+}
+
+/** Shortens an item to a budget smaller than the stored one, for copies kept only as a record. */
+export function shortenAgentTimelineItem(
+  item: AgentTimelineItem,
+  budget: number,
+): AgentTimelineItem {
+  return limitToBudget(item, budget);
+}
+
+/**
  * A floor on a value's JSON size in bytes: its strings and keys, which UTF-8 never encodes in
  * fewer bytes than their UTF-16 length. Callers that must not overrun a byte budget count with
  * this, since the true size is never smaller.
@@ -163,6 +173,9 @@ export function jsonSizeFloor(value: unknown): number {
     return total;
   }
   let total = 0;
-  for (const [key, child] of Object.entries(value)) total += key.length + jsonSizeFloor(child);
+  for (const [key, child] of Object.entries(value)) {
+    // JSON leaves out a property whose value is undefined, key and all.
+    if (child !== undefined) total += key.length + jsonSizeFloor(child);
+  }
   return total;
 }

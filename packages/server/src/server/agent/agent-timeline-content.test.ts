@@ -2,7 +2,7 @@ import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import { describe, expect, test } from "vitest";
 
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
-import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
+import { jsonSizeFloor, limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 
 function serializedBytes(item: AgentTimelineItem): number {
   return Buffer.byteLength(JSON.stringify(item), "utf8");
@@ -144,5 +144,30 @@ describe("agent timeline content", () => {
       text: "r".repeat(1024 * 1024),
     });
     expect(limitAgentTimelineItemContent(item)).toBe(item);
+  });
+
+  test("keeps its stored budget when used as an array callback", () => {
+    // A second parameter once took the array index as the budget and cut every mapped item.
+    const items: AgentTimelineItem[] = Array.from({ length: 3 }, () => ({
+      type: "assistant_message",
+      text: "a".repeat(8000),
+    }));
+    const mapped = items.map(limitAgentTimelineItemContent);
+    expect(mapped.every((item, index) => item === items[index])).toBe(true);
+  });
+
+  test("never counts more than an item's JSON, including omitted optional fields", () => {
+    const item = {
+      type: "tool_call",
+      callId: "floor",
+      name: "Bash",
+      status: "completed",
+      error: null,
+      metadata: undefined,
+      detail: { type: "shell", command: "ls 🙂", output: "x".repeat(2000), exitCode: undefined },
+    } as AgentTimelineItem;
+    expect(jsonSizeFloor(item)).toBeLessThanOrEqual(serializedBytes(item));
+    expect(jsonSizeFloor(item)).toBeGreaterThan(2000);
+    expect(jsonSizeFloor({ omittedOptionalFieldName: undefined })).toBe(0);
   });
 });
