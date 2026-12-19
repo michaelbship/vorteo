@@ -427,6 +427,66 @@ export function hasOwnerVisibleSafetyStop(hosts: readonly QuestionHostInput[]): 
  */
 export const MAX_ACCEPT_LINES = 200;
 
+/** Short, clean commands shown untruncated immediately in All open questions. */
+export const SHORT_COMMAND_MAX_LINES = 4;
+export const SHORT_COMMAND_MAX_CHARS = 220;
+
+export interface ApprovalCommandClassification {
+  shown: string;
+  lines: string[];
+  firstLine: string;
+  escaped: boolean;
+  tooLong: boolean;
+  answerableHere: boolean;
+  isShortCommand: boolean;
+  showFullImmediately: boolean;
+}
+
+/**
+ * Classify a tool approval command for inline display and Accept eligibility.
+ * Short, clean tool commands (`<= 4` lines, `<= 220` chars, not blank, no hidden or control
+ * characters, no tabs or unusual spaces) render untruncated immediately with Accept enabled, when
+ * the command is the request's whole input; anything longer, escaped, >200 lines, non-tool, or
+ * carrying other input the card does not show keeps the expand/scroll or Go to thread gate.
+ */
+export function classifyApprovalCommand(
+  command: string,
+  kind: AgentPermissionRequest["kind"],
+  input: Record<string, unknown> | undefined,
+): ApprovalCommandClassification {
+  const shown = visibleText(command);
+  const lines = shown.split("\n");
+  const escaped = shown !== command;
+  const tooLong = lines.length > MAX_ACCEPT_LINES;
+  const answerableHere = kind === "tool";
+  // Tabs and spaces other than U+0020 (no-break, figure, ideographic) can stop a line from
+  // wrapping, so the end of the command might be clipped out of view: such a command is not short.
+  const unusualSpace = /[^\S \n]/u.test(shown);
+  // The card shows only the command, so any other input would be accepted unseen.
+  const commandOnly =
+    input !== undefined &&
+    Object.keys(input).length === 1 &&
+    typeof input.command === "string" &&
+    input.command === command;
+  const isShortCommand =
+    commandOnly &&
+    shown.trim() !== "" &&
+    !escaped &&
+    !unusualSpace &&
+    lines.length <= SHORT_COMMAND_MAX_LINES &&
+    shown.length <= SHORT_COMMAND_MAX_CHARS;
+  return {
+    shown,
+    lines,
+    firstLine: lines[0] ?? "",
+    escaped,
+    tooLong,
+    answerableHere,
+    isShortCommand,
+    showFullImmediately: answerableHere && !tooLong && isShortCommand,
+  };
+}
+
 /**
  * Shows characters that could make the text read differently from what runs: control characters
  * (a carriage return can overprint a line) and format characters (bidirectional overrides,
