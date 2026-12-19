@@ -23,7 +23,7 @@ Two members with different reasoning styles, selected from configured Agent prof
 - one whose notes fit planning, research, or root-cause analysis
 - one contrasting high-reasoning profile from another provider family
 
-If the user names profiles, use those. If fewer than two suitable profiles are configured, use Vorteo's provider discovery fallback for the missing member and tell the user. Override the selection only when the user explicitly asks for different members.
+If the user names profiles, use those. If fewer than two suitable profiles are configured, pass an exact `provider` from provider discovery for the missing member, say why in its brief, and tell the user. Override the selection only when the user explicitly asks for different members.
 
 ## Hard rules
 

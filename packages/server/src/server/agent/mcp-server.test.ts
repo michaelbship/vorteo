@@ -2612,6 +2612,35 @@ describe("create_agent MCP tool", () => {
     });
     expect(providerWithEmptyProvider.success).toBe(false);
 
+    // An agent may name neither, for the owner's default profile; a bare provider still needs a
+    // model (rows D4, D5).
+    const agentTool = registeredTool(
+      await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        ensureWorkspaceForCreate,
+        callerAgentId: "agent-1",
+        logger,
+      }),
+      "create_agent",
+    );
+    const agentParse = (fields: Record<string, unknown>) =>
+      agentTool.inputSchema.safeParseAsync({
+        title: "Short title",
+        initialPrompt: "test",
+        ...fields,
+      });
+    expect((await agentParse({})).success).toBe(true);
+    const agentBareProvider = await agentParse({ provider: "codex" });
+    expect(agentBareProvider.success).toBe(false);
+    expect(
+      agentBareProvider.error.issues.map(
+        (issue: { path: Array<string | number> }) => issue.path[0],
+      ),
+    ).toContain("provider");
+    expect((await agentParse({ provider: "codex/gpt-5.4" })).success).toBe(true);
+
     await expect(
       tool.handler({
         ...detachedDirectoryWorkspace(existingCwd),

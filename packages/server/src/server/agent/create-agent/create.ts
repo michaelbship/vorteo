@@ -6,6 +6,10 @@ import {
   type ReadProfileRouteFacts,
 } from "./profile-route-launch.js";
 import { readProjectExclusions } from "./project-exclusions.js";
+import { resolveProfileReference } from "@getpaseo/protocol/profile-library-migration";
+import type { ProfileLibrary } from "@getpaseo/protocol/agent-profile";
+import { buildComparison, withProviderType } from "../access-ceiling/admit.js";
+import { compareChildAccess } from "../access-ceiling/levels.js";
 import { randomUUID } from "node:crypto";
 import { QuotaReserveAdmissionError } from "../quota-reserve/admission.js";
 import { assertInstallationProviderLaunch } from "../../execution-installation/settings/provider-admission.js";
@@ -434,8 +438,10 @@ async function validateSharedLaunch(
 async function admitProfileDependencies(
   dependencies: CreateAgentCommandDependencies,
   profileId: string | undefined,
+  /** The launch uses the owner's default profile, so it reads the admitted settings too. */
+  defaultProfile = false,
 ): Promise<CreateAgentCommandDependencies> {
-  if (profileId && dependencies.getSharedProviderConfig) {
+  if ((profileId || defaultProfile) && dependencies.getSharedProviderConfig) {
     const local = dependencies.getSharedProviderConfig();
     const settings = await readInstallationProfileConfig(
       local,
@@ -774,6 +780,14 @@ async function fenceInheritedWorkerLaunch(
 const SIGNED_OUT_LAUNCH_MESSAGE =
   "This account is signed out, so nothing can start on it. Use another account, or ask the owner to sign it in again.";
 
+/**
+ * An agent that names neither a profile nor a provider launches on the owner's default profile,
+ * read from the same admitted settings as a named profile (one read for the whole launch).
+ */
+function launchesOnDefaultProfile(input: CreateAgentFromMcpInput): boolean {
+  return Boolean(input.callerAgentId && !input.provider && !input.profileId);
+}
+
 /** Admission, preset resolution and policy, without registering the agent. */
 async function admitAgent(
   dependencies: CreateAgentCommandDependencies,
@@ -783,6 +797,7 @@ async function admitAgent(
   dependencies = await admitProfileDependencies(
     bindings.dependencies,
     input.kind === "session" ? input.config.profileId : input.profileId,
+    input.kind !== "session" && launchesOnDefaultProfile(input),
   );
   const resolved =
     input.kind === "session"
@@ -1104,10 +1119,155 @@ function validateCurrentWorkerPreset(
 }
 
 interface McpProfileInput {
+  /** The launch took the owner's default profile: it must stay within the caller's access. */
+  defaultProfile?: boolean;
   input: CreateAgentFromMcpInput & { provider: string };
   accountChoiceReason?: string;
   accountChoiceCode?: string;
   workerGovernance?: WorkerGovernance;
+}
+
+/**
+ * A helper that names a saved profile and no provider follows the profile's model and the
+ * owner's account order, like any thread (routeNewThreadProfile, with no account pressed and no
+ * paid-usage exemption). An agent that names neither gets the owner's default profile. The
+ * profile comes from this launch's one admitted settings read, and that object is what launches.
+ */
+async function routeHelperProfile(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  caller: ManagedAgent | null,
+  worker: AgentProfile | undefined,
+): Promise<McpProfileInput | null> {
+  if (input.provider || input.leadLaunch || (!input.profileId && !caller)) return null;
+  if (!input.profileId && worker)
+    throw new WorkerLaunchRefusal(
+      `This supervisor must launch its configured worker preset: ${worker.id}.`,
+      "preset-required",
+    );
+  if (input.profileId && worker) return null;
+  const settings = dependencies.getSharedProviderConfig?.();
+  const profile = input.profileId
+    ? routableHelperProfile(settings, input.profileId)
+    : defaultHelperProfile(settings);
+  if (!profile) return null;
+  const built = resolveProfileLaunch(
+    { provider: profile.provider, cwd: input.cwd ?? caller?.cwd ?? "", profileId: profile.id },
+    dependencies.getAgentProfiles?.() ?? [],
+    Date.now(),
+    settings,
+    undefined,
+    {
+      installationProfilesAdmitted: dependencies.installationProfilesAdmitted,
+      deferLineCheck: Boolean(dependencies.readProfileRouteFacts),
+    },
+  );
+  const routed = await routeNewThreadProfile({
+    config: { profileId: profile.id, provider: profile.provider },
+    built,
+    settings,
+    readFacts: dependencies.readProfileRouteFacts,
+    readExclusions: (cwd) =>
+      readProjectExclusions(settings, dependencies.installationSettingsReader, cwd),
+    logger: dependencies.logger,
+  });
+  if (!routed.model) throw new Error("MCP launches require a preset with an explicit model.");
+  const { cwd: _cwd, ...config } = routed;
+  return {
+    defaultProfile: !input.profileId,
+    input: {
+      ...input,
+      profileId: profile.id,
+      provider: formatProviderModel(routed.provider, routed.model),
+      config,
+      ...(routed.modeId ? { mode: routed.modeId } : {}),
+      thinking: routed.thinkingOptionId,
+      features: routed.featureValues,
+    },
+  };
+}
+
+function profileLibraryOf(settings: MutableDaemonConfig | undefined): ProfileLibrary | undefined {
+  return (settings as { profileLibrary?: ProfileLibrary } | undefined)?.profileLibrary;
+}
+
+/** A named profile from the admitted list; a local daemon profile keeps today's launch. */
+function routableHelperProfile(
+  settings: MutableDaemonConfig | undefined,
+  profileId: string,
+): AgentProfile | undefined {
+  const library = profileLibraryOf(settings);
+  return library
+    ? resolveProfileReference(library, profileId, settings?.providers ?? {})
+    : undefined;
+}
+
+/** The owner's default profile ("Make default" in Settings, Profiles), or a refusal saying why. */
+function defaultHelperProfile(settings: MutableDaemonConfig | undefined): AgentProfile {
+  const library = profileLibraryOf(settings);
+  const id = library?.defaultProfileId;
+  if (!library || !id)
+    throw new WorkerLaunchRefusal(
+      "Set a default profile in Settings → Profiles, or pass profileId.",
+      "no-default-profile",
+    );
+  const profile = resolveProfileReference(library, id, settings?.providers ?? {});
+  if (!profile)
+    throw new WorkerLaunchRefusal(
+      "The default profile no longer exists. Set another in Settings → Profiles, or pass profileId.",
+      "default-profile-gone",
+    );
+  return profile;
+}
+
+/**
+ * A helper on the owner's default profile gets no more access than its caller has now (rows D5,
+ * D6, D11, D12). Judged after the workspace is resolved, on the final mode, features and folder,
+ * with the access table's truthful assertions: an agent can answer a helper's prompts, so an
+ * asking helper counts as unattended. Account ids are judged by their provider type.
+ */
+async function assertDefaultProfileWithinCaller(
+  dependencies: CreateAgentCommandDependencies,
+  caller: ManagedAgent,
+  config: AgentSessionConfig,
+): Promise<void> {
+  const providers = dependencies.getSharedProviderConfig?.()?.providers ?? {};
+  const child = withProviderType(
+    {
+      id: "default-profile-helper",
+      provider: config.provider,
+      cwd: config.cwd,
+      currentModeId: null,
+      runtimeInfo: undefined,
+      config,
+      features: undefined,
+    },
+    providers,
+  );
+  const comparison = await buildComparison(
+    {
+      serverId: dependencies.serverId,
+      paseoHome: dependencies.paseoHome,
+      worktreesRoot: dependencies.worktreesRoot,
+    },
+    withProviderType(caller, providers),
+    child,
+  );
+  const decision = compareChildAccess(
+    comparison.supervisor,
+    comparison.child,
+    comparison.asserted,
+    comparison.options,
+  );
+  if (decision.kind === "allowed") return;
+  dependencies.logger.info(
+    { callerAgentId: caller.id, decision },
+    "Default profile refused: it would give the helper more access than its caller",
+  );
+  throw new WorkerLaunchRefusal(
+    "This helper would get more access than you have. Name a profile or a provider/model.",
+    "default-profile-access",
+  );
 }
 
 async function resolveMcpProfileInput(
@@ -1123,9 +1283,22 @@ async function resolveMcpProfileInput(
   const launch = confirmedLead ? undefined : caller?.config.profileLaunch;
   if (caller && launch?.workers !== undefined)
     return await resolveTeamWorkerInput(dependencies, input, launch.workers, caller);
+  return (
+    (await routeHelperProfile(dependencies, input, caller, launch?.worker)) ??
+    resolvePinnedMcpProfile(dependencies, input, caller, launch?.worker, confirmedLead)
+  );
+}
+
+/** A launch that names its provider/model, or a supervisor's configured worker. */
+function resolvePinnedMcpProfile(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  caller: ManagedAgent | null,
+  worker: AgentProfile | undefined,
+  confirmedLead: boolean,
+): McpProfileInput {
   if (!input.provider) throw new Error("provider/model is required outside worker team launches");
   let selected = { ...input, provider: input.provider };
-  const worker = launch?.worker;
   if (worker && input.profileId !== worker.id) {
     throw new WorkerLaunchRefusal(
       `This supervisor must launch its configured worker preset: ${worker.id}. To start a lead thread on another preset, use request_lead_launch; the owner confirms it.`,
@@ -1278,7 +1451,7 @@ async function resolveMcpCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   requestedInput: CreateAgentFromMcpInput,
 ): Promise<ResolvedCreateAgent> {
-  const { input, accountChoiceReason, accountChoiceCode, workerGovernance } =
+  const { input, accountChoiceReason, accountChoiceCode, workerGovernance, defaultProfile } =
     await resolveMcpProfileInput(dependencies, requestedInput);
   const resolvedProviderModel = resolveProviderModel(input.provider);
   const provider = resolvedProviderModel.provider;
@@ -1326,16 +1499,19 @@ async function resolveMcpCreateAgent(
   });
 
   const trimmedPrompt = input.initialPrompt?.trim() ?? "";
+  const mcpSessionConfig = buildMcpSessionConfig({
+    input,
+    resolvedProviderModel,
+    provider,
+    resolvedCwd: intent.cwd,
+    trimmedPrompt,
+    resolvedMode: resolvedCreateConfig.modeId,
+    resolvedFeatures: resolvedCreateConfig.featureValues,
+  });
+  if (defaultProfile && parentAgent)
+    await assertDefaultProfileWithinCaller(dependencies, parentAgent, mcpSessionConfig);
   return {
-    config: buildMcpSessionConfig({
-      input,
-      resolvedProviderModel,
-      provider,
-      resolvedCwd: intent.cwd,
-      trimmedPrompt,
-      resolvedMode: resolvedCreateConfig.modeId,
-      resolvedFeatures: resolvedCreateConfig.featureValues,
-    }),
+    config: mcpSessionConfig,
     createOptions: {
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -9,8 +9,12 @@ import { createProviderSnapshotManagerStub } from "../../test-utils/session-stub
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import { createAgentCommand, type CreateAgentCommandDependencies } from "./create.js";
-import { withProfileModels, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
-import type { AgentSessionConfig } from "../agent-sdk-types.js";
+import {
+  withProfileModels,
+  type AgentProfile,
+  type ProfileLibrary,
+} from "@getpaseo/protocol/agent-profile";
+import type { AgentClient, AgentSession, AgentSessionConfig } from "../agent-sdk-types.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import { readProfileRouteFacts, type OtherPayerPolicy } from "../account-order/profile-facts.js";
 import type { AccountOrderTurnOptions } from "../account-order/owner-send.js";
@@ -1140,6 +1144,240 @@ describe("Round 1 review regressions: turned-off installation accounts, loading 
       model: OPUS,
       modeId: "default",
       thinkingOptionId: "low",
+    });
+  });
+});
+
+describe("helpers: a saved profile with no provider, and the owner's default profile (rows D1 to D12)", () => {
+  const helperWorld = () =>
+    world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS, SONNET]), entry("claude-home", [OPUS, SONNET])],
+      readings: [claudeReading("claude-work", 10, 10), claudeReading("claude-home", 10, 10)],
+    });
+  const reviewer = withProfileModels(
+    { id: "shared-profile/claude/reviewer", name: "Reviewer", provider: "claude" },
+    [{ provider: "claude", model: OPUS, modeId: "plan" }],
+  );
+
+  // The fake client reports a test-only feature the access table does not map, which makes any
+  // caller unmapped; a real Claude caller reports only mapped features.
+  function featureless(client: AgentClient): AgentClient {
+    const strip = (session: AgentSession): AgentSession =>
+      new Proxy(session, {
+        get: (target, key) => {
+          if (key === "features") return [];
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    return new Proxy(client, {
+      get: (target, key) => {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        if (key === "createSession" || key === "resumeSession")
+          return async (...args: unknown[]) => strip(await value.apply(target, args));
+        return value.bind(target);
+      },
+    });
+  }
+
+  async function helper(input: {
+    callerMode: string;
+    profileId?: string;
+    provider?: string;
+    defaultProfileId?: string | null;
+    profiles?: (typeof planner)[];
+    revisions?: (typeof planner)[][];
+    helperCwd?: (workdir: string) => string;
+    callerWorker?: string;
+    /** The daemon's own profiles (getAgentProfiles), outside the shared library. */
+    localProfiles?: AgentProfile[];
+  }) {
+    const options = helperWorld();
+    const workdir = mkdtempSync(join(tmpdir(), "profile-route-helper-"));
+    mkdirSync(join(workdir, "caller"), { recursive: true });
+    mkdirSync(join(workdir, "other"), { recursive: true });
+    const base = MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: false },
+      providers: options.getSettings().providers,
+    });
+    const revisions = input.revisions ?? [input.profiles ?? [reviewer]];
+    let reads = 0;
+    const settingsFor = (profiles: (typeof planner)[]) => ({
+      ...base,
+      profileLibrary: {
+        ...library,
+        profiles,
+        defaultProfileId:
+          input.defaultProfileId === undefined ? reviewer.id : input.defaultProfileId,
+      },
+    });
+    const logger = createTestLogger();
+    const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+    const agentManager = new AgentManager({
+      clients: Object.fromEntries(
+        ["claude-work", "claude-home"].map((id) => [id, featureless(createTestAgentClient(id))]),
+      ),
+      registry: agentStorage,
+      logger,
+    });
+    const snapshots = createProviderSnapshotManagerStub();
+    snapshots.resolveCreateConfig.mockImplementation(async ({ requestedMode, featureValues }) => ({
+      modeId: requestedMode,
+      featureValues,
+    }));
+    const dependencies: CreateAgentCommandDependencies = {
+      agentManager,
+      agentStorage,
+      logger,
+      providerSnapshotManager: snapshots.manager,
+      getSharedProviderConfig: () =>
+        settingsFor(revisions[Math.min(reads++, revisions.length - 1)]!) as never,
+      validateSharedConfiguration: async () => [],
+      getAgentProfiles: () => input.localProfiles ?? [],
+      readProfileRouteFacts: async ({ choices, cwd, explicitAccount }) =>
+        readProfileRouteFacts({ options, choices, cwd, explicitAccount }),
+      // The access comparator refuses an environment with no id; the daemon always has one.
+      serverId: "srv-helper-test",
+    };
+    try {
+      const caller = await agentManager.createAgent(
+        {
+          provider: "claude-work",
+          cwd: join(workdir, "caller"),
+          modeId: input.callerMode,
+          ...(input.callerWorker
+            ? {
+                profileLaunch: {
+                  profile: { id: "lead", name: "Lead", provider: "claude-work" },
+                  worker: { id: input.callerWorker, name: "Worker", provider: "claude-work" },
+                },
+              }
+            : {}),
+        },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const { snapshot } = await createAgentCommand(dependencies, {
+        kind: "mcp",
+        callerAgentId: caller.id,
+        title: "Helper",
+        cwd: input.helperCwd ? input.helperCwd(workdir) : join(workdir, "caller"),
+        workspaceId: "ws-helper",
+        notifyOnFinish: false,
+        ...(input.profileId ? { profileId: input.profileId } : {}),
+        ...(input.provider ? { provider: input.provider } : {}),
+      });
+      return {
+        provider: snapshot.provider,
+        model: snapshot.config.model,
+        modeId: snapshot.config.modeId,
+        profileId: snapshot.config.profileLaunch?.profile.id,
+      };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      agentManager.prepareForShutdown();
+      await Promise.all(
+        agentManager.listAgents().map((agent) => agentManager.closeAgent(agent.id)),
+      );
+      await agentManager.flushForShutdown();
+      await agentStorage.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  }
+
+  it("a profile with no provider follows the owner's order like any thread", async () => {
+    expect(await helper({ callerMode: "plan", profileId: reviewer.id })).toEqual({
+      provider: "claude-work",
+      model: OPUS,
+      modeId: "plan",
+      profileId: reviewer.id,
+    });
+  });
+
+  it.each([
+    {
+      profile: "a library profile",
+      localProfiles: undefined,
+      error: "The selected workflow belongs to another account.",
+    },
+    {
+      profile: "a daemon-local profile",
+      localProfiles: [
+        { id: "local-reviewer", name: "Reviewer", provider: "claude-work", model: OPUS },
+      ],
+      error: "The requested provider must match the preset provider.",
+    },
+  ])("a provider of another family than $profile is refused", async ({ localProfiles, error }) => {
+    expect(
+      await helper({
+        callerMode: "bypassPermissions",
+        profileId: localProfiles?.[0]?.id ?? reviewer.id,
+        provider: "codex-work/astra",
+        localProfiles,
+      }),
+    ).toEqual({ error });
+  });
+
+  it("D5: an unattended agent that names neither gets the default profile", async () => {
+    expect(await helper({ callerMode: "bypassPermissions" })).toMatchObject({
+      provider: "claude-work",
+      profileId: reviewer.id,
+    });
+  });
+
+  it("D6: an agent in an asking mode that names neither is refused", async () => {
+    expect(await helper({ callerMode: "default" })).toEqual({
+      error: "This helper would get more access than you have. Name a profile or a provider/model.",
+    });
+  });
+
+  it("D7, D8: no default, or a default that is gone, is refused with the reason", async () => {
+    expect(await helper({ callerMode: "bypassPermissions", defaultProfileId: null })).toEqual({
+      error: "Set a default profile in Settings → Profiles, or pass profileId.",
+    });
+    expect(
+      await helper({
+        callerMode: "bypassPermissions",
+        defaultProfileId: "shared-profile/claude/gone",
+      }),
+    ).toEqual({
+      error:
+        "The default profile no longer exists. Set another in Settings → Profiles, or pass profileId.",
+    });
+  });
+
+  it("D10: a supervisor with one configured worker that names neither is told its worker", async () => {
+    expect(
+      await helper({
+        callerMode: "bypassPermissions",
+        callerWorker: "shared-profile/claude/fixer",
+      }),
+    ).toEqual({
+      error:
+        "This supervisor must launch its configured worker preset: shared-profile/claude/fixer.",
+    });
+  });
+
+  it("D6a: the launch uses the default profile as this launch read it", async () => {
+    const wider = withProfileModels({ id: reviewer.id, name: "Reviewer", provider: "claude" }, [
+      { provider: "claude", model: SONNET, modeId: "bypassPermissions" },
+    ]);
+    expect(
+      await helper({ callerMode: "bypassPermissions", revisions: [[reviewer], [wider]] }),
+    ).toMatchObject({ model: OPUS, modeId: "plan" });
+  });
+
+  it("D6b: the default is judged on the helper's final folder", async () => {
+    expect(
+      await helper({
+        callerMode: "bypassPermissions",
+        helperCwd: (workdir) => join(workdir, "other"),
+      }),
+    ).toEqual({
+      error: "This helper would get more access than you have. Name a profile or a provider/model.",
     });
   });
 });

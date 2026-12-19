@@ -191,6 +191,8 @@ import { isLeanFactoryMethod, type LeanHandlers } from "../../factory/lean/handl
 export interface PaseoToolHostDependencies {
   agentMessages?: () => AgentMessageDelivery;
   pickTeamWorkerAccount?: CreateAgentCommandDependencies["pickTeamWorkerAccount"];
+  /** Routes a helper launched on a saved profile by the owner's account order. */
+  readProfileRouteFacts?: CreateAgentCommandDependencies["readProfileRouteFacts"];
   finishSubscriptions?: () => FinishSubscriptions;
   serverId?: string;
   hosts?: () => ToolHosts;
@@ -1555,7 +1557,7 @@ function createToolCatalog(
     profileId: z
       .string()
       .optional()
-      .describe("Saved preset, or a frozen worker preset for supervisors."),
+      .describe("Saved profile ID, or a frozen worker preset. Preferred; omit provider."),
     title: z
       .string()
       .trim()
@@ -1588,7 +1590,7 @@ function createToolCatalog(
   const agentToAgentInputSchema = {
     ...canonicalCreateAgentFields,
     provider: ProviderModelInputSchema.optional().describe(
-      "provider/model. Supervisors may omit for quota-aware selection.",
+      "Omit to follow the profile, or your default profile when you name neither. provider/model only for a manual choice.",
     ),
     notifyOnFinish: z
       .boolean()
@@ -2587,6 +2589,7 @@ function createToolCatalog(
       agentManager,
       agentStorage,
       pickTeamWorkerAccount: options.pickTeamWorkerAccount,
+      readProfileRouteFacts: options.readProfileRouteFacts,
       finishSubscriptions: options.finishSubscriptions?.(),
       logger: childLogger,
       paseoHome: options.paseoHome,
@@ -2634,16 +2637,12 @@ function createToolCatalog(
       throw new PaseoToolInputError("workspaceId cannot be combined with legacy placement fields");
     }
     if (callerAgentId) {
-      const assertProvider = (provider: string | undefined): void => {
-        if (!provider && resolveCallerAgent()?.config.profileLaunch?.workers === undefined) {
-          throw new PaseoToolInputError("provider/model is required outside worker team launches");
-        }
-      };
+      // An agent may name a saved profile with no provider (routed by the owner's account
+      // order), or neither (the owner's default profile); the create command decides and refuses.
       if (hasLegacyCreateAgentPlacement(args)) {
         // COMPAT(nestedCreateAgentPlacement): accept the old relationship/workspace shape without
         // advertising it to models. Added in v0.2.0; remove after 2027-01-17.
         const parsed = parseToolArguments(legacyAgentToAgentCreateAgentArgsSchema, args);
-        assertProvider(parsed.provider);
         const { cwd, workspaceId, worktree } = await resolveCreateAgentWorkspace(parsed.workspace, {
           prompt: parsed.initialPrompt,
         });
@@ -2657,7 +2656,6 @@ function createToolCatalog(
         };
       }
       const parsed = parseToolArguments(agentToAgentCreateAgentArgsSchema, args);
-      assertProvider(parsed.provider);
       const { cwd, workspaceId } = await resolveCanonicalCreateAgentWorkspace(parsed.workspaceId, {
         prompt: parsed.initialPrompt,
       });

@@ -2963,6 +2963,7 @@ export async function createPaseoDaemon(
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     ensureWorkspaceForCreate: createAgentCommandDependencies.ensureWorkspaceForCreate,
     pickTeamWorkerAccount: createAgentCommandDependencies.pickTeamWorkerAccount,
+    readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
     createPaseoWorktree: createAgentCommandDependencies.createPaseoWorktree,
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
     browserToolsBroker,
