@@ -170,7 +170,7 @@ it("cross-environment handoff uses the reviewed destination workspace instead of
       reviewedContext: "Reviewed context",
       workspaceId: destinationWorkspace.id,
     }),
-  ).rejects.toThrow("source task changed");
+  ).rejects.toThrow("source thread changed");
   expect(destinationApi.createAgent).toHaveBeenCalledOnce();
   sourceApi.fetchAgent.mockResolvedValue({ agent: source });
   destinationApi.fetchWorkspaces.mockResolvedValue({

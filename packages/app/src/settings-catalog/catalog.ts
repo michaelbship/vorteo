@@ -1245,7 +1245,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "system.overview.resumeOnStartup",
     pane: "system.overview",
-    label: "Resume agents after restart",
+    label: "Resume threads after restart",
     labelKey: "settings.host.agents.resumeOnStartup.title",
     hint: "Continue interrupted work automatically.",
     keywords: ["restart", "crash", "resume prompt", "interrupted"],

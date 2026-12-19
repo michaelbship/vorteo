@@ -380,7 +380,7 @@ export function useAgentProfilePicker(
       setIsApplying(true);
       try {
         const source = await client.fetchAgent(target.agentId);
-        if (!source) throw new Error("Source task not found.");
+        if (!source) throw new Error("Source thread not found.");
         const context = await readProfileHandoff(client, source.agent);
         setHandoff({ source: source.agent, profile, context, serverId });
       } catch (error) {

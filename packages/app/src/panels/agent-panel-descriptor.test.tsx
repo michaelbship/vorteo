@@ -17,7 +17,7 @@ describe("buildDraftPanelDescriptor", () => {
 
     expect(descriptor).toMatchObject({
       label: "Build the dashboard",
-      subtitle: "Creating agent",
+      subtitle: "Creating thread",
       titleState: "ready",
       statusBucket: "running",
     });
@@ -30,15 +30,15 @@ describe("buildDraftPanelDescriptor", () => {
       icon: TestIcon,
     });
 
-    expect(descriptor.label).toBe("New Agent");
+    expect(descriptor.label).toBe("New Thread");
   });
 
   it("keeps ordinary draft tabs labeled as new agents", () => {
     const descriptor = buildDraftPanelDescriptor({ isCreating: false, icon: TestIcon });
 
     expect(descriptor).toMatchObject({
-      label: "New Agent",
-      subtitle: "New Agent",
+      label: "New Thread",
+      subtitle: "New Thread",
       titleState: "ready",
       statusBucket: null,
     });
@@ -57,12 +57,12 @@ describe("buildDraftPanelDescriptor", () => {
     });
 
     expect(idleDescriptor).toMatchObject({
-      label: "新建 Agent",
-      subtitle: "新建 Agent",
+      label: "新建对话",
+      subtitle: "新建对话",
     });
     expect(creatingDescriptor).toMatchObject({
-      label: "新建 Agent",
-      subtitle: "正在创建 Agent",
+      label: "新建对话",
+      subtitle: "正在创建对话",
     });
     await i18n.changeLanguage("en");
   });

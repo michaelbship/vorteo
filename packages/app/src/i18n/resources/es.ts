@@ -243,8 +243,8 @@ export const es: TranslationResources = {
       actions: "Comportamiento",
       files: "Archivos",
       workspaces: "Espacios de trabajo",
-      agents: "Agentes",
-      newAgent: "Nuevo agente",
+      agents: "Hilos",
+      newAgent: "Nuevo hilo",
       open: "Abrir {{name}}",
       openInSidePane: "Abrir {{name}} en el panel lateral",
       openInFocusedPane: "Abrir {{name}} en el panel enfocado",
@@ -356,7 +356,7 @@ export const es: TranslationResources = {
       failedToSend: "No se pudo enviar el mensaje",
       connectionLostWhileSending:
         "Se perdió la conexión al enviar. Comprueba si el mensaje llegó antes de reenviarlo.",
-      failedToCreateAgent: "No se pudo crear el agente",
+      failedToCreateAgent: "No se pudo crear el hilo",
       noHostSelected: "Ningún anfitrión seleccionado",
       initialPromptRequired: "Se requiere aviso inicial",
       alreadyLoading: "Ya cargando",
@@ -367,8 +367,8 @@ export const es: TranslationResources = {
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
     clientCommands: {
-      archiveAgent: "Archivar el agente actual",
-      freshDraft: "Archive este agente y comience un nuevo borrador",
+      archiveAgent: "Archivar el hilo actual",
+      freshDraft: "Archivar este hilo y comenzar un nuevo borrador",
     },
     github: {
       searching: "Búsqueda...",
@@ -414,7 +414,7 @@ export const es: TranslationResources = {
   agentStream: {
     empty: "Comience a chatear con este agente...",
     scrollToBottom: "Desplazarse hacia abajo",
-    historyLoadFailed: "No se pudo cargar el historial del agente",
+    historyLoadFailed: "No se pudo cargar el historial del hilo",
     messageCapped: "Este mensaje fue truncado ({{bytes}} bytes).",
     permission: {
       rejectedPlan: "Plan rechazado",
@@ -439,38 +439,37 @@ export const es: TranslationResources = {
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      notFound: "Agentno encontrado",
-      failedToLoad: "No se pudo cargar el agente",
+      notFound: "Hilo no encontrado",
+      failedToLoad: "No se pudo cargar el hilo",
       reconnecting: "Reconectando al host",
       updating: "Actualizando mensajes",
-      timelineSyncFailed: "No se pudo actualizar el historial del agente.",
+      timelineSyncFailed: "No se pudo actualizar el historial del hilo.",
       timelineSyncRetrying: "Reintentando…",
-      archivingTitle: "Agente de archivo...",
-      archivingSubtitle: "Espere mientras archivamos este agente.",
+      archivingTitle: "Archivando hilo...",
+      archivingSubtitle: "Espere mientras archivamos este hilo.",
     },
     unavailable: {
       selectedHost: "Anfitrión seleccionado",
       unknownHost:
-        "No se puede abrir este agente porque{{serverLabel}}no está configurado en este dispositivo.",
+        "No se puede abrir este hilo porque {{serverLabel}} no está configurado en este dispositivo.",
       addHost:
-        "Agregue el host en Configuración o abra un agente en un servidor configurado para continuar.",
+        "Agregue el host en Configuración o abra un hilo en un servidor configurado para continuar.",
       preparingSession: "Preparando sesión{{serverLabel}}...",
       connecting: "Conectando a{{serverLabel}}...",
-      showSoon: "Le mostraremos a este agente en un momento.",
-      showWhenOnline: "Le mostraremos a este agente una vez que el anfitrión esté en línea.",
+      showSoon: "Mostraremos este hilo en un momento.",
+      showWhenOnline: "Mostraremos este hilo cuando el host esté en línea.",
       reconnectingTo: "Reconectándose a{{serverLabel}}...",
-      showAgainWhenReachable:
-        "Le mostraremos a este agente nuevamente tan pronto como podamos comunicarnos con el anfitrión.",
+      showAgainWhenReachable: "Volveremos a mostrar este hilo en cuanto se pueda acceder al host.",
     },
     archived: {
-      callout: "Este agente está archivado.",
+      callout: "Este hilo está archivado.",
       unarchive: "Desarchivar",
     },
   },
   sessions: {
     title: "Historial",
-    empty: "Aún no hay sesiones",
-    noMatches: "No hay sesiones que coincidan",
+    empty: "Aún no hay hilos",
+    noMatches: "No hay hilos que coincidan",
     tooManyMatches: "Demasiadas coincidencias: acota la búsqueda",
     messageSearchPartial_one: "No se pudo buscar en el texto de 1 sesión",
     messageSearchPartial_other: "No se pudo buscar en el texto de {{count}} sesiones",
@@ -482,7 +481,7 @@ export const es: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "Nueva sesión",
+    fallbackTitle: "Nuevo hilo",
     messageMatch: {
       user: "Tú:",
       assistant: "Respuesta:",
@@ -510,7 +509,8 @@ export const es: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "Hostfuera de línea",
-      runningAgent: "Este agente todavía está ejecutándose. Archivarlo detendrá al agente.",
+      runningAgent:
+        "El agente de este hilo todavía se está ejecutando. Archivar el hilo lo detendrá.",
       archive: "Archivo",
     },
   },
@@ -528,12 +528,12 @@ export const es: TranslationResources = {
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
       copyMessage: "Copiar mensaje",
-      forkMenu: "Bifurcar mensaje",
+      forkMenu: "Bifurcar el hilo desde aquí",
       forkInNewTab: "Bifurcar en una pestaña nueva",
       forkInNewWorkspace: "Bifurcar en un espacio de trabajo nuevo",
       forkUnavailable: "Actualiza el host para usar esto.",
       forkMissingWorkspace: "Este agente no está en un espacio de trabajo.",
-      forkFailed: "No se pudo bifurcar el chat",
+      forkFailed: "No se pudo bifurcar el hilo",
       openFile: "Abrir archivo",
       copied: "Copiado",
     },
@@ -1273,14 +1273,14 @@ export const es: TranslationResources = {
     tabs: {
       loading: "Cargando...",
       modified: "Cambios sin guardar",
-      loadingAgentTitle: "Título del agente de carga",
+      loadingAgentTitle: "Cargando el título del hilo",
       fallback: {
-        newAgent: "Nuevo agente",
+        newAgent: "Nuevo hilo",
         setup: "Configuración",
         workspaceSetup: "Configuración deWorkspace",
         terminal: "Terminal",
         browser: "Navegador",
-        agent: "Agent",
+        agent: "Hilo",
         workspace: "Workspace",
       },
       switcher: {
@@ -1291,7 +1291,7 @@ export const es: TranslationResources = {
       menu: {
         openFor: "Menú abierto para{{label}}",
         copyResumeCommand: "Copiar comando de reanudación",
-        copyAgentId: "Copiar ID del agente",
+        copyAgentId: "Copiar ID del hilo",
         copyTerminalId: "Copiar ID del terminal",
         copyFilePath: "Copy file path",
         rename: "Rebautizar",
@@ -1306,12 +1306,12 @@ export const es: TranslationResources = {
           "Vuelva a cargar el agente para actualizar habilidades, MCP o estado de inicio de sesión.",
         close: "Cerrar",
         renameTerminal: "Cambiar nombre de terminal",
-        renameAgent: "Cambiar nombre del agente",
+        renameAgent: "Cambiar nombre del hilo",
       },
       actions: {
         exitFocusMode: "Salir del modo de concentración",
         newTab: "Nueva pestaña",
-        newAgent: "Nuevo agente",
+        newAgent: "Nuevo hilo",
         newTerminal: "Nueva terminal",
         preparingTerminal: "Preparando la pestaña del terminal",
         preparingTerminalTooltip: "Preparando terminal...",
@@ -1336,7 +1336,7 @@ export const es: TranslationResources = {
       },
       toasts: {
         copyFailed: "Copia fallida",
-        agentIdCopiedLabel: "AgentID",
+        agentIdCopiedLabel: "ID del hilo",
         terminalIdCopiedLabel: "ID del terminal",
         resumeCommandCopiedLabel: "reanudar el comando",
         filePathCopiedLabel: "File path",
@@ -1345,7 +1345,7 @@ export const es: TranslationResources = {
         reloadingAgent: "Agente de recarga...",
         reloadedAgent: "Agente recargado",
         failedToReloadAgent: "No se pudo recargar el agente",
-        failedToCloseAgent: "No se pudo cerrar el agente",
+        failedToCloseAgent: "No se pudo cerrar el hilo",
       },
       confirmations: {
         unsavedTitle: "Cambios sin guardar",
@@ -1361,23 +1361,23 @@ export const es: TranslationResources = {
         closeTerminalTitle: "¿Cerrar terminal?",
         closeTerminalMessage:
           "Cualquier proceso en ejecución en esta terminal se detendrá inmediatamente.",
-        archiveRunningAgentTitle: "¿Agente de ejecución de archivos?",
+        archiveRunningAgentTitle: "¿Archivar el hilo en ejecución?",
         archiveRunningAgentMessage:
-          "Este agente todavía está ejecutándose. Archivarlo detendrá al agente y cerrará la pestaña.",
+          "El agente de este hilo todavía se está ejecutando. Archivar el hilo lo detendrá y cerrará la pestaña.",
         closeTabsLeftTitle: "¿Cerrar pestañas a la izquierda?",
         closeTabsRightTitle: "¿Cerrar pestañas a la derecha?",
         closeOtherTabsTitle: "¿Cerrar otras pestañas?",
         bulk: {
-          all: "Esto archivará los agentes{{agents}}, cerrará los terminales{{terminals}}y cerrará las pestañas{{tabs}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
+          all: "Esto archivará {{agents}} hilo(s), cerrará los terminales{{terminals}}y cerrará las pestañas{{tabs}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
           agentsAndTerminals:
-            "Esto archivará los agentes{{agents}}y cerrará los terminales{{terminals}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
+            "Esto archivará {{agents}} hilo(s) y cerrará los terminales{{terminals}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
           terminalsAndTabs:
             "Esto cerrará los terminales{{terminals}}y cerrará las pestañas{{tabs}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
-          agentsAndTabs: "Esto archivará los agentes{{agents}}y cerrará las pestañas{{tabs}}.",
+          agentsAndTabs: "Esto archivará {{agents}} hilo(s) y cerrará {{tabs}} pestaña(s).",
           terminals:
             "Esto cerrará los terminales{{terminals}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
           tabs: "Esto cerrará las pestañas{{tabs}}.",
-          agents: "Esto archivará los agentes{{agents}}.",
+          agents: "Esto archivará {{agents}} hilo(s).",
         },
       },
     },
@@ -1385,7 +1385,7 @@ export const es: TranslationResources = {
       actions: {
         workspaceActions: "AccionesWorkspace",
         workspaceActionsUnhealthy: "Acciones del workspace, hay un servicio con problemas",
-        newAgent: "Nuevo agente",
+        newAgent: "Nuevo hilo",
         newTerminal: "Nueva terminal",
         newBrowser: "Nueva pestaña del navegador",
         importSession: "Importar sesión",
@@ -2103,7 +2103,7 @@ export const es: TranslationResources = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "Hilo",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -2714,7 +2714,7 @@ export const es: TranslationResources = {
       both: "Rebobinar conversaciones y archivos",
     },
     errors: {
-      failed: "No se pudo rebobinar el agente",
+      failed: "No se pudo rebobinar el hilo",
     },
   },
   diffViewer: {
@@ -2743,7 +2743,7 @@ export const es: TranslationResources = {
     parent: {
       backToParent: "Volver al padre",
       backTo: "Volver a {{label}}",
-      parentAgent: "Agente padre",
+      parentAgent: "Supervisor",
       openParent: "Abrir padre",
     },
     title: "Hilos",
@@ -2797,8 +2797,8 @@ export const es: TranslationResources = {
   panels: {
     loadFailed: "No se pudo cargar este panel. Comprueba la conexión y vuelve a intentarlo.",
     draft: {
-      newAgent: "Nuevo agente",
-      creatingAgent: "Agente creador",
+      newAgent: "Nuevo hilo",
+      creatingAgent: "Creando hilo",
     },
     file: {
       filePanels: {
@@ -3026,7 +3026,7 @@ export const es: TranslationResources = {
     feedback: {
       send: "Enviar comentarios ({{count}})",
       sending: "Enviando comentarios ({{count}})",
-      chooseAgent: "Elegir un agente",
+      chooseAgent: "Elegir un hilo",
       sent: "Comentarios enviados a {{recipient}}",
       "no-agents": "Abre una pestaña de agente en este espacio de trabajo para enviar comentarios.",
       disconnected: "Conéctate al host para enviar comentarios.",
@@ -3656,7 +3656,7 @@ export const es: TranslationResources = {
       },
       commandLine: {
         title: "línea de comando",
-        description: "Agentes de control y script desde tu terminal",
+        description: "Controla tus hilos y automatízalos desde tu terminal",
         accessibilityLabel: "Instalar la CLI de Vorteo",
       },
     },
@@ -3779,7 +3779,7 @@ export const es: TranslationResources = {
         unavailable: "Conéctese a este host para administrar la orquestación",
         enableTools: {
           title: "Habilitar herramientasVorteo",
-          hint: "Los agentes podrán gestionar árboles de trabajo, agentes y horarios.",
+          hint: "Los agentes podrán gestionar árboles de trabajo, hilos y horarios.",
           accessibilityLabel: "Inyectar herramientasVorteo",
           updateFailed: "No se pudieron actualizar las herramientas de Vorteo.",
         },
@@ -3798,9 +3798,9 @@ export const es: TranslationResources = {
       agents: {
         unavailable: "Connect to this host to manage agents",
         resumeOnStartup: {
-          title: "Reanudar agentes tras reiniciar",
-          info: "Envía el mensaje de reanudación solo a sesiones de Codex aptas y ya cargadas. Las sesiones sin cargar y los proveedores no compatibles requieren reanudación manual. Las continuaciones de reinicio con seguimiento son independientes.",
-          hint: "Reanudar automáticamente las sesiones cargadas aptas.",
+          title: "Reanudar hilos tras reiniciar",
+          info: "Envía el mensaje de reanudación solo a hilos de Codex aptos y ya cargados. Los hilos sin cargar y los proveedores no compatibles requieren reanudación manual. Las continuaciones de reinicio con seguimiento son independientes.",
+          hint: "Reanudar automáticamente los hilos cargados aptos.",
           prompt: "Mensaje de reanudación",
           edit: "Editar",
           editAccessibilityLabel: "Editar mensaje",
@@ -3848,7 +3848,7 @@ export const es: TranslationResources = {
         unavailable: "Conéctese a este host para administrar perfiles de agente",
         unsupported: "Este host ejecuta un daemon que aún no admite perfiles de agente",
         emptyState:
-          "Aún no hay perfiles. Agregue uno para iniciar agentes con un proveedor y un modelo guardados.",
+          "Aún no hay perfiles. Agregue uno para iniciar hilos con un proveedor y un modelo guardados.",
         addProfileTitle: "Agregar perfil de agente",
         newProfile: "Nuevo perfil",
         editProfile: "Editar perfil",
@@ -3871,7 +3871,7 @@ export const es: TranslationResources = {
         featureCountOne: "{{count}} característica",
         notesLabel: "Cuándo usarlo",
         notesPlaceholder: "Úselo para trabajo de UI: componentes, diseño y tokens de diseño.",
-        notesHint: "Ayuda a los agentes a elegir este perfil al iniciar otro agente.",
+        notesHint: "Ayuda a los agentes a elegir este perfil al iniciar otro hilo.",
         save: "Guardar",
         saving: "Guardando...",
         remove: "Eliminar",

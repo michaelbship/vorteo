@@ -1568,7 +1568,7 @@ function RemoveProviderRow({
   const remove = useCallback(async () => {
     const confirmed = await confirmDialog({
       title: `Remove ${family.name} from Vorteo?`,
-      message: `${family.name} stops appearing for new chats in every environment. Saved profiles, credentials and chat history stay, and you can restore it from Add provider.`,
+      message: `${family.name} stops appearing for new threads in every environment. Saved profiles, credentials and thread history stay, and you can restore it from Add provider.`,
       confirmLabel: "Remove provider",
       destructive: true,
     });

@@ -133,8 +133,8 @@ export const ru: TranslationResources = {
       actions: "Действия",
       files: "Файлы",
       workspaces: "Рабочие пространства",
-      agents: "Агенты",
-      newAgent: "Новый агент",
+      agents: "Беседы",
+      newAgent: "Новая беседа",
       open: "Открыть {{name}}",
       openInSidePane: "Открыть {{name}} в боковой панели",
       openInFocusedPane: "Открыть {{name}} в активной области",
@@ -245,7 +245,7 @@ export const ru: TranslationResources = {
       failedToSend: "Не удалось отправить сообщение",
       connectionLostWhileSending:
         "Соединение потеряно при отправке. Проверьте, дошло ли сообщение, прежде чем отправлять снова.",
-      failedToCreateAgent: "Не удалось создать агента.",
+      failedToCreateAgent: "Не удалось создать беседу.",
       noHostSelected: "Хост не выбран",
       initialPromptRequired: "Необходим инициализирующий промпт",
       alreadyLoading: "Уже загружается",
@@ -256,8 +256,8 @@ export const ru: TranslationResources = {
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
     },
     clientCommands: {
-      archiveAgent: "Архивировать текущего агента",
-      freshDraft: "Архивировать этого агента и создать новый черновик",
+      archiveAgent: "Архивировать текущую беседу",
+      freshDraft: "Архивировать эту беседу и создать новый черновик",
     },
     github: {
       searching: "Идет поиск...",
@@ -303,7 +303,7 @@ export const ru: TranslationResources = {
   agentStream: {
     empty: "Начните общаться с этим агентом...",
     scrollToBottom: "Прокрутить вниз",
-    historyLoadFailed: "Не удалось загрузить историю агента",
+    historyLoadFailed: "Не удалось загрузить историю беседы",
     messageCapped: "Это сообщение было обрезано ({{bytes}} байт).",
     permission: {
       rejectedPlan: "Отклонённый план",
@@ -328,37 +328,37 @@ export const ru: TranslationResources = {
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      notFound: "Агент не найден",
-      failedToLoad: "Не удалось загрузить агента",
+      notFound: "Беседа не найдена",
+      failedToLoad: "Не удалось загрузить беседу",
       reconnecting: "Повторное подключение к хосту",
       updating: "Обновление сообщений",
-      timelineSyncFailed: "Не удалось обновить историю агента.",
+      timelineSyncFailed: "Не удалось обновить историю беседы.",
       timelineSyncRetrying: "Повторная попытка…",
-      archivingTitle: "Агент перемещается в архив...",
-      archivingSubtitle: "Подождите, пока агент будет перемещён в архив.",
+      archivingTitle: "Беседа перемещается в архив...",
+      archivingSubtitle: "Подождите, пока беседа будет перемещена в архив.",
     },
     unavailable: {
       selectedHost: "Выбранный хост",
       unknownHost:
-        "Невозможно открыть этого агента, поскольку {{serverLabel}} не настроен на этом устройстве.",
+        "Невозможно открыть эту беседу, поскольку {{serverLabel}} не настроен на этом устройстве.",
       addHost:
-        "Добавьте хост в настройках или откройте агента на настроенном хосте, чтобы продолжить.",
+        "Добавьте хост в настройках или откройте беседу на настроенном хосте, чтобы продолжить.",
       preparingSession: "Подготовка сессии на хосте {{serverLabel}}...",
       connecting: "Подключение к {{serverLabel}}...",
-      showSoon: "Агент скоро появится.",
-      showWhenOnline: "Агент появится, как только хост будет в сети.",
+      showSoon: "Беседа скоро появится.",
+      showWhenOnline: "Беседа появится, как только хост будет в сети.",
       reconnectingTo: "Повторное подключение к {{serverLabel}}...",
-      showAgainWhenReachable: "Агент снова появится, как только хост станет доступен.",
+      showAgainWhenReachable: "Беседа снова появится, как только хост станет доступен.",
     },
     archived: {
-      callout: "Этот агент находится в архиве",
+      callout: "Эта беседа находится в архиве",
       unarchive: "Разархивировать",
     },
   },
   sessions: {
     title: "История",
-    empty: "Сессий пока нет",
-    noMatches: "Подходящих сессий не найдено",
+    empty: "Бесед пока нет",
+    noMatches: "Подходящих бесед не найдено",
     tooManyMatches: "Слишком много совпадений — уточните запрос",
     messageSearchPartial_one: "В 1 сессии не удалось выполнить поиск по тексту сообщений",
     messageSearchPartial_other:
@@ -371,7 +371,7 @@ export const ru: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "Новая сессия",
+    fallbackTitle: "Новая беседа",
     messageMatch: {
       user: "Вы:",
       assistant: "Ответ:",
@@ -399,7 +399,8 @@ export const ru: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "Хост не в сети",
-      runningAgent: "Этот агент всё ещё работает. Перемещение в архив остановит его.",
+      runningAgent:
+        "Агент в этой беседе всё ещё работает. Перемещение беседы в архив остановит его.",
       archive: "Архивировать",
     },
   },
@@ -417,12 +418,12 @@ export const ru: TranslationResources = {
       copyCode: "Скопировать код",
       copyTurn: "Скопировать ответ",
       copyMessage: "Копировать сообщение",
-      forkMenu: "Форкнуть чат отсюда",
+      forkMenu: "Форкнуть беседу отсюда",
       forkInNewTab: "Создать форк в новой вкладке",
       forkInNewWorkspace: "Создать форк в новом рабочем пространстве",
       forkUnavailable: "Обновите хост, чтобы использовать эту функцию.",
       forkMissingWorkspace: "Этот агент не связан с рабочим пространством.",
-      forkFailed: "Не удалось создать форк чата",
+      forkFailed: "Не удалось создать форк беседы",
       openFile: "Открыть файл",
       copied: "Скопировано",
     },
@@ -1161,14 +1162,14 @@ export const ru: TranslationResources = {
     tabs: {
       loading: "Загрузка...",
       modified: "Несохранённые изменения",
-      loadingAgentTitle: "Загрузка названия агента",
+      loadingAgentTitle: "Загрузка названия беседы",
       fallback: {
-        newAgent: "Новый агент",
+        newAgent: "Новая беседа",
         setup: "Настройка",
         workspaceSetup: "Настройка рабочего пространства",
         terminal: "Терминал",
         browser: "Браузер",
-        agent: "Агент",
+        agent: "Беседа",
         workspace: "Рабочее пространство",
       },
       switcher: {
@@ -1179,7 +1180,7 @@ export const ru: TranslationResources = {
       menu: {
         openFor: "Открыть меню для {{label}}",
         copyResumeCommand: "Копировать команду продолжения",
-        copyAgentId: "Скопировать идентификатор агента",
+        copyAgentId: "Скопировать идентификатор беседы",
         copyTerminalId: "Скопировать идентификатор терминала",
         copyFilePath: "Скопировать путь к файлу",
         rename: "Переименовать",
@@ -1193,12 +1194,12 @@ export const ru: TranslationResources = {
         reloadAgentTooltip: "Перезагрузите агента, чтобы обновить навыки, MCP или статус входа.",
         close: "Закрыть",
         renameTerminal: "Переименовать терминал",
-        renameAgent: "Переименовать агента",
+        renameAgent: "Переименовать беседу",
       },
       actions: {
         exitFocusMode: "Выйти из режима фокусировки",
         newTab: "Новая вкладка",
-        newAgent: "Новый агент",
+        newAgent: "Новая беседа",
         newTerminal: "Новый терминал",
         preparingTerminal: "Подготовка вкладки терминала",
         preparingTerminalTooltip: "Подготовка терминала...",
@@ -1223,7 +1224,7 @@ export const ru: TranslationResources = {
       },
       toasts: {
         copyFailed: "Не удалось скопировать",
-        agentIdCopiedLabel: "ID агента",
+        agentIdCopiedLabel: "ID беседы",
         terminalIdCopiedLabel: "Идентификатор терминала",
         resumeCommandCopiedLabel: "команда продолжения",
         filePathCopiedLabel: "Путь к файлу",
@@ -1232,7 +1233,7 @@ export const ru: TranslationResources = {
         reloadingAgent: "Перезагрузка агента...",
         reloadedAgent: "Агент перезагружен",
         failedToReloadAgent: "Не удалось перезагрузить агента",
-        failedToCloseAgent: "Не удалось закрыть агента",
+        failedToCloseAgent: "Не удалось закрыть беседу",
       },
       confirmations: {
         unsavedTitle: "Несохранённые изменения",
@@ -1248,23 +1249,23 @@ export const ru: TranslationResources = {
         closeTerminalTitle: "Закрыть терминал?",
         closeTerminalMessage:
           "Любой запущенный процесс в этом терминале будет немедленно остановлен.",
-        archiveRunningAgentTitle: "Архивировать работающего агента?",
+        archiveRunningAgentTitle: "Архивировать выполняющуюся беседу?",
         archiveRunningAgentMessage:
-          "Этот агент всё ещё работает. При архивировании агент будет остановлен, а вкладка закрыта.",
+          "Агент в этой беседе всё ещё работает. При архивировании беседы агент будет остановлен, а вкладка — закрыта.",
         closeTabsLeftTitle: "Закрыть вкладки слева?",
         closeTabsRightTitle: "Закрыть вкладки справа?",
         closeOtherTabsTitle: "Закрыть другие вкладки?",
         bulk: {
-          all: "Будут архивированы агенты ({{agents}}), закрыты терминалы ({{terminals}}) и вкладки ({{tabs}}). Все запущенные процессы в закрытых терминалах будут немедленно остановлены.",
+          all: "Будут архивированы беседы ({{agents}}), закрыты терминалы ({{terminals}}) и вкладки ({{tabs}}). Все запущенные процессы в закрытых терминалах будут немедленно остановлены.",
           agentsAndTerminals:
-            "Будут архивированы агенты ({{agents}}) и закрыты терминалы ({{terminals}}). Все запущенные процессы в закрытых терминалах будут немедленно остановлены.",
+            "Будут архивированы беседы ({{agents}}) и закрыты терминалы ({{terminals}}). Все запущенные процессы в закрытых терминалах будут немедленно остановлены.",
           terminalsAndTabs:
             "Будут закрыты терминалы ({{terminals}}) и вкладки ({{tabs}}). Все запущенные процессы в закрытых терминалах будут немедленно остановлены.",
-          agentsAndTabs: "Будут архивированы агенты ({{agents}}) и закрыты вкладки ({{tabs}}).",
+          agentsAndTabs: "Будут архивированы беседы ({{agents}}) и закрыты вкладки ({{tabs}}).",
           terminals:
             "Будут закрыты терминалы ({{terminals}}). Все запущенные процессы в них будут немедленно остановлены.",
           tabs: "Будут закрыты вкладки ({{tabs}}).",
-          agents: "Будут архивированы агенты ({{agents}}).",
+          agents: "Будут архивированы беседы ({{agents}}).",
         },
       },
     },
@@ -1272,7 +1273,7 @@ export const ru: TranslationResources = {
       actions: {
         workspaceActions: "Действия с рабочим пространством",
         workspaceActionsUnhealthy: "Действия с рабочим пространством, есть неисправный сервис",
-        newAgent: "Новый агент",
+        newAgent: "Новая беседа",
         newTerminal: "Новый терминал",
         newBrowser: "Новая вкладка браузера",
         importSession: "Импортировать сессию",
@@ -1976,7 +1977,7 @@ export const ru: TranslationResources = {
     },
     launch: {
       title: "Что запустить",
-      chat: "Чат",
+      chat: "Беседа",
       terminal: "Терминал",
       manageProfiles: "Управление профилями терминала",
       submit: "Запустить",
@@ -2591,7 +2592,7 @@ export const ru: TranslationResources = {
       both: "Откатить диалог и файлы",
     },
     errors: {
-      failed: "Не удалось откатить состояние агента",
+      failed: "Не удалось откатить беседу",
     },
   },
   diffViewer: {
@@ -2620,7 +2621,7 @@ export const ru: TranslationResources = {
     parent: {
       backToParent: "Назад к родителю",
       backTo: "Назад к {{label}}",
-      parentAgent: "Родительский агент",
+      parentAgent: "Руководитель",
       openParent: "Открыть родителя",
     },
     title: "Треды",
@@ -2674,8 +2675,8 @@ export const ru: TranslationResources = {
   panels: {
     loadFailed: "Не удалось загрузить панель. Проверьте подключение и повторите попытку.",
     draft: {
-      newAgent: "Новый агент",
-      creatingAgent: "Создание агента",
+      newAgent: "Новая беседа",
+      creatingAgent: "Создание беседы",
     },
     file: {
       filePanels: {
@@ -2904,7 +2905,7 @@ export const ru: TranslationResources = {
     feedback: {
       send: "Отправить отзыв ({{count}})",
       sending: "Отправка отзыва ({{count}})",
-      chooseAgent: "Выберите агента",
+      chooseAgent: "Выберите беседу",
       sent: "Отзыв отправлен: {{recipient}}",
       "no-agents": "Откройте вкладку агента в этой рабочей области, чтобы отправить отзыв.",
       disconnected: "Подключитесь к хосту, чтобы отправить отзыв.",
@@ -3535,7 +3536,7 @@ export const ru: TranslationResources = {
       },
       commandLine: {
         title: "Командная строка",
-        description: "Управляйте агентами и автоматизируйте их работу из терминала",
+        description: "Управляйте беседами и автоматизируйте работу из терминала",
         accessibilityLabel: "Установить Vorteo CLI",
       },
     },
@@ -3662,7 +3663,7 @@ export const ru: TranslationResources = {
         unavailable: "Подключитесь к этому хосту, чтобы управлять оркестрацией.",
         enableTools: {
           title: "Включить инструменты Vorteo",
-          hint: "Агенты смогут управлять worktree, агентами и расписаниями.",
+          hint: "Агенты смогут управлять worktree, беседами и расписаниями.",
           accessibilityLabel: "Добавить инструменты Vorteo",
           updateFailed: "Не удалось обновить инструменты Vorteo.",
         },
@@ -3681,9 +3682,9 @@ export const ru: TranslationResources = {
       agents: {
         unavailable: "Подключитесь к этому хосту, чтобы управлять агентами",
         resumeOnStartup: {
-          title: "Возобновлять агентов после перезапуска",
-          info: "Отправляет сообщение для продолжения только подходящим, уже загруженным сеансам Codex. Незагруженные сеансы и неподдерживаемые провайдеры требуют ручного возобновления. Продолжения через отслеживаемый перезапуск работают отдельно.",
-          hint: "Автоматически возобновлять подходящие загруженные сеансы.",
+          title: "Возобновлять беседы после перезапуска",
+          info: "Отправляет сообщение для продолжения только подходящим, уже загруженным беседам на Codex. Незагруженные беседы и неподдерживаемые провайдеры требуют ручного возобновления. Продолжения через отслеживаемый перезапуск работают отдельно.",
+          hint: "Автоматически возобновлять подходящие загруженные беседы.",
           prompt: "Сообщение для продолжения",
           edit: "Редактировать",
           editAccessibilityLabel: "Изменить сообщение",
@@ -3732,7 +3733,7 @@ export const ru: TranslationResources = {
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями агентов",
         unsupported: "На этом хосте запущен демон, который пока не поддерживает профили агентов",
         emptyState:
-          "Пока нет профилей. Добавьте один, чтобы запускать агентов с сохранённым провайдером и моделью.",
+          "Пока нет профилей. Добавьте один, чтобы запускать беседы с сохранённым провайдером и моделью.",
         addProfileTitle: "Добавить профиль агента",
         newProfile: "Новый профиль",
         editProfile: "Изменить профиль",
@@ -3755,7 +3756,7 @@ export const ru: TranslationResources = {
         featureCountOne: "{{count}} функция",
         notesLabel: "Когда использовать",
         notesPlaceholder: "Используйте для работы над UI — компоненты, макет и токены дизайна.",
-        notesHint: "Помогает агентам выбрать этот профиль при запуске другого агента.",
+        notesHint: "Помогает агентам выбрать этот профиль при запуске другой беседы.",
         save: "Сохранить",
         saving: "Сохранение...",
         remove: "Удалить",

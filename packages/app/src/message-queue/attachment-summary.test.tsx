@@ -54,7 +54,7 @@ vi.mock("./use-message-queue", () => ({
       revision: 0,
       paused: state.paused,
       deliveryError: state.goalError
-        ? "A goal change could not be confirmed. Review and set the task goal before continuing."
+        ? "A goal change could not be confirmed. Review and set the thread goal before continuing."
         : undefined,
       items: state.empty
         ? []

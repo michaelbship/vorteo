@@ -108,12 +108,12 @@ describe("resolveSchedule target line", () => {
     const result = resolve(schedule, {
       agents: [[`host-1:${AGENT_ID}`, { title: "  ", provider: "codex" }]],
     });
-    expect(result.target.label).toBe("Untitled agent");
+    expect(result.target.label).toBe("Untitled thread");
   });
 
   it("labels a gone agent target as unavailable with no glyph", () => {
     const schedule = makeSchedule({ target: { type: "agent", agentId: AGENT_ID } });
-    expect(resolve(schedule).target).toEqual({ label: "Agent unavailable", provider: null });
+    expect(resolve(schedule).target).toEqual({ label: "Thread unavailable", provider: null });
   });
 
   it("names a new-agent cwd by matched project, else the shortened path", () => {

@@ -626,6 +626,6 @@ describe("fetchAgentHistoryPage", () => {
         ] satisfies AgentHistoryHost[],
         cursorByServerId: null,
       }),
-    ).rejects.toThrow("No connected hosts could load agent history");
+    ).rejects.toThrow("No connected hosts could load thread history");
   });
 });

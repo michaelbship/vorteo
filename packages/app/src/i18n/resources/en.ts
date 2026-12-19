@@ -574,8 +574,8 @@ export const en = {
       actions: "Actions",
       files: "Files",
       workspaces: "Workspaces",
-      agents: "Agents",
-      newAgent: "New agent",
+      agents: "Threads",
+      newAgent: "New thread",
       open: "Open {{name}}",
       openInSidePane: "Open {{name}} in side pane",
       openInFocusedPane: "Open {{name}} in focused pane",
@@ -687,7 +687,7 @@ export const en = {
       failedToSend: "Failed to send message",
       connectionLostWhileSending:
         "Connection lost while sending. Check whether the message arrived before resending.",
-      failedToCreateAgent: "Failed to create agent",
+      failedToCreateAgent: "Failed to create thread",
       noHostSelected: "No host selected",
       initialPromptRequired: "Initial prompt is required",
       alreadyLoading: "Already loading",
@@ -697,8 +697,8 @@ export const en = {
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
     clientCommands: {
-      archiveAgent: "Archive the current agent",
-      freshDraft: "Archive this agent and start a fresh draft",
+      archiveAgent: "Archive the current thread",
+      freshDraft: "Archive this thread and start a fresh draft",
     },
     github: {
       searching: "Searching...",
@@ -744,7 +744,7 @@ export const en = {
   agentStream: {
     empty: "Start chatting with this agent...",
     scrollToBottom: "Scroll to bottom",
-    historyLoadFailed: "Couldn't load agent history",
+    historyLoadFailed: "Couldn't load thread history",
     messageCapped: "This message was capped ({{bytes}} bytes).",
     permission: {
       rejectedPlan: "Rejected plan",
@@ -765,8 +765,8 @@ export const en = {
   },
   agentPanel: {
     states: {
-      notFound: "Agent not found",
-      failedToLoad: "Failed to load agent",
+      notFound: "Thread not found",
+      failedToLoad: "Failed to load thread",
       providerUnavailable: "This thread's account is unavailable",
       providerRecovery:
         "Choose a profile to continue this thread. Your conversation history, tasks, and journal stay intact in this thread.",
@@ -808,32 +808,32 @@ export const en = {
       loadingProviders: "Loading available providers...",
       reconnecting: "Reconnecting to host",
       updating: "Updating messages",
-      timelineSyncFailed: "Couldn't refresh agent history.",
+      timelineSyncFailed: "Couldn't refresh thread history.",
       timelineSyncRetrying: "Retrying…",
-      archivingTitle: "Archiving agent...",
-      archivingSubtitle: "Please wait while we archive this agent.",
+      archivingTitle: "Archiving thread...",
+      archivingSubtitle: "Please wait while we archive this thread.",
     },
     unavailable: {
       selectedHost: "Selected host",
       unknownHost:
-        "Cannot open this agent because {{serverLabel}} is not configured on this device.",
-      addHost: "Add the host in Settings or open an agent on a configured server to continue.",
+        "Cannot open this thread because {{serverLabel}} is not configured on this device.",
+      addHost: "Add the host in Settings or open a thread on a configured server to continue.",
       preparingSession: "Preparing {{serverLabel}} session...",
       connecting: "Connecting to {{serverLabel}}...",
-      showSoon: "We will show this agent in a moment.",
-      showWhenOnline: "We will show this agent once the host is online.",
+      showSoon: "We will show this thread in a moment.",
+      showWhenOnline: "We will show this thread once the host is online.",
       reconnectingTo: "Reconnecting to {{serverLabel}}...",
-      showAgainWhenReachable: "We will show this agent again as soon as the host is reachable.",
+      showAgainWhenReachable: "We will show this thread again as soon as the host is reachable.",
     },
     archived: {
-      callout: "This agent is archived",
+      callout: "This thread is archived",
       unarchive: "Unarchive",
     },
   },
   sessions: {
     title: "History",
-    empty: "No sessions yet",
-    noMatches: "No sessions match",
+    empty: "No threads yet",
+    noMatches: "No threads match",
     tooManyMatches: "Too many matches — narrow your search",
     messageSearchPartial_one: "1 session could not be searched by message text",
     messageSearchPartial_other: "{{count}} sessions could not be searched by message text",
@@ -845,7 +845,7 @@ export const en = {
     },
   },
   agentList: {
-    fallbackTitle: "New session",
+    fallbackTitle: "New thread",
     messageMatch: {
       user: "You:",
       assistant: "Reply:",
@@ -873,7 +873,7 @@ export const en = {
     },
     archiveSheet: {
       hostOffline: "Host offline",
-      runningAgent: "This agent is still running. Archiving it will stop the agent.",
+      runningAgent: "The agent in this thread is still running. Archiving the thread will stop it.",
       archive: "Archive",
     },
   },
@@ -891,12 +891,12 @@ export const en = {
       copyCode: "Copy code",
       copyTurn: "Copy turn",
       copyMessage: "Copy message",
-      forkMenu: "Fork chat from here",
+      forkMenu: "Fork thread from here",
       forkInNewTab: "Fork in a new tab",
       forkInNewWorkspace: "Fork in a new workspace",
       forkUnavailable: "Update the host to use this.",
       forkMissingWorkspace: "This agent is not in a workspace.",
-      forkFailed: "Failed to fork chat",
+      forkFailed: "Failed to fork thread",
       openFile: "Open file",
       copied: "Copied",
     },
@@ -1082,7 +1082,7 @@ export const en = {
         afterTurn: "Switch on next turn",
         stopAndSwitch: "Stop turn and switch",
         stopping: "Stopping turn...",
-        newTask: "New task instead",
+        newTask: "New thread instead",
         historyLookups:
           "Let the new session look up this thread's earlier tool results, such as files it read and command output, with its history tool. They may come from another provider, so this sends them to the new one when it asks. Turning it off stops the history tool only: a session that can run commands on this computer could still read them.",
         historyLookupsDeclined: "You did not allow this on an earlier switch of this thread.",
@@ -1680,14 +1680,14 @@ export const en = {
     tabs: {
       loading: "Loading...",
       modified: "Unsaved changes",
-      loadingAgentTitle: "Loading agent title",
+      loadingAgentTitle: "Loading thread title",
       fallback: {
-        newAgent: "New agent",
+        newAgent: "New thread",
         setup: "Setup",
         workspaceSetup: "Workspace setup",
         terminal: "Terminal",
         browser: "Browser",
-        agent: "Agent",
+        agent: "Thread",
         workspace: "Workspace",
       },
       switcher: {
@@ -1698,7 +1698,7 @@ export const en = {
       menu: {
         openFor: "Open menu for {{label}}",
         copyResumeCommand: "Copy resume command",
-        copyAgentId: "Copy agent id",
+        copyAgentId: "Copy thread id",
         copyTerminalId: "Copy terminal id",
         copyFilePath: "Copy file path",
         rename: "Rename",
@@ -1712,12 +1712,12 @@ export const en = {
         reloadAgentTooltip: "Reload agent to update skills, MCPs or login status.",
         close: "Close",
         renameTerminal: "Rename terminal",
-        renameAgent: "Rename agent",
+        renameAgent: "Rename thread",
       },
       actions: {
         exitFocusMode: "Exit focus mode",
         newTab: "New tab",
-        newAgent: "New agent",
+        newAgent: "New thread",
         newTerminal: "New terminal",
         preparingTerminal: "Preparing terminal tab",
         preparingTerminalTooltip: "Preparing terminal...",
@@ -1742,7 +1742,7 @@ export const en = {
       },
       toasts: {
         copyFailed: "Copy failed",
-        agentIdCopiedLabel: "Agent ID",
+        agentIdCopiedLabel: "Thread ID",
         terminalIdCopiedLabel: "Terminal ID",
         resumeCommandCopiedLabel: "resume command",
         filePathCopiedLabel: "File path",
@@ -1751,7 +1751,7 @@ export const en = {
         reloadingAgent: "Reloading agent...",
         reloadedAgent: "Reloaded agent",
         failedToReloadAgent: "Failed to reload agent",
-        failedToCloseAgent: "Failed to close agent",
+        failedToCloseAgent: "Failed to close thread",
       },
       confirmations: {
         close: "Close",
@@ -1765,23 +1765,23 @@ export const en = {
         bulkUnsaved: "{{count}} tab(s) have unsaved changes. Closing will discard those drafts.",
         closeTerminalTitle: "Close terminal?",
         closeTerminalMessage: "Any running process in this terminal will be stopped immediately.",
-        archiveRunningAgentTitle: "Archive running agent?",
+        archiveRunningAgentTitle: "Archive running thread?",
         archiveRunningAgentMessage:
-          "This agent is still running. Archiving it will stop the agent and close the tab.",
+          "The agent in this thread is still running. Archiving the thread will stop it and close the tab.",
         closeTabsLeftTitle: "Close tabs to the left?",
         closeTabsRightTitle: "Close tabs to the right?",
         closeOtherTabsTitle: "Close other tabs?",
         bulk: {
-          all: "This will archive {{agents}} agent(s), close {{terminals}} terminal(s), and close {{tabs}} tab(s). Any running process in a closed terminal will be stopped immediately.",
+          all: "This will archive {{agents}} thread(s), close {{terminals}} terminal(s), and close {{tabs}} tab(s). Any running process in a closed terminal will be stopped immediately.",
           agentsAndTerminals:
-            "This will archive {{agents}} agent(s) and close {{terminals}} terminal(s). Any running process in a closed terminal will be stopped immediately.",
+            "This will archive {{agents}} thread(s) and close {{terminals}} terminal(s). Any running process in a closed terminal will be stopped immediately.",
           terminalsAndTabs:
             "This will close {{terminals}} terminal(s) and close {{tabs}} tab(s). Any running process in a closed terminal will be stopped immediately.",
-          agentsAndTabs: "This will archive {{agents}} agent(s) and close {{tabs}} tab(s).",
+          agentsAndTabs: "This will archive {{agents}} thread(s) and close {{tabs}} tab(s).",
           terminals:
             "This will close {{terminals}} terminal(s). Any running process in a closed terminal will be stopped immediately.",
           tabs: "This will close {{tabs}} tab(s).",
-          agents: "This will archive {{agents}} agent(s).",
+          agents: "This will archive {{agents}} thread(s).",
         },
       },
     },
@@ -1789,7 +1789,7 @@ export const en = {
       actions: {
         workspaceActions: "Workspace actions",
         workspaceActionsUnhealthy: "Workspace actions, a service is unhealthy",
-        newAgent: "New agent",
+        newAgent: "New thread",
         newTerminal: "New terminal",
         newBrowser: "New browser tab",
         importSession: "Import session",
@@ -2278,7 +2278,7 @@ export const en = {
       agentStatus: "{{role}}: {{status}}",
       pullRequestChecks: "PR #{{number}} · {{checks}}",
       pullRequest: "PR #{{number}}",
-      noAgents: "No agents yet. Opens the issue.",
+      noAgents: "No threads yet. Opens the issue.",
       allTitle: "All Factories",
       openProject: "Open {{project}} Factory overview",
       chipCounts: "{{state}}. {{inFlight}} in flight",
@@ -2552,7 +2552,7 @@ export const en = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "Thread",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -3165,7 +3165,7 @@ export const en = {
       both: "Rewind conversation and files",
     },
     errors: {
-      failed: "Failed to rewind agent",
+      failed: "Failed to rewind thread",
     },
   },
   diffViewer: {
@@ -3193,7 +3193,7 @@ export const en = {
     parent: {
       backToParent: "Back to parent",
       backTo: "Back to {{label}}",
-      parentAgent: "Parent agent",
+      parentAgent: "Supervisor",
       openParent: "Open parent",
     },
     title: "Threads",
@@ -3260,8 +3260,8 @@ export const en = {
   panels: {
     loadFailed: "Couldn't load this panel. Check the connection and retry.",
     draft: {
-      newAgent: "New Agent",
-      creatingAgent: "Creating agent",
+      newAgent: "New Thread",
+      creatingAgent: "Creating thread",
     },
     file: {
       filePanels: {
@@ -3488,7 +3488,7 @@ export const en = {
     feedback: {
       send: "Send feedback ({{count}})",
       sending: "Sending feedback ({{count}})",
-      chooseAgent: "Choose an agent",
+      chooseAgent: "Choose a thread",
       sent: "Feedback sent to {{recipient}}",
       "no-agents": "Open an agent tab in this workspace to send feedback.",
       disconnected: "Connect to the host to send feedback.",
@@ -3661,11 +3661,11 @@ export const en = {
             description: "Open files selected in the Explorer sidebar beside your work",
           },
           diffs: {
-            label: "Clicking a change in the Explorer sidebar or a chat",
-            description: "Open diffs from Explorer and agent conversations beside your work",
+            label: "Clicking a change in the Explorer sidebar or a thread",
+            description: "Open diffs from Explorer and threads beside your work",
           },
           chatFiles: {
-            label: "Clicking a file in an agent chat",
+            label: "Clicking a file in a thread",
             description: "Open file links and tool-call files beside the conversation",
           },
           diffFiles: {
@@ -3673,8 +3673,8 @@ export const en = {
             description: "Open source files selected from a diff beside it",
           },
           subagents: {
-            label: "Clicking a subagent in an agent chat",
-            description: "Open subagents beside their parent agent",
+            label: "Clicking a subagent in a thread",
+            description: "Open subagents beside their supervisor",
           },
           pullRequests: {
             label: "Clicking a pull request in the Explorer sidebar",
@@ -4003,11 +4003,11 @@ export const en = {
           "Merge recorded in this interface build. Your daemon may run a different revision.",
         overdue: "More than a week since the last merge",
         instructions:
-          "Copy this weekly update task and run it in an agent session on your installation host. It preserves fork changes and requires approval before restarting the instance.",
+          "Copy this weekly update task and run it in a thread on your installation host. It preserves fork changes and requires approval before restarting the instance.",
         copy: "Copy host prompt",
         showPrompt: "Show prompt",
         hidePrompt: "Hide prompt",
-        copied: "Prompt copied. Paste it into an agent session on your host.",
+        copied: "Prompt copied. Paste it into a thread on your host.",
         copyFailed: "Could not copy. Show the prompt and select the text to copy it manually.",
       },
       vortonUpdates: {
@@ -4253,7 +4253,7 @@ export const en = {
       },
       commandLine: {
         title: "Command line",
-        description: "Control and script agents from your terminal",
+        description: "Control and script threads from your terminal",
         accessibilityLabel: "Install the Vorteo CLI",
       },
     },
@@ -4378,7 +4378,7 @@ export const en = {
         unavailable: "Connect to this host to manage orchestration",
         enableTools: {
           title: "Enable Vorteo tools",
-          hint: "Agents will be able to manage worktrees, agents and schedules",
+          hint: "Agents will be able to manage worktrees, threads and schedules",
           accessibilityLabel: "Inject Vorteo tools",
           updateFailed: "Unable to update Vorteo tools.",
         },
@@ -4397,9 +4397,9 @@ export const en = {
       agents: {
         unavailable: "Connect to this host to manage agents",
         resumeOnStartup: {
-          title: "Resume agents after restart",
-          info: "Send the resume prompt only to eligible, already loaded Codex sessions. Cold sessions and unsupported providers require manual resume. Existing tracked restart continuations are separate.",
-          hint: "Resume eligible loaded sessions automatically.",
+          title: "Resume threads after restart",
+          info: "Send the resume prompt only to eligible, already loaded threads on Codex. Cold threads and unsupported providers require manual resume. Existing tracked restart continuations are separate.",
+          hint: "Resume eligible loaded threads automatically.",
           prompt: "Resume prompt",
           edit: "Edit",
           editAccessibilityLabel: "Edit prompt",
@@ -4446,7 +4446,7 @@ export const en = {
         sectionTitle: "Agent profiles",
         unavailable: "Connect to this host to manage agent profiles",
         unsupported: "This host runs a daemon that does not support agent profiles yet",
-        emptyState: "No profiles yet. Add one to start agents from a saved provider and model.",
+        emptyState: "No profiles yet. Add one to start threads from a saved provider and model.",
         addProfileTitle: "Add agent profile",
         newProfile: "New profile",
         editProfile: "Edit profile",
@@ -4469,7 +4469,7 @@ export const en = {
         featureCountOne: "{{count}} feature",
         notesLabel: "When to use",
         notesPlaceholder: "Use for UI work — components, layout and design tokens.",
-        notesHint: "Helps agents choose this profile when starting another agent.",
+        notesHint: "Helps agents choose this profile when starting another thread.",
         save: "Save",
         saving: "Saving...",
         remove: "Remove",

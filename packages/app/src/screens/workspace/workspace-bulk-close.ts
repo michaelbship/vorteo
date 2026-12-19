@@ -21,17 +21,17 @@ export interface BulkCloseConfirmationLabels {
 
 export const DEFAULT_BULK_CLOSE_CONFIRMATION_LABELS: BulkCloseConfirmationLabels = {
   all: ({ agents, terminals, tabs }) =>
-    `This will archive ${agents} agent(s), close ${terminals} terminal(s), and close ${tabs} tab(s). Any running process in a closed terminal will be stopped immediately.`,
+    `This will archive ${agents} thread(s), close ${terminals} terminal(s), and close ${tabs} tab(s). Any running process in a closed terminal will be stopped immediately.`,
   agentsAndTerminals: ({ agents, terminals }) =>
-    `This will archive ${agents} agent(s) and close ${terminals} terminal(s). Any running process in a closed terminal will be stopped immediately.`,
+    `This will archive ${agents} thread(s) and close ${terminals} terminal(s). Any running process in a closed terminal will be stopped immediately.`,
   terminalsAndTabs: ({ terminals, tabs }) =>
     `This will close ${terminals} terminal(s) and close ${tabs} tab(s). Any running process in a closed terminal will be stopped immediately.`,
   agentsAndTabs: ({ agents, tabs }) =>
-    `This will archive ${agents} agent(s) and close ${tabs} tab(s).`,
+    `This will archive ${agents} thread(s) and close ${tabs} tab(s).`,
   terminals: ({ terminals }) =>
     `This will close ${terminals} terminal(s). Any running process in a closed terminal will be stopped immediately.`,
   tabs: ({ tabs }) => `This will close ${tabs} tab(s).`,
-  agents: ({ agents }) => `This will archive ${agents} agent(s).`,
+  agents: ({ agents }) => `This will archive ${agents} thread(s).`,
 };
 
 interface CloseWorkspaceTabWithCleanupInput {

@@ -160,8 +160,8 @@ export const ptBR: TranslationResources = {
       actions: "Ações",
       files: "Arquivos",
       workspaces: "Espaços de trabalho",
-      agents: "Agentes",
-      newAgent: "Novo agente",
+      agents: "Conversas",
+      newAgent: "Nova conversa",
       open: "Abrir {{name}}",
       openInSidePane: "Abrir {{name}} no painel lateral",
       openInFocusedPane: "Abrir {{name}} no painel em foco",
@@ -273,7 +273,7 @@ export const ptBR: TranslationResources = {
       failedToSend: "Falha ao enviar mensagem",
       connectionLostWhileSending:
         "Conexão perdida durante o envio. Verifique se a mensagem chegou antes de reenviar.",
-      failedToCreateAgent: "Falha ao criar agente",
+      failedToCreateAgent: "Falha ao criar conversa",
       noHostSelected: "Nenhum host selecionado",
       initialPromptRequired: "O prompt inicial é obrigatório",
       alreadyLoading: "Já está carregando",
@@ -283,8 +283,8 @@ export const ptBR: TranslationResources = {
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
     },
     clientCommands: {
-      archiveAgent: "Arquivar o agente atual",
-      freshDraft: "Arquivar este agente e iniciar um novo rascunho",
+      archiveAgent: "Arquivar a conversa atual",
+      freshDraft: "Arquivar esta conversa e iniciar um novo rascunho",
     },
     github: {
       searching: "Buscando...",
@@ -330,7 +330,7 @@ export const ptBR: TranslationResources = {
   agentStream: {
     empty: "Comece a conversar com este agente...",
     scrollToBottom: "Rolar para o fim",
-    historyLoadFailed: "Não foi possível carregar o histórico do agente",
+    historyLoadFailed: "Não foi possível carregar o histórico da conversa",
     messageCapped: "Esta mensagem foi truncada ({{bytes}} bytes).",
     permission: {
       rejectedPlan: "Plano rejeitado",
@@ -356,38 +356,38 @@ export const ptBR: TranslationResources = {
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      notFound: "Agente não encontrado",
-      failedToLoad: "Falha ao carregar agente",
+      notFound: "Conversa não encontrada",
+      failedToLoad: "Falha ao carregar conversa",
       reconnecting: "Reconectando ao host",
       updating: "Atualizando mensagens",
-      timelineSyncFailed: "Não foi possível atualizar o histórico do agente.",
+      timelineSyncFailed: "Não foi possível atualizar o histórico da conversa.",
       timelineSyncRetrying: "Tentando novamente…",
-      archivingTitle: "Arquivando agente...",
-      archivingSubtitle: "Aguarde enquanto arquivamos este agente.",
+      archivingTitle: "Arquivando conversa...",
+      archivingSubtitle: "Aguarde enquanto arquivamos esta conversa.",
     },
     unavailable: {
       selectedHost: "Host selecionado",
       unknownHost:
-        "Não é possível abrir este agente porque {{serverLabel}} não está configurado neste dispositivo.",
+        "Não é possível abrir esta conversa porque {{serverLabel}} não está configurado neste dispositivo.",
       addHost:
-        "Adicione o host nas Configurações ou abra um agente em um servidor configurado para continuar.",
+        "Adicione o host nas Configurações ou abra uma conversa em um servidor configurado para continuar.",
       preparingSession: "Preparando sessão de {{serverLabel}}...",
       connecting: "Conectando a {{serverLabel}}...",
-      showSoon: "Mostraremos este agente em instantes.",
-      showWhenOnline: "Mostraremos este agente quando o host estiver online.",
+      showSoon: "Mostraremos esta conversa em instantes.",
+      showWhenOnline: "Mostraremos esta conversa quando o host estiver online.",
       reconnectingTo: "Reconectando a {{serverLabel}}...",
       showAgainWhenReachable:
-        "Mostraremos este agente novamente assim que o host estiver acessível.",
+        "Mostraremos esta conversa novamente assim que o host estiver acessível.",
     },
     archived: {
-      callout: "Este agente está arquivado",
+      callout: "Esta conversa está arquivada",
       unarchive: "Desarquivar",
     },
   },
   sessions: {
     title: "Histórico de agentes",
-    empty: "Nenhuma sessão ainda",
-    noMatches: "Nenhuma sessão corresponde",
+    empty: "Nenhuma conversa ainda",
+    noMatches: "Nenhuma conversa corresponde",
     tooManyMatches: "Muitos resultados — refine a busca",
     messageSearchPartial_one: "Não foi possível buscar no texto de 1 sessão",
     messageSearchPartial_other: "Não foi possível buscar no texto de {{count}} sessões",
@@ -399,7 +399,7 @@ export const ptBR: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "Nova sessão",
+    fallbackTitle: "Nova conversa",
     messageMatch: {
       user: "Você:",
       assistant: "Resposta:",
@@ -427,7 +427,8 @@ export const ptBR: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "Host offline",
-      runningAgent: "Este agente ainda está em execução. Arquivá-lo interromperá o agente.",
+      runningAgent:
+        "O agente desta conversa ainda está em execução. Arquivar a conversa vai interrompê-lo.",
       archive: "Arquivar",
     },
   },
@@ -445,12 +446,12 @@ export const ptBR: TranslationResources = {
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
       copyMessage: "Copiar mensagem",
-      forkMenu: "Bifurcar mensagem",
+      forkMenu: "Bifurcar a conversa a partir daqui",
       forkInNewTab: "Bifurcar em uma nova aba",
       forkInNewWorkspace: "Bifurcar em um novo workspace",
       forkUnavailable: "Atualize o host para usar isto.",
       forkMissingWorkspace: "Este agente não está em um workspace.",
-      forkFailed: "Falha ao bifurcar o chat",
+      forkFailed: "Falha ao bifurcar a conversa",
       openFile: "Abrir arquivo",
       copied: "Copiado",
     },
@@ -1192,14 +1193,14 @@ export const ptBR: TranslationResources = {
     tabs: {
       loading: "Carregando...",
       modified: "Alterações não salvas",
-      loadingAgentTitle: "Carregando título do agente",
+      loadingAgentTitle: "Carregando título da conversa",
       fallback: {
-        newAgent: "Novo agente",
+        newAgent: "Nova conversa",
         setup: "Configuração",
         workspaceSetup: "Configuração do workspace",
         terminal: "Terminal",
         browser: "Navegador",
-        agent: "Agente",
+        agent: "Conversa",
         workspace: "Workspace",
       },
       switcher: {
@@ -1210,7 +1211,7 @@ export const ptBR: TranslationResources = {
       menu: {
         openFor: "Abrir menu de {{label}}",
         copyResumeCommand: "Copiar comando de retomada",
-        copyAgentId: "Copiar ID do agente",
+        copyAgentId: "Copiar ID da conversa",
         copyTerminalId: "Copiar ID do terminal",
         copyFilePath: "Copiar caminho do arquivo",
         rename: "Renomear",
@@ -1224,12 +1225,12 @@ export const ptBR: TranslationResources = {
         reloadAgentTooltip: "Recarregue o agente para atualizar skills, MCPs ou status de login.",
         close: "Fechar",
         renameTerminal: "Renomear terminal",
-        renameAgent: "Renomear agente",
+        renameAgent: "Renomear conversa",
       },
       actions: {
         exitFocusMode: "Sair do modo de foco",
         newTab: "Nova aba",
-        newAgent: "Novo agente",
+        newAgent: "Nova conversa",
         newTerminal: "Novo terminal",
         preparingTerminal: "Preparando aba de terminal",
         preparingTerminalTooltip: "Preparando terminal...",
@@ -1254,7 +1255,7 @@ export const ptBR: TranslationResources = {
       },
       toasts: {
         copyFailed: "Falha ao copiar",
-        agentIdCopiedLabel: "ID do agente",
+        agentIdCopiedLabel: "ID da conversa",
         terminalIdCopiedLabel: "ID do terminal",
         resumeCommandCopiedLabel: "comando de retomada",
         filePathCopiedLabel: "Caminho do arquivo",
@@ -1263,7 +1264,7 @@ export const ptBR: TranslationResources = {
         reloadingAgent: "Recarregando agente...",
         reloadedAgent: "Agente recarregado",
         failedToReloadAgent: "Falha ao recarregar agente",
-        failedToCloseAgent: "Falha ao fechar agente",
+        failedToCloseAgent: "Falha ao fechar conversa",
       },
       confirmations: {
         unsavedTitle: "Alterações não salvas",
@@ -1278,23 +1279,23 @@ export const ptBR: TranslationResources = {
         closeTerminalTitle: "Fechar terminal?",
         closeTerminalMessage:
           "Qualquer processo em execução neste terminal será interrompido imediatamente.",
-        archiveRunningAgentTitle: "Arquivar agente em execução?",
+        archiveRunningAgentTitle: "Arquivar conversa em execução?",
         archiveRunningAgentMessage:
-          "Este agente ainda está em execução. Arquivá-lo interromperá o agente e fechará a aba.",
+          "O agente desta conversa ainda está em execução. Arquivar a conversa vai interrompê-lo e fechar a aba.",
         closeTabsLeftTitle: "Fechar abas à esquerda?",
         closeTabsRightTitle: "Fechar abas à direita?",
         closeOtherTabsTitle: "Fechar outras abas?",
         bulk: {
-          all: "Isso vai arquivar {{agents}} agente(s), fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
+          all: "Isso vai arquivar {{agents}} conversa(s), fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
           agentsAndTerminals:
-            "Isso vai arquivar {{agents}} agente(s) e fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
+            "Isso vai arquivar {{agents}} conversa(s) e fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
           terminalsAndTabs:
             "Isso vai fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
-          agentsAndTabs: "Isso vai arquivar {{agents}} agente(s) e fechar {{tabs}} aba(s).",
+          agentsAndTabs: "Isso vai arquivar {{agents}} conversa(s) e fechar {{tabs}} aba(s).",
           terminals:
             "Isso vai fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
           tabs: "Isso vai fechar {{tabs}} aba(s).",
-          agents: "Isso vai arquivar {{agents}} agente(s).",
+          agents: "Isso vai arquivar {{agents}} conversa(s).",
         },
       },
     },
@@ -1302,7 +1303,7 @@ export const ptBR: TranslationResources = {
       actions: {
         workspaceActions: "Ações do workspace",
         workspaceActionsUnhealthy: "Ações do workspace, há um serviço com problema",
-        newAgent: "Novo agente",
+        newAgent: "Nova conversa",
         newTerminal: "Novo terminal",
         newBrowser: "Nova aba de navegador",
         importSession: "Importar sessão",
@@ -2013,7 +2014,7 @@ export const ptBR: TranslationResources = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "Conversa",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -2616,7 +2617,7 @@ export const ptBR: TranslationResources = {
       both: "Reverter conversa e arquivos",
     },
     errors: {
-      failed: "Falha ao reverter agente",
+      failed: "Falha ao reverter conversa",
     },
   },
   diffViewer: {
@@ -2645,7 +2646,7 @@ export const ptBR: TranslationResources = {
     parent: {
       backToParent: "Voltar ao pai",
       backTo: "Voltar para {{label}}",
-      parentAgent: "Agente pai",
+      parentAgent: "Supervisor",
       openParent: "Abrir pai",
     },
     title: "Conversas",
@@ -2699,8 +2700,8 @@ export const ptBR: TranslationResources = {
   panels: {
     loadFailed: "Não foi possível carregar este painel. Verifique a conexão e tente novamente.",
     draft: {
-      newAgent: "Novo Agente",
-      creatingAgent: "Criando agente",
+      newAgent: "Nova Conversa",
+      creatingAgent: "Criando conversa",
     },
     file: {
       filePanels: {
@@ -2928,7 +2929,7 @@ export const ptBR: TranslationResources = {
     feedback: {
       send: "Enviar comentários ({{count}})",
       sending: "Enviando comentários ({{count}})",
-      chooseAgent: "Escolher um agente",
+      chooseAgent: "Escolher uma conversa",
       sent: "Comentários enviados para {{recipient}}",
       "no-agents": "Abra uma aba de agente neste espaço de trabalho para enviar comentários.",
       disconnected: "Conecte-se ao host para enviar comentários.",
@@ -3554,7 +3555,7 @@ export const ptBR: TranslationResources = {
       },
       commandLine: {
         title: "Linha de comando",
-        description: "Controle agentes e execute scripts pelo terminal",
+        description: "Controle conversas e execute scripts pelo terminal",
         accessibilityLabel: "Instalar a CLI do Vorteo",
       },
     },
@@ -3677,7 +3678,7 @@ export const ptBR: TranslationResources = {
         unavailable: "Conecte-se a este host para gerenciar a orquestração",
         enableTools: {
           title: "Ativar ferramentas do Vorteo",
-          hint: "Agentes poderão gerenciar worktrees, agentes e agendamentos",
+          hint: "Agentes poderão gerenciar worktrees, conversas e agendamentos",
           accessibilityLabel: "Injetar ferramentas do Vorteo",
           updateFailed: "Não foi possível atualizar as ferramentas do Vorteo.",
         },
@@ -3696,9 +3697,9 @@ export const ptBR: TranslationResources = {
       agents: {
         unavailable: "Conecte-se a este host para gerenciar agentes",
         resumeOnStartup: {
-          title: "Retomar agentes após reiniciar",
-          info: "Envia a mensagem de retomada apenas a sessões Codex elegíveis já carregadas. Sessões não carregadas e provedores sem suporte exigem retomada manual. As continuações de reinicialização rastreadas são separadas.",
-          hint: "Retomar automaticamente sessões carregadas elegíveis.",
+          title: "Retomar conversas após reiniciar",
+          info: "Envia a mensagem de retomada apenas a conversas elegíveis no Codex já carregadas. Conversas não carregadas e provedores sem suporte exigem retomada manual. As continuações de reinicialização rastreadas são separadas.",
+          hint: "Retomar automaticamente conversas carregadas elegíveis.",
           prompt: "Mensagem de retomada",
           edit: "Editar",
           editAccessibilityLabel: "Editar mensagem",
@@ -3747,7 +3748,7 @@ export const ptBR: TranslationResources = {
         unavailable: "Conecte-se a este host para gerenciar perfis de agente",
         unsupported: "Este host executa um daemon que ainda não é compatível com perfis de agente",
         emptyState:
-          "Nenhum perfil ainda. Adicione um para iniciar agentes a partir de um provedor e modelo salvos.",
+          "Nenhum perfil ainda. Adicione um para iniciar conversas a partir de um provedor e modelo salvos.",
         addProfileTitle: "Adicionar perfil de agente",
         newProfile: "Novo perfil",
         editProfile: "Editar perfil",
@@ -3770,7 +3771,7 @@ export const ptBR: TranslationResources = {
         featureCountOne: "{{count}} recurso",
         notesLabel: "Quando usar",
         notesPlaceholder: "Use para trabalho de UI — componentes, layout e tokens de design.",
-        notesHint: "Ajuda os agentes a escolher este perfil ao iniciar outro agente.",
+        notesHint: "Ajuda os agentes a escolher este perfil ao iniciar outra conversa.",
         save: "Salvar",
         saving: "Salvando...",
         remove: "Remover",

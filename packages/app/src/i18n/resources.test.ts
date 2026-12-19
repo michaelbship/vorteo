@@ -353,8 +353,8 @@ describe("translation resources", () => {
     expect(en.shell.commandCenter.noMatches).toBe("No matches");
     expect(en.shell.commandCenter.actions).toBe("Actions");
     expect(en.shell.commandCenter.workspaces).toBe("Workspaces");
-    expect(en.shell.commandCenter.agents).toBe("Agents");
-    expect(en.shell.commandCenter.newAgent).toBe("New agent");
+    expect(en.shell.commandCenter.agents).toBe("Threads");
+    expect(en.shell.commandCenter.newAgent).toBe("New thread");
     expect(en.shell.commandCenter.addProject).toBe("Add project");
     expect(en.shell.commandCenter.home).toBe("Home");
     expect(en.shell.commandCenter.modelGroupLabel).toBe("Model");
@@ -389,8 +389,8 @@ describe("translation resources", () => {
     expect(en.agentStream.permission.required).toBe("Permission Required");
     expect(en.agentStream.permission.proposedPlan).toBe("Proposed plan");
     expect(en.agentPanel.unavailable.selectedHost).toBe("Selected host");
-    expect(en.agentPanel.states.notFound).toBe("Agent not found");
-    expect(en.panels.draft.newAgent).toBe("New Agent");
+    expect(en.agentPanel.states.notFound).toBe("Thread not found");
+    expect(en.panels.draft.newAgent).toBe("New Thread");
   });
 
   it("includes Settings expansion keys for the Batch 3A migration", () => {
@@ -443,7 +443,7 @@ describe("translation resources", () => {
   });
 
   it("includes workspace Git and review keys for the Batch 4B migration", () => {
-    expect(en.workspace.tabs.actions.newAgent).toBe("New agent");
+    expect(en.workspace.tabs.actions.newAgent).toBe("New thread");
     expect(en.workspace.header.actions.copyPath).toBe("Copy workspace path");
     expect(en.workspace.scripts.actions.run).toBe("Run");
     expect(en.workspace.git.actions.commit.label).toBe("Commit");
@@ -520,9 +520,9 @@ describe("translation resources", () => {
 
   it("includes sessions and agent list keys for the Batch 4H migration", () => {
     expect(en.sessions.title).toBe("History");
-    expect(en.sessions.empty).toBe("No sessions yet");
+    expect(en.sessions.empty).toBe("No threads yet");
     expect(en.sessions.actions.loadMore).toBe("Load more");
-    expect(en.agentList.fallbackTitle).toBe("New session");
+    expect(en.agentList.fallbackTitle).toBe("New thread");
     expect(en.agentList.dateSections.today).toBe("Today");
     expect(en.agentList.dateSections.older).toBe("Older");
     expect(en.agentList.status.initializing).toBe("Starting");
@@ -532,7 +532,7 @@ describe("translation resources", () => {
     expect(en.agentList.badges.attention).toBe("Attention");
     expect(en.agentList.archiveSheet.hostOffline).toBe("Host offline");
     expect(en.agentList.archiveSheet.runningAgent).toBe(
-      "This agent is still running. Archiving it will stop the agent.",
+      "The agent in this thread is still running. Archiving the thread will stop it.",
     );
     expect(en.agentList.archiveSheet.archive).toBe("Archive");
   });
@@ -569,7 +569,7 @@ describe("translation resources", () => {
 
   it("includes workspace tab toast keys for the Batch 4J migration", () => {
     expect(en.workspace.tabs.toasts.copyFailed).toBe("Copy failed");
-    expect(en.workspace.tabs.toasts.agentIdCopiedLabel).toBe("Agent ID");
+    expect(en.workspace.tabs.toasts.agentIdCopiedLabel).toBe("Thread ID");
     expect(en.workspace.tabs.toasts.resumeCommandCopiedLabel).toBe("resume command");
     expect(en.workspace.tabs.toasts.resumeIdUnavailable).toBe("Resume ID not available");
     expect(en.workspace.tabs.toasts.resumeCommandUnavailable).toBe("Resume command not available");
@@ -715,7 +715,7 @@ describe("translation resources", () => {
     expect(en.message.compaction.manual).toBe("Context manually compacted");
     expect(en.message.compaction.withTokens).toBe("Context compacted ({{tokens}}K tokens)");
     expect(en.message.compaction.completed).toBe("Context compacted");
-    expect(en.agentPanel.archived.callout).toBe("This agent is archived");
+    expect(en.agentPanel.archived.callout).toBe("This thread is archived");
     expect(en.agentPanel.archived.unarchive).toBe("Unarchive");
     expect(en.desktop.quitting.title).toBe("Quitting Vorteo...");
     expect(en.desktop.quitting.detail).toBe("Stopping the local daemon.");
@@ -845,7 +845,7 @@ describe("translation resources", () => {
     expect(en.loadOlderHistory.failed).toBe("Couldn't load older history");
     expect(en.agentControls.thinking.extraHigh).toBe("Extra high");
     expect(en.agentControls.model.unknown).toBe("Unknown model");
-    expect(en.panels.draft.creatingAgent).toBe("Creating agent");
+    expect(en.panels.draft.creatingAgent).toBe("Creating thread");
   });
 
   it("includes shared default utility keys for the Batch 4U migration", () => {

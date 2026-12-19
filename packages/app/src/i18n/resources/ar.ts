@@ -155,8 +155,8 @@ export const ar: TranslationResources = {
       actions: "الإجراءات",
       files: "الملفات",
       workspaces: "مساحات العمل",
-      agents: "الوكلاء",
-      newAgent: "وكيل جديد",
+      agents: "المحادثات",
+      newAgent: "محادثة جديدة",
       open: "فتح {{name}}",
       openInSidePane: "فتح {{name}} في اللوحة الجانبية",
       openInFocusedPane: "فتح {{name}} في الجزء النشط",
@@ -267,7 +267,7 @@ export const ar: TranslationResources = {
       failedToSend: "فشل في إرسال الرسالة",
       connectionLostWhileSending:
         "انقطع الاتصال أثناء الإرسال. تحقق من وصول الرسالة قبل إعادة الإرسال.",
-      failedToCreateAgent: "فشل في إنشاء الوكيل",
+      failedToCreateAgent: "فشل في إنشاء المحادثة",
       noHostSelected: "لم يتم تحديد مضيف",
       initialPromptRequired: "مطلوب موجه الأولي",
       alreadyLoading: "جارٍ التحميل بالفعل",
@@ -277,8 +277,8 @@ export const ar: TranslationResources = {
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
     clientCommands: {
-      archiveAgent: "أرشفة الوكيل الحالي",
-      freshDraft: "أرشفة هذا الوكيل وابدأ مسودة جديدة",
+      archiveAgent: "أرشفة المحادثة الحالية",
+      freshDraft: "أرشفة هذه المحادثة وبدء مسودة جديدة",
     },
     github: {
       searching: "جارٍ البحث...",
@@ -324,7 +324,7 @@ export const ar: TranslationResources = {
   agentStream: {
     empty: "ابدأ الدردشة مع هذا الوكيل...",
     scrollToBottom: "قم بالتمرير إلى الأسفل",
-    historyLoadFailed: "تعذر تحميل سجل الوكيل",
+    historyLoadFailed: "تعذر تحميل سجل المحادثة",
     messageCapped: "تم اقتطاع هذه الرسالة ({{bytes}} بايت).",
     permission: {
       rejectedPlan: "خطة مرفوضة",
@@ -349,35 +349,35 @@ export const ar: TranslationResources = {
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      notFound: "لم يتم العثور على Agent",
-      failedToLoad: "فشل تحميل الوكيل",
+      notFound: "لم يتم العثور على المحادثة",
+      failedToLoad: "فشل تحميل المحادثة",
       reconnecting: "جارٍ إعادة الاتصال بالمضيف",
       updating: "جارٍ تحديث الرسائل",
-      timelineSyncFailed: "تعذر تحديث سجل الوكيل.",
+      timelineSyncFailed: "تعذر تحديث سجل المحادثة.",
       timelineSyncRetrying: "جارٍ إعادة المحاولة…",
-      archivingTitle: "وكيل الارشيف...",
-      archivingSubtitle: "الرجاء الانتظار بينما نقوم بأرشفة هذا الوكيل.",
+      archivingTitle: "جارٍ أرشفة المحادثة...",
+      archivingSubtitle: "الرجاء الانتظار بينما نقوم بأرشفة هذه المحادثة.",
     },
     unavailable: {
       selectedHost: "المضيف المختار",
-      unknownHost: "لا يمكن فتح هذا الوكيل لأنه لم يتم تكوين{{serverLabel}}على هذا الجهاز.",
-      addHost: "أضف المضيف في الإعدادات أو افتح وكيلًا على خادم تم تكوينه للمتابعة.",
+      unknownHost: "لا يمكن فتح هذه المحادثة لأنه لم يتم تكوين {{serverLabel}} على هذا الجهاز.",
+      addHost: "أضف المضيف في الإعدادات أو افتح محادثة على خادم تم تكوينه للمتابعة.",
       preparingSession: "جارٍ تحضير جلسة{{serverLabel}}...",
       connecting: "جارٍ الاتصال بـ{{serverLabel}}...",
-      showSoon: "سوف نعرض هذا الوكيل في لحظة.",
-      showWhenOnline: "سنعرض هذا الوكيل بمجرد اتصال المضيف بالإنترنت.",
+      showSoon: "سنعرض هذه المحادثة خلال لحظة.",
+      showWhenOnline: "سنعرض هذه المحادثة بمجرد اتصال المضيف بالإنترنت.",
       reconnectingTo: "جارٍ إعادة الاتصال بـ{{serverLabel}}...",
-      showAgainWhenReachable: "سنعرض هذا الوكيل مرة أخرى بمجرد الوصول إلى المضيف.",
+      showAgainWhenReachable: "سنعرض هذه المحادثة مرة أخرى بمجرد الوصول إلى المضيف.",
     },
     archived: {
-      callout: "تمت أرشفة هذا الوكيل",
+      callout: "تمت أرشفة هذه المحادثة",
       unarchive: "إلغاء الأرشفة",
     },
   },
   sessions: {
     title: "السجل",
-    empty: "لا توجد جلسات بعد",
-    noMatches: "لا توجد جلسات مطابقة",
+    empty: "لا توجد محادثات بعد",
+    noMatches: "لا توجد محادثات مطابقة",
     tooManyMatches: "نتائج كثيرة جدًا — ضيّق نطاق البحث",
     messageSearchPartial_one: "تعذّر البحث في نص الرسائل لجلسة واحدة",
     messageSearchPartial_other: "تعذّر البحث في نص الرسائل لـ {{count}} جلسة",
@@ -389,7 +389,7 @@ export const ar: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "جلسة جديدة",
+    fallbackTitle: "محادثة جديدة",
     messageMatch: {
       user: "أنت:",
       assistant: "الرد:",
@@ -417,7 +417,7 @@ export const ar: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "Host غير متصل",
-      runningAgent: "هذا الوكيل لا يزال قيد التشغيل. ستؤدي أرشفته إلى إيقاف الوكيل.",
+      runningAgent: "الوكيل في هذه المحادثة لا يزال قيد التشغيل. ستؤدي أرشفة المحادثة إلى إيقافه.",
       archive: "أرشيف",
     },
   },
@@ -435,7 +435,7 @@ export const ar: TranslationResources = {
       copyCode: "نسخ الرمز",
       copyTurn: "نسخ بدوره",
       copyMessage: "انسخ الرسالة",
-      forkMenu: "تفريع الرسالة",
+      forkMenu: "تفريع المحادثة من هنا",
       forkInNewTab: "تفريع في تبويب جديد",
       forkInNewWorkspace: "تفريع في مساحة عمل جديدة",
       forkUnavailable: "حدّث المضيف لاستخدام هذا.",
@@ -1163,14 +1163,14 @@ export const ar: TranslationResources = {
     tabs: {
       loading: "تحميل...",
       modified: "تغييرات غير محفوظة",
-      loadingAgentTitle: "جارٍ تحميل عنوان الوكيل",
+      loadingAgentTitle: "جارٍ تحميل عنوان المحادثة",
       fallback: {
-        newAgent: "وكيل جديد",
+        newAgent: "محادثة جديدة",
         setup: "يثبت",
         workspaceSetup: "إعداد Workspace",
         terminal: "Terminal",
         browser: "المتصفح",
-        agent: "Agent",
+        agent: "محادثة",
         workspace: "Workspace",
       },
       switcher: {
@@ -1181,7 +1181,7 @@ export const ar: TranslationResources = {
       menu: {
         openFor: "فتح القائمة لـ{{label}}",
         copyResumeCommand: "نسخ أمر السيرة الذاتية",
-        copyAgentId: "نسخ معرف الوكيل",
+        copyAgentId: "نسخ معرف المحادثة",
         copyTerminalId: "نسخ معرف المحطة",
         copyFilePath: "Copy file path",
         rename: "إعادة تسمية",
@@ -1195,12 +1195,12 @@ export const ar: TranslationResources = {
         reloadAgentTooltip: "قم بإعادة تحميل الوكيل لتحديث المهارات أو MCPs أو حالة تسجيل الدخول.",
         close: "يغلق",
         renameTerminal: "إعادة تسمية المحطة",
-        renameAgent: "إعادة تسمية الوكيل",
+        renameAgent: "إعادة تسمية المحادثة",
       },
       actions: {
         exitFocusMode: "إنهاء وضع التركيز",
         newTab: "علامة تبويب جديدة",
-        newAgent: "وكيل جديد",
+        newAgent: "محادثة جديدة",
         newTerminal: "محطة جديدة",
         preparingTerminal: "إعداد علامة التبويب المحطة الطرفية",
         preparingTerminalTooltip: "جارٍ تحضير المحطة...",
@@ -1225,7 +1225,7 @@ export const ar: TranslationResources = {
       },
       toasts: {
         copyFailed: "فشل النسخ",
-        agentIdCopiedLabel: "AgentID",
+        agentIdCopiedLabel: "معرف المحادثة",
         terminalIdCopiedLabel: "معرف المحطة",
         resumeCommandCopiedLabel: "أمر الاستئناف",
         filePathCopiedLabel: "File path",
@@ -1234,7 +1234,7 @@ export const ar: TranslationResources = {
         reloadingAgent: "وكيل إعادة التحميل...",
         reloadedAgent: "وكيل إعادة تحميل",
         failedToReloadAgent: "فشل في إعادة تحميل الوكيل",
-        failedToCloseAgent: "فشل في إغلاق الوكيل",
+        failedToCloseAgent: "فشل في إغلاق المحادثة",
       },
       confirmations: {
         unsavedTitle: "تغييرات غير محفوظة",
@@ -1249,24 +1249,24 @@ export const ar: TranslationResources = {
         archive: "أرشيف",
         closeTerminalTitle: "إغلاق المحطة؟",
         closeTerminalMessage: "سيتم إيقاف أي عملية جارية في هذه المحطة على الفور.",
-        archiveRunningAgentTitle: "وكيل تشغيل الأرشيف؟",
+        archiveRunningAgentTitle: "أرشفة المحادثة قيد التشغيل؟",
         archiveRunningAgentMessage:
-          "هذا الوكيل لا يزال قيد التشغيل. ستؤدي أرشفته إلى إيقاف الوكيل وإغلاق علامة التبويب.",
+          "الوكيل في هذه المحادثة لا يزال قيد التشغيل. ستؤدي أرشفة المحادثة إلى إيقافه وإغلاق علامة التبويب.",
         closeTabsLeftTitle: "هل تريد إغلاق علامات التبويب على اليسار؟",
         closeTabsRightTitle: "هل تريد إغلاق علامات التبويب على اليمين؟",
         closeOtherTabsTitle: "هل تريد إغلاق علامات التبويب الأخرى؟",
         bulk: {
-          all: "سيؤدي هذا إلى أرشفة وكيل (وكلاء){{agents}}، وإغلاق محطة (محطات){{terminals}}، وإغلاق علامة (علامات) تبويب{{tabs}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
+          all: "سيؤدي هذا إلى أرشفة {{agents}} محادثة (محادثات)، وإغلاق محطة (محطات){{terminals}}، وإغلاق علامة (علامات) تبويب{{tabs}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
           agentsAndTerminals:
-            "سيؤدي هذا إلى أرشفة وكيل (وكلاء){{agents}}وإغلاق محطة (محطات){{terminals}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
+            "سيؤدي هذا إلى أرشفة {{agents}} محادثة (محادثات)وإغلاق محطة (محطات){{terminals}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
           terminalsAndTabs:
             "سيؤدي هذا إلى إغلاق محطة (محطات){{terminals}}وإغلاق علامة تبويب (علامات تبويب){{tabs}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
           agentsAndTabs:
-            "سيؤدي هذا إلى أرشفة وكيل (وكلاء){{agents}}وإغلاق علامة (علامات) تبويب{{tabs}}.",
+            "سيؤدي هذا إلى أرشفة {{agents}} محادثة (محادثات)وإغلاق علامة (علامات) تبويب{{tabs}}.",
           terminals:
             "سيؤدي هذا إلى إغلاق محطة (محطات){{terminals}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
           tabs: "سيؤدي هذا إلى إغلاق علامة التبويب (علامات التبويب){{tabs}}.",
-          agents: "سيؤدي هذا إلى أرشفة وكيل (وكلاء){{agents}}.",
+          agents: "سيؤدي هذا إلى أرشفة {{agents}} محادثة (محادثات).",
         },
       },
     },
@@ -1274,7 +1274,7 @@ export const ar: TranslationResources = {
       actions: {
         workspaceActions: "إجراءات Workspace",
         workspaceActionsUnhealthy: "إجراءات Workspace، توجد خدمة غير سليمة",
-        newAgent: "وكيل جديد",
+        newAgent: "محادثة جديدة",
         newTerminal: "محطة جديدة",
         newBrowser: "علامة تبويب متصفح جديدة",
         importSession: "جلسة الاستيراد",
@@ -1962,7 +1962,7 @@ export const ar: TranslationResources = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "محادثة",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -2557,7 +2557,7 @@ export const ar: TranslationResources = {
       both: "ترجيع المحادثة والملفات",
     },
     errors: {
-      failed: "فشل في إرجاع الوكيل",
+      failed: "فشل في إرجاع المحادثة",
     },
   },
   diffViewer: {
@@ -2586,7 +2586,7 @@ export const ar: TranslationResources = {
     parent: {
       backToParent: "العودة إلى الوكيل الأصلي",
       backTo: "العودة إلى {{label}}",
-      parentAgent: "الوكيل الأصلي",
+      parentAgent: "المشرف",
       openParent: "فتح الوكيل الأصلي",
     },
     title: "السلاسل",
@@ -2638,8 +2638,8 @@ export const ar: TranslationResources = {
   panels: {
     loadFailed: "تعذّر تحميل هذه اللوحة. تحقّق من الاتصال وأعد المحاولة.",
     draft: {
-      newAgent: "وكيل جديد",
-      creatingAgent: "وكيل الخلق",
+      newAgent: "محادثة جديدة",
+      creatingAgent: "جارٍ إنشاء المحادثة",
     },
     file: {
       filePanels: {
@@ -2866,7 +2866,7 @@ export const ar: TranslationResources = {
     feedback: {
       send: "إرسال الملاحظات ({{count}})",
       sending: "جارٍ إرسال الملاحظات ({{count}})",
-      chooseAgent: "اختر وكيلاً",
+      chooseAgent: "اختر محادثة",
       sent: "تم إرسال الملاحظات إلى {{recipient}}",
       "no-agents": "افتح علامة تبويب وكيل في مساحة العمل هذه لإرسال الملاحظات.",
       disconnected: "اتصل بالمضيف لإرسال الملاحظات.",
@@ -3520,7 +3520,7 @@ export const ar: TranslationResources = {
       },
       commandLine: {
         title: "سطر الأوامر",
-        description: "وكلاء التحكم والبرنامج النصي من المحطة الطرفية الخاصة بك",
+        description: "تحكّم في المحادثات وشغّل البرامج النصية من الطرفية",
         accessibilityLabel: "تثبيت Vorteo CLI",
       },
     },
@@ -3641,7 +3641,7 @@ export const ar: TranslationResources = {
         unavailable: "اتصل بهذا المضيف لإدارة التنسيق",
         enableTools: {
           title: "تمكين أدوات Vorteo",
-          hint: "سيتمكن الوكلاء من إدارة أشجار العمل والوكلاء والجداول الزمنية",
+          hint: "سيتمكن الوكلاء من إدارة أشجار العمل والمحادثات والجداول الزمنية",
           accessibilityLabel: "حقن أدوات Vorteo",
           updateFailed: "تعذر تحديث أدوات Vorteo.",
         },
@@ -3660,9 +3660,9 @@ export const ar: TranslationResources = {
       agents: {
         unavailable: "Connect to this host to manage agents",
         resumeOnStartup: {
-          title: "استئناف الوكلاء بعد إعادة التشغيل",
-          info: "يرسل طلب الاستئناف فقط إلى جلسات Codex المؤهلة والمحملة بالفعل. تتطلب الجلسات غير المحملة ومزوّدو الخدمة غير المدعومين استئنافًا يدويًا. تعمل متابعة المهام عبر إعادة التشغيل المتتبعة بشكل منفصل.",
-          hint: "استئناف الجلسات المؤهلة المحملة تلقائيًا.",
+          title: "استئناف المحادثات بعد إعادة التشغيل",
+          info: "يرسل طلب الاستئناف فقط إلى محادثات Codex المؤهلة والمحملة بالفعل. تتطلب المحادثات غير المحملة ومزوّدو الخدمة غير المدعومين استئنافًا يدويًا. تعمل متابعة المهام عبر إعادة التشغيل المتتبعة بشكل منفصل.",
+          hint: "استئناف المحادثات المؤهلة المحملة تلقائيًا.",
           prompt: "طلب الاستئناف",
           edit: "تحرير",
           editAccessibilityLabel: "تعديل الطلب",
@@ -3709,7 +3709,7 @@ export const ar: TranslationResources = {
         sectionTitle: "ملفات تعريف الوكيل",
         unavailable: "اتصل بهذا المضيف لإدارة ملفات تعريف الوكيل",
         unsupported: "يشغّل هذا المضيف نسخة Daemon لا تدعم ملفات تعريف الوكيل بعد",
-        emptyState: "لا توجد ملفات تعريف بعد. أضف واحدًا لبدء الوكلاء من مزود ونموذج محفوظين.",
+        emptyState: "لا توجد ملفات تعريف بعد. أضف واحدًا لبدء محادثات من مزود ونموذج محفوظين.",
         addProfileTitle: "إضافة ملف تعريف وكيل",
         newProfile: "ملف تعريف جديد",
         editProfile: "تعديل الملف",
@@ -3732,7 +3732,7 @@ export const ar: TranslationResources = {
         featureCountOne: "{{count}} سمة",
         notesLabel: "متى يُستخدم",
         notesPlaceholder: "استخدمه لعمل الواجهة — المكونات والتخطيط ورموز التصميم.",
-        notesHint: "يساعد الوكلاء على اختيار ملف التعريف هذا عند بدء وكيل آخر.",
+        notesHint: "يساعد الوكلاء على اختيار ملف التعريف هذا عند بدء محادثة أخرى.",
         save: "حفظ",
         saving: "جارٍ الحفظ...",
         remove: "إزالة",

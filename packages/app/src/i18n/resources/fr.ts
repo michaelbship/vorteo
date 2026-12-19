@@ -132,8 +132,8 @@ export const fr: TranslationResources = {
       actions: "Actions",
       files: "Fichiers",
       workspaces: "Espaces de travail",
-      agents: "Agents",
-      newAgent: "Nouvel agent",
+      agents: "Fils",
+      newAgent: "Nouveau fil",
       open: "Ouvrir {{name}}",
       openInSidePane: "Ouvrir {{name}} dans le panneau latéral",
       openInFocusedPane: "Ouvrir {{name}} dans le panneau actif",
@@ -244,7 +244,7 @@ export const fr: TranslationResources = {
     },
     errors: {
       failedToSend: "Impossible d’envoyer le message",
-      failedToCreateAgent: "Impossible de créer l’agent",
+      failedToCreateAgent: "Impossible de créer le fil",
       connectionLostWhileSending:
         "Connexion perdue pendant l'envoi. Vérifiez si le message est arrivé avant de le renvoyer.",
       noHostSelected: "Aucun hôte sélectionné",
@@ -257,8 +257,8 @@ export const fr: TranslationResources = {
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
     },
     clientCommands: {
-      archiveAgent: "Archiver l’agent actuel",
-      freshDraft: "Archiver cet agent et démarrer un nouveau brouillon",
+      archiveAgent: "Archiver le fil actuel",
+      freshDraft: "Archiver ce fil et démarrer un nouveau brouillon",
     },
     github: {
       searching: "Recherche…",
@@ -304,7 +304,7 @@ export const fr: TranslationResources = {
   agentStream: {
     empty: "Commencez à discuter avec cet agent…",
     scrollToBottom: "Faire défiler vers le bas",
-    historyLoadFailed: "Impossible de charger l’historique de l’agent",
+    historyLoadFailed: "Impossible de charger l’historique du fil",
     messageCapped: "Ce message a été tronqué ({{bytes}} octets).",
     permission: {
       rejectedPlan: "Plan refusé",
@@ -326,41 +326,41 @@ export const fr: TranslationResources = {
   },
   agentPanel: {
     states: {
-      notFound: "Agent introuvable",
-      failedToLoad: "Impossible de charger l’agent",
+      notFound: "Fil introuvable",
+      failedToLoad: "Impossible de charger le fil",
       reconnecting: "Reconnexion à l’hôte…",
       updating: "Mise à jour des messages…",
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      timelineSyncFailed: "Impossible d’actualiser l’historique de l’agent.",
+      timelineSyncFailed: "Impossible d’actualiser l’historique du fil.",
       timelineSyncRetrying: "Nouvelle tentative…",
-      archivingTitle: "Archivage de l’agent…",
-      archivingSubtitle: "Veuillez patienter pendant l’archivage de cet agent.",
+      archivingTitle: "Archivage du fil…",
+      archivingSubtitle: "Veuillez patienter pendant l’archivage de ce fil.",
     },
     unavailable: {
       selectedHost: "Hôte sélectionné",
       unknownHost:
-        "Impossible d’ouvrir cet agent, car {{serverLabel}} n’est pas configuré sur cet appareil.",
+        "Impossible d’ouvrir ce fil, car {{serverLabel}} n’est pas configuré sur cet appareil.",
       addHost:
-        "Pour continuer, ajoutez l’hôte dans Paramètres ou ouvrez un agent sur un serveur configuré.",
+        "Pour continuer, ajoutez l’hôte dans Paramètres ou ouvrez un fil sur un serveur configuré.",
       preparingSession: "Préparation de la session {{serverLabel}}…",
       connecting: "Connexion à {{serverLabel}}…",
-      showSoon: "Cet agent va s’afficher dans un instant.",
-      showWhenOnline: "Cet agent s’affichera dès que l’hôte sera en ligne.",
+      showSoon: "Ce fil va s’afficher dans un instant.",
+      showWhenOnline: "Ce fil s’affichera dès que l’hôte sera en ligne.",
       reconnectingTo: "Reconnexion à {{serverLabel}}…",
-      showAgainWhenReachable: "Cet agent s’affichera de nouveau dès que l’hôte sera joignable.",
+      showAgainWhenReachable: "Ce fil s’affichera de nouveau dès que l’hôte sera joignable.",
     },
     archived: {
-      callout: "Cet agent est archivé",
+      callout: "Ce fil est archivé",
       unarchive: "Désarchiver",
     },
   },
   sessions: {
     title: "Historique",
-    empty: "Aucune session pour l’instant",
-    noMatches: "Aucune session correspondante",
+    empty: "Aucun fil pour l’instant",
+    noMatches: "Aucun fil correspondant",
     tooManyMatches: "Trop de résultats — affinez la recherche",
     messageSearchPartial_one: "Le texte d'1 session n'a pas pu être recherché",
     messageSearchPartial_other: "Le texte de {{count}} sessions n'a pas pu être recherché",
@@ -372,7 +372,7 @@ export const fr: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "Nouvelle session",
+    fallbackTitle: "Nouveau fil",
     messageMatch: {
       user: "Vous :",
       assistant: "Réponse :",
@@ -400,7 +400,8 @@ export const fr: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "Hôte hors ligne",
-      runningAgent: "Cet agent est toujours en cours d’exécution. L’archiver l’arrêtera.",
+      runningAgent:
+        "L’agent de ce fil est toujours en cours d’exécution. Archiver le fil l’arrêtera.",
       archive: "Archiver",
     },
   },
@@ -418,12 +419,12 @@ export const fr: TranslationResources = {
       copyCode: "Copier le code",
       copyTurn: "Copier l’échange",
       copyMessage: "Copier le message",
-      forkMenu: "Forker la conversation à partir d’ici",
+      forkMenu: "Forker le fil à partir d’ici",
       forkInNewTab: "Forker dans un nouvel onglet",
       forkInNewWorkspace: "Forker dans un nouvel espace de travail",
       forkUnavailable: "Mettez à jour l’hôte pour utiliser cette fonction.",
       forkMissingWorkspace: "Cet agent n’est dans aucun espace de travail.",
-      forkFailed: "Impossible de forker la conversation",
+      forkFailed: "Impossible de forker le fil",
       openFile: "Ouvrir le fichier",
       copied: "Copié",
     },
@@ -1170,14 +1171,14 @@ export const fr: TranslationResources = {
     tabs: {
       loading: "Chargement…",
       modified: "Modifications non enregistrées",
-      loadingAgentTitle: "Chargement du titre de l’agent…",
+      loadingAgentTitle: "Chargement du titre du fil…",
       fallback: {
-        newAgent: "Nouvel agent",
+        newAgent: "Nouveau fil",
         setup: "Configuration",
         workspaceSetup: "Configuration de l’espace de travail",
         terminal: "Terminal",
         browser: "Navigateur",
-        agent: "Agent",
+        agent: "Fil",
         workspace: "Espace de travail",
       },
       switcher: {
@@ -1188,7 +1189,7 @@ export const fr: TranslationResources = {
       menu: {
         openFor: "Ouvrir le menu de {{label}}",
         copyResumeCommand: "Copier la commande de reprise",
-        copyAgentId: "Copier l’ID de l’agent",
+        copyAgentId: "Copier l’ID du fil",
         copyTerminalId: "Copier l’ID du terminal",
         copyFilePath: "Copier le chemin du fichier",
         rename: "Renommer",
@@ -1203,12 +1204,12 @@ export const fr: TranslationResources = {
           "Rechargez l’agent pour mettre à jour les skills, les MCP ou l’état de connexion.",
         close: "Fermer",
         renameTerminal: "Renommer le terminal",
-        renameAgent: "Renommer l’agent",
+        renameAgent: "Renommer le fil",
       },
       actions: {
         exitFocusMode: "Quitter le mode concentration",
         newTab: "Nouvel onglet",
-        newAgent: "Nouvel agent",
+        newAgent: "Nouveau fil",
         newTerminal: "Nouveau terminal",
         preparingTerminal: "Préparation de l’onglet de terminal…",
         preparingTerminalTooltip: "Préparation du terminal…",
@@ -1233,7 +1234,7 @@ export const fr: TranslationResources = {
       },
       toasts: {
         copyFailed: "Impossible de copier",
-        agentIdCopiedLabel: "ID de l’agent",
+        agentIdCopiedLabel: "ID du fil",
         terminalIdCopiedLabel: "ID du terminal",
         resumeCommandCopiedLabel: "Commande de reprise",
         filePathCopiedLabel: "Chemin du fichier",
@@ -1242,7 +1243,7 @@ export const fr: TranslationResources = {
         reloadingAgent: "Rechargement de l’agent…",
         reloadedAgent: "Agent rechargé",
         failedToReloadAgent: "Impossible de recharger l’agent",
-        failedToCloseAgent: "Impossible de fermer l’agent",
+        failedToCloseAgent: "Impossible de fermer le fil",
       },
       confirmations: {
         unsavedTitle: "Modifications non enregistrées",
@@ -1257,24 +1258,23 @@ export const fr: TranslationResources = {
         archive: "Archiver",
         closeTerminalTitle: "Fermer le terminal ?",
         closeTerminalMessage: "Tout processus en cours dans ce terminal sera arrêté immédiatement.",
-        archiveRunningAgentTitle: "Archiver l’agent en cours ?",
+        archiveRunningAgentTitle: "Archiver le fil en cours ?",
         archiveRunningAgentMessage:
-          "Cet agent est toujours en cours d’exécution. L’archiver arrêtera l’agent et fermera l’onglet.",
+          "L’agent de ce fil est toujours en cours d’exécution. Archiver le fil l’arrêtera et fermera l’onglet.",
         closeTabsLeftTitle: "Fermer les onglets à gauche ?",
         closeTabsRightTitle: "Fermer les onglets à droite ?",
         closeOtherTabsTitle: "Fermer les autres onglets ?",
         bulk: {
-          all: "Cette action archivera {{agents}} agent(s), fermera {{terminals}} terminal(s) et fermera {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
+          all: "Cette action archivera {{agents}} fil(s), fermera {{terminals}} terminal(s) et fermera {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
           agentsAndTerminals:
-            "Cette action archivera {{agents}} agent(s) et fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
+            "Cette action archivera {{agents}} fil(s) et fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
           terminalsAndTabs:
             "Cette action fermera {{terminals}} terminal(s) et {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
-          agentsAndTabs:
-            "Cette action archivera {{agents}} agent(s) et fermera {{tabs}} onglet(s).",
+          agentsAndTabs: "Cette action archivera {{agents}} fil(s) et fermera {{tabs}} onglet(s).",
           terminals:
             "Cette action fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
           tabs: "Cette action fermera {{tabs}} onglet(s).",
-          agents: "Cette action archivera {{agents}} agent(s).",
+          agents: "Cette action archivera {{agents}} fil(s).",
         },
       },
     },
@@ -1283,7 +1283,7 @@ export const fr: TranslationResources = {
         workspaceActions: "Actions de l’espace de travail",
         workspaceActionsUnhealthy:
           "Actions de l’espace de travail, un service est en mauvaise santé",
-        newAgent: "Nouvel agent",
+        newAgent: "Nouveau fil",
         newTerminal: "Nouveau terminal",
         newBrowser: "Nouvel onglet de navigateur",
         importSession: "Importer une session",
@@ -1995,7 +1995,7 @@ export const fr: TranslationResources = {
     },
     launch: {
       title: "Que lancer ?",
-      chat: "Chat",
+      chat: "Fil",
       terminal: "Terminal",
       manageProfiles: "Gérer les profils",
       submit: "Lancer",
@@ -2611,7 +2611,7 @@ export const fr: TranslationResources = {
       both: "Revenir en arrière sur la conversation et les fichiers",
     },
     errors: {
-      failed: "Impossible de faire revenir l’agent en arrière",
+      failed: "Impossible de faire revenir le fil en arrière",
     },
   },
   diffViewer: {
@@ -2640,7 +2640,7 @@ export const fr: TranslationResources = {
     parent: {
       backToParent: "Retour au parent",
       backTo: "Retour à {{label}}",
-      parentAgent: "Agent parent",
+      parentAgent: "Superviseur",
       openParent: "Ouvrir le parent",
     },
     title: "Fils",
@@ -2694,8 +2694,8 @@ export const fr: TranslationResources = {
   panels: {
     loadFailed: "Impossible de charger ce panneau. Vérifiez la connexion et réessayez.",
     draft: {
-      newAgent: "Nouvel agent",
-      creatingAgent: "Création de l’agent",
+      newAgent: "Nouveau fil",
+      creatingAgent: "Création du fil",
     },
     file: {
       filePanels: {
@@ -2924,7 +2924,7 @@ export const fr: TranslationResources = {
     feedback: {
       send: "Envoyer les commentaires ({{count}})",
       sending: "Envoi des commentaires ({{count}})",
-      chooseAgent: "Choisir un agent",
+      chooseAgent: "Choisir un fil",
       sent: "Commentaires envoyés à {{recipient}}",
       "no-agents":
         "Ouvrez un onglet d’agent dans cet espace de travail pour envoyer les commentaires.",
@@ -3557,7 +3557,7 @@ export const fr: TranslationResources = {
       },
       commandLine: {
         title: "Ligne de commande",
-        description: "Pilotez et scriptez vos agents depuis votre terminal",
+        description: "Pilotez et scriptez vos fils depuis votre terminal",
         accessibilityLabel: "Installer la CLI Vorteo",
       },
     },
@@ -3681,7 +3681,7 @@ export const fr: TranslationResources = {
         unavailable: "Connectez-vous à cet hôte pour gérer l’orchestration",
         enableTools: {
           title: "Activer les outils Vorteo",
-          hint: "Les agents pourront gérer les worktrees, les agents et les planifications",
+          hint: "Les agents pourront gérer les worktrees, les fils et les planifications",
           accessibilityLabel: "Injecter les outils Vorteo",
           updateFailed: "Impossible de mettre à jour les outils Vorteo.",
         },
@@ -3700,9 +3700,9 @@ export const fr: TranslationResources = {
       agents: {
         unavailable: "Connectez-vous à cet hôte pour gérer les agents",
         resumeOnStartup: {
-          title: "Reprendre les agents après un redémarrage",
-          info: "Envoie le message de reprise uniquement aux sessions Codex admissibles déjà chargées. Les sessions non chargées et les fournisseurs non pris en charge nécessitent une reprise manuelle. Les continuations de redémarrage suivies restent distinctes.",
-          hint: "Reprendre automatiquement les sessions chargées admissibles.",
+          title: "Reprendre les fils après un redémarrage",
+          info: "Envoie le message de reprise uniquement aux fils Codex admissibles déjà chargés. Les fils non chargés et les fournisseurs non pris en charge nécessitent une reprise manuelle. Les continuations de redémarrage suivies restent distinctes.",
+          hint: "Reprendre automatiquement les fils chargés admissibles.",
           prompt: "Message de reprise",
           edit: "Modifier",
           editAccessibilityLabel: "Modifier le message",
@@ -3751,7 +3751,7 @@ export const fr: TranslationResources = {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils d’agent",
         unsupported: "Le daemon de cet hôte ne prend pas encore en charge les profils d’agent",
         emptyState:
-          "Aucun profil pour le moment. Ajoutez-en un pour démarrer des agents avec un fournisseur et un modèle enregistrés.",
+          "Aucun profil pour le moment. Ajoutez-en un pour démarrer des fils avec un fournisseur et un modèle enregistrés.",
         addProfileTitle: "Ajouter un profil d’agent",
         newProfile: "Nouveau profil",
         editProfile: "Modifier le profil",
@@ -3775,7 +3775,7 @@ export const fr: TranslationResources = {
         notesLabel: "Quand l’utiliser",
         notesPlaceholder:
           "À utiliser pour le travail sur l’UI : composants, mise en page et design tokens.",
-        notesHint: "Aide les agents à choisir ce profil lorsqu’ils démarrent un autre agent.",
+        notesHint: "Aide les agents à choisir ce profil lorsqu’ils démarrent un autre fil.",
         save: "Enregistrer",
         saving: "Enregistrement…",
         remove: "Supprimer",

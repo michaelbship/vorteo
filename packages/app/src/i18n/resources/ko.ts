@@ -129,8 +129,8 @@ export const ko: TranslationResources = {
       actions: "작업",
       files: "파일",
       workspaces: "워크스페이스",
-      agents: "에이전트",
-      newAgent: "새 에이전트",
+      agents: "스레드",
+      newAgent: "새 스레드",
       open: "{{name}} 열기",
       openInSidePane: "사이드 패널에서 {{name}} 열기",
       openInFocusedPane: "포커스된 창에서 {{name}} 열기",
@@ -241,7 +241,7 @@ export const ko: TranslationResources = {
       failedToSend: "메시지를 보내지 못했습니다",
       connectionLostWhileSending:
         "보내는 중 연결이 끊어졌습니다. 다시 보내기 전에 메시지가 도착했는지 확인하세요.",
-      failedToCreateAgent: "에이전트를 생성하지 못했습니다",
+      failedToCreateAgent: "스레드를 생성하지 못했습니다",
       noHostSelected: "선택된 호스트가 없습니다",
       initialPromptRequired: "초기 프롬프트가 필요합니다",
       alreadyLoading: "이미 불러오는 중입니다",
@@ -251,8 +251,8 @@ export const ko: TranslationResources = {
       fileTooLarge: "{{fileName}}이(가) 너무 큽니다 (최대 {{size}})",
     },
     clientCommands: {
-      archiveAgent: "현재 에이전트 보관",
-      freshDraft: "이 에이전트를 보관하고 새 초안을 시작합니다",
+      archiveAgent: "현재 스레드 보관",
+      freshDraft: "이 스레드를 보관하고 새 초안을 시작합니다",
     },
     github: {
       searching: "검색 중...",
@@ -298,7 +298,7 @@ export const ko: TranslationResources = {
   agentStream: {
     empty: "이 에이전트와 대화를 시작하세요...",
     scrollToBottom: "맨 아래로 스크롤",
-    historyLoadFailed: "에이전트 기록을 로드할 수 없습니다.",
+    historyLoadFailed: "스레드 기록을 로드할 수 없습니다.",
     messageCapped: "이 메시지는 길이 제한으로 잘렸습니다({{bytes}}바이트).",
     permission: {
       rejectedPlan: "거부된 계획",
@@ -323,36 +323,35 @@ export const ko: TranslationResources = {
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      notFound: "에이전트를 찾을 수 없습니다",
-      failedToLoad: "에이전트를 불러오지 못했습니다",
+      notFound: "스레드를 찾을 수 없습니다",
+      failedToLoad: "스레드를 불러오지 못했습니다",
       reconnecting: "호스트에 다시 연결하는 중",
       updating: "메시지 업데이트 중",
-      timelineSyncFailed: "에이전트 기록을 새로고침할 수 없습니다.",
+      timelineSyncFailed: "스레드 기록을 새로고침할 수 없습니다.",
       timelineSyncRetrying: "재시도 중…",
-      archivingTitle: "에이전트 보관 중...",
-      archivingSubtitle: "이 에이전트를 보관하는 동안 잠시 기다려 주세요.",
+      archivingTitle: "스레드 보관 중...",
+      archivingSubtitle: "이 스레드를 보관하는 동안 잠시 기다려 주세요.",
     },
     unavailable: {
       selectedHost: "선택된 호스트",
-      unknownHost:
-        "{{serverLabel}}이(가) 이 기기에 구성되어 있지 않아 이 에이전트를 열 수 없습니다.",
-      addHost: "계속하려면 설정에서 호스트를 추가하거나 구성된 서버에서 에이전트를 여세요.",
+      unknownHost: "{{serverLabel}}이(가) 이 기기에 구성되어 있지 않아 이 스레드를 열 수 없습니다.",
+      addHost: "계속하려면 설정에서 호스트를 추가하거나 구성된 서버에서 스레드를 여세요.",
       preparingSession: "{{serverLabel}} 세션 준비 중...",
       connecting: "{{serverLabel}}에 연결하는 중...",
-      showSoon: "잠시 후 이 에이전트를 표시합니다.",
-      showWhenOnline: "호스트가 온라인 상태가 되면 이 에이전트를 표시합니다.",
+      showSoon: "잠시 후 이 스레드를 표시합니다.",
+      showWhenOnline: "호스트가 온라인 상태가 되면 이 스레드를 표시합니다.",
       reconnectingTo: "{{serverLabel}}에 다시 연결하는 중...",
-      showAgainWhenReachable: "호스트에 연결되는 즉시 이 에이전트를 다시 표시합니다.",
+      showAgainWhenReachable: "호스트에 연결되는 즉시 이 스레드를 다시 표시합니다.",
     },
     archived: {
-      callout: "이 에이전트는 보관되었습니다",
+      callout: "이 스레드는 보관되었습니다",
       unarchive: "보관 해제",
     },
   },
   sessions: {
     title: "기록",
-    empty: "아직 세션이 없습니다",
-    noMatches: "일치하는 세션이 없습니다",
+    empty: "아직 스레드가 없습니다",
+    noMatches: "일치하는 스레드가 없습니다",
     tooManyMatches: "일치 항목이 너무 많습니다 — 검색 범위를 좁히세요",
     messageSearchPartial_one: "세션 1개는 메시지 본문을 검색할 수 없었습니다",
     messageSearchPartial_other: "세션 {{count}}개는 메시지 본문을 검색할 수 없었습니다",
@@ -364,7 +363,7 @@ export const ko: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "새 세션",
+    fallbackTitle: "새 스레드",
     messageMatch: {
       user: "나:",
       assistant: "답변:",
@@ -392,7 +391,8 @@ export const ko: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "호스트 오프라인",
-      runningAgent: "이 에이전트는 아직 실행 중입니다. 보관하면 에이전트가 중지됩니다.",
+      runningAgent:
+        "이 스레드의 에이전트가 아직 실행 중입니다. 스레드를 보관하면 에이전트가 중지됩니다.",
       archive: "보관",
     },
   },
@@ -410,12 +410,12 @@ export const ko: TranslationResources = {
       copyCode: "코드 복사",
       copyTurn: "턴 복사",
       copyMessage: "메시지 복사",
-      forkMenu: "여기에서 채팅 분기",
+      forkMenu: "여기에서 스레드 분기",
       forkInNewTab: "새 탭으로 분기",
       forkInNewWorkspace: "새 워크스페이스로 분기",
       forkUnavailable: "이를 사용하려면 호스트를 업데이트하세요.",
       forkMissingWorkspace: "이 에이전트는 워크스페이스에 속해 있지 않습니다.",
-      forkFailed: "채팅을 분기하지 못했습니다.",
+      forkFailed: "스레드를 분기하지 못했습니다.",
       openFile: "파일 열기",
       copied: "복사됨",
     },
@@ -1143,14 +1143,14 @@ export const ko: TranslationResources = {
     tabs: {
       loading: "불러오는 중...",
       modified: "저장되지 않은 변경사항",
-      loadingAgentTitle: "에이전트 제목 불러오는 중",
+      loadingAgentTitle: "스레드 제목 불러오는 중",
       fallback: {
-        newAgent: "새 에이전트",
+        newAgent: "새 스레드",
         setup: "설정",
         workspaceSetup: "워크스페이스 설정",
         terminal: "터미널",
         browser: "브라우저",
-        agent: "에이전트",
+        agent: "스레드",
         workspace: "워크스페이스",
       },
       switcher: {
@@ -1161,7 +1161,7 @@ export const ko: TranslationResources = {
       menu: {
         openFor: "{{label}}의 메뉴 열기",
         copyResumeCommand: "재개 명령 복사",
-        copyAgentId: "에이전트 ID 복사",
+        copyAgentId: "스레드 ID 복사",
         copyTerminalId: "터미널 ID 복사",
         copyFilePath: "파일 경로 복사",
         rename: "이름 변경",
@@ -1176,12 +1176,12 @@ export const ko: TranslationResources = {
           "스킬, MCP 또는 로그인 상태를 업데이트하려면 에이전트를 다시 로드하세요.",
         close: "닫기",
         renameTerminal: "터미널 이름 변경",
-        renameAgent: "에이전트 이름 변경",
+        renameAgent: "스레드 이름 변경",
       },
       actions: {
         exitFocusMode: "집중 모드 종료",
         newTab: "새 탭",
-        newAgent: "새 에이전트",
+        newAgent: "새 스레드",
         newTerminal: "새 터미널",
         preparingTerminal: "터미널 탭 준비 중",
         preparingTerminalTooltip: "터미널 준비 중...",
@@ -1206,7 +1206,7 @@ export const ko: TranslationResources = {
       },
       toasts: {
         copyFailed: "복사 실패",
-        agentIdCopiedLabel: "에이전트 ID",
+        agentIdCopiedLabel: "스레드 ID",
         terminalIdCopiedLabel: "터미널 ID",
         resumeCommandCopiedLabel: "재개 명령",
         filePathCopiedLabel: "파일 경로",
@@ -1215,7 +1215,7 @@ export const ko: TranslationResources = {
         reloadingAgent: "에이전트 다시 로드 중...",
         reloadedAgent: "에이전트를 다시 로드했습니다",
         failedToReloadAgent: "에이전트를 다시 로드하지 못했습니다",
-        failedToCloseAgent: "에이전트를 닫지 못했습니다",
+        failedToCloseAgent: "스레드를 닫지 못했습니다",
       },
       confirmations: {
         close: "닫기",
@@ -1229,23 +1229,23 @@ export const ko: TranslationResources = {
           "{{count}} 탭에 저장되지 않은 변경 사항이 있습니다. 종료하면 해당 초안이 삭제됩니다.",
         closeTerminalTitle: "터미널을 닫을까요?",
         closeTerminalMessage: "이 터미널에서 실행 중인 프로세스가 즉시 중지됩니다.",
-        archiveRunningAgentTitle: "실행 중인 에이전트를 보관할까요?",
+        archiveRunningAgentTitle: "실행 중인 스레드를 보관할까요?",
         archiveRunningAgentMessage:
-          "이 에이전트는 아직 실행 중입니다. 보관하면 에이전트가 중지되고 탭이 닫힙니다.",
+          "이 스레드의 에이전트가 아직 실행 중입니다. 스레드를 보관하면 에이전트가 중지되고 탭이 닫힙니다.",
         closeTabsLeftTitle: "왼쪽 탭을 닫을까요?",
         closeTabsRightTitle: "오른쪽 탭을 닫을까요?",
         closeOtherTabsTitle: "다른 탭을 닫을까요?",
         bulk: {
-          all: "에이전트 {{agents}}개를 보관하고, 터미널 {{terminals}}개를 닫고, 탭 {{tabs}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
+          all: "스레드 {{agents}}개를 보관하고, 터미널 {{terminals}}개를 닫고, 탭 {{tabs}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
           agentsAndTerminals:
-            "에이전트 {{agents}}개를 보관하고 터미널 {{terminals}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
+            "스레드 {{agents}}개를 보관하고 터미널 {{terminals}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
           terminalsAndTabs:
             "터미널 {{terminals}}개를 닫고 탭 {{tabs}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
-          agentsAndTabs: "에이전트 {{agents}}개를 보관하고 탭 {{tabs}}개를 닫습니다.",
+          agentsAndTabs: "스레드 {{agents}}개를 보관하고 탭 {{tabs}}개를 닫습니다.",
           terminals:
             "터미널 {{terminals}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
           tabs: "탭 {{tabs}}개를 닫습니다.",
-          agents: "에이전트 {{agents}}개를 보관합니다.",
+          agents: "스레드 {{agents}}개를 보관합니다.",
         },
       },
     },
@@ -1253,7 +1253,7 @@ export const ko: TranslationResources = {
       actions: {
         workspaceActions: "워크스페이스 작업",
         workspaceActionsUnhealthy: "워크스페이스 작업, 비정상 서비스가 있습니다",
-        newAgent: "새 에이전트",
+        newAgent: "새 스레드",
         newTerminal: "새 터미널",
         newBrowser: "새 브라우저 탭",
         importSession: "세션 가져오기",
@@ -1953,7 +1953,7 @@ export const ko: TranslationResources = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "스레드",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -2552,7 +2552,7 @@ export const ko: TranslationResources = {
       both: "대화와 파일 되감기",
     },
     errors: {
-      failed: "에이전트를 되감지 못했습니다",
+      failed: "스레드를 되감지 못했습니다",
     },
   },
   diffViewer: {
@@ -2581,7 +2581,7 @@ export const ko: TranslationResources = {
     parent: {
       backToParent: "상위 에이전트로 돌아가기",
       backTo: "{{label}}(으)로 돌아가기",
-      parentAgent: "상위 에이전트",
+      parentAgent: "감독자",
       openParent: "상위 에이전트 열기",
     },
     title: "스레드",
@@ -2635,8 +2635,8 @@ export const ko: TranslationResources = {
   panels: {
     loadFailed: "이 패널을 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요.",
     draft: {
-      newAgent: "새 에이전트",
-      creatingAgent: "에이전트 생성 중",
+      newAgent: "새 스레드",
+      creatingAgent: "스레드 생성 중",
     },
     file: {
       filePanels: {
@@ -2863,7 +2863,7 @@ export const ko: TranslationResources = {
     feedback: {
       send: "피드백 보내기 ({{count}})",
       sending: "피드백 전송 중 ({{count}})",
-      chooseAgent: "에이전트 선택",
+      chooseAgent: "스레드 선택",
       sent: "{{recipient}}에게 피드백을 보냈습니다",
       "no-agents": "피드백을 보내려면 이 작업 공간에서 에이전트 탭을 여세요.",
       disconnected: "피드백을 보내려면 호스트에 연결하세요.",
@@ -3484,7 +3484,7 @@ export const ko: TranslationResources = {
       },
       commandLine: {
         title: "명령줄",
-        description: "터미널에서 에이전트를 제어하고 스크립팅합니다",
+        description: "터미널에서 스레드를 제어하고 스크립팅합니다",
         accessibilityLabel: "Vorteo CLI 설치",
       },
     },
@@ -3606,7 +3606,7 @@ export const ko: TranslationResources = {
         unavailable: "오케스트레이션을 관리하려면 이 호스트에 연결하세요",
         enableTools: {
           title: "Vorteo 도구 활성화",
-          hint: "에이전트가 워크트리, 에이전트, 일정을 관리할 수 있습니다",
+          hint: "에이전트가 워크트리, 스레드, 일정을 관리할 수 있습니다",
           accessibilityLabel: "Vorteo 도구 주입",
           updateFailed: "Vorteo 도구를 업데이트할 수 없습니다.",
         },
@@ -3625,9 +3625,9 @@ export const ko: TranslationResources = {
       agents: {
         unavailable: "에이전트를 관리하려면 이 호스트에 연결하세요",
         resumeOnStartup: {
-          title: "재시작 후 에이전트 재개",
-          info: "조건을 충족하는 이미 로드된 Codex 세션에만 재개 메시지를 보냅니다. 로드되지 않은 세션과 지원되지 않는 제공업체는 수동 재개가 필요합니다. 추적되는 재시작의 작업 계속 기능은 별개입니다.",
-          hint: "조건을 충족하는 로드된 세션을 자동으로 재개합니다.",
+          title: "재시작 후 스레드 재개",
+          info: "조건을 충족하는 이미 로드된 Codex 스레드에만 재개 메시지를 보냅니다. 로드되지 않은 스레드와 지원되지 않는 제공업체는 수동 재개가 필요합니다. 추적되는 재시작의 작업 계속 기능은 별개입니다.",
+          hint: "조건을 충족하는 로드된 스레드를 자동으로 재개합니다.",
           prompt: "재개 메시지",
           edit: "편집",
           editAccessibilityLabel: "메시지 편집",
@@ -3675,7 +3675,7 @@ export const ko: TranslationResources = {
         unavailable: "에이전트 프로필을 관리하려면 이 호스트에 연결하세요",
         unsupported: "이 호스트에서 실행 중인 데몬은 아직 에이전트 프로필을 지원하지 않습니다",
         emptyState:
-          "아직 프로필이 없습니다. 저장된 프로바이더와 모델로 에이전트를 시작하려면 하나 추가하세요.",
+          "아직 프로필이 없습니다. 저장된 프로바이더와 모델로 스레드를 시작하려면 하나 추가하세요.",
         addProfileTitle: "에이전트 프로필 추가",
         newProfile: "새 프로필",
         editProfile: "프로필 편집",
@@ -3698,7 +3698,7 @@ export const ko: TranslationResources = {
         featureCountOne: "기능 {{count}}개",
         notesLabel: "사용 시점",
         notesPlaceholder: "UI 작업에 사용 — 컴포넌트, 레이아웃, 디자인 토큰.",
-        notesHint: "에이전트가 다른 에이전트를 시작할 때 이 프로필을 선택하는 데 사용됩니다.",
+        notesHint: "에이전트가 다른 스레드를 시작할 때 이 프로필을 선택하는 데 사용됩니다.",
         save: "저장",
         saving: "저장하는 중...",
         remove: "제거",

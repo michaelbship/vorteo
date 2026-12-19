@@ -133,8 +133,8 @@ export const ja: TranslationResources = {
       actions: "アクション",
       files: "ファイル",
       workspaces: "ワークスペース",
-      agents: "エージェント",
-      newAgent: "新しいエージェント",
+      agents: "スレッド",
+      newAgent: "新しいスレッド",
       open: "{{name}}を開く",
       openInSidePane: "{{name}}をサイドパネルで開く",
       openInFocusedPane: "{{name}}をフォーカス中のペインで開く",
@@ -245,7 +245,7 @@ export const ja: TranslationResources = {
       failedToSend: "メッセージの送信に失敗しました",
       connectionLostWhileSending:
         "送信中に接続が切れました。再送する前にメッセージが届いたか確認してください。",
-      failedToCreateAgent: "エージェントの作成に失敗しました",
+      failedToCreateAgent: "スレッドの作成に失敗しました",
       noHostSelected: "ホストが選択されていません",
       initialPromptRequired: "初期プロンプトが必要です",
       alreadyLoading: "すでに読み込み中です",
@@ -256,8 +256,8 @@ export const ja: TranslationResources = {
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
     },
     clientCommands: {
-      archiveAgent: "現在のエージェントをアーカイブ",
-      freshDraft: "このエージェントをアーカイブして新しい下書きを開始",
+      archiveAgent: "現在のスレッドをアーカイブ",
+      freshDraft: "このスレッドをアーカイブして新しい下書きを開始",
     },
     github: {
       searching: "検索中...",
@@ -303,7 +303,7 @@ export const ja: TranslationResources = {
   agentStream: {
     empty: "このエージェントとチャットを始めましょう...",
     scrollToBottom: "下にスクロール",
-    historyLoadFailed: "エージェントの履歴を読み込めませんでした",
+    historyLoadFailed: "スレッドの履歴を読み込めませんでした",
     messageCapped: "このメッセージは上限で切り詰められました（{{bytes}}バイト）。",
     permission: {
       rejectedPlan: "却下されたプラン",
@@ -328,38 +328,37 @@ export const ja: TranslationResources = {
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      notFound: "エージェントが見つかりません",
-      failedToLoad: "エージェントの読み込みに失敗しました",
+      notFound: "スレッドが見つかりません",
+      failedToLoad: "スレッドの読み込みに失敗しました",
       reconnecting: "ホストに再接続中",
       updating: "メッセージを更新中",
-      timelineSyncFailed: "エージェントの履歴を更新できませんでした。",
+      timelineSyncFailed: "スレッドの履歴を更新できませんでした。",
       timelineSyncRetrying: "再試行しています…",
-      archivingTitle: "エージェントをアーカイブ中...",
-      archivingSubtitle: "このエージェントをアーカイブするまでお待ちください。",
+      archivingTitle: "スレッドをアーカイブ中...",
+      archivingSubtitle: "このスレッドをアーカイブするまでお待ちください。",
     },
     unavailable: {
       selectedHost: "選択中のホスト",
       unknownHost:
-        "{{serverLabel}}がこのデバイスで設定されていないため、このエージェントを開けません。",
+        "{{serverLabel}}がこのデバイスで設定されていないため、このスレッドを開けません。",
       addHost:
-        "続行するには設定でホストを追加するか、設定済みのサーバーでエージェントを開いてください。",
+        "続行するには設定でホストを追加するか、設定済みのサーバーでスレッドを開いてください。",
       preparingSession: "{{serverLabel}}セッションを準備中...",
       connecting: "{{serverLabel}}に接続中...",
-      showSoon: "このエージェントはすぐに表示されます。",
-      showWhenOnline: "ホストがオンラインになったらこのエージェントを表示します。",
+      showSoon: "このスレッドはすぐに表示されます。",
+      showWhenOnline: "ホストがオンラインになったらこのスレッドを表示します。",
       reconnectingTo: "{{serverLabel}}に再接続中...",
-      showAgainWhenReachable:
-        "ホストに到達できるようになり次第、このエージェントを再び表示します。",
+      showAgainWhenReachable: "ホストに到達できるようになり次第、このスレッドを再び表示します。",
     },
     archived: {
-      callout: "このエージェントはアーカイブされています",
+      callout: "このスレッドはアーカイブされています",
       unarchive: "アーカイブ解除",
     },
   },
   sessions: {
     title: "履歴",
-    empty: "セッションがまだありません",
-    noMatches: "一致するセッションはありません",
+    empty: "スレッドがまだありません",
+    noMatches: "一致するスレッドはありません",
     tooManyMatches: "一致が多すぎます — 検索条件を絞ってください",
     messageSearchPartial_one: "1 件のセッションはメッセージ本文を検索できませんでした",
     messageSearchPartial_other: "{{count}} 件のセッションはメッセージ本文を検索できませんでした",
@@ -371,7 +370,7 @@ export const ja: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "新しいセッション",
+    fallbackTitle: "新しいスレッド",
     messageMatch: {
       user: "あなた:",
       assistant: "返信:",
@@ -399,7 +398,8 @@ export const ja: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "ホストオフライン",
-      runningAgent: "このエージェントはまだ実行中です。アーカイブするとエージェントが停止します。",
+      runningAgent:
+        "このスレッドのエージェントはまだ実行中です。スレッドをアーカイブするとエージェントが停止します。",
       archive: "アーカイブ",
     },
   },
@@ -417,12 +417,12 @@ export const ja: TranslationResources = {
       copyCode: "コードをコピー",
       copyTurn: "ターンをコピー",
       copyMessage: "メッセージをコピー",
-      forkMenu: "メッセージをフォーク",
+      forkMenu: "ここからスレッドをフォーク",
       forkInNewTab: "新しいタブにフォーク",
       forkInNewWorkspace: "新しいワークスペースにフォーク",
       forkUnavailable: "これを使用するにはホストを更新してください。",
       forkMissingWorkspace: "このエージェントはワークスペース内にありません。",
-      forkFailed: "チャットのフォークに失敗しました",
+      forkFailed: "スレッドのフォークに失敗しました",
       openFile: "ファイルを開く",
       copied: "コピーしました",
     },
@@ -1156,14 +1156,14 @@ export const ja: TranslationResources = {
     tabs: {
       loading: "読み込み中...",
       modified: "未保存の変更",
-      loadingAgentTitle: "エージェントタイトルを読み込み中",
+      loadingAgentTitle: "スレッドのタイトルを読み込み中",
       fallback: {
-        newAgent: "新しいエージェント",
+        newAgent: "新しいスレッド",
         setup: "セットアップ",
         workspaceSetup: "ワークスペースセットアップ",
         terminal: "ターミナル",
         browser: "ブラウザ",
-        agent: "エージェント",
+        agent: "スレッド",
         workspace: "ワークスペース",
       },
       switcher: {
@@ -1174,7 +1174,7 @@ export const ja: TranslationResources = {
       menu: {
         openFor: "{{label}}のメニューを開く",
         copyResumeCommand: "再開コマンドをコピー",
-        copyAgentId: "エージェントIDをコピー",
+        copyAgentId: "スレッドIDをコピー",
         copyTerminalId: "ターミナルIDをコピー",
         copyFilePath: "ファイルパスをコピー",
         rename: "名前を変更",
@@ -1189,12 +1189,12 @@ export const ja: TranslationResources = {
           "スキル、MCP、ログイン状態を更新するためにエージェントを再読み込みします。",
         close: "閉じる",
         renameTerminal: "ターミナルの名前を変更",
-        renameAgent: "エージェントの名前を変更",
+        renameAgent: "スレッドの名前を変更",
       },
       actions: {
         exitFocusMode: "フォーカスモードを終了",
         newTab: "新しいタブ",
-        newAgent: "新しいエージェント",
+        newAgent: "新しいスレッド",
         newTerminal: "新しいターミナル",
         preparingTerminal: "ターミナルタブを準備中",
         preparingTerminalTooltip: "ターミナルを準備中...",
@@ -1219,7 +1219,7 @@ export const ja: TranslationResources = {
       },
       toasts: {
         copyFailed: "コピーに失敗しました",
-        agentIdCopiedLabel: "エージェントID",
+        agentIdCopiedLabel: "スレッドID",
         terminalIdCopiedLabel: "ターミナルID",
         resumeCommandCopiedLabel: "再開コマンド",
         filePathCopiedLabel: "ファイルパス",
@@ -1228,7 +1228,7 @@ export const ja: TranslationResources = {
         reloadingAgent: "エージェントを再読み込み中...",
         reloadedAgent: "エージェントを再読み込みしました",
         failedToReloadAgent: "エージェントの再読み込みに失敗しました",
-        failedToCloseAgent: "エージェントを閉じられませんでした",
+        failedToCloseAgent: "スレッドを閉じられませんでした",
       },
       confirmations: {
         unsavedTitle: "未保存の変更",
@@ -1241,23 +1241,23 @@ export const ja: TranslationResources = {
         archive: "アーカイブ",
         closeTerminalTitle: "ターミナルを閉じますか？",
         closeTerminalMessage: "このターミナルで実行中のプロセスはすぐに停止されます。",
-        archiveRunningAgentTitle: "実行中のエージェントをアーカイブしますか？",
+        archiveRunningAgentTitle: "実行中のスレッドをアーカイブしますか？",
         archiveRunningAgentMessage:
-          "このエージェントはまだ実行中です。アーカイブするとエージェントが停止してタブが閉じられます。",
+          "このスレッドのエージェントはまだ実行中です。スレッドをアーカイブするとエージェントが停止し、タブが閉じられます。",
         closeTabsLeftTitle: "左のタブを閉じますか？",
         closeTabsRightTitle: "右のタブを閉じますか？",
         closeOtherTabsTitle: "他のタブを閉じますか？",
         bulk: {
-          all: "{{agents}}件のエージェントをアーカイブし、{{terminals}}件のターミナルを閉じ、{{tabs}}件のタブを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
+          all: "{{agents}}件のスレッドをアーカイブし、{{terminals}}件のターミナルを閉じ、{{tabs}}件のタブを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
           agentsAndTerminals:
-            "{{agents}}件のエージェントをアーカイブし、{{terminals}}件のターミナルを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
+            "{{agents}}件のスレッドをアーカイブし、{{terminals}}件のターミナルを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
           terminalsAndTabs:
             "{{terminals}}件のターミナルを閉じ、{{tabs}}件のタブを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
-          agentsAndTabs: "{{agents}}件のエージェントをアーカイブし、{{tabs}}件のタブを閉じます。",
+          agentsAndTabs: "{{agents}}件のスレッドをアーカイブし、{{tabs}}件のタブを閉じます。",
           terminals:
             "{{terminals}}件のターミナルを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
           tabs: "{{tabs}}件のタブを閉じます。",
-          agents: "{{agents}}件のエージェントをアーカイブします。",
+          agents: "{{agents}}件のスレッドをアーカイブします。",
         },
       },
     },
@@ -1265,7 +1265,7 @@ export const ja: TranslationResources = {
       actions: {
         workspaceActions: "ワークスペースアクション",
         workspaceActionsUnhealthy: "ワークスペースアクション、異常なサービスがあります",
-        newAgent: "新しいエージェント",
+        newAgent: "新しいスレッド",
         newTerminal: "新しいターミナル",
         newBrowser: "新しいブラウザタブ",
         importSession: "セッションをインポート",
@@ -1966,7 +1966,7 @@ export const ja: TranslationResources = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "スレッド",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -2568,7 +2568,7 @@ export const ja: TranslationResources = {
       both: "会話とファイルを巻き戻す",
     },
     errors: {
-      failed: "エージェントの巻き戻しに失敗しました",
+      failed: "スレッドの巻き戻しに失敗しました",
     },
   },
   diffViewer: {
@@ -2597,7 +2597,7 @@ export const ja: TranslationResources = {
     parent: {
       backToParent: "親に戻る",
       backTo: "{{label}} に戻る",
-      parentAgent: "親エージェント",
+      parentAgent: "スーパーバイザー",
       openParent: "親を開く",
     },
     title: "スレッド",
@@ -2651,8 +2651,8 @@ export const ja: TranslationResources = {
   panels: {
     loadFailed: "このパネルを読み込めませんでした。接続を確認して再試行してください。",
     draft: {
-      newAgent: "新しいエージェント",
-      creatingAgent: "エージェントを作成中",
+      newAgent: "新しいスレッド",
+      creatingAgent: "スレッドを作成中",
     },
     file: {
       filePanels: {
@@ -2881,7 +2881,7 @@ export const ja: TranslationResources = {
     feedback: {
       send: "フィードバックを送信 ({{count}})",
       sending: "フィードバックを送信中 ({{count}})",
-      chooseAgent: "エージェントを選択",
+      chooseAgent: "スレッドを選択",
       sent: "{{recipient}} にフィードバックを送信しました",
       "no-agents":
         "フィードバックを送信するには、このワークスペースでエージェントタブを開いてください。",
@@ -3503,7 +3503,7 @@ export const ja: TranslationResources = {
       },
       commandLine: {
         title: "コマンドライン",
-        description: "ターミナルからエージェントを制御し、スクリプトで操作",
+        description: "ターミナルからスレッドを制御し、スクリプトで操作",
         accessibilityLabel: "Vorteo CLI をインストール",
       },
     },
@@ -3627,7 +3627,7 @@ export const ja: TranslationResources = {
         unavailable: "オーケストレーションを管理するにはこのホストに接続してください",
         enableTools: {
           title: "Vorteoツールを有効にする",
-          hint: "エージェントがワークツリー、エージェント、スケジュールを管理できるようになります",
+          hint: "エージェントがワークツリー、スレッド、スケジュールを管理できるようになります",
           accessibilityLabel: "Vorteoツールを有効にする",
           updateFailed: "Vorteoツールを更新できませんでした。",
         },
@@ -3646,9 +3646,9 @@ export const ja: TranslationResources = {
       agents: {
         unavailable: "エージェントを管理するにはこのホストに接続してください",
         resumeOnStartup: {
-          title: "再起動後にエージェントを再開",
-          info: "再開メッセージは、条件を満たす読み込み済みのCodexセッションにのみ送信します。未読み込みのセッションや未対応のプロバイダーは手動で再開してください。追跡された再起動による継続は別の仕組みです。",
-          hint: "条件を満たす読み込み済みセッションを自動再開します。",
+          title: "再起動後にスレッドを再開",
+          info: "再開メッセージは、条件を満たす読み込み済みのCodexのスレッドにのみ送信します。未読み込みのスレッドや未対応のプロバイダーは手動で再開してください。追跡された再起動による継続は別の仕組みです。",
+          hint: "条件を満たす読み込み済みスレッドを自動再開します。",
           prompt: "再開メッセージ",
           edit: "編集",
           editAccessibilityLabel: "メッセージを編集",
@@ -3697,7 +3697,7 @@ export const ja: TranslationResources = {
         unavailable: "エージェントプロファイルを管理するにはこのホストに接続してください",
         unsupported: "このホストで動作するデーモンはまだエージェントプロファイルに対応していません",
         emptyState:
-          "プロファイルがまだありません。保存したプロバイダーとモデルでエージェントを起動するために追加してください。",
+          "プロファイルがまだありません。保存したプロバイダーとモデルでスレッドを開始するために追加してください。",
         addProfileTitle: "エージェントプロファイルを追加",
         newProfile: "新しいプロファイル",
         editProfile: "プロファイルを編集",
@@ -3720,7 +3720,7 @@ export const ja: TranslationResources = {
         featureCountOne: "{{count}}個の機能",
         notesLabel: "使用する場面",
         notesPlaceholder: "UI作業に使用 — コンポーネント、レイアウト、デザイントークンなど。",
-        notesHint: "別のエージェントを起動するとき、このプロファイルを選ぶために使用されます。",
+        notesHint: "別のスレッドを開始するとき、このプロファイルを選ぶために使用されます。",
         save: "保存",
         saving: "保存中...",
         remove: "削除",

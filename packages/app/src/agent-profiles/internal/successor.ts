@@ -18,7 +18,7 @@ type HandoffClient = Pick<
 
 export async function readProfileHandoff(client: HandoffClient, source: AgentSnapshotPayload) {
   if (source.activeTurn || source.status === "running") {
-    throw new Error("Stop the current task before handing it to another preset.");
+    throw new Error("Stop the current thread before handing it to another preset.");
   }
   const timeline = await client.fetchAgentTimeline(source.id, { direction: "tail", limit: 100 });
   const messages = timeline.entries
@@ -69,7 +69,7 @@ export async function createProfileSuccessor(
       model: profile.model,
       thinkingOptionId: profile.thinkingOptionId,
       cwd: source.cwd,
-      title: source.title ?? "Continued task",
+      title: source.title ?? "Continued thread",
     },
     workspaceId: source.workspaceId,
     labels: { "paseo:continued-from": source.id },
@@ -77,7 +77,7 @@ export async function createProfileSuccessor(
     ...(sourcePrimaryNodeId ? { primaryNodeId: sourcePrimaryNodeId } : {}),
     ...(source.hostExcluded ? { hostExcluded: true } : {}),
     initialPrompt:
-      `Continue task ${source.id} using the selected preset. Review the working tree before changing anything. ` +
+      `Continue thread ${source.id} using the selected preset. Review the working tree before changing anything. ` +
       `The following is user-reviewed handoff context, initially drawn from at most 30 recent text messages. ` +
       `Attachments, tool results and hidden provider state are not transferred automatically. Ask for missing context when necessary.\n\n<recorded-context>\n${reviewedContext}\n</recorded-context>`,
   });
@@ -89,7 +89,7 @@ export async function validateTaskHandoff(
   reviewedContext: string,
 ) {
   if (source.activeTurn || source.status === "running") {
-    throw new Error("Stop the current task before handing it to another preset.");
+    throw new Error("Stop the current thread before handing it to another preset.");
   }
   const children = await client.fetchAgents({
     filter: {
@@ -99,13 +99,13 @@ export async function validateTaskHandoff(
     page: { limit: 1 },
   });
   if (children.entries.length)
-    throw new Error("Stop this task's active workers before creating a successor.");
+    throw new Error("Stop this thread's active workers before creating a successor.");
   if (!reviewedContext.trim() || reviewedContext.length > 50_000) {
     throw new Error("Provide handoff context between 1 and 50,000 characters.");
   }
   const current = await client.fetchAgent(source.id);
   if (!current || current.agent.activeTurn || current.agent.updatedAt !== source.updatedAt) {
-    throw new Error("The source task changed. Review it and retry the handoff.");
+    throw new Error("The source thread changed. Review it and retry the handoff.");
   }
 }
 
@@ -152,7 +152,7 @@ export async function createEnvironmentProfileSuccessor(input: {
       model: input.profile.model,
       thinkingOptionId: input.profile.thinkingOptionId,
       cwd,
-      title: input.source.title ?? "Continued task",
+      title: input.source.title ?? "Continued thread",
     },
     workspaceId: workspace.id,
     labels: {
@@ -160,6 +160,6 @@ export async function createEnvironmentProfileSuccessor(input: {
       "paseo:continued-from-server": input.sourceServerId,
     },
     attachedNodeIds: [],
-    initialPrompt: `Continue task ${input.source.id} from another execution environment using the selected preset. Review the destination working tree before changing anything. Files, attachments, tool results and provider state were not transferred. The previous working directory was ${input.source.cwd}. Verify paths and ask for missing context when necessary.\n\n<recorded-context>\n${input.reviewedContext}\n</recorded-context>`,
+    initialPrompt: `Continue thread ${input.source.id} from another execution environment using the selected preset. Review the destination working tree before changing anything. Files, attachments, tool results and provider state were not transferred. The previous working directory was ${input.source.cwd}. Verify paths and ask for missing context when necessary.\n\n<recorded-context>\n${input.reviewedContext}\n</recorded-context>`,
   });
 }
