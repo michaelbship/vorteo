@@ -2838,6 +2838,21 @@ export const fr: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "Quand un fil épuise son quota",
+      moves: "Déplacer les fils dans cet ordre",
+      off: "Non",
+      on: "Dans l’ordre",
+      orderHint: "Essayer le compte disponible suivant pour le même fournisseur et le même modèle.",
+      next: "Continuer avec le modèle suivant du profil",
+      nextHint:
+        "Si aucun compte ne convient, une session reprend le contexte enregistré, éventuellement chez un autre fournisseur.",
+      disabled: "Activez d’abord le changement de compte.",
+      gateways: "Passerelles facturées à l’usage",
+      never: "Jamais",
+      listed: "Uniquement celles du profil",
+      saveFailed: "Impossible d’enregistrer ce choix : l’hôte n’est pas connecté.",
+    },
     title: "Paramètres",
     loading: "Chargement des paramètres…",
     groups: {

@@ -2843,6 +2843,21 @@ export const ptBR: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "Quando a conversa esgota a cota",
+      moves: "Mover conversas nesta ordem",
+      off: "Não",
+      on: "Em ordem",
+      orderHint: "Tentar a próxima conta disponível com o mesmo provedor e modelo.",
+      next: "Continuar com o próximo modelo do perfil",
+      nextHint:
+        "Se nenhuma conta puder continuar, uma sessão será iniciada com o contexto salvo, talvez em outro provedor.",
+      disabled: "Ative primeiro a troca de contas.",
+      gateways: "Gateways pagos por uso",
+      never: "Nunca",
+      listed: "Somente os listados no perfil",
+      saveFailed: "Não foi possível salvar a escolha: o Host não está conectado.",
+    },
     title: "Configurações",
     loading: "Carregando configurações...",
     groups: {

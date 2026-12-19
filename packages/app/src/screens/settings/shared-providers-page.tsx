@@ -45,6 +45,7 @@ import { useReportActionError } from "@/hooks/use-action-error";
 import * as Clipboard from "expo-clipboard";
 import { Button } from "@/components/ui/button";
 import { FadeText } from "@/components/ui/fade-text";
+import { AccountOrderMovesCard } from "./account-order-settings";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -711,6 +712,12 @@ function ProviderCatalog({
       </View>
       <ManagedGatewaySettings snapshot={data} environments={environments} save={save} />
       <PrimaryConnectionRow definitions={definitions} environments={environments} />
+      <AccountOrderMovesCard
+        snapshot={data}
+        environments={environments}
+        busy={change.isPending}
+        save={change.mutate}
+      />
       <PaidUsageSettings
         snapshot={data}
         definitions={definitions}

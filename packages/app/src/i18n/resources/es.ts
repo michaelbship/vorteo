@@ -2942,6 +2942,21 @@ export const es: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "Cuando un hilo agota su cuota",
+      moves: "Mover los hilos en este orden",
+      off: "No",
+      on: "En orden",
+      orderHint: "Probar la siguiente cuenta disponible con el mismo proveedor y modelo.",
+      next: "Continuar con el siguiente modelo del perfil",
+      nextHint:
+        "Si ninguna cuenta puede continuar, se inicia una sesión con el contexto guardado, quizá con otro proveedor.",
+      disabled: "Activa primero el cambio de cuenta.",
+      gateways: "Pasarelas de pago por uso",
+      never: "Nunca",
+      listed: "Solo las que figuran en el perfil",
+      saveFailed: "No se pudo guardar la opción: el Host no está conectado.",
+    },
     title: "Ajustes",
     loading: "Cargando configuración...",
     groups: {

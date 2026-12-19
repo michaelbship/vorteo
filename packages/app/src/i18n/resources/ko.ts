@@ -2783,6 +2783,21 @@ export const ko: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "스레드 사용량을 모두 소진했을 때",
+      moves: "이 순서로 스레드 이동",
+      off: "끔",
+      on: "순서대로 이동",
+      orderHint: "같은 제공업체에서 같은 모델을 쓸 수 있는 다음 계정을 시도합니다.",
+      next: "프로필의 다음 모델로 계속",
+      nextHint:
+        "사용 가능한 계정이 없으면 기록한 맥락으로 새 세션을 시작합니다. 제공업체가 바뀔 수 있습니다.",
+      disabled: "먼저 계정 이동을 켜세요.",
+      gateways: "종량제 게이트웨이",
+      never: "사용 안 함",
+      listed: "프로필에 명시된 게이트웨이만",
+      saveFailed: "선택을 저장하지 못했습니다. 호스트가 연결되어 있지 않습니다.",
+    },
     title: "설정",
     loading: "설정 불러오는 중...",
     groups: {

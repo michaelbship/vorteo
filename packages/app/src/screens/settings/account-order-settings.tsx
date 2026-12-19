@@ -1,8 +1,16 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
+import { SettingsGroup, SettingsRow, SettingsSwitch, SettingsSelect } from "@/components/settings";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { environmentLabel } from "./provider-connection-status";
 import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import {
-  UNSET_ACCOUNT_ORDER_MOVES,
+  type UsageRolloverPatch,
+  type UsageRolloverGatewayChoice,
   type InstallationSettings,
   type InstallationSettingsSnapshot,
   type InstallationSettingsUpdate,
@@ -11,10 +19,7 @@ import { Button } from "@/components/ui/button";
 import { FadeText } from "@/components/ui/fade-text";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { SettingsExpansionHeader } from "@/components/settings/settings-expansion";
-import {
-  accountOrderSettingsReason,
-  needsSecondAccount,
-} from "@/provider-usage/account-order-line";
+import { accountOrderSettingsReason } from "@/provider-usage/account-order-line";
 import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
 import { settingsStyles } from "@/styles/settings";
 import { moveAccount } from "./account-order-model";
@@ -24,31 +29,157 @@ import type {
   ProviderFamily,
 } from "./shared-providers-model";
 
-/**
- * The mover follows the order only between Claude web sign-ins for now.
- * KNOWN-LIMITATION(account-order-moves-claude-card): "Move threads in this order" appears only in
- * the Claude family's card, though it is an installation-wide setting; accepted because only
- * Claude accounts move; to close: show it once beside the family list when other families can
- * move.
- */
+/** Only the Claude order currently supplies per-account reasons. */
 const MOVING_FAMILY = "claude";
 
-const ENABLED_OPTIONS = [
-  {
-    value: "off" as const,
-    label: "Off",
-    testID: "settings-account-order-moves-off",
-  },
-  {
-    value: "on" as const,
-    label: "Move in order",
-    testID: "settings-account-order-moves-on",
-  },
-];
+export function AccountOrderMovesCard({
+  snapshot,
+  environments,
+  busy,
+  save,
+}: {
+  snapshot: InstallationSettingsSnapshot;
+  environments: readonly InstallationEnvironment[];
+  busy: boolean;
+  save(update: InstallationSettingsUpdate): void;
+}) {
+  const { t } = useTranslation();
+  const moves = snapshot.settings?.accountOrderMoves;
+  const choices = useMemo(
+    () => [
+      {
+        value: "off" as const,
+        label: t("settings.rollover.off"),
+        testID: "settings-account-order-moves-off",
+        disabled: busy,
+      },
+      {
+        value: "on" as const,
+        label: t("settings.rollover.on"),
+        testID: "settings-account-order-moves-on",
+        disabled: busy,
+      },
+    ],
+    [busy, t],
+  );
+  const setEnabled = useCallback(
+    (value: "on" | "off") => {
+      if (!moves || busy) return;
+      save({
+        expectedRevision: snapshot.revision,
+        settings: { accountOrderMoves: { ...moves, enabled: value === "on" } },
+      });
+    },
+    [busy, moves, save, snapshot.revision],
+  );
+  if (!moves) return null;
+  return (
+    <SettingsGroup
+      title={t("settings.rollover.title")}
+      style={styles.movesCard}
+      testID="settings-account-order-moves-card"
+    >
+      <View style={settingsStyles.card}>
+        <SettingsRow label={t("settings.rollover.moves")} hint={t("settings.rollover.orderHint")}>
+          <SegmentedControl
+            size="sm"
+            options={choices}
+            value={moves.enabled ? "on" : "off"}
+            onValueChange={setEnabled}
+            accessibilityLabel={t("settings.rollover.moves")}
+            testID="settings-account-order-moves"
+          />
+        </SettingsRow>
+        {environments.map((environment) => (
+          <DaemonChoices
+            key={environment.serverId}
+            environment={environment}
+            showEnvironment={environments.length > 1}
+            enabled={moves.enabled}
+            busy={busy}
+          />
+        ))}
+      </View>
+    </SettingsGroup>
+  );
+}
+
+function DaemonChoices({
+  environment,
+  showEnvironment,
+  enabled,
+  busy,
+}: {
+  environment: InstallationEnvironment;
+  showEnvironment: boolean;
+  enabled: boolean;
+  busy: boolean;
+}) {
+  const { t } = useTranslation();
+  const { config, patchConfig } = useDaemonConfig(environment.serverId);
+  const current = config?.usageRollover;
+  // Each control sends only its own field; the daemon merges it into its current choice, so
+  // another screen's change to the other control is never overwritten.
+  const { mutate, isPending, error } = useMutation({
+    mutationFn: async (usageRollover: UsageRolloverPatch) => {
+      const updated = await patchConfig({ usageRollover });
+      if (!updated) throw new Error(t("settings.rollover.saveFailed"));
+      return updated;
+    },
+  });
+  const disabled = busy || isPending || !enabled;
+  const changeModel = useCallback(
+    (nextModel: boolean) => {
+      if (current && !disabled) mutate({ nextModel });
+    },
+    [current, disabled, mutate],
+  );
+  const changeGateway = useCallback(
+    (gateways: UsageRolloverGatewayChoice) => {
+      if (current?.nextModel && !disabled) mutate({ gateways });
+    },
+    [current, disabled, mutate],
+  );
+  const options = useMemo(
+    () => [
+      { value: "never" as const, label: t("settings.rollover.never") },
+      { value: "profile" as const, label: t("settings.rollover.listed") },
+    ],
+    [t],
+  );
+  // COMPAT(usageRollover): older daemons omit the key. Each supporting daemon owns its choice.
+  if (!current) return null;
+  return (
+    <View style={settingsStyles.rowBorder}>
+      {showEnvironment ? (
+        <View style={settingsStyles.row}>
+          <Text style={settingsStyles.rowTitle}>{environmentLabel(environment)}</Text>
+        </View>
+      ) : null}
+      <SettingsSwitch
+        label={t("settings.rollover.next")}
+        hint={enabled ? t("settings.rollover.nextHint") : t("settings.rollover.disabled")}
+        value={current.nextModel}
+        disabled={disabled}
+        onValueChange={changeModel}
+        testID="usage-rollover-next"
+      />
+      <SettingsSelect
+        label={t("settings.rollover.gateways")}
+        options={options}
+        value={current.gateways}
+        disabled={disabled || !current.nextModel}
+        onValueChange={changeGateway}
+        testID="usage-rollover-gateways"
+        error={error?.message}
+      />
+    </View>
+  );
+}
 
 /**
- * A family's account order, with the switch that lets threads move along it. The order is the
- * one the account picker shows; there is no second list. While moves are on, each account says
+ * A family's account order inside its provider drill-in. The order is the one the account picker
+ * shows; there is no second list. While installation-wide rollover moves are on, each account says
  * why threads do not move onto it, when something the owner can change stops them.
  */
 export function AccountOrderSettings({
@@ -91,20 +222,7 @@ export function AccountOrderSettings({
     },
     [detection, family.id, save, snapshot],
   );
-  // A stored end-of-order choice is kept as it is; only the switch changes. The coordinator
-  // stores each account's place on every save, whichever client sent the order.
-  const setEnabled = useCallback(
-    (value: "on" | "off") =>
-      save({
-        expectedRevision: snapshot.revision,
-        settings: {
-          accountOrderMoves: { ...(moves ?? UNSET_ACCOUNT_ORDER_MOVES), enabled: value === "on" },
-        },
-      }),
-    [moves, save, snapshot.revision],
-  );
-  if (family.accounts.length < 2 && !movesHere) return null;
-  const hint = movesHint(movesOn, needsSecondAccount(status, family.accounts.length));
+  if (family.accounts.length < 2) return null;
   return (
     <View testID={`settings-account-order-${family.id}`}>
       <SettingsExpansionHeader
@@ -123,34 +241,15 @@ export function AccountOrderSettings({
           reason={movesOn ? reasonFor(account, hostId, status) : null}
         />
       ))}
-      {movesHere && moves ? (
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>Move threads in this order</Text>
-            <Text style={settingsStyles.rowHint} testID="settings-account-order-moves-hint">
-              {hint}
-            </Text>
-          </View>
-          <SegmentedControl
-            size="sm"
-            options={ENABLED_OPTIONS}
-            value={moves.enabled ? "on" : "off"}
-            onValueChange={setEnabled}
-            accessibilityLabel="Move threads in this order"
-            testID="settings-account-order-moves"
-          />
-        </View>
-      ) : null}
     </View>
   );
 }
 
-function movesHint(movesOn: boolean, needsSecond: boolean): string {
-  if (!movesOn) return "Off: threads stay on their account when it runs low.";
-  if (needsSecond)
-    return "Needs a second Claude account. Until then threads wait when their account runs out.";
-  return "When an account has 1% or less left, its threads move to the next account here with usage left, between turns.";
-}
+const styles = StyleSheet.create((theme) => ({
+  movesCard: {
+    marginBottom: theme.spacing[4],
+  },
+}));
 
 function reasonFor(
   account: ProviderAccount,

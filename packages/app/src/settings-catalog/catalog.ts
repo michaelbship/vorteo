@@ -676,6 +676,33 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["reorder", "drag", "priority"],
     scope: installation,
   },
+  {
+    id: "accounts.providers.rollover",
+    pane: "accounts.providers",
+    label: "Move threads in this order",
+    labelKey: "settings.rollover.moves",
+    keywords: ["account order", "rollover", "usage limit", "switch account"],
+    scope: installation,
+    requiresInstallation: true,
+  },
+  {
+    id: "accounts.providers.next",
+    pane: "accounts.providers",
+    label: "Continue on the profile's next model",
+    labelKey: "settings.rollover.next",
+    keywords: ["model fallback", "rollover", "usage limit", "provider"],
+    scope: environment,
+    requiresInstallation: true,
+  },
+  {
+    id: "accounts.providers.gateways",
+    pane: "accounts.providers",
+    label: "Pay-per-use gateways",
+    labelKey: "settings.rollover.gateways",
+    keywords: ["gateway", "pay per use", "rollover", "billing"],
+    scope: environment,
+    requiresInstallation: true,
+  },
   // No "Default profile" here: it led to the per-account default profiles in New workspace.
   {
     id: "accounts.profiles.list",

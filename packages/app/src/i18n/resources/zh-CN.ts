@@ -2827,6 +2827,20 @@ export const zhCN: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "线程用量耗尽时",
+      moves: "按此顺序切换线程所用的账号",
+      off: "关闭",
+      on: "按顺序切换",
+      orderHint: "尝试使用同一提供商下支持当前模型的下一个可用账号。",
+      next: "继续使用配置中的下一个模型",
+      nextHint: "如果没有账号能继续，将使用已记录的上下文启动新会话，可能会切换提供商。",
+      disabled: "请先启用账号切换。",
+      gateways: "按量付费网关",
+      never: "从不",
+      listed: "仅限配置中列出的网关",
+      saveFailed: "无法保存此选项：Host 未连接。",
+    },
     title: "设置",
     loading: "正在加载设置...",
     groups: {
