@@ -2770,6 +2770,8 @@ export class VoiceAssistantWebSocketServer {
       executionNodesLiveAttach: true,
       // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
       workerNodeSharing: true,
+      // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
+      agentProfileNodeAccess: true,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
       executionNodesLiveAttachAllowed: liveAttachAllowed,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.

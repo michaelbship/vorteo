@@ -645,6 +645,9 @@ function restoreNodeBinding(
   stored: NonNullable<StoredAgentRecord["config"]>,
 ): void {
   if (stored.nodePolicy) config.nodePolicy = { ...stored.nodePolicy };
+  // A thread without tools has nothing to run on a Node, so it never restores Node fields.
+  if (stored.toolAccess === "none" || config.toolAccess === "none") return;
+  if (stored.nodeSelectionAtCreate) config.nodeSelectionAtCreate = true;
   if (stored.attachedNodeIds !== undefined) {
     config.attachedNodeIds = [...stored.attachedNodeIds];
   }
@@ -748,12 +751,16 @@ export class ToolAccessError extends Error {
   }
 }
 
-/** A tool-less config keeps no MCP servers, tool preapprovals or skill snapshot to launch with. */
+/** A tool-less config keeps no MCP servers, tool preapprovals, skill snapshot or Nodes. */
 function withoutToolGrants(config: AgentSessionConfig): AgentSessionConfig {
   const next: AgentSessionConfig = { ...config, toolAccess: "none" };
   delete next.mcpServers;
   delete next.toolPolicy;
   delete next.skillSnapshot;
+  delete next.nodeSelectionAtCreate;
+  delete next.attachedNodeIds;
+  delete next.attachedNodeFingerprints;
+  delete next.primaryNodeId;
   return next;
 }
 
@@ -6176,6 +6183,7 @@ export class AgentManager {
     // Nodes were attached. Node fields in the metadata are dropped here.
     const {
       nodePolicy: _metadataPolicy,
+      nodeSelectionAtCreate: _metadataNodeSelection,
       attachedNodeIds: _metadataNodeIds,
       attachedNodeFingerprints: _metadataNodePins,
       primaryNodeId: _metadataPrimaryNode,
@@ -6210,6 +6218,7 @@ export class AgentManager {
     // from when the session was first created, before any later attach or detach.
     if (record?.config) {
       delete mergedConfig.nodePolicy;
+      delete mergedConfig.nodeSelectionAtCreate;
       delete mergedConfig.attachedNodeIds;
       delete mergedConfig.attachedNodeFingerprints;
       delete mergedConfig.primaryNodeId;
@@ -9730,6 +9739,8 @@ export class AgentManager {
   private inheritWorkerNodes(worker: ManagedAgent): void {
     const parentId = worker.createdByAgentId;
     if (!parentId || worker.internal || !isManagedWorker(worker, parentId)) return;
+    // A thread without tools holds no Nodes, also when its parent shares its own.
+    if (worker.config.toolAccess === "none") return;
     const parent = this.agents.get(parentId);
     if (!parent) return;
     const grant = sharedWorkerBinding(parent.config, worker.config);
@@ -9757,6 +9768,7 @@ export class AgentManager {
         const parent = this.agents.get(parentId) ?? source;
         if (live?.internal || !worker || !parent?.config || !isManagedWorker(worker, parentId))
           return;
+        if (worker.config?.toolAccess === "none") return;
         const grant = sharedWorkerBinding(parent.config, worker.config ?? {});
         if (!grant) return;
         await this.updateAgentMetadataUnlocked(id, grant);

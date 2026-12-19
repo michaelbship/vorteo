@@ -20,6 +20,114 @@ export const ProfileModelEntrySchema = z
 export type ProfileModelEntry = z.infer<typeof ProfileModelEntrySchema>;
 
 /**
+ * Per-profile Execution Node access configuration.
+ * - `none`: Pure chat-only mode (`toolAccess: "none"`), with no file/shell/local tool access
+ *   and no attached Execution Nodes.
+ * - `selected`: Access granted to Main Host (`includeMainHost`, defaults to `true` when omitted)
+ *   and/or linked Execution Nodes (`nodeIds`), with an optional `primaryNodeId` naming a linked
+ *   node as primary (when omitted, Main Host is primary when included).
+ *
+ * Omission on an existing profile defaults cleanly to Main Host access so existing coding
+ * profiles upgrade with zero breakage while preserving legacy `excludedEnvironments` on disk.
+ */
+export const ProfileNodeAccessSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("none") }).passthrough(),
+  z
+    .object({
+      mode: z.literal("selected"),
+      includeMainHost: z.boolean().optional(),
+      nodeIds: z.array(z.string().min(1)).optional(),
+      primaryNodeId: z.string().min(1).optional(),
+    })
+    .passthrough(),
+]);
+export type ProfileNodeAccess = z.infer<typeof ProfileNodeAccessSchema>;
+
+export interface ResolvedProfileNodeAccessNone {
+  mode: "none";
+}
+
+export interface ResolvedProfileNodeAccessSelected {
+  mode: "selected";
+  includeMainHost: boolean;
+  nodeIds: string[];
+  primaryNodeId?: string;
+}
+
+export type ResolvedProfileNodeAccess =
+  | ResolvedProfileNodeAccessNone
+  | ResolvedProfileNodeAccessSelected;
+
+/** Default node access when a profile omits `nodeAccess`: Main Host only (coding-ready). */
+export const DEFAULT_PROFILE_NODE_ACCESS: ResolvedProfileNodeAccessSelected = {
+  mode: "selected",
+  includeMainHost: true,
+  nodeIds: [],
+};
+
+/**
+ * Resolves a profile's optional `nodeAccess` into its canonical runtime representation:
+ * - Omission defaults cleanly to Main Host access (`includeMainHost: true`, no linked nodes).
+ * - `mode: "none"` returns `{ mode: "none" }`.
+ * - `mode: "selected"` deduplicates and trims `nodeIds`, keeps `primaryNodeId` only when it
+ *   belongs to `nodeIds` (or promotes `nodeIds[0]` when `includeMainHost === false`), and fails
+ *   closed to `{ mode: "none" }` if neither Main Host nor any linked node is selected.
+ */
+export function resolveProfileNodeAccess(
+  nodeAccess: ProfileNodeAccess | undefined,
+): ResolvedProfileNodeAccess {
+  if (!nodeAccess) {
+    return { mode: "selected", includeMainHost: true, nodeIds: [] };
+  }
+  if (nodeAccess.mode === "none") {
+    return { mode: "none" };
+  }
+  const includeMainHost = nodeAccess.includeMainHost !== false;
+  const seen = new Set<string>();
+  const nodeIds: string[] = [];
+  for (const rawId of nodeAccess.nodeIds ?? []) {
+    const id = rawId.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    nodeIds.push(id);
+  }
+  if (!includeMainHost && nodeIds.length === 0) {
+    return { mode: "none" };
+  }
+  const rawPrimary = nodeAccess.primaryNodeId?.trim() || undefined;
+  let primaryNodeId: string | undefined;
+  if (rawPrimary && seen.has(rawPrimary)) {
+    primaryNodeId = rawPrimary;
+  } else if (!includeMainHost) {
+    primaryNodeId = nodeIds[0];
+  }
+  return {
+    mode: "selected",
+    includeMainHost,
+    nodeIds,
+    ...(primaryNodeId ? { primaryNodeId } : {}),
+  };
+}
+
+/**
+ * Normalizes a `ProfileNodeAccess` value for clean persistence on an `AgentProfile`.
+ * Leaves `undefined` untouched so existing profiles do not churn on disk.
+ */
+export function normalizeProfileNodeAccess(
+  nodeAccess: ProfileNodeAccess | undefined,
+): ProfileNodeAccess | undefined {
+  if (!nodeAccess) return undefined;
+  const resolved = resolveProfileNodeAccess(nodeAccess);
+  if (resolved.mode === "none") return { mode: "none" };
+  return {
+    mode: "selected",
+    includeMainHost: resolved.includeMainHost,
+    ...(resolved.nodeIds.length > 0 ? { nodeIds: resolved.nodeIds } : {}),
+    ...(resolved.primaryNodeId ? { primaryNodeId: resolved.primaryNodeId } : {}),
+  };
+}
+
+/**
  * A named launch bundle: a provider plus the agent-config values a client would
  * otherwise set one control at a time. Field names mirror `AgentSessionConfig`
  * so applying a profile is a copy rather than a translation table.
@@ -38,6 +146,8 @@ export const AgentProfileSchema = z
     id: z.string(),
     name: z.string(),
     excludedEnvironments: z.array(z.enum(["host", "container"])).optional(),
+    /** Per-profile Execution Node access (`none` for chat-only, or `selected` nodes). */
+    nodeAccess: ProfileNodeAccessSchema.optional(),
     nickname: z.string().optional(),
     quotaReservePolicy: QuotaReservePolicySchema.optional(),
     /** A key into the client's icon registry, not a glyph. Unknown keys draw the default. */

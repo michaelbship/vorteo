@@ -332,6 +332,10 @@ Owner settings requests opt into this marker with `X-Vorteo-Provider-Removal: 1`
 
 The daemon also reports `server_info.features.profileLibrary: true`. Nothing reads it yet; the coordinator and the app rely on the opt-ins above instead.
 
+## Profile Node access
+
+`COMPAT(agentProfileNodeAccess)`, added 2026-12-19: a profile may carry an optional `nodeAccess`, either `{ mode: "none" }` (chat-only: the thread launches without tools and without Nodes) or `{ mode: "selected", includeMainHost?, nodeIds?, primaryNodeId? }`. Daemons that apply it advertise `features.agentProfileNodeAccess`. The selection is only a starting point for a new thread: an explicit Node list in the create request wins, a thread started by another thread gets the profile's list cut to that thread's Nodes, a top-level start from anything but a direct owner app session gets none, and a profile switch never changes a thread's Nodes (a switch onto a chat-only profile only removes them). Both union arms pass unknown keys through. An older daemon strips the field and launches as before; an older app neither shows nor edits it. Apps must not offer, edit or launch a profile that carries `nodeAccess` on a Host that does not advertise the feature. Remove the gate after 2027-06-19, once the supported daemon floor applies it.
+
 ## Automatic goal holds
 
 Queue and restart continuation holds use the existing native goal status `blocked`.

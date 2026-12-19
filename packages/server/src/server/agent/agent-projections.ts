@@ -608,6 +608,7 @@ function copyLaunchState(config: AgentSessionConfig, serializable: SerializableA
   if (config.factoryReviewHead) serializable.factoryReviewHead = config.factoryReviewHead;
   if (config.defaultModelId) serializable.defaultModelId = config.defaultModelId;
   if (config.nodePolicy) serializable.nodePolicy = { ...config.nodePolicy };
+  if (config.nodeSelectionAtCreate) serializable.nodeSelectionAtCreate = true;
   if (config.attachedNodeIds !== undefined) {
     serializable.attachedNodeIds = [...config.attachedNodeIds];
   }

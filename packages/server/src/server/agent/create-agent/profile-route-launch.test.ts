@@ -416,6 +416,8 @@ async function createThroughCommand(input: {
   workflow: Record<string, unknown>;
   profile: typeof planner;
   browserOff?: boolean;
+  /** The owner's app, as session.ts createNodeLaunch describes it, with these Nodes on the Host. */
+  ownerAppNodes?: string[];
 }) {
   const { options } = input;
   const settings = {
@@ -446,6 +448,14 @@ async function createThroughCommand(input: {
     clients: Object.fromEntries(
       ["claude-work", "claude-home", "codex-work"].map((id) => [id, createTestAgentClient(id)]),
     ),
+    // Each account's provider type, as the daemon derives it from settings.
+    providerDefinitions: {
+      claude: { enabled: true },
+      codex: { enabled: true },
+      "claude-work": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-home": { enabled: true, derivedFromProviderId: "claude" },
+      "codex-work": { enabled: true, derivedFromProviderId: "codex" },
+    },
     registry: agentStorage,
     logger,
   });
@@ -465,9 +475,20 @@ async function createThroughCommand(input: {
     // As bootstrap.ts wires it for every caller of its create path.
     readProfileRouteFacts: async ({ choices, cwd, explicitAccount }) =>
       readProfileRouteFacts({ options, choices, cwd, explicitAccount }),
+    ...(input.ownerAppNodes
+      ? {
+          executionNodes: {
+            listNodes: async () =>
+              input.ownerAppNodes!.map((nodeId) => ({ nodeId, fingerprint: `fp_${nodeId}` })),
+          },
+        }
+      : {}),
   };
   try {
     const { snapshot } = await createAgentCommand(dependencies, {
+      ...(input.ownerAppNodes
+        ? { nodeLaunch: { explicit: false, ownerApp: true, ownerPrincipal: true } }
+        : {}),
       kind: "session",
       config: {
         provider: input.provider,
@@ -489,6 +510,8 @@ async function createThroughCommand(input: {
       thinkingOptionId: snapshot.config.thinkingOptionId,
       systemPrompt: snapshot.config.systemPrompt,
       profileLaunch: snapshot.config.profileLaunch,
+      toolAccess: snapshot.config.toolAccess,
+      attachedNodeIds: snapshot.config.attachedNodeIds,
     };
   } finally {
     agentManager.prepareForShutdown();
@@ -899,6 +922,34 @@ describe("N4: a profile that crosses provider type runs the chosen entry", () =>
     expect(created).toMatchObject({ provider: "codex-work", model: "astra" });
     expect(created.profileLaunch?.profile.id).toBe(reviewer.id);
   });
+
+  it.each([
+    { nodeAccess: { mode: "none" as const }, thread: { toolAccess: "none" } },
+    {
+      nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+      thread: { attachedNodeIds: ["node_a"] },
+    },
+  ])(
+    "the Codex entry keeps the profile's Node access $nodeAccess.mode (rows 34, 41a, 42)",
+    async ({ nodeAccess, thread }) => {
+      const options = world({
+        order: ["claude-work", "codex-work"],
+        providers: [entry("claude-work", [OPUS]), entry("codex-work", ["astra"])],
+        readings: [claudeReading("claude-work", 100, 0), codexReading("codex-work", 10)],
+      });
+      const created = await createThroughCommand({
+        options,
+        provider: "claude-work",
+        routeProfile: true,
+        // As the list's projection writes it (projectLibraryToProviders keeps nodeAccess).
+        workflow: { id: "reviewer", name: "Reviewer", model: OPUS, nodeAccess },
+        profile: { ...reviewer, nodeAccess },
+        ownerAppNodes: ["node_a"],
+      });
+      expect(created).toMatchObject({ provider: "codex-work", model: "astra", ...thread });
+      expect(created.profileLaunch?.profile.nodeAccess).toEqual(nodeAccess);
+    },
+  );
 
   it("the Claude entry is out, so the Codex entry runs with its own settings and metadata", async () => {
     const options = world({

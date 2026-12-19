@@ -246,6 +246,10 @@ import type {
 } from "./agent/agent-manager.js";
 import { createAgentCommand } from "./agent/create-agent/create.js";
 import {
+  resolveThreadExecutionNodeBinding,
+  validateAndPinCreateNodes,
+} from "./agent/create-agent/node-request.js";
+import {
   effectivePresetFencePolicy,
   readPresetFencePolicyFile,
   writePresetFencePolicyFile,
@@ -5669,6 +5673,23 @@ export class Session {
     );
   }
 
+  /** Who starts a thread, for its profile's Node selection at create. */
+  private createNodeLaunch(
+    request: {
+      callerAgentId?: string;
+      attachedNodeIds?: readonly string[];
+      primaryNodeId?: string;
+    },
+    source: object | undefined,
+  ): { explicit: boolean; callerAgentId?: string; ownerApp: boolean; ownerPrincipal: boolean } {
+    return {
+      explicit: request.attachedNodeIds !== undefined || Boolean(request.primaryNodeId?.trim()),
+      ...(request.callerAgentId ? { callerAgentId: request.callerAgentId } : {}),
+      ownerApp: !request.callerAgentId && this.canMutateExecutionNodes(source),
+      ownerPrincipal: this.principalId === "owner",
+    };
+  }
+
   private async handleUpdateAgentRequest(
     agentId: string,
     name: string | undefined,
@@ -7349,10 +7370,12 @@ export class Session {
           validateSharedConfiguration: (selection) =>
             this.providerSnapshotManager.validateAgentConfiguration(selection),
           readProfileRouteFacts: this.readProfileRouteFacts,
+          executionNodes: this.executionNodes,
         },
         {
           kind: "session",
           routeProfile: this.isOwnerAppNewThread(msg),
+          nodeLaunch: this.createNodeLaunch(msg, source),
           onAgentReady: async (agent) => {
             createdAgentId = agent.id;
             await onAgentReady?.(await this.buildAgentPayload(agent));
@@ -13492,143 +13515,4 @@ function extractDefinedNodeUpdates(nodeUpdates?: {
   return hasAny ? out : null;
 }
 
-function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of ids ?? []) {
-    const trimmed = raw.trim();
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      out.push(trimmed);
-    }
-  }
-  if (primaryNodeId && !seen.has(primaryNodeId)) {
-    out.unshift(primaryNodeId);
-  }
-  return out;
-}
-
-async function validateAndPinCreateNodes(
-  nodeIds: readonly string[],
-  registry: Pick<ExecutionNodeRegistry, "listNodes">,
-  inheritedFingerprints?: Record<string, string>,
-  allowDropUnknown = false,
-): Promise<{
-  attachedNodeIds: string[];
-  fingerprints: Record<string, string>;
-  droppedUnknownNodeIds: string[];
-}> {
-  const registered = await registry.listNodes();
-  const byId = new Map(registered.map((node) => [node.nodeId, node.fingerprint]));
-  const unknown = nodeIds.filter((id) => !byId.has(id));
-  if (unknown.length > 0 && !allowDropUnknown) {
-    throw new Error(`Unknown execution node(s): ${unknown.join(", ")}`);
-  }
-  const surviving = allowDropUnknown ? nodeIds.filter((id) => byId.has(id)) : [...nodeIds];
-  const fingerprints: Record<string, string> = {};
-  for (const id of surviving) {
-    // Preserve parent's pinned fingerprint for child threads so a child never silently re-pins
-    // a replaced certificate; root threads capture the live registered fingerprint.
-    const fp = inheritedFingerprints?.[id] ?? byId.get(id);
-    if (fp) fingerprints[id] = fp;
-  }
-  return {
-    attachedNodeIds: surviving,
-    fingerprints,
-    droppedUnknownNodeIds: allowDropUnknown ? unknown : [],
-  };
-}
-
-function inheritCallerExecutionNodeBinding(callerConfig?: {
-  attachedNodeIds?: readonly string[];
-  primaryNodeId?: string;
-  hostExcluded?: boolean;
-}): { attachedNodeIds?: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
-  if (callerConfig === undefined) {
-    return {};
-  }
-  const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
-    ? callerConfig.attachedNodeIds
-    : [];
-  const callerSet = new Set(callerAttached);
-  const primaryNodeId =
-    callerConfig.primaryNodeId && callerSet.has(callerConfig.primaryNodeId)
-      ? callerConfig.primaryNodeId
-      : undefined;
-  return {
-    attachedNodeIds: [...callerAttached],
-    ...(primaryNodeId ? { primaryNodeId } : {}),
-    ...(callerConfig.hostExcluded ? { hostExcluded: true } : {}),
-  };
-}
-
-function scopeExplicitExecutionNodeBinding(
-  normalized: string[],
-  requestedPrimary: string | undefined,
-  callerAttached: readonly string[],
-  hostExcluded?: boolean,
-): { attachedNodeIds: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
-  const callerSet = new Set(callerAttached);
-  const scoped = normalized.filter((id) => callerSet.has(id));
-  if (normalized.length > 0 && scoped.length === 0) {
-    throw new Error("Requested execution nodes are outside the caller's attached node scope");
-  }
-  const primary =
-    requestedPrimary && callerSet.has(requestedPrimary) ? requestedPrimary : undefined;
-  return {
-    attachedNodeIds: scoped,
-    ...(primary ? { primaryNodeId: primary } : {}),
-    ...(hostExcluded ? { hostExcluded: true } : {}),
-  };
-}
-
-export function resolveThreadExecutionNodeBinding(
-  request: {
-    attachedNodeIds?: readonly string[];
-    primaryNodeId?: string;
-    hostExcluded?: boolean;
-  },
-  callerConfig?: {
-    attachedNodeIds?: readonly string[];
-    primaryNodeId?: string;
-    hostExcluded?: boolean;
-  },
-): { attachedNodeIds?: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
-  const requestedPrimary = request.primaryNodeId?.trim() || undefined;
-  const effectiveHostExcluded = Boolean(request.hostExcluded || callerConfig?.hostExcluded);
-  if (!requestedPrimary && request.attachedNodeIds === undefined) {
-    const inherited = inheritCallerExecutionNodeBinding(callerConfig);
-    return {
-      ...inherited,
-      ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
-    };
-  }
-
-  const normalized = normalizeNodeIds(request.attachedNodeIds, requestedPrimary);
-  // Any non-undefined callerConfig represents a parent agent (including restored/legacy
-  // parents whose attachedNodeIds field is absent); require affirmative parent authorization.
-  if (callerConfig !== undefined) {
-    const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
-      ? callerConfig.attachedNodeIds
-      : [];
-    return scopeExplicitExecutionNodeBinding(
-      normalized,
-      requestedPrimary,
-      callerAttached,
-      effectiveHostExcluded,
-    );
-  }
-
-  if (request.attachedNodeIds !== undefined && normalized.length === 0) {
-    return {
-      attachedNodeIds: [],
-      ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
-    };
-  }
-
-  return {
-    ...(normalized.length ? { attachedNodeIds: normalized } : {}),
-    ...(requestedPrimary ? { primaryNodeId: requestedPrimary } : {}),
-    ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
-  };
-}
+export { resolveThreadExecutionNodeBinding };

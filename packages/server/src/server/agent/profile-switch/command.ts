@@ -236,6 +236,13 @@ async function executeSwitchCommand(
   }
   const { input, record, settings } = prepared;
   const switched = await agentManager.switchAgentProfile(target.agentId, input);
+  // A switch onto a chat-only profile left the thread without tools. Clear its Nodes through
+  // the ordinary update so the change also reaches its helpers (cascadeNodeChanges).
+  if (switched.config.toolAccess === "none" && record.config?.attachedNodeIds?.length)
+    await agentManager.updateAgentMetadata(target.agentId, {
+      attachedNodeIds: [],
+      primaryNodeId: null,
+    });
   const result = switchResult(
     target.agentId,
     "switched",
@@ -568,14 +575,25 @@ function switchTargetConfig(
 function threadNodeBinding(
   source: Pick<
     AgentSessionConfig,
-    "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+    | "nodePolicy"
+    | "nodeSelectionAtCreate"
+    | "attachedNodeIds"
+    | "attachedNodeFingerprints"
+    | "primaryNodeId"
+    | "hostExcluded"
   >,
 ): Pick<
   AgentSessionConfig,
-  "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+  | "nodePolicy"
+  | "nodeSelectionAtCreate"
+  | "attachedNodeIds"
+  | "attachedNodeFingerprints"
+  | "primaryNodeId"
+  | "hostExcluded"
 > {
   return {
     ...(source.nodePolicy ? { nodePolicy: { ...source.nodePolicy } } : {}),
+    ...(source.nodeSelectionAtCreate ? { nodeSelectionAtCreate: true as const } : {}),
     ...(source.attachedNodeIds !== undefined
       ? { attachedNodeIds: [...source.attachedNodeIds] }
       : {}),

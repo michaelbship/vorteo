@@ -60,6 +60,12 @@ import { normalizeClientMessageId, resolveClientMessageId } from "../../client-m
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
 import { resolveCreateAgentIntent } from "./intent.js";
 import { assertProfileEnvironment, ProfileLaunchError, resolveProfileLaunch } from "./profile.js";
+import {
+  applyProfileNodeSelection,
+  profileNodeSelection,
+  type ProfileNodeLaunch,
+} from "./node-request.js";
+import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { checkPresetFence } from "../lead-launch/fence.js";
 import {
   LEAD_LAUNCH_ID_LABEL,
@@ -119,6 +125,8 @@ export interface CreateAgentCommandDependencies {
   ensureWorkspaceForCreate?: EnsureWorkspaceForCreate;
   /** This daemon's server ID, so the preset fence can tell a remote parent from a missing one. */
   serverId?: string;
+  /** Registered execution Nodes, to pin the ones a launch profile selects. */
+  executionNodes?: Pick<ExecutionNodeRegistry, "listNodes">;
 }
 
 export type EnsureWorkspaceForCreate = (
@@ -152,6 +160,14 @@ export interface CreateAgentFromSessionInput {
   env?: Record<string, string>;
   provisionalTitle: string | null;
   firstAgentContext: FirstAgentContext;
+  /** Who starts the thread, for its profile's Node selection (applyProfileNodeSelection). */
+  nodeLaunch?: {
+    explicit: boolean;
+    callerAgentId?: string;
+    ownerApp: boolean;
+    /** The session's principal is the owner (assertMayRequestToolAccess). */
+    ownerPrincipal?: boolean;
+  };
 }
 
 export interface CreateAgentFromMcpInput {
@@ -370,6 +386,10 @@ export async function resolveProfileSwitchConfig(
       undefined,
       { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
     );
+    // A switch keeps the thread's Nodes and never applies the target profile's selection; a
+    // chat-only target only narrows: tools off, and the switch command clears the Nodes.
+    if (profileNodeSelection(resolved.profileLaunch?.profile)?.kind === "chat-only")
+      resolved.toolAccess = "none";
   }
   // Profile defaults must not replace the source settings before validation or policy capture.
   if (preservation) {
@@ -549,6 +569,12 @@ async function admitAndCreateAgent(
   }
   const { resolved } = admitted;
   dependencies = admitted.dependencies;
+  resolved.config = await applyProfileNodeSelection({
+    config: resolved.config,
+    launch: profileNodeLaunch(dependencies, input),
+    registry: dependencies.executionNodes,
+    logger: dependencies.logger,
+  });
   const snapshot = await dependencies.agentManager.createAgent(
     resolved.config,
     input.kind === "session" ? input.agentId : undefined,
@@ -580,6 +606,28 @@ async function admitAndCreateAgent(
       provider: snapshot.provider,
     });
   return { dependencies, resolved, snapshot };
+}
+
+function profileNodeLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+): ProfileNodeLaunch {
+  const callerAgentId =
+    input.kind === "session" ? input.nodeLaunch?.callerAgentId : input.callerAgentId;
+  // A caller that is not loaded holds no Nodes the profile could be cut to.
+  const caller = callerAgentId
+    ? { id: callerAgentId, config: dependencies.agentManager.getAgent(callerAgentId)?.config ?? {} }
+    : null;
+  return {
+    explicit:
+      input.kind === "session"
+        ? input.nodeLaunch?.explicit === true
+        : input.config?.attachedNodeIds !== undefined,
+    caller,
+    ownerApp: input.kind === "session" && !callerAgentId && input.nodeLaunch?.ownerApp === true,
+    mayStartWithoutTools:
+      caller !== null || input.kind !== "session" || input.nodeLaunch?.ownerPrincipal === true,
+  };
 }
 
 /** The input both the preview and the launch of a confirmed lead resolve, so their bindings agree. */

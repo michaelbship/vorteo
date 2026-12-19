@@ -795,6 +795,8 @@ export interface AgentSessionConfig {
   factoryCodexBoundary?: "checkout-write" | "no-tool-effects";
   /** Only the direct owner app can grant independence or share Nodes with workers. */
   nodePolicy?: { independent: boolean; shareWithWorkers: boolean };
+  /** This worker's Nodes were selected explicitly or by its profile at launch. */
+  nodeSelectionAtCreate?: true;
   /** Attached Execution Node IDs authorized for this thread. */
   attachedNodeIds?: string[];
   /** Pinned TLS certificate SHA-256 fingerprints captured when each node was attached. */

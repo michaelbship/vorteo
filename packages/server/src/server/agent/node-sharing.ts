@@ -3,7 +3,12 @@ import type { AgentSessionConfig } from "./agent-sdk-types.js";
 
 type Binding = Pick<
   AgentSessionConfig,
-  "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+  | "nodePolicy"
+  | "nodeSelectionAtCreate"
+  | "attachedNodeIds"
+  | "attachedNodeFingerprints"
+  | "primaryNodeId"
+  | "hostExcluded"
 >;
 interface Thread {
   createdByAgentId?: string | null;
@@ -25,9 +30,9 @@ export function isManagedWorker(thread: Thread, parentId: string): boolean {
   );
 }
 
-/** An additive grant. Never replace a child's own certificate or delegate the policy itself. */
+/** An additive grant for workers without a launch selection. Existing certificate pins stay. */
 export function sharedWorkerBinding(parent: Binding, child: Binding) {
-  if (!parent.nodePolicy?.shareWithWorkers) return null;
+  if (!parent.nodePolicy?.shareWithWorkers || child.nodeSelectionAtCreate) return null;
   const ids = new Set(child.attachedNodeIds);
   const fingerprints = { ...child.attachedNodeFingerprints };
   for (const id of parent.attachedNodeIds ?? []) {

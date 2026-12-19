@@ -464,6 +464,128 @@ async function fixture(parent = tmpdir()) {
 }
 
 test.each([
+  {
+    kind: "chat only",
+    nodeAccess: { mode: "none" as const },
+    expected: undefined,
+  },
+  {
+    kind: "profile selection",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+    expected: ["node_a"],
+  },
+  {
+    kind: "profile with no overlap",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_c"] },
+    expected: [],
+  },
+  {
+    kind: "explicit empty list overrides the profile",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+    requested: [],
+    expected: [],
+  },
+  {
+    kind: "explicit subset without a profile selection",
+    nodeAccess: undefined,
+    requested: ["node_b"],
+    expected: ["node_b"],
+  },
+  {
+    kind: "no selection",
+    nodeAccess: undefined,
+    expected: ["node_a", "node_b"],
+  },
+  {
+    kind: "stored worker from before launch selection tracking",
+    nodeAccess: undefined,
+    expected: ["node_a", "node_b"],
+  },
+])(
+  "a worker of a parent that shares its Nodes: $kind",
+  async ({ kind, nodeAccess, requested, expected }) => {
+    const { applyProfileNodeSelection } = await import("../create-agent/node-request.js");
+    const { workdir, manager, storage, cleanup } = await fixture();
+    try {
+      const parent = await manager.createAgent(
+        { provider: "codex", cwd: workdir, model: "model", modeId: "auto" },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const pins = { node_a: "a".repeat(64), node_b: "b".repeat(64) };
+      await manager.updateAgentMetadata(parent.id, {
+        attachedNodeIds: ["node_a", "node_b"],
+        attachedNodeFingerprints: pins,
+        nodePolicy: { shareWithWorkers: true },
+      });
+      const config = await applyProfileNodeSelection({
+        config: {
+          provider: "codex",
+          cwd: workdir,
+          model: "model",
+          modeId: "auto",
+          attachedNodeIds: requested,
+          profileLaunch: { profile: { id: "p", provider: "codex", name: "Planner", nodeAccess } },
+        },
+        launch: {
+          caller: parent,
+          explicit: requested !== undefined,
+          ownerApp: false,
+          mayStartWithoutTools: true,
+        },
+        logger: createTestLogger(),
+        registry: {
+          listNodes: async () =>
+            Object.entries(pins).map(([nodeId, fingerprint]) => ({ nodeId, fingerprint })) as never,
+        },
+      });
+      const child = await manager.createAgent(config, undefined, {
+        workspaceId: undefined,
+        createdByAgentId: parent.id,
+        labels: { "paseo.parent-agent-id": parent.id },
+      });
+      await manager.flush();
+      expect(child.config.attachedNodeIds).toEqual(expected);
+      expect((await storage.get(child.id))?.config?.attachedNodeIds).toEqual(expected);
+
+      const legacyWorker = kind === "stored worker from before launch selection tracking";
+      const editedWorker = kind === "no selection";
+      if (legacyWorker) {
+        await manager.closeAgent(child.id);
+        const saved = await storage.get(child.id);
+        if (!saved) throw new Error("The worker was not saved");
+        await storage.upsert({
+          ...saved,
+          config: {
+            attachedNodeIds: ["node_a"],
+            attachedNodeFingerprints: { node_a: pins.node_a },
+          },
+        });
+      } else if (editedWorker) {
+        await manager.updateAgentMetadata(child.id, { attachedNodeIds: ["node_a"] });
+      }
+
+      // The supervisor can share a newly attached Node with default workers.
+      const expanded = ["node_a", "node_b", "node_c"];
+      const afterSharing = legacyWorker || editedWorker ? expanded : expected;
+      await manager.updateAgentMetadata(parent.id, {
+        attachedNodeIds: expanded,
+        attachedNodeFingerprints: { ...pins, node_c: "c".repeat(64) },
+        nodePolicy: { shareWithWorkers: true },
+      });
+      if (!legacyWorker) {
+        expect(manager.getAgent(child.id)?.config.attachedNodeIds).toEqual(afterSharing);
+        await manager.closeAgent(child.id);
+        await manager.updateAgentMetadata(parent.id, { nodePolicy: { shareWithWorkers: true } });
+      }
+      expect((await storage.get(child.id))?.config?.attachedNodeIds).toEqual(afterSharing);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+test.each([
   { configured: undefined, runtime: "high" },
   { configured: "high", runtime: null },
   { configured: "high", runtime: "low" },
@@ -805,6 +927,8 @@ test("coordinator switching keeps ordinary unset thinking and the current permis
           provider: "codex-second",
           model: "model",
           modeId: "bypassPermissions",
+          // A switch never applies the target profile's Node selection (B-spec N14).
+          nodeAccess: { mode: "selected", nodeIds: ["node-other"] },
         },
       ],
       providerSnapshotManager: {
@@ -6137,5 +6261,64 @@ test("usage rollover queues once and switches through the saved profile to its n
     await manager.flush();
   } finally {
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a switch onto a chat-only profile turns tools off and clears the thread's and its helpers' Nodes (N15)", async () => {
+  const { PARENT_AGENT_ID_LABEL } = await import("@getpaseo/protocol/agent-labels");
+  const { workdir, storage, manager, cleanup } = await fixture();
+  try {
+    const dependencies = {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+      getAgentProfiles: () => [
+        {
+          id: "chat",
+          name: "Chat only",
+          provider: "codex-second",
+          model: "model",
+          nodeAccess: { mode: "none" as const },
+        },
+      ],
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(
+          input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+        ) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    };
+    const lead = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node-m5"] },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const helper = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node-m5"] },
+      undefined,
+      {
+        workspaceId: undefined,
+        labels: { [PARENT_AGENT_ID_LABEL]: lead.id },
+        createdByAgentId: lead.id,
+      },
+    );
+    const result = await switchAgentProfileCommand(
+      dependencies,
+      { agentId: lead.id, provider: "codex-second", profileId: "chat", explanation: "Chat only" },
+      { includeResult: true },
+    );
+    expect(result.outcome).toBe("switched");
+    expect(manager.getAgent(lead.id)?.config.toolAccess).toBe("none");
+    expect(manager.getAgent(lead.id)?.config.attachedNodeIds ?? []).toEqual([]);
+    expect(manager.getAgent(helper.id)?.config.attachedNodeIds).toEqual([]);
+    await manager.flush();
+    expect((await storage.get(helper.id))?.config?.attachedNodeIds).toEqual([]);
+  } finally {
+    cleanup();
   }
 });
