@@ -107,8 +107,8 @@ export interface AgentProfileFormState {
   skillPolicy: SkillPolicy | undefined;
   workerProfileId: string;
   workerProfileIds?: readonly string[];
+  /** A saved worker account, kept as it is: launches ignore it and no control sets it. */
   workerAccount?: string;
-  workerAccountId: string | null;
   maxWorkers: number | "uncapped";
   provider: string;
   modelId: string;
@@ -168,7 +168,6 @@ export interface AgentProfileFormModel {
   setNodeAccess: (value: ProfileNodeAccess | undefined) => void;
   setSkillPolicy: (value: SkillPolicy | undefined) => void;
   setInstructions: (value: string) => void;
-  setWorkerAccount: (value: string) => void;
   setWorkerProfileId: (value: string) => void;
   setWorkerProfileIds: (value: readonly string[]) => void;
   setMaxWorkers: (value: number | "uncapped") => void;
@@ -558,7 +557,6 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     workerProfileId: profile.workerProfileId ?? "",
     workerProfileIds: profile.workerProfileIds,
     workerAccount: profile.workerAccount,
-    workerAccountId: null,
     maxWorkers: savedWorkerLimit(profile),
     provider,
     modelId,
@@ -768,10 +766,8 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         hasProvider && (thinking.length > 0 || Boolean(withOptions.thinkingOptionId)),
       showFeaturesField: hasProvider && features.length > 0,
     };
-    const needsWorkerProfile = Boolean(withOptions.workerAccountId) && !withOptions.workerProfileId;
     const canSubmit =
       selection.canSubmit &&
-      !needsWorkerProfile &&
       withOptions.name.trim().length > 0 &&
       withOptions.provider.length > 0 &&
       !withOptions.isSubmitting;
@@ -847,21 +843,12 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       publish((current) => ({ ...current, nodeAccess: normalizeProfileNodeAccess(value) })),
     setSkillPolicy: (value) => publish((current) => ({ ...current, skillPolicy: value })),
     setInstructions: (value) => publish((current) => ({ ...current, instructions: value })),
-    setWorkerAccount: (value) =>
-      publish((current) => ({
-        ...current,
-        workerAccountId: value,
-        workerProfileId: "",
-        workerAccount: undefined,
-      })),
     setWorkerProfileId: (value) => publish((current) => ({ ...current, workerProfileId: value })),
     setWorkerProfileIds: (value) =>
       publish((current) => ({
         ...current,
         workerProfileIds: [...value],
         workerProfileId: "",
-        workerAccount: undefined,
-        workerAccountId: null,
       })),
     setMaxWorkers: (value) => publish((current) => ({ ...current, maxWorkers: value })),
     setProvider: (providerId, display) =>

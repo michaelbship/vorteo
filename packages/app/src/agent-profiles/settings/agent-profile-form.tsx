@@ -263,7 +263,6 @@ function WorkerFields({
       supervisor: { id: profileId, provider: state.provider },
       selectedWorkerId: state.workerProfileId,
       originalWorkerId,
-      accountId: state.workerAccountId,
       environment,
     }),
     [
@@ -274,7 +273,6 @@ function WorkerFields({
       profileId,
       state.provider,
       state.workerProfileId,
-      state.workerAccountId,
       originalWorkerId,
       environment,
     ],
@@ -305,7 +303,7 @@ function WorkerFields({
       setWorkersEnabled(enabled);
       if (!enabled) {
         if (state.workerProfileIds !== undefined) model.setWorkerProfileIds([]);
-        else model.setWorkerAccount("");
+        else model.setWorkerProfileId("");
       }
     },
     [model, state.workerProfileIds],
@@ -356,17 +354,7 @@ function WorkerFields({
           ) : null}
           {!supportsTeams || (state.workerProfileIds === undefined && originalWorkerId) ? (
             <>
-              <SelectField
-                label="Worker account"
-                testID="agent-profile-worker-account-field"
-                value={workers.accountId}
-                selectedDisplay={workers.accountDisplay}
-                options={workers.accountOptions}
-                onChange={model.setWorkerAccount}
-                placeholder="Choose account"
-                emptyText="No eligible accounts"
-                disabled={disabled}
-              />
+              {/* No "Worker account": a helper gets its account like every thread. */}
               <SelectField
                 label="Worker profile"
                 testID="agent-profile-worker-field"
@@ -377,11 +365,6 @@ function WorkerFields({
                 placeholder="Choose profile"
                 emptyText="No eligible profiles"
                 disabled={disabled}
-                error={
-                  workers.accountId && !state.workerProfileId
-                    ? "Choose a worker profile to save"
-                    : null
-                }
               />
             </>
           ) : null}

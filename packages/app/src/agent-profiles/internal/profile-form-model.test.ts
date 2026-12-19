@@ -818,20 +818,27 @@ it("preserves and explicitly changes profile skill policy", () => {
   expect(model.getState().submitValue?.skillPolicy).toBeUndefined();
 });
 
-it("requires a worker profile after switching accounts and preserves an explicit No workers choice", () => {
+it("keeps a saved worker account as it is and preserves an explicit No workers choice", () => {
   const model = openWithCatalog({
     mode: "edit",
-    profile: { id: "team", name: "Team", provider: "claude", workerProfileId: "saved-worker" },
+    profile: {
+      id: "team",
+      name: "Team",
+      provider: "claude",
+      workerProfileId: "saved-worker",
+      workerAccount: "codex-two",
+    },
   });
-  expect(model.getState().submitValue?.workerProfileId).toBe("saved-worker");
-  model.setWorkerAccount("codex-two");
-  expect(model.getState().workerProfileId).toBe("");
-  expect(model.getState().canSubmit).toBe(false);
-  model.setWorkerProfileId("second-account-worker");
-  expect(model.getState().submitValue?.workerProfileId).toBe("second-account-worker");
-  model.setWorkerAccount("");
+  expect(model.getState().submitValue).toMatchObject({
+    workerProfileId: "saved-worker",
+    workerAccount: "codex-two",
+  });
+  model.setWorkerProfileId("");
   expect(model.getState().canSubmit).toBe(true);
-  expect(model.getState().submitValue?.workerProfileId).toBe("");
+  expect(model.getState().submitValue).toMatchObject({
+    workerProfileId: "",
+    workerAccount: "codex-two",
+  });
 });
 
 it("round-trips explicit uncapped policy and allows selecting a finite limit again", () => {

@@ -1,5 +1,4 @@
 import { resolveProviderType, sharedProfileId } from "@getpaseo/protocol/provider-preferences";
-import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
 import type { ProviderOverrides } from "@getpaseo/protocol/provider-config";
 import type { AgentProfileValue } from "../internal/profile-form-model";
 import type { AgentProfile, ProviderPreferences } from "@getpaseo/protocol/messages";
@@ -50,7 +49,6 @@ export function editSharedProfile(
   providerType: string,
   value: AgentProfileValue,
   providers: ProviderOverrides = {},
-  installation = false,
 ): AgentProfile {
   const { thinkingOptionId, ...workflowValue } = value;
   const original = group.workflows.find((item) => item.id === id);
@@ -74,10 +72,8 @@ export function editSharedProfile(
     const account = decodeURIComponent(workerParts[1]);
     if (providers[account]) {
       const type = resolveProviderType(account, providers);
+      // The shared worker identity only: a profile names no account for its helpers.
       workflow.workerProfileId = sharedProfileId(type, decodeURIComponent(workerParts[2]));
-      workflow.workerAccount = installation
-        ? installationProviderReference(account, providers)
-        : account;
     }
   }
   pruneInheritedWorkflowFields(workflow, original, group.defaults);

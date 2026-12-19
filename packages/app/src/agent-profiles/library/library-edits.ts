@@ -185,7 +185,6 @@ export type ProfileWideFields = Pick<
   | "skillPolicy"
   | "workerProfileId"
   | "workerProfileIds"
-  | "workerAccount"
   | "maxWorkers"
   | "uncappedWorkers"
   | "excludedEnvironments"
@@ -258,7 +257,6 @@ export const WIDE_FIELDS = [
   "skillPolicy",
   "workerProfileId",
   "workerProfileIds",
-  "workerAccount",
   "maxWorkers",
   "uncappedWorkers",
   "excludedEnvironments",

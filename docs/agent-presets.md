@@ -171,6 +171,8 @@ Acceptance includes threshold equality, multiple windows, stale data, manual sto
 
 ### Explicit worker accounts
 
+A profile names no account for its helpers: a helper gets its account the way every thread does, from the owner's account order. The editor no longer shows **Worker account**, and launches ignore a saved `workerAccount` value (`COMPAT(workerAccountIgnored)`, added 2026-12-19); the value stays on disk so an older build still reads it. Likewise a profile's model line names one exact account only when naming it is the consent to spend: a model gateway, or an account the payer policy admits only when a profile names it. A line saved naming a subscription (a plan or a metered sign-in) is served by any account of that provider type, in the owner's account order. An older Host keeps honouring saved values until the profile is saved again. The rest of this section describes the field for older builds.
+
 `workerProfileId` identifies the shared worker definition. The optional `workerAccount` field binds it to a specific account; installation edits use a portable installation account reference so each environment can resolve its own local account ID. Existing profiles without this field keep their previous account resolution. Launch refuses a missing, disabled or mismatched explicit account instead of substituting another account. That applies when the supervisor launches. At worker dispatch the explicit account is the default, not a pin, when it has the supervisor's provider type: see [supervision](#supervision). The `explicitWorkerAccounts` daemon capability and the installation snapshot's `workerAccounts` flag gate editing during mixed-version updates.
 
 ### Explicit uncapped managed-worker profiles

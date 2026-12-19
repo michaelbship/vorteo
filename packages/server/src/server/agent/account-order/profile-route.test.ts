@@ -696,3 +696,42 @@ describe("a model line that cannot run at the profile's permission level ", () =
     expect(route).toMatchObject({ kind: "run", account: "personal", model: SONNET });
   });
 });
+
+describe("a line names an exact account only when naming it is the consent to spend", () => {
+  const line = (provider: string): ProfileModels => ({
+    kind: "single",
+    models: [{ model: OPUS, provider }],
+  });
+
+  test.each(["plan", "metered"] as const)(
+    "A4: a line naming a %s account follows the owner's order for its type",
+    (payer) => {
+      const route = resolve(line("spare"), [
+        account("personal", [offer(OPUS, 40)]),
+        account("spare", [offer(OPUS, 70)], { payer }),
+      ]);
+      expect(route).toMatchObject({
+        kind: "run",
+        account: "personal",
+        model: OPUS,
+        choiceProvider: "spare",
+      });
+    },
+  );
+
+  test.each(["pay-per-use", "named-only"] as const)(
+    "A2, A3: a line naming a %s account runs only there",
+    (payer) => {
+      const route = resolve(line("gateway"), [
+        account("personal", [offer(OPUS, 40)]),
+        account("gateway", [offer(OPUS, null)], { payer, pinnedByProfile: true }),
+      ]);
+      expect(route).toMatchObject({ kind: "run", account: "gateway", model: OPUS });
+    },
+  );
+
+  test("A5: a line naming an account that no longer exists is served by no account", () => {
+    const route = resolve(line("gone"), [account("personal", [offer(OPUS, 40)])]);
+    expect(route.kind).toBe("hold");
+  });
+});

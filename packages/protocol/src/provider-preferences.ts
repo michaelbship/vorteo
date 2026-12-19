@@ -210,7 +210,10 @@ export function resolveSharedWorkflow(input: {
   );
   workerReference = explicitWorkerReference({
     reference: workerReference,
-    account: workflow.workerAccount ?? group.defaults.workerAccount,
+    // COMPAT(workerAccountIgnored): added 2026-12-19. A profile names no account for its
+    // helpers: a helper gets its account the way every thread does, from the owner's account
+    // order. Saved `workerAccount` values stay readable for older builds and are ignored here.
+    account: undefined,
     preferences,
     providers,
   });

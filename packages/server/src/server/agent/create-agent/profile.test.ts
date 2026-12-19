@@ -633,6 +633,28 @@ describe("profile Node selection at launch", () => {
     expect(out.primaryNodeId).toBeUndefined();
   });
 
+  it("a chat-only profile that names a worker gets only its own instructions (row 41b)", () => {
+    const lead: AgentProfile = {
+      id: "lead",
+      name: "Lead",
+      provider: "codex",
+      model: "astra",
+      instructions: "Answer briefly.",
+      workerProfileId: "worker",
+      nodeAccess: { mode: "none" },
+    };
+    const worker: AgentProfile = {
+      id: "worker",
+      name: "Worker",
+      provider: "codex",
+      model: "astra",
+    };
+    expect(
+      resolveProfileLaunch({ provider: "codex", cwd: "/work", profileId: "lead" }, [lead, worker])
+        .systemPrompt,
+    ).toBe("Answer briefly.");
+  });
+
   it("a chat-only profile is refused for a caller that is neither the owner nor an agent", async () => {
     await expect(apply(launchConfig({ mode: "none" }))).rejects.toThrow(
       "Only the owner can create a thread without tools.",

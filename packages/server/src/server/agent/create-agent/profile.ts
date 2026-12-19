@@ -333,23 +333,6 @@ function legacyProfileCandidates(
   return [...legacy, ...profiles.filter((profile) => !legacyIds.has(profile.id))];
 }
 
-/** Mirrors the dispatch rule: the preset account, or the supervisor's current same-type account. */
-function workerAccountInstruction(
-  profile: AgentProfile,
-  worker: AgentProfile,
-  settings?: MutableDaemonConfig,
-): string {
-  const providers = settings?.providers;
-  const follows =
-    profile.provider === worker.provider ||
-    (!!providers &&
-      resolveProviderType(profile.provider, providers) ===
-        resolveProviderType(worker.provider, providers));
-  return follows
-    ? "That account is the preset's default. A worker may instead run on the account this thread currently uses, when it is the same provider type: keep the profileId and model and name that account as the provider. "
-    : "";
-}
-
 interface ProfileWorkers {
   worker?: AgentProfile;
   workers?: AgentProfile[];
@@ -400,8 +383,9 @@ function resolveProfileWorkers({
 function supervisionInstructions(
   profile: AgentProfile,
   { worker, workers }: ProfileWorkers,
-  settings?: MutableDaemonConfig,
 ): string {
+  // A chat-only thread has no create_agent tool to supervise anyone with.
+  if (profile.nodeAccess?.mode === "none") return "";
   const limit = managedWorkerLimit(profile);
   const count =
     limit === null
@@ -429,8 +413,9 @@ function supervisionInstructions(
   if (!worker) return "";
   return (
     tool +
-    `Use profileId ${JSON.stringify(worker.id)} and provider ${JSON.stringify(`${worker.provider}/${worker.model}`)}. ` +
-    workerAccountInstruction(profile, worker, settings) +
+    `Use profileId ${JSON.stringify(worker.id)}. ` +
+    // A profile names no account for its helpers: the daemon routes them like any thread.
+    "Omit provider to let the daemon choose an eligible account. " +
     guidance +
     "On quota exhaustion stop, preserve progress, and ask the user to select another profile."
   );
@@ -459,7 +444,7 @@ function resolveProfileConfiguration(
   const instructions = [
     profile.instructions?.trim(),
     config.systemPrompt?.trim(),
-    supervisionInstructions(profile, { worker, workers }, sharedConfig),
+    supervisionInstructions(profile, { worker, workers }),
   ];
   const presetMode = profileLineLaunchMode(profile, sharedConfig, options?.deferLineCheck === true);
   const modeId = shared ? presetMode : (config.modeId ?? presetMode);
