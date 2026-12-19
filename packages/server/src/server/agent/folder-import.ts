@@ -107,7 +107,12 @@ export interface FolderImportDeps extends Omit<ConversationImportDeps, "agentMan
   /** The Claude accounts that can continue a conversation. Their folders are protected too. */
   claudeAccounts: () => Promise<FolderImportAccount[]>;
   limits?: { largestBytes?: number };
+  /** Why the installation cannot take a folder import now, checked again when a run starts. */
+  installationRefusal?: () => Promise<FolderInstallationRefusal | null>;
 }
+
+/** An installation that cannot take a folder import. */
+export type FolderInstallationRefusal = "installation_unknown" | "dev_container_present";
 
 export type FolderPlaceRefusal =
   | "not_absolute"
@@ -592,12 +597,19 @@ export async function importFolderConversations(
   const plan = () => planFolderImport(deps, listing, request, dryRun);
   if (dryRun) return { dryRun, items: (await plan()).items, code: null };
   return runOneImportBatch(deps.agentManager, async () => {
+    // A run can wait behind another batch: check the listing and the installation again now.
+    const startedAt = deps.now?.() ?? Date.now();
+    if (startedAt - listing.createdAt > FOLDER_LISTING_MAX_AGE_MS) {
+      return { dryRun, items: [], code: "listing_expired" };
+    }
+    const refusal = (await deps.installationRefusal?.()) ?? null;
+    if (refusal) return { dryRun, items: [], code: refusal };
     const { items, planned } = await plan();
     const held = await collectExistingThreads(deps);
     const run: RunMark = {
       runId: randomUUID(),
       source: path.basename(listing.source.place),
-      since: new Date(now).toISOString(),
+      since: new Date(startedAt).toISOString(),
     };
     let completed = 0;
     for (const entry of planned) {

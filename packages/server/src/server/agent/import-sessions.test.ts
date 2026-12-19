@@ -48,6 +48,7 @@ import {
   importConversations,
   stopConversationImportRun,
   toConversationPayload,
+  runOneImportBatch,
   trackConversationImportRun,
 } from "./import-conversations.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -3023,6 +3024,48 @@ test("bringing in a copy: a dry run changes nothing, chats go only where the own
     destinations,
   });
   expect(late.code).toBe("listing_expired");
+});
+
+// A real import may wait behind another batch. The listing's age and the installation are checked
+// again when its turn comes, before anything is planned or copied.
+test("a queued folder import checks its listing and the installation again when it starts", async () => {
+  for (const change of ["listing expired", "installation changed"] as const) {
+    const harness = await ConversationImportHarness.create();
+    await harness.seed();
+    const copy = writeMacCopy(harness.root);
+    let now = Date.now();
+    let refusal: "dev_container_present" | null = null;
+    const deps = harness.folderDeps({
+      limits: { largestBytes: TEST_LARGEST_BYTES },
+      now: () => now,
+      installationRefusal: async () => refusal,
+    });
+    const found = await findFolderConversations(deps, { folder: copy.place });
+    if ("refused" in found) throw new Error(`refused: ${found.refused}`);
+    let release = () => {};
+    const busy = runOneImportBatch(
+      deps.agentManager,
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    const queued = importFolderConversations(deps, found, {
+      conversationIds: found.conversations.map((conversation) => conversation.id),
+      destinations: [
+        { sourceCwd: MAC_BILLING, destination: harness.folders.billing, providerId: "claude" },
+      ],
+    });
+    if (change === "listing expired") now += 16 * 60 * 1000;
+    else refusal = "dev_container_present";
+    const threadsBefore = (await harness.storage.list()).length;
+    release();
+    await busy;
+    const result = await queued;
+    expect({ change, code: result.code, items: result.items.length }).toEqual({
+      change,
+      code: change === "listing expired" ? "listing_expired" : "dev_container_present",
+      items: 0,
+    });
+    expect((await harness.storage.list()).length).toBe(threadsBefore);
+  }
 });
 
 test("a copy left by a run that stopped before its thread was made never comes in unheld", async () => {

@@ -9423,6 +9423,7 @@ export class Session {
     const stateParent = dirname(this.paseoHome);
     return {
       ...this.conversationImportDeps(),
+      installationRefusal: () => this.installationRefusal(),
       agentManager: this.agentManager,
       // The daemon user's home from the user database, never the HOME variable.
       home: userInfo().homedir,
@@ -9592,6 +9593,13 @@ export class Session {
       return;
     }
     try {
+      // The installation may have changed since the listing: check it again
+      // before anything is planned or copied, for a dry run too.
+      const refusal = await this.installationRefusal();
+      if (refusal) {
+        reply([], refusal);
+        return;
+      }
       const result = await importFolderConversations(
         this.folderImportDeps(),
         listing,

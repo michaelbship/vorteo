@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { basename, join, resolve as resolvePath } from "path";
+import { basename, dirname, join, resolve as resolvePath } from "path";
 import pino from "pino";
 import { NativeSessionBusyError } from "./agent/native-session-busy.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -8980,6 +8980,76 @@ test("folder import refuses an installation it cannot read, or one with a Dev co
       name: row.name,
       code: row.code,
     });
+  }
+});
+
+// Eligibility is checked when the folder is listed and again when the listing is
+// used, so an installation that gains a Dev container, or whose record becomes unreadable, after
+// the listing refuses both the dry run and the real import before anything is planned or copied.
+test("folder import checks the installation again when a listing is used", async () => {
+  const rows = [
+    {
+      name: "a Dev container added",
+      environments: [{ kind: "host" }, { kind: "container" }],
+      code: "dev_container_present",
+    },
+    { name: "record removed", environments: null, code: "installation_unknown" },
+  ];
+  for (const row of rows) {
+    for (const dryRun of [true, false]) {
+      const paseoHome = managedInstallation([{ kind: "host" }]);
+      const messages: SessionOutboundMessage[] = [];
+      const session = createSessionForTest({
+        messages,
+        principalId: "owner",
+        clientType: "browser",
+        paseoHome,
+      });
+      const ownerApp = {};
+      session.updateClientCapabilities(null, ownerApp);
+      session.setSourceCredential(ownerApp, "password");
+      // A listing made while the installation was eligible.
+      (session as unknown as { folderListings: Map<string, unknown> }).folderListings.set(
+        "listing-1",
+        {
+          listingId: "listing-1",
+          createdAt: Date.now(),
+          conversations: [],
+          projects: [],
+          accounts: [],
+          skipped: {},
+          notShown: 0,
+          stopped: null,
+          signInFiles: false,
+          source: { projects: {}, place: "/nowhere", listed: new Map() },
+        },
+      );
+      const record = join(dirname(dirname(paseoHome)), "coordinator.json");
+      if (row.environments) {
+        writeFileSync(record, JSON.stringify({ public: { environments: row.environments } }));
+      } else {
+        rmSync(record);
+      }
+      await session.handleMessage(
+        {
+          type: "agent.import.host_source.import_conversations.request",
+          requestId: "import",
+          listingId: "listing-1",
+          dryRun,
+          conversationIds: [],
+          destinations: [],
+        },
+        ownerApp,
+      );
+      const reply = messages.find(
+        (message) => message.type === "agent.import.host_source.import_conversations.response",
+      );
+      expect({
+        name: row.name,
+        dryRun,
+        code: reply && "payload" in reply ? (reply.payload as { code?: unknown }).code : null,
+      }).toEqual({ name: row.name, dryRun, code: row.code });
+    }
   }
 });
 
