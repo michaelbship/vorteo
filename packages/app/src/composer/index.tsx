@@ -1,6 +1,8 @@
 import { newThreadConfigurationReady } from "@/agent-profiles/library/new-thread-start";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
+import { startRealtimeVoiceIfAvailable } from "./realtime-voice-start";
 import { ComposerSendError } from "@/execution-installation/maintenance-status";
 import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
 import { NativeSessionBusyNotice } from "./native-session-busy-notice";
@@ -515,20 +517,31 @@ interface AttemptStartRealtimeVoiceArgs {
   hasAgent: boolean;
   serverId: string;
   agentId: string;
+  voiceUnavailableMessage?: string | null;
   toastErrorRef: { current: (message: string) => void };
 }
 
 function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
-  const { voice, isConnected, hasAgent, serverId, agentId, toastErrorRef } = args;
+  const {
+    voice,
+    isConnected,
+    hasAgent,
+    serverId,
+    agentId,
+    voiceUnavailableMessage,
+    toastErrorRef,
+  } = args;
   if (!voice || !isConnected || !hasAgent) return;
   if (voice.isVoiceSwitching) return;
   if (voice.isVoiceModeForAgent(serverId, agentId)) return;
-  void voice.startVoice(serverId, agentId).catch((error) => {
-    console.error("[Composer] Failed to start voice mode", error);
-    const message = resolveErrorMessage(error);
-    if (message && message.trim().length > 0) {
-      toastErrorRef.current(message);
-    }
+  startRealtimeVoiceIfAvailable({
+    voice,
+    serverId,
+    agentId,
+    unavailableMessage: voiceUnavailableMessage,
+    logPrefix: "[Composer] Failed to start voice mode",
+    formatError: resolveErrorMessage,
+    onErrorToast: (message) => toastErrorRef.current(message),
   });
 }
 
@@ -2203,6 +2216,13 @@ function ComposerContentImpl({
 
   const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
 
+  const voiceUnavailableMessage = useSessionStore((state) =>
+    resolveVoiceUnavailableMessage({
+      serverInfo: state.sessions[serverId]?.serverInfo,
+      mode: "voice",
+    }),
+  );
+
   const handleToggleRealtimeVoice = useCallback(() => {
     attemptStartRealtimeVoice({
       voice,
@@ -2210,9 +2230,10 @@ function ComposerContentImpl({
       hasAgent,
       serverId,
       agentId,
+      voiceUnavailableMessage,
       toastErrorRef,
     });
-  }, [agentId, hasAgent, isConnected, serverId, voice]);
+  }, [agentId, hasAgent, isConnected, serverId, voice, voiceUnavailableMessage]);
 
   const handleQueue = useCallback(
     async (payload: MessagePayload) => {
