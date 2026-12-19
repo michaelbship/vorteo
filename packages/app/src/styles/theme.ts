@@ -976,10 +976,40 @@ export function statusFamilyColors(status: typeof lightStatusColors, light: bool
   };
 }
 
+/**
+ * Adds the tokens derived from the final palette, after built-in or plugin overrides. Web
+ * stylesheets receive CSS variables in place of colour strings, so a stylesheet cannot parse a
+ * colour or append alpha digits to it; anything that needs real channels is computed here and
+ * read by name. Each value is what its reader computed in place before.
+ */
+export function finishTheme<T extends BaseTheme>(base: T) {
+  const { colors } = base;
+  return {
+    ...base,
+    colors: {
+      ...colors,
+      // Blockquote text: the foreground at 80%.
+      markdownQuote: `${opaqueHexColor(colors.foreground)}cc`,
+      // Busy overlay over a sidebar row: the thread surface at 80%.
+      surfaceOverlay: `${opaqueHexColor(colors.surface0)}cc`,
+      // Selected segment in the browser pane's device selector: the accent at 12.5%.
+      accentSelection: `${opaqueHexColor(colors.accent)}20`,
+      // Row fills behind added and removed lines in a diff. `diffAddition` and `diffDeletion`
+      // stay the solid text colours of a +/- line.
+      diffAdditionBackground: hexColorWithAlpha(colors.statusSuccess, 0.15),
+      diffDeletionBackground: hexColorWithAlpha(colors.statusDanger, 0.1),
+    },
+  };
+}
+
+function buildRegisteredTheme(id: AppearanceId) {
+  return finishTheme(buildAppearanceTheme(id));
+}
+
 // Keep these public aliases for terminal and plugin consumers. They now refer to
 // the Starship pair, which also occupies Unistyles' adaptive light/dark slots.
-export const lightTheme = buildAppearanceTheme("starship-light");
-export const darkTheme = buildAppearanceTheme("starship-dark");
+export const lightTheme = buildRegisteredTheme("starship-light");
+export const darkTheme = buildRegisteredTheme("starship-dark");
 export const theme = darkTheme;
 
 export const THEME_OPTIONS = [
@@ -1001,28 +1031,28 @@ export const THEME_OPTIONS = [
     name: "scriptorium",
     group: "variant",
     unistylesName: "scriptorium",
-    theme: buildAppearanceTheme("scriptorium"),
+    theme: buildRegisteredTheme("scriptorium"),
     swatch: "#d8c4a1",
   },
   {
     name: "midas",
     group: "variant",
     unistylesName: "midas",
-    theme: buildAppearanceTheme("midas"),
+    theme: buildRegisteredTheme("midas"),
     swatch: "#b08a48",
   },
   {
     name: "ember",
     group: "variant",
     unistylesName: "ember",
-    theme: buildAppearanceTheme("ember"),
+    theme: buildRegisteredTheme("ember"),
     swatch: "#c15a2e",
   },
   {
     name: "neon",
     group: "variant",
     unistylesName: "neon",
-    theme: buildAppearanceTheme("neon"),
+    theme: buildRegisteredTheme("neon"),
     swatch: "#8b5cf6",
   },
   { name: "auto", group: "primary" },
@@ -1039,11 +1069,14 @@ export type ThemePreference =
   | typeof PLUGIN_THEME_PREFERENCE;
 export type ThemeName = Exclude<ThemePreference, "auto" | typeof PLUGIN_THEME_PREFERENCE>;
 type ConcreteThemeOption = Exclude<(typeof THEME_OPTIONS)[number], { name: "auto" }>;
-export interface Theme extends CommonTheme {
+/** A theme before `finishTheme` adds the tokens derived from its final palette. */
+export interface BaseTheme extends CommonTheme {
   colorScheme: "light" | "dark";
   colors: ReturnType<typeof buildAppearanceTheme>["colors"];
   shadow: typeof lightShadow | typeof darkShadow;
 }
+
+export type Theme = ReturnType<typeof finishTheme<BaseTheme>>;
 
 const CONCRETE_THEME_OPTIONS = THEME_OPTIONS.filter(
   (option): option is ConcreteThemeOption => option.name !== "auto",

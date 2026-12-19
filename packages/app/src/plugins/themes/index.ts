@@ -15,9 +15,11 @@ import {
   buildLightTheme,
   coloredSignalColors,
   darkTheme,
+  finishTheme,
   lightTheme,
   statusFamilyColors,
   VORTON_SHAPE,
+  type BaseTheme,
   type Theme,
   type ThemeShape,
 } from "@/styles/theme";
@@ -138,7 +140,7 @@ function resolveShape(shape: PluginThemeContribution["shape"]): ThemeShape {
   return { ...VORTON_SHAPE, ...authored };
 }
 
-function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
+function buildDarkPluginTheme(contribution: PluginThemeContribution): BaseTheme {
   const colors = contribution.colors;
   const accent = colors.accent ?? colors.foreground;
   return withAppearanceStatus(
@@ -171,11 +173,11 @@ function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
 }
 
 /** Plugin themes share the built-in appearances' status family. */
-function withAppearanceStatus(light: boolean, theme: Theme): Theme {
+function withAppearanceStatus(light: boolean, theme: BaseTheme): BaseTheme {
   return { ...theme, colors: { ...theme.colors, ...appearanceStatusColors(light) } };
 }
 
-function buildLightPluginTheme(contribution: PluginThemeContribution): Theme {
+function buildLightPluginTheme(contribution: PluginThemeContribution): BaseTheme {
   const colors = contribution.colors;
   const accent = colors.accent ?? colors.foreground;
   return buildLightTheme(
@@ -210,7 +212,7 @@ function buildLightPluginTheme(contribution: PluginThemeContribution): Theme {
  * The optional refinements over the expanded palette: a status family, colored status marks,
  * project icon color, typeface and desktop sizes. Each defaults to what the palette had before.
  */
-function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): Theme {
+function refinePluginTheme(base: BaseTheme, contribution: PluginThemeContribution): BaseTheme {
   const light = contribution.appearance === "light";
   const status = contribution.status;
   let colors = status
@@ -253,7 +255,7 @@ function buildPluginTheme(contribution: PluginThemeContribution): Theme {
     contribution.appearance === "light"
       ? buildLightPluginTheme(contribution)
       : buildDarkPluginTheme(contribution);
-  return refinePluginTheme(base, contribution);
+  return finishTheme(refinePluginTheme(base, contribution));
 }
 
 /**

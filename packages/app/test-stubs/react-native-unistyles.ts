@@ -6,6 +6,12 @@ const testTheme = {
   colors: {
     syntax: lightHighlightColors,
     foreground: "#111111",
+    // Derived tokens, as `finishTheme` computes them.
+    markdownQuote: "#111111cc",
+    surfaceOverlay: "#ffffffcc",
+    accentSelection: "#2563eb20",
+    diffAdditionBackground: "rgba(21, 128, 61, 0.15)",
+    diffDeletionBackground: "rgba(185, 28, 28, 0.1)",
     foregroundMuted: "#666666",
     foregroundExtraMuted: "#9ca3af",
     statusSuccess: "#15803d",

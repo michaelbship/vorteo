@@ -4359,7 +4359,7 @@ const styles = StyleSheet.create((theme) => ({
   workspaceArchivingOverlay: {
     ...StyleSheet.absoluteFill,
     borderRadius: theme.borderRadius.lg,
-    backgroundColor: `${theme.colors.surface0}cc`,
+    backgroundColor: theme.colors.surfaceOverlay,
     alignItems: "center",
     justifyContent: "center",
     flexDirection: "row",
