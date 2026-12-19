@@ -1,0 +1,115 @@
+import { useMemo, type ReactNode } from "react";
+import { Text } from "react-native";
+import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
+import { ProjectIconView } from "@/components/project-icon-view";
+import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
+import { sidebarIndentStyle } from "@/components/sidebar/indent";
+import {
+  SidebarFolderIcon,
+  SidebarLeadingSlot,
+  SIDEBAR_LEADING_HOVER_GROUP,
+} from "@/components/sidebar/leading-slot";
+import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
+import { StatusHint } from "@/components/sidebar/status-key";
+import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
+import { StatusMark } from "@/components/status-mark";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import type { FolderRollup } from "@/folders-view/model/rollup";
+import type { FolderTreeFolderNode } from "@/folders-view/model/rows";
+import { hoverGroup } from "@/styles/hover";
+import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import type { FolderSidebarThread } from "../state/folder-view-threads";
+
+const projectIconFallbackText = { fontSize: 9 };
+
+export function FolderPlaceIcon({
+  placeKey,
+  placeName,
+  size,
+}: {
+  placeKey: string;
+  placeName: string;
+  size: 12 | 16;
+}) {
+  return (
+    <ProjectIconView
+      iconDataUri={null}
+      initial={placeName.charAt(0).toUpperCase()}
+      projectViewKey={placeKey}
+      size={size}
+      textStyle={projectIconFallbackText}
+    />
+  );
+}
+
+interface FolderRowProps {
+  node: FolderTreeFolderNode<FolderSidebarThread>;
+  depth: number;
+  rollup: FolderRollup<SidebarStatusKeyState> | undefined;
+  placeKey: string | null;
+  placeName: string;
+  onToggle: () => void;
+  newButton: ReactNode;
+  menu: ReactNode;
+}
+
+export function FolderRow({
+  node,
+  depth,
+  rollup,
+  placeKey,
+  placeName,
+  onToggle,
+  newButton,
+  menu,
+}: FolderRowProps) {
+  const { t } = useTranslation();
+  const density = useSidebarRowDensity();
+  const style = useMemo(
+    () => [
+      sidebarContainerRowStyles.row,
+      density,
+      styles.leadingHoverGroup,
+      sidebarIndentStyle(depth),
+    ],
+    [density, depth],
+  );
+  const accessibilityState = useMemo(() => ({ expanded: !node.collapsed }), [node.collapsed]);
+  const state = rollup?.state ?? null;
+  const count = rollup?.threadCount ?? 0;
+  return (
+    <PressHighlight
+      accessibilityRole="button"
+      accessibilityState={accessibilityState}
+      testID={`folder-sidebar-folder-${node.folder.id}`}
+      style={style}
+      onPress={onToggle}
+    >
+      <SidebarLeadingSlot chevron={node.collapsed ? "expand" : "collapse"} cssHover>
+        {placeKey === null ? (
+          <SidebarFolderIcon cssHover />
+        ) : (
+          <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={16} />
+        )}
+      </SidebarLeadingSlot>
+      <Text style={sidebarContainerRowStyles.title} numberOfLines={1}>
+        {node.folder.name}
+      </Text>
+      {state === null ? null : (
+        <StatusHint state={state} label={agentStateWord(state, t)}>
+          <StatusMark state={state} />
+        </StatusHint>
+      )}
+      {count > 0 ? (
+        <SidebarCountBadge label={String(count)} accessibilityLabel={String(count)} />
+      ) : null}
+      {newButton}
+      {menu}
+    </PressHighlight>
+  );
+}
+
+const styles = StyleSheet.create({
+  leadingHoverGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
+});
