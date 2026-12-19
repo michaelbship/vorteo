@@ -5067,6 +5067,7 @@ Sidebar integration review: shared state is integrated with the published Nova b
 - **Repository access.** Settings and Open Project share one GitHub footer linking to `terran-labs/vorteo`, replacing the upstream Star, Sponsor and Community links.
 - **File copying and downloads.** Text-file toolbars offer Copy all beside Preview and Source, copying the full current text, including unsaved edits and empty files. Images and binary previews omit Copy all. Every file preview's toolbar offers Download immediately after Copy all, or in its place when Copy all is absent; in an editable file it downloads the saved file on disk, not unsaved edits. Binary previews also keep a visible Download button in the body, including files opened from conversation links.
 - **Failed commands on the folded line.** When a thread folds finished work into one line, the line says how many commands failed, as in "Ran 4 commands (1 failed)", so a failure shows without opening the group. It applies in every language; Japanese and Chinese use full-width parentheses. See [the overview label](../packages/app/src/tool-calls/detail-level/overview/label.ts).
+- **Empty host filter.** When the sidebar is filtered to hosts that return no projects, it names those hosts and offers All hosts. While a selected host is still loading, the sidebar keeps its loading rows, so an offline host can still be deselected. See [sidebar empty states](../packages/app/src/components/sidebar/empty-states.tsx).
 
 ## Product identity and release tracking
 
