@@ -681,6 +681,7 @@ jobs:
             packages/server/src/server/execution-installation/config.test.ts \
             packages/server/src/server/execution-installation/coordinator-bootstrap-systemd.test.ts \
             packages/server/src/server/execution-installation/coordinator-bootstrap-linux-process.test.ts \
+            packages/server/src/server/execution-installation/snapshots.test.ts \
             --bail=1
 
       # The consumer deployment worker uses Darwin-only renameatx_np and launchd
