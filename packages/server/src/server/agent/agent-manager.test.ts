@@ -129,6 +129,8 @@ import type {
 } from "./agent-sdk-types.js";
 
 import type { PaseoToolCatalog } from "./tools/types.js";
+import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
+import type { SkillRefreshOutcome } from "../orchestration-skills/internal/refresh.js";
 
 import type { ProviderDefinition } from "./provider-registry.js";
 
@@ -22844,6 +22846,106 @@ test("a stored child with no provider session keeps a parent detach when opened 
   } finally {
     for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
     await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+class SkillRefreshTestSession extends TestAgentSession {
+  readonly given: Array<SkillSnapshot | null> = [];
+
+  async refreshSkills(selection: SkillSnapshot | null): Promise<void> {
+    this.given.push(selection);
+  }
+}
+
+class SkillRefreshTestClient extends TestAgentClient {
+  readonly sessions: SkillRefreshTestSession[] = [];
+
+  override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+    const session = new SkillRefreshTestSession(config);
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+test("a running thread takes up changed skills at its next turn, skips chat-only threads, and keeps its own on check failure", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-skill-refresh-"));
+  const client = new SkillRefreshTestClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    providerDefinitions: { codex: { enabled: true, derivedFromProviderId: null } },
+    logger,
+  });
+  const refreshed: SkillSnapshot = {
+    capturedAt: "later",
+    provider: "codex",
+    skills: [{ identity: "github:o/s/review", name: "review", path: "/s/review", sha256: "a" }],
+  };
+  let generation = 1;
+  let outcome: SkillRefreshOutcome | Error = { refresh: null, complete: true };
+  const checked: string[] = [];
+  manager.setSkillRefresher({
+    generation: () => generation,
+    async refresh(config) {
+      checked.push(config.skillSnapshot?.capturedAt ?? "none");
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    },
+  });
+  const recorded = { capturedAt: "launch", provider: "codex", skills: [] };
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, skillSnapshot: recorded },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const plain = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const chatOnly = await manager.createAgent(
+      { provider: "codex", cwd: workdir, toolAccess: "none", skillSnapshot: recorded },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const [session, plainSession, chatOnlySession] = client.sessions;
+    // The first turn here checks once; later turns check only after a managed skill change.
+    await manager.runAgent(agent.id, "first");
+    await manager.runAgent(agent.id, "second");
+    await manager.runAgent(plain.id, "first");
+    await manager.runAgent(chatOnly.id, "first");
+    expect(checked).toEqual(["launch"]);
+
+    generation = 2;
+    outcome = {
+      refresh: {
+        snapshot: refreshed,
+        changes: [{ change: "added", name: "review", version: "aaaaaaa" }],
+      },
+      complete: true,
+    };
+    await manager.runAgent(agent.id, "third");
+    await manager.runAgent(plain.id, "second");
+    await manager.runAgent(chatOnly.id, "second");
+    expect(session!.given).toEqual([refreshed]);
+    expect(manager.getAgent(agent.id)?.config.skillSnapshot).toEqual(refreshed);
+    expect((await manager.getTimelineRows(agent.id)).map((row) => row.item)).toContainEqual({
+      type: "notification",
+      level: "info",
+      message: "Skills changed for this thread: review added (version aaaaaaa).",
+    });
+    // A thread without a recorded selection only has its provider read its folders again.
+    expect(plainSession!.given).toEqual([null]);
+    // A chat-only thread never loads or refreshes skills.
+    expect(chatOnlySession!.given).toEqual([]);
+
+    generation = 3;
+    outcome = new Error("settings authority unavailable");
+    await manager.runAgent(agent.id, "fourth");
+    outcome = { refresh: null, complete: true };
+    await manager.runAgent(agent.id, "fifth");
+    expect(checked).toEqual(["launch", "launch", "later", "later"]);
+    expect(session!.given).toEqual([refreshed]);
+  } finally {
     rmSync(workdir, { recursive: true, force: true });
   }
 });

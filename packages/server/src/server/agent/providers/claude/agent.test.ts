@@ -1689,6 +1689,83 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
+  test("starts a new CLI with changed skills only once that stops no background work", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-skill-refresh-"));
+    try {
+      const userHome = path.join(root, "home");
+      const cwd = path.join(root, "project");
+      await fs.mkdir(userHome, { recursive: true });
+      await fs.mkdir(path.join(cwd, ".git"), { recursive: true });
+      vi.spyOn(nodeOs, "homedir").mockReturnValue(userHome);
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession(
+        {
+          provider: "claude",
+          cwd,
+          skillSnapshot: { capturedAt: "launch", provider: "claude", skills: [] },
+        },
+        {
+          env: {
+            CLAUDE_CONFIG_DIR: path.join(root, "account"),
+            VORTEO_CLAUDE_SIGN_IN: "full",
+          },
+        },
+      );
+      const internals = session as unknown as {
+        ensureQuery(): Promise<unknown>;
+        restartForChangedSkills(): Promise<void>;
+        runtimeSafety: { observe(message: unknown): void };
+      };
+      await internals.ensureQuery();
+      internals.runtimeSafety.observe({
+        type: "system",
+        subtype: "init",
+        claude_code_version: "2.1.330",
+      });
+      internals.runtimeSafety.observe({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [{ task_id: "monitor" }],
+      });
+
+      await session.refreshSkills?.({
+        capturedAt: "later",
+        provider: "claude",
+        skills: [],
+        builtins: ["dataviz"],
+      });
+      await internals.restartForChangedSkills();
+      await internals.ensureQuery();
+      expect(queryFactory).toHaveBeenCalledTimes(1);
+
+      internals.runtimeSafety.observe({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [],
+      });
+      internals.runtimeSafety.observe({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "monitor",
+      });
+      await internals.restartForChangedSkills();
+      await internals.ensureQuery();
+      expect(queryFactory.mock.calls.map((call) => call[0].options.skills)).toEqual([
+        [],
+        ["dataviz"],
+      ]);
+      await session.close();
+    } finally {
+      vi.restoreAllMocks();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   test.each(["account copy", "conflicting account selector"])(
     "checks moved thread skills against the Claude SDK account: %s",
     async (scenario) => {

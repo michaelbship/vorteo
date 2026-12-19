@@ -12,7 +12,13 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { captureSkillPolicy, sessionSkillSnapshot, verifySkillSnapshot } from "./policy";
+import {
+  captureSkillPolicy,
+  replaceSessionSkillSnapshot,
+  sessionSkillSnapshot,
+  verifySkillSnapshot,
+} from "./policy";
+import { refreshSkillSnapshot } from "./refresh";
 import { codexSkillFilter } from "./codex-policy";
 import { inventorySkills } from "./inventory";
 import type { AgentSessionConfig } from "../../agent/agent-sdk-types";
@@ -694,4 +700,92 @@ it("refuses a restricted moved thread whose skill is not installed here", async 
     message: expect.stringContaining("recorded on another computer"),
   });
   expect(snapshot.skills.map((skill) => skill.name)).toEqual(["example", "missing-skill"]);
+});
+
+it("refreshes shipped release skills automatically while keeping shared skills steady unless explicitly applied", async () => {
+  const { home, directory, skill, config } = await setup();
+  delete config.profileLaunch;
+  function shared(sha256: string) {
+    return { name: "example", identity: skill.identity, sha256, source: null };
+  }
+  function names(items: readonly { name: string }[] | undefined) {
+    return (items ?? []).map((item) => item.name).sort();
+  }
+  // An unshared personal skill restricts the launch, so the thread records its selection.
+  await writeSkill(path.join(home, ".claude/skills/unshared"), "unshared");
+  const vorteo = path.join(home, ".claude/skills/paseo");
+  await writeSkill(vorteo, "paseo");
+  await writeFile(path.join(vorteo, ".paseo-managed-files.json"), "{}");
+  await captureSkillPolicy(config, "claude", {
+    home,
+    nativeDefaults: ["example", "unshared", "paseo"],
+    installation: { definitions: [shared(skill.sha256!)], excludedIdentities: [] },
+  });
+  const recorded = structuredClone(config.skillSnapshot);
+  expect(names(recorded?.skills)).toEqual(["example", "paseo"]);
+
+  // An install ships a new paseo while the owner shares a brand-new skill ("added").
+  await writeFile(path.join(vorteo, "SKILL.md"), "---\nname: paseo\ndescription: t\n---\nNew");
+  const added = path.join(home, ".claude/skills/added");
+  await writeSkill(added, "added");
+  const installedAfterRelease = (await inventorySkills({ home })).skills;
+  function hashOf(items: typeof installedAfterRelease, folder: string): string {
+    return items.find((item) => item.path === folder)!.sha256!;
+  }
+  const shipped = new Map([["paseo", hashOf(installedAfterRelease, vorteo)]]);
+
+  // Automatic release-only refresh (shared: null) takes up the shipped release skill only;
+  // newly shared personal skills stay out of running threads until explicitly applied.
+  const releaseOnly = await refreshSkillSnapshot(config, { shipped, shared: null }, { home });
+  expect(releaseOnly?.changes).toEqual([
+    {
+      change: "updated",
+      name: "paseo",
+      version: hashOf(installedAfterRelease, vorteo).slice(0, 7),
+    },
+  ]);
+  replaceSessionSkillSnapshot(config, releaseOnly!.snapshot);
+  expect((await verifySkillSnapshot(config))?.sort()).toEqual(["example", "paseo"]);
+
+  // Explicit shared apply updates an edited shared skill and adds the newly shared skill.
+  await writeFile(path.join(directory, "SKILL.md"), "---\nname: example\ndescription: t\n---\nNew");
+  const installed = (await inventorySkills({ home })).skills;
+  const library = [
+    shared(hashOf(installed, directory)),
+    {
+      name: "added",
+      identity: "github:example/skills/added",
+      sha256: hashOf(installed, added),
+      source: { repository: "example/skills", revision: "b".repeat(40), directory: "added" },
+    },
+  ];
+  const trusted = { shipped, shared: library };
+  const refreshed = await refreshSkillSnapshot(config, trusted, { home });
+  const changes = [...(refreshed?.changes ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  expect(changes).toEqual([
+    { change: "added", name: "added", version: "bbbbbbb" },
+    { change: "updated", name: "example", version: hashOf(installed, directory).slice(0, 7) },
+  ]);
+  replaceSessionSkillSnapshot(config, refreshed!.snapshot);
+  expect((await verifySkillSnapshot(config))?.sort()).toEqual(["added", "example", "paseo"]);
+
+  // Content the library and the release do not hold is never taken up: the turn still stops.
+  const edited = "---\nname: example\ndescription: t\n---\nHand";
+  await writeFile(path.join(directory, "SKILL.md"), edited);
+  expect(await refreshSkillSnapshot(config, trusted, { home })).toBeNull();
+  await expect(verifySkillSnapshot(config)).rejects.toThrow("changed after launch");
+
+  // Without the library (shared: null), a shared skill's change is not taken up.
+  replaceSessionSkillSnapshot(config, recorded!);
+  expect(await refreshSkillSnapshot(config, { shipped, shared: null }, { home })).toBeNull();
+
+  // On explicit apply, a shared skill removed or switched off leaves the thread cleanly.
+  replaceSessionSkillSnapshot(config, refreshed!.snapshot);
+  const remaining = { shipped, shared: [library[1]!] };
+  const withdrawn = await refreshSkillSnapshot(config, remaining, { home });
+  expect(withdrawn?.changes).toEqual([
+    { change: "removed", name: "example", version: hashOf(installed, directory).slice(0, 7) },
+  ]);
+  replaceSessionSkillSnapshot(config, withdrawn!.snapshot);
+  expect((await verifySkillSnapshot(config))?.sort()).toEqual(["added", "paseo"]);
 });

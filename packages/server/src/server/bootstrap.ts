@@ -379,6 +379,7 @@ import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import { loadStartupPresetFencePolicy } from "./agent/lead-launch/fence-policy.js";
 import {
   createAgentCommand,
+  createSkillRefresher,
   startConfirmedLeadLaunch,
   type CreateAgentCommandDependencies,
 } from "./agent/create-agent/create.js";
@@ -2120,6 +2121,13 @@ export async function createPaseoDaemon(
   // the claimed record and the binding before registering the thread.
   agentManager.setLeadLauncher((confirmed, record) =>
     startConfirmedLeadLaunch(createAgentCommandDependencies, confirmed, record),
+  );
+  agentManager.setSkillRefresher(
+    // Track built-in release skill changes automatically; shared/personal skill changes stay
+    // steady on existing threads until explicitly applied.
+    createSkillRefresher(createAgentCommandDependencies, () =>
+      orchestrationSkills.releaseChangeGeneration(),
+    ),
   );
   agentManager.startLeadLaunchExpiry();
   // The preset fence policy is read once and fixed for this process (#360); see fence-policy.ts.

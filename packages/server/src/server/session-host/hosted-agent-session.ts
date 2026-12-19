@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import type { AgentContextBreakdown } from "@getpaseo/protocol/agent-context";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
+import { HostedCallUnsupportedError } from "./agent-session-port.js";
 import type {
   AgentCapabilityFlags,
   AgentFeature,
@@ -639,6 +641,22 @@ export class HostedAgentSession implements AgentSession {
     // Never send an unknown method to an old host.
     if (this.snapshot.capabilities?.runtimeStopCheck !== true) return undefined;
     return async () => (await this.invoke({ method: "canStopRuntime" })) === true;
+  }
+
+  /**
+   * Hands changed skills to the provider in the host. Absent for a host that predates the call or
+   * a provider without it; the thread then keeps the skills it launched with.
+   */
+  get refreshSkills(): ((selection: SkillSnapshot | null) => Promise<void>) | undefined {
+    // COMPAT(hostedSkillRefresh): added 2026-12-19; retain through 2027-06-19, once the session host floor supports it.
+    // Never send an unknown method to an old host.
+    if (this.snapshot.capabilities?.skillRefresh !== true) return undefined;
+    return async (selection) => {
+      // A caller may hold this across a reattach to a host that no longer offers the call.
+      if (this.snapshot.capabilities?.skillRefresh !== true)
+        throw new HostedCallUnsupportedError("refreshSkills");
+      await this.invoke({ method: "refreshSkills", selection });
+    };
   }
 
   async closeIfIdle(): Promise<void> {

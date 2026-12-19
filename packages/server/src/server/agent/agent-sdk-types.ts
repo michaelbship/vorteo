@@ -1039,6 +1039,12 @@ export interface AgentSession {
   revertFiles?(input: { messageId: string }): Promise<void>;
   revertBoth?(input: { messageId: string }): Promise<void>;
   /**
+   * Takes up changed skills from the next turn on; called only between turns. A selection replaces
+   * the recorded one the thread launched with. Null means the thread has no recorded selection,
+   * so the provider reads its skill folders again.
+   */
+  refreshSkills?(selection: SkillSnapshot | null): Promise<void>;
+  /**
    * Out-of-band prompt handler. When non-null, the manager runs the returned
    * handler instead of allocating a turn. The handler emits stream events
    * directly via the provided `emit` callback, which routes through the

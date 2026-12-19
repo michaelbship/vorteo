@@ -19,9 +19,19 @@ import {
 } from "../../execution-installation/settings/project-policies.js";
 import {
   readInstallationSettingsForLaunch,
+  type InstallationSettingsAdmission,
   type InstallationSettingsReader,
 } from "../../execution-installation/settings/admission.js";
-import { captureSkillPolicy } from "../../orchestration-skills/internal/policy.js";
+import {
+  captureSkillPolicy,
+  type InstallationSkillScope,
+} from "../../orchestration-skills/internal/policy.js";
+import {
+  refreshSkillSnapshot,
+  shippedSkillHashes,
+  type SkillRefresher,
+} from "../../orchestration-skills/internal/refresh.js";
+import type { InstallationProjectPolicy } from "@getpaseo/protocol/installation-settings";
 import {
   profilePolicyIdentity,
   resolveProviderType,
@@ -1799,16 +1809,7 @@ async function captureLaunchPolicy(
       profileIds,
     });
   }
-  const installation = authority
-    ? {
-        definitions: authority.settings.skillLibrary ?? [],
-        // Project exclusions add to the environment's.
-        excludedIdentities: [
-          ...(authority.settings.resourceExclusions[authority.serverId]?.skillIdentities ?? []),
-          ...(projectPolicy?.skillIdentities ?? []),
-        ],
-      }
-    : undefined;
+  const installation = authority ? installationSkillScope(authority, projectPolicy) : undefined;
   let catalog: Promise<DraftSkillCatalog> | undefined;
   const readCatalog = () =>
     (catalog ??= dependencies.agentManager.listDraftSkillCatalog({
@@ -1822,6 +1823,44 @@ async function captureLaunchPolicy(
     nativeDefaults: async () => (await readCatalog()).skills,
     providerBuiltins: async () => (await readCatalog()).builtinSkills,
   });
+}
+
+function installationSkillScope(
+  authority: InstallationSettingsAdmission,
+  projectPolicy: Required<InstallationProjectPolicy> | null,
+): InstallationSkillScope {
+  return {
+    definitions: authority.settings.skillLibrary ?? [],
+    // Project exclusions add to the environment's.
+    excludedIdentities: [
+      ...(authority.settings.resourceExclusions[authority.serverId]?.skillIdentities ?? []),
+      ...(projectPolicy?.skillIdentities ?? []),
+    ],
+  };
+}
+
+/**
+ * How running threads take up built-in Vorteo release skill changes before their next turn; see
+ * refreshSkillSnapshot. Automatic pre-turn refresh passes `shared: null` so only Vorteo's own
+ * bundled release skills refresh automatically on upgrade, while editable shared and personal
+ * skills stay steady on existing threads until explicitly applied.
+ */
+export function createSkillRefresher(
+  dependencies: Pick<CreateAgentCommandDependencies, "getSharedProviderConfig">,
+  generation: () => number,
+): SkillRefresher {
+  return {
+    generation,
+    async refresh(config) {
+      const settings = dependencies.getSharedProviderConfig?.();
+      const provider = resolveProviderType(config.provider, settings?.providers ?? {});
+      const trusted = { shipped: await shippedSkillHashes(), shared: null };
+      const refresh = await refreshSkillSnapshot(config, trusted, {
+        codexHome: launchCodexHome(provider, settings, config.provider),
+      });
+      return { refresh, complete: true };
+    },
+  };
 }
 
 /**

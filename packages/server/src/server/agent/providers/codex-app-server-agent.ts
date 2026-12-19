@@ -28,6 +28,7 @@ import {
 } from "../private-acceptance-workspace.js";
 import {
   applySkillSnapshot,
+  replaceSessionSkillSnapshot,
   resolveSkillSnapshot,
   sessionSkillSnapshot,
   verifySkillSnapshot,
@@ -3790,6 +3791,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   } | null = null;
   private skillFilter: Array<{ path: string; enabled: boolean }> | null = null;
   private readonly skillCatalogPaths = new Map<SkillSnapshot["skills"][number], string>();
+  /** Skills changed under a thread without a recorded selection; the next listing skips the cache. */
+  private skillReloadPending = false;
   private cachedSkills: Array<{ name: string; description: string; path: string }> | null = null;
 
   private readonly usageSessionKey = randomUUID();
@@ -4047,7 +4050,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private async loadOpeningDefaults(): Promise<void> {
     if (this.config.factoryCodexBoundary) {
-      if (sessionSkillSnapshot(this.config)) await this.loadSkills();
+      if (this.needsSkillReload()) await this.loadSkills();
       return;
     }
     if (this.config.toolAccess === "none") {
@@ -4254,16 +4257,32 @@ export class CodexAppServerAgentSession implements AgentSession {
     return this.config.toolAccess === "none" ? null : this.client;
   }
 
+  private needsSkillReload(): boolean {
+    return (
+      this.config.toolAccess !== "none" &&
+      (Boolean(sessionSkillSnapshot(this.config)) || this.skillReloadPending)
+    );
+  }
+
+  private async fetchSkillCatalog(
+    client: CodexAppServerClient,
+  ): Promise<Record<string, unknown> | undefined> {
+    const reloadRequested = this.skillReloadPending;
+    const response = toObjectRecord(
+      await client.request("skills/list", {
+        cwds: [this.config.cwd],
+        forceReload: Boolean(sessionSkillSnapshot(this.config)) || reloadRequested,
+      }),
+    );
+    if (reloadRequested) this.skillReloadPending = false;
+    return response;
+  }
+
   private async loadSkills(): Promise<void> {
     const client = this.skillsClient();
     if (!client) return;
     try {
-      const response = toObjectRecord(
-        await client.request("skills/list", {
-          cwds: [this.config.cwd],
-          forceReload: Boolean(sessionSkillSnapshot(this.config)),
-        }),
-      );
+      const response = await this.fetchSkillCatalog(client);
       const entries = Array.isArray(response?.data) ? response.data : [];
       const allSkills: unknown[] = [];
       let catalogIncomplete = !Array.isArray(response?.data);
@@ -5258,7 +5277,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error("Codex client not initialized");
       }
 
-      if (sessionSkillSnapshot(this.config)) await this.loadSkills();
+      if (this.needsSkillReload()) await this.loadSkills();
       const effectivePrompt = await this.prepareOpeningPrompt(prompt);
 
       if (this.currentThreadId) {
@@ -5525,6 +5544,21 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.reconcileServiceTier();
     this.refreshResolvedCollaborationMode();
     this.cachedRuntimeInfo = null;
+  }
+
+  /**
+   * A thread with a recorded selection lists its skills again before every turn, so the refreshed
+   * selection applies from the next turn. Without one, the next turn's listing skips Codex's cache.
+   */
+  async refreshSkills(selection: SkillSnapshot | null): Promise<void> {
+    if (this.config.toolAccess === "none") return;
+    if (!selection) {
+      this.skillReloadPending = true;
+      return;
+    }
+    replaceSessionSkillSnapshot(this.config, selection);
+    // The next listing is checked against the refreshed selection instead of the launch one.
+    this.skillCatalogPaths.clear();
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void | AgentProviderNotice> {

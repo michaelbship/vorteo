@@ -129,6 +129,10 @@ source's permission mode, thinking option and features, and refuse targets that 
 them, including any target in another provider family. App switches send no explanation and
 keep their earlier behaviour, including switches between provider families.
 
+### Skill refresh in hosted sessions
+
+`COMPAT(hostedSkillRefresh)`, added 2026-12-19: a session host that advertises `capabilities.skillRefresh` accepts `refreshSkills`, which hands a thread's changed skills to its provider at the next turn. The daemon never sends the call to a host without the capability; a thread there keeps the skills it launched with. Retain the gate through 2027-06-19, once the session host floor supports it.
+
 ### Native session refusals and continuing in a copy
 
 `send_agent_message_response` may carry an optional `refusal` when the thread's native session

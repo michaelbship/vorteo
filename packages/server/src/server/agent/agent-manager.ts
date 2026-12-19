@@ -203,6 +203,14 @@ import {
   toStoredAgentRecord,
 } from "./agent-projections.js";
 import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
+import {
+  replaceSessionSkillSnapshot,
+  sessionSkillSnapshot,
+} from "../orchestration-skills/internal/policy.js";
+import {
+  describeSkillChanges,
+  type SkillRefresher,
+} from "../orchestration-skills/internal/refresh.js";
 import type {
   StoredAgentRecord,
   AgentStorage,
@@ -1146,6 +1154,8 @@ interface ManagedAgentBase {
   >;
   inFlightPermissionResponses: Set<string>;
   pendingReplacement: boolean;
+  /** Runtime only: the skill change generation this thread last took up. */
+  skillGeneration?: number;
   persistence: AgentPersistenceHandle | null;
   historyPrimed: boolean;
   lastUserMessageAt: Date | null;
@@ -3181,6 +3191,13 @@ export class AgentManager {
     | null = null;
   /** Launches this process is running now; recovery must not mark them interrupted. */
   private readonly leadLaunchesInFlight = new Set<string>();
+
+  private skillRefresher: SkillRefresher | null = null;
+
+  /** How running threads take up built-in release skill changes, set once at startup. */
+  setSkillRefresher(refresher: SkillRefresher): void {
+    this.skillRefresher = refresher;
+  }
 
   /** The daemon's create path for owner-confirmed lead launches, set once at startup. */
   setLeadLauncher(
@@ -10659,6 +10676,81 @@ export class AgentManager {
       throw new ToolAccessError("Only Factory can start the assigned Delivery turn.");
   }
 
+  /**
+   * Before a foreground turn, hands the thread any built-in release skill changes applied since
+   * its last turn. Chat-only (`toolAccess === "none"`) threads have no skills and are skipped.
+   * When the check or hand-over fails, the thread keeps its skills, the turn's own skill check
+   * still applies, and the next turn tries again.
+   */
+  private skillRefreshDue(agent: ActiveManagedAgent): boolean {
+    if (agent.config.toolAccess === "none") return false;
+    const refresher = this.skillRefresher;
+    if (!refresher || !agent.session.refreshSkills) return false;
+    return agent.skillGeneration !== refresher.generation();
+  }
+
+  private async refreshSkillsBeforeTurn(agent: ActiveManagedAgent): Promise<void> {
+    const refresher = this.skillRefresher;
+    const refresh = agent.session.refreshSkills?.bind(agent.session);
+    if (!refresher || !refresh) return;
+    const generation = refresher.generation();
+    const seen = agent.skillGeneration;
+    if (seen === generation) return;
+    try {
+      if (!sessionSkillSnapshot(agent.config)) {
+        // Without a recorded selection the provider only reads its folders again, and only for
+        // a change made since this thread's first turn here.
+        if (seen !== undefined) await refresh(null);
+        agent.skillGeneration = generation;
+        return;
+      }
+      const outcome = await refresher.refresh(agent.config);
+      const refreshed = outcome.refresh;
+      if (refreshed) {
+        await refresh(refreshed.snapshot);
+        replaceSessionSkillSnapshot(agent.config, refreshed.snapshot);
+        await this.persistSnapshot(agent);
+        await this.appendTimelineItem(agent.id, {
+          type: "notification",
+          level: "info",
+          message: describeSkillChanges(refreshed.changes),
+        });
+      }
+      if (outcome.complete) agent.skillGeneration = generation;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: agent.id },
+        "Could not bring this thread's skills up to date; it keeps its current skills",
+      );
+    }
+  }
+
+  private factoryAdmissionApplies(agentId: string): boolean {
+    return this.factoryProjects.has(agentId) || this.isPrivateFactoryAcceptance(agentId);
+  }
+
+  /** Factory admission for a thread's turn: its host runner, delivery and private Acceptance. */
+  private async admitFactoryTurn(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): Promise<void> {
+    const agentId = agent.id;
+    const factoryRunner = this.factoryProjects.has(agentId)
+      ? await this.factoryHostRunner(agentId, agent.workspaceId)
+      : null;
+    if (factoryRunner)
+      this.assertFactoryHostRunner(factoryRunner, agent.config, agent.currentModeId);
+    if (factoryRunner?.role === "delivery")
+      await this.admitDeliveryFirstTurn(agentId, prompt, options);
+    if (this.isPrivateFactoryAcceptance(agentId)) {
+      if (!factoryRunner?.privateAcceptance)
+        throw new ToolAccessError("The private Acceptance reservation cannot be verified.");
+      this.privateAcceptanceOutput.delete(agentId);
+      await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
+    }
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -10669,20 +10761,12 @@ export class AgentManager {
     const { agent, agentId, pendingRun, prompt, options } = params;
     let handOff: OwnerCommandHandOff<AgentRunOptions> | undefined;
     try {
-      const factoryRunner = this.factoryProjects.has(agentId)
-        ? await this.factoryHostRunner(agentId, agent.workspaceId)
-        : null;
-      if (factoryRunner)
-        this.assertFactoryHostRunner(factoryRunner, agent.config, agent.currentModeId);
-      if (factoryRunner?.role === "delivery")
-        await this.admitDeliveryFirstTurn(agentId, prompt, options);
-      if (this.isPrivateFactoryAcceptance(agentId)) {
-        if (!factoryRunner?.privateAcceptance)
-          throw new ToolAccessError("The private Acceptance reservation cannot be verified.");
-        this.privateAcceptanceOutput.delete(agentId);
-        await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
-      }
       handOff = this.handOff(agentId, prompt, options);
+      // Only a Factory thread waits here, so any other turn keeps its ordering.
+      if (this.factoryAdmissionApplies(agentId))
+        await this.admitFactoryTurn(agent, prompt, options);
+      // Only a due refresh waits, so a turn with nothing to refresh keeps its ordering.
+      if (this.skillRefreshDue(agent)) await this.refreshSkillsBeforeTurn(agent);
       const result = await this.startTurnWithOwedContext(agent, handOff.prompt, handOff.options);
       handOff.accepted();
       if (pendingRun.settled) {

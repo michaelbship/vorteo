@@ -887,6 +887,44 @@ test("the provider's background work check crosses the host, and an old host off
   expect(legacy.canStopRuntime).toBeUndefined();
 });
 
+// Like the background work check: an old host drops the connection on an unknown method.
+test("changed skills cross the host, and a host or provider without the call is never sent it", async () => {
+  const fixture = await hostedFixture();
+  const session = await fixture.client.createSession(config, { agentId: "skills" });
+  expect(session.refreshSkills).toBeUndefined();
+  const provider: AgentSession = fixture.hosted[0]!;
+  const given: unknown[] = [];
+  provider.refreshSkills = async (selection) => {
+    given.push(selection);
+  };
+  // The host advertises the call with its next state, which any call publishes.
+  await session.getRuntimeInfo();
+  await expect.poll(() => session.refreshSkills).toBeDefined();
+  const selection = { capturedAt: "later", provider: "claude", skills: [] };
+  await session.refreshSkills?.(selection);
+  await session.refreshSkills?.(null);
+  expect(given).toEqual([selection, null]);
+
+  const connection = await connectSessionHost({
+    socketPath: fixture.socketPath,
+    token: fixture.token,
+  });
+  cleanups.push(() => connection.close());
+  const channel = await connection.attach({ sessionId: "skills", afterSeq: null });
+  const snapshot = HostedSessionSnapshotSchema.parse(channel.attach.snapshot);
+  expect(snapshot.capabilities?.skillRefresh).toBe(true);
+  delete snapshot.capabilities?.skillRefresh;
+  const legacy = new HostedAgentSession({
+    provider: "claude",
+    capabilities: CONTROLLED_SESSION_CAPABILITIES,
+    channel: { ...channel, attach: { ...channel.attach, snapshot } },
+    reattach: async () => null,
+    usage: { env: {} },
+    logger,
+  });
+  expect(legacy.refreshSkills).toBeUndefined();
+});
+
 test("a steer result crosses the host, and an accepted steer is never reported as failed", async () => {
   const fixture = await hostedFixture();
   const session = await fixture.client.createSession(config, { agentId: "steer" });
