@@ -69,6 +69,8 @@ export type ProfileSwitchTarget = Pick<
   | "agentId"
   | "provider"
   | "profileId"
+  | "routeProfile"
+  | "accountChosenByOwner"
   | "model"
   | "thinkingOptionId"
   | "reason"
@@ -373,6 +375,19 @@ function isNamedProfileSwitch(target: ProfileSwitchTarget, options: ProfileSwitc
   );
 }
 
+function switchSelection(target: ProfileSwitchTarget, options: ProfileSwitchOptions) {
+  const coordinator = isCoordinatorRequest(target);
+  const recordedContextOnly = target.recordedContext === true;
+  const namedProfile = isNamedProfileSwitch(target, options);
+  const allowRoutedFamilyChange = target.routeProfile === true && namedProfile && !coordinator;
+  return {
+    recordedContextOnly,
+    namedProfile,
+    allowRoutedFamilyChange,
+    alwaysPreserve: coordinator || recordedContextOnly || allowRoutedFamilyChange,
+  };
+}
+
 async function prepareCommand(
   dependencies: ProfileSwitchDependencies,
   target: ProfileSwitchTarget,
@@ -383,16 +398,18 @@ async function prepareCommand(
   await agentManager.waitForAgentClose(target.agentId);
   const record = await agentStorage.get(target.agentId);
   if (!record) throw new ProfileSwitchError(`Agent not found: ${target.agentId}`, "not-found");
-  const coordinator = isCoordinatorRequest(target);
-  const recordedContextOnly = target.recordedContext === true;
   const settings = dependencies.getSharedProviderConfig?.();
   const providers = settings?.providers;
-  const namedProfile = isNamedProfileSwitch(target, options);
+  const selection = switchSelection(target, options);
+  const { recordedContextOnly, allowRoutedFamilyChange } = selection;
   const { live, expectedSource, sourceConfig, sourceResult, preserveSource } = captureSwitchSource(
     agentManager,
     target,
     record,
-    { alwaysPreserve: coordinator || recordedContextOnly, namedProfile, providers },
+    {
+      ...selection,
+      providers,
+    },
   );
   captureSource(sourceResult);
   assertSwitchableRecord(record);
@@ -450,6 +467,7 @@ async function prepareCommand(
     sourceModel: sourceSwitchModel(expectedSource, record),
     preservedSettings,
     crossProviderRescue,
+    allowRoutedFamilyChange,
   });
   // Recovery can use cached model sizes without waiting for catalog discovery.
   const targetModels = await dependencies.providerSnapshotManager
@@ -462,26 +480,20 @@ async function prepareCommand(
       if (!recordedContextOnly) throw error;
       return [];
     });
-  const effectivePreservedSettings = resolveEffectivePreservedSettings({
+  const effectivePreservedSettings = await effectiveSwitchAdmission({
     agentManager,
+    agentId: record.id,
     sourceProvider: sourceConfig.provider,
-    targetProvider: config.provider,
-    namedProfile,
-    recordedContextOnly,
+    selection,
+    sourceFamilyContext,
     preservedSettings,
-    crossProviderRescue: sourceFamilyContext,
-    config,
-  });
-  // The thread takes the profile's settings, which may widen it: judge them first.
-  await assertSwitchWithinCeiling(agentManager, record.id, effectivePreservedSettings, {
     options,
-    providers,
-    preservedSettings,
+    config,
   });
   const input = {
     validateScope: options.validateScope,
     expectedSource,
-    preservedSettings: preservedSettings ? effectivePreservedSettings : undefined,
+    preservedSettings: effectivePreservedSettings,
     crossProviderRescue,
     storedSource,
     config,
@@ -497,14 +509,50 @@ async function prepareCommand(
     carryContext: (context: string) =>
       formatWithFreshBoundary({
         from: describeAccount(settings, from.provider, from.model),
-        to: recordedContextOnly
-          ? describeAccount(settings, config.provider, config.model)
-          : describeAccount(settings, target.provider, target.model),
+        to:
+          recordedContextOnly || target.routeProfile
+            ? describeAccount(settings, config.provider, config.model)
+            : describeAccount(settings, target.provider, target.model),
         context,
       }),
   };
   assertQuotaTarget(options, input.config);
   return { dryRun: false as const, input, record, settings };
+}
+
+/** Checks the settings the resolved account would run and returns the settings it must preserve. */
+async function effectiveSwitchAdmission(input: {
+  agentManager: ProfileSwitchDependencies["agentManager"];
+  agentId: string;
+  sourceProvider: AgentSessionConfig["provider"];
+  selection: ReturnType<typeof switchSelection>;
+  sourceFamilyContext: CrossProviderRescueContext;
+  preservedSettings: AgentProfileSwitchInput["preservedSettings"];
+  options: ProfileSwitchOptions;
+  config: AgentSessionConfig;
+}): Promise<AgentProfileSwitchInput["preservedSettings"]> {
+  const { agentManager, agentId, sourceProvider, selection, sourceFamilyContext, config } = input;
+  const sameFamily = isSameSwitchFamily({
+    agentManager,
+    sourceProvider,
+    targetProvider: config.provider,
+    crossProviderRescue: sourceFamilyContext,
+  });
+  const routedAcrossFamily = selection.allowRoutedFamilyChange && !sameFamily;
+  const preserved = resolveEffectivePreservedSettings({
+    ...selection,
+    sameFamily,
+    preservedSettings: input.preservedSettings,
+    config,
+  });
+  // The thread takes the profile's settings, which may widen it: judge them first.
+  await assertSwitchWithinCeiling(agentManager, agentId, routedAcrossFamily ? config : preserved, {
+    options: input.options,
+    providers: sourceFamilyContext.sharedProviders,
+    preservedSettings: input.preservedSettings,
+    targetProvider: routedAcrossFamily ? config.provider : undefined,
+  });
+  return input.preservedSettings && !routedAcrossFamily ? preserved : undefined;
 }
 
 function assertQuotaTarget(options: ProfileSwitchOptions, config: AgentSessionConfig): void {
@@ -522,17 +570,14 @@ function assertQuotaTarget(options: ProfileSwitchOptions, config: AgentSessionCo
  * the preserved source settings.
  */
 function resolveEffectivePreservedSettings(input: {
-  agentManager: ProfileSwitchDependencies["agentManager"];
-  sourceProvider: AgentSessionConfig["provider"];
-  targetProvider: AgentSessionConfig["provider"];
+  sameFamily: boolean;
   namedProfile: boolean;
   recordedContextOnly: boolean;
   preservedSettings: AgentProfileSwitchInput["preservedSettings"];
-  crossProviderRescue: CrossProviderRescueContext | undefined;
   config: AgentSessionConfig;
 }): AgentProfileSwitchInput["preservedSettings"] {
   if (input.recordedContextOnly) return undefined;
-  if (!input.namedProfile || !isSameSwitchFamily(input)) return input.preservedSettings;
+  if (!input.namedProfile || !input.sameFamily) return input.preservedSettings;
   return {
     modeId: input.config.modeId,
     thinkingOptionId: input.config.thinkingOptionId,
@@ -568,6 +613,7 @@ async function assertSwitchWithinCeiling(
     providers: MutableDaemonConfig["providers"] | undefined;
     /** The thread's own settings: when the switch keeps them, there is nothing to judge. */
     preservedSettings: Pick<AgentSessionConfig, "modeId" | "featureValues"> | undefined;
+    targetProvider?: AgentSessionConfig["provider"];
   },
 ): Promise<void> {
   if (!next || next === context.preservedSettings) return;
@@ -577,6 +623,7 @@ async function assertSwitchWithinCeiling(
     callerAgentId:
       options.callerAgentId ?? (options.actor?.kind === "agent" ? options.actor.id : undefined),
     next: { modeId: next.modeId ?? null, featureValues: next.featureValues ?? {} },
+    targetProvider: context.targetProvider,
     serverId: options.serverId,
     providers: context.providers,
   });
@@ -621,6 +668,7 @@ async function resolveCommandTarget(input: {
   sourceModel: string | undefined;
   preservedSettings: AgentProfileSwitchInput["preservedSettings"];
   crossProviderRescue?: CrossProviderRescueContext;
+  allowRoutedFamilyChange: boolean;
 }): Promise<AgentSessionConfig> {
   const {
     dependencies,
@@ -630,6 +678,7 @@ async function resolveCommandTarget(input: {
     sourceModel,
     preservedSettings,
     crossProviderRescue,
+    allowRoutedFamilyChange,
   } = input;
   if (options.workerRecovery && source.quotaReserve)
     throw new ProfileSwitchError(
@@ -653,6 +702,13 @@ async function resolveCommandTarget(input: {
           settings: preservedSettings,
           frozenWorker: preserveProfile ? source.profileLaunch : undefined,
           rescueContext: crossProviderRescue,
+        }
+      : undefined,
+    target.routeProfile === true
+      ? {
+          sourceProvider: source.provider,
+          accountChosenByOwner: target.accountChosenByOwner === true,
+          allowFamilyChange: allowRoutedFamilyChange,
         }
       : undefined,
   );

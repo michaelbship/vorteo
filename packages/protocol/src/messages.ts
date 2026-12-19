@@ -3135,6 +3135,9 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   agentId: z.string(),
   provider: z.string(),
   profileId: z.string().optional(),
+  // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+  routeProfile: z.boolean().optional(),
+  accountChosenByOwner: z.boolean().optional(),
   model: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   reason: z.enum(["manual", "quota"]).optional(),
@@ -5584,6 +5587,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(agentProfileSwitch): added in Vorteo 2026-10, remove gate after 2027-04-22.
         agentProfileSwitch: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+        agentProfileSwitchRoute: z.boolean().optional(),
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: z.boolean().optional(),
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.

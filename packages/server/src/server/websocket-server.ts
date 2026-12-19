@@ -3214,6 +3214,8 @@ export class VoiceAssistantWebSocketServer {
         agentConfigApply: true,
         // COMPAT(agentProfileSwitch): added in Vorteo 2026-10, remove gate after 2027-04-22.
         agentProfileSwitch: true,
+        // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+        agentProfileSwitchRoute: this.readProfileRouteFacts !== undefined,
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: true,
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.

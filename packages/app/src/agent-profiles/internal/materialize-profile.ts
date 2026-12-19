@@ -1,4 +1,32 @@
 import type { AgentConfigApply, AgentProfile } from "@getpaseo/protocol/messages";
+import { profileModels } from "@getpaseo/protocol/agent-profile";
+import {
+  resolveProviderType,
+  type ProviderAncestry,
+} from "@getpaseo/protocol/provider-preferences";
+
+export function profilePickerAccounts(input: {
+  profile: AgentProfile;
+  available: readonly string[];
+  providers: Readonly<Record<string, ProviderAncestry>>;
+  useAccountOrder?: boolean;
+}): string[] {
+  const { profile, available, providers, useAccountOrder } = input;
+  const shared = profile.id.startsWith("shared-profile/");
+  const primary = available.filter(
+    (account) =>
+      account === profile.provider ||
+      (shared && resolveProviderType(account, providers) === profile.provider),
+  );
+  if (primary.length || !useAccountOrder || !shared) return primary;
+  const fallbacks = profileModels(profile).filter((line) => line.model?.trim());
+  return available.filter((account) =>
+    fallbacks.some(
+      (line) =>
+        line.provider === account || line.provider === resolveProviderType(account, providers),
+    ),
+  );
+}
 
 /**
  * A profile with its blank fields resolved away. Storage keeps every field

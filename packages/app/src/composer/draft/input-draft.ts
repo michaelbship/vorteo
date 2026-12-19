@@ -291,6 +291,15 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     initialFeatureValues: composerOptions?.initialFeatureValues,
   });
 
+  const { clearProfileFromUser, selectedProfileId } = formState;
+  const setDraftFeatureFromUser = useCallback(
+    (featureId: string, value: unknown) => {
+      if (selectedProfileId) clearProfileFromUser();
+      setDraftFeatureValue(featureId, value);
+    },
+    [selectedProfileId, clearProfileFromUser, setDraftFeatureValue],
+  );
+
   const applyDraftAgentProfile = useCallback(
     (profile: Parameters<typeof formState.applyProfileFromUser>[0]) => {
       formState.applyProfileFromUser(profile);
@@ -332,7 +341,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       agentControls: buildDraftAgentControls({
         formState,
         features: draftFeatures,
-        onSetFeature: setDraftFeatureValue,
+        onSetFeature: setDraftFeatureFromUser,
         onApplyAgentProfile: applyDraftAgentProfile,
       }),
       commandDraft,
@@ -347,7 +356,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     draftFeatureValues,
     applyDraftAgentProfile,
     formState,
-    setDraftFeatureValue,
+    setDraftFeatureFromUser,
     workingDir,
   ]);
 

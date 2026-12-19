@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import type { AgentConfigApply } from "@getpaseo/protocol/messages";
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
+import type { AgentConfigEditOptions } from "../../agent/agent-manager.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 
 /**
@@ -26,12 +27,26 @@ export interface AgentConfigSessionHost {
  */
 export interface AgentConfigOperations {
   ensureLoaded(agentId: string): Promise<void>;
-  setMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null>;
-  setModel(agentId: string, modelId: string | null): Promise<void>;
-  setFeature(agentId: string, featureId: string, value: unknown): Promise<void>;
+  setMode(
+    agentId: string,
+    modeId: string,
+    options?: AgentConfigEditOptions,
+  ): Promise<AgentProviderNotice | null>;
+  setModel(
+    agentId: string,
+    modelId: string | null,
+    options?: AgentConfigEditOptions,
+  ): Promise<void>;
+  setFeature(
+    agentId: string,
+    featureId: string,
+    value: unknown,
+    options?: AgentConfigEditOptions,
+  ): Promise<void>;
   setThinking(
     agentId: string,
     thinkingOptionId: string | null,
+    options?: AgentConfigEditOptions,
   ): Promise<AgentProviderNotice | null>;
 }
 
@@ -39,6 +54,7 @@ export interface AgentConfigSessionOptions {
   host: AgentConfigSessionHost;
   operations: AgentConfigOperations;
   logger: pino.Logger;
+  isOwner?: () => boolean;
 }
 
 interface ConfigChange {
@@ -62,11 +78,17 @@ export class AgentConfigSession {
   private readonly host: AgentConfigSessionHost;
   private readonly operations: AgentConfigOperations;
   private readonly logger: pino.Logger;
+  private readonly isOwner: (() => boolean) | undefined;
 
   constructor(options: AgentConfigSessionOptions) {
     this.host = options.host;
     this.operations = options.operations;
     this.logger = options.logger;
+    this.isOwner = options.isOwner;
+  }
+
+  private manualEditOptions(): AgentConfigEditOptions | undefined {
+    return this.isOwner?.() ? { ownerManualEdit: true } : undefined;
   }
 
   handleSetAgentModeRequest(
@@ -79,7 +101,7 @@ export class AgentConfigSession {
       logLabel: "set_agent_mode_request",
       logFields: { agentId, modeId, requestId },
       failureText: "Failed to set agent mode",
-      run: () => this.operations.setMode(agentId, modeId),
+      run: () => this.operations.setMode(agentId, modeId, this.manualEditOptions()),
       emitResponse: (payload) => this.host.emit({ type: "set_agent_mode_response", payload }),
     });
   }
@@ -95,7 +117,7 @@ export class AgentConfigSession {
       logFields: { agentId, modelId, requestId },
       failureText: "Failed to set agent model",
       run: async () => {
-        await this.operations.setModel(agentId, modelId);
+        await this.operations.setModel(agentId, modelId, this.manualEditOptions());
         return undefined;
       },
       emitResponse: (payload) => this.host.emit({ type: "set_agent_model_response", payload }),
@@ -113,7 +135,7 @@ export class AgentConfigSession {
       logFields: { agentId, featureId, value, requestId },
       failureText: "Failed to set agent feature",
       run: async () => {
-        await this.operations.setFeature(agentId, featureId, value);
+        await this.operations.setFeature(agentId, featureId, value, this.manualEditOptions());
         return undefined;
       },
       emitResponse: (payload) => this.host.emit({ type: "set_agent_feature_response", payload }),
@@ -130,7 +152,7 @@ export class AgentConfigSession {
       logLabel: "set_agent_thinking_request",
       logFields: { agentId, thinkingOptionId, requestId },
       failureText: "Failed to set agent thinking option",
-      run: () => this.operations.setThinking(agentId, thinkingOptionId),
+      run: () => this.operations.setThinking(agentId, thinkingOptionId, this.manualEditOptions()),
       emitResponse: (payload) => this.host.emit({ type: "set_agent_thinking_response", payload }),
     });
   }

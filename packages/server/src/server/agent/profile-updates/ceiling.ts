@@ -49,6 +49,7 @@ export interface ProfileUpdateAccessChange {
 export async function profileUpdateCeilingRefusal(input: {
   supervisor: CeilingAgentRecord | null;
   child: CeilingAgentRecord;
+  targetProvider?: CeilingAgentRecord["provider"];
   change: ProfileUpdateAccessChange;
   serverId?: string;
   /** Only the owner can answer this thread's prompts (an import hold). */
@@ -66,13 +67,18 @@ export async function profileUpdateCeilingRefusal(input: {
   const featureValues =
     change.featureValues !== undefined ? change.featureValues : effectiveFeatureValues(child);
   const modeId = change.modeId !== undefined ? change.modeId : liveModeId(child);
-  const next: CeilingAgentRecord = {
-    ...child,
-    currentModeId: modeId,
-    runtimeInfo: undefined,
-    features: undefined,
-    config: { ...child.config, modeId: modeId ?? undefined, featureValues },
-  };
+  const provider = input.targetProvider ?? child.provider;
+  const next = withProviderType(
+    {
+      ...child,
+      provider,
+      currentModeId: modeId,
+      runtimeInfo: undefined,
+      features: undefined,
+      config: { ...child.config, provider, modeId: modeId ?? undefined, featureValues },
+    },
+    providers,
+  );
   const dependencies = { serverId: input.serverId };
   const [before, after] = await Promise.all([
     buildComparison(dependencies, child, child),
@@ -162,7 +168,7 @@ function keepsAttendedClass(before: RequestedChildAccess, after: RequestedChildA
  * neutral one or is switched off.
  */
 function isClearNarrowing(before: RequestedChildAccess, after: RequestedChildAccess): boolean {
-  if (before.modeId !== after.modeId) {
+  if (before.provider !== after.provider || before.modeId !== after.modeId) {
     const was = resolveChildTier(before, MODE_ONLY);
     const now = resolveChildTier(after, MODE_ONLY);
     if (!("tier" in was) || !("tier" in now)) return false;

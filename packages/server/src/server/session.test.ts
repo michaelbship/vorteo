@@ -55,7 +55,7 @@ import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
-import type { AgentManagerEvent } from "./agent/agent-manager.js";
+import type { AgentConfigEditOptions, AgentManagerEvent } from "./agent/agent-manager.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
 import { createPersistedProjectRecord } from "./workspace-registry.js";
@@ -6927,6 +6927,69 @@ describe("agent config setters", () => {
         payload: { requestId: "req-model-ok", agentId: "agent-1", accepted: true, error: null },
       },
     ]);
+  });
+
+  test.each([
+    {
+      name: "owner app",
+      principalId: "owner",
+      clientType: "browser",
+      credential: "password",
+      clearsProfile: true,
+      accepted: true,
+    },
+    {
+      name: "command-line client",
+      principalId: "owner",
+      clientType: "cli",
+      credential: "password",
+      clearsProfile: false,
+      accepted: true,
+    },
+    {
+      name: "service principal",
+      principalId: "service:automation",
+      clientType: "browser",
+      credential: "service",
+      clearsProfile: false,
+      accepted: false,
+    },
+  ] as const)("profile binding after a single model edit from the $name", async (row) => {
+    const messages: SessionOutboundMessage[] = [];
+    const saved = {
+      profileId: "planner",
+      profileLaunch: { profile: { id: "planner", name: "Planner", provider: "codex" } },
+    };
+    const binding: Partial<typeof saved> = { ...saved };
+    const setAgentModel = vi.fn(
+      async (_agentId: string, _modelId: string, edit?: AgentConfigEditOptions) => {
+        if (edit?.ownerManualEdit) {
+          delete binding.profileId;
+          delete binding.profileLaunch;
+        }
+      },
+    );
+    const session = createSessionForTest({
+      messages,
+      principalId: row.principalId,
+      clientType: row.clientType,
+      agentManager: liveAgentManager({ setAgentModel }),
+    });
+    const source = {};
+    session.setSourceCredential(source, row.credential);
+    await session.handleMessage(
+      {
+        type: "set_agent_model_request",
+        agentId: "agent-1",
+        modelId: "different-model",
+        requestId: "model-edit",
+      },
+      source,
+    );
+    expect(findByType(messages, "set_agent_model_response")?.payload.accepted ?? false).toBe(
+      row.accepted,
+    );
+    expect(binding).toEqual(row.clearsProfile ? {} : saved);
   });
 
   test("set_agent_model_request: failure emits the activity_log error frame before the rejected response", async () => {

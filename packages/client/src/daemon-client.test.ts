@@ -9072,6 +9072,29 @@ test.each([
   },
 );
 
+test("routed profile switches require the Host routing capability", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "profile-switch-route",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { agentProfileSwitch: true } });
+  await connected;
+  const pending = client.switchAgentProfile("thread", {
+    provider: "codex",
+    profileId: "planner",
+    routeProfile: true,
+  });
+  void pending.catch(() => {});
+  expect(mock.sent).toEqual([]);
+  await expect(pending).rejects.toBeInstanceOf(Error);
+});
+
 test.each(["legacy", "preview", "refused", "legacy-refused"] as const)(
   "profile switch replies retain optional results (%s)",
   async (kind) => {

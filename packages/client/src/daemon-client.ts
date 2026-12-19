@@ -1385,6 +1385,19 @@ export type AgentProfileSwitchTarget = Omit<
   "type" | "agentId" | "requestId"
 >;
 
+function profileSwitchRouteFields(
+  target: Pick<AgentProfileSwitchTarget, "routeProfile" | "accountChosenByOwner">,
+  supported: boolean,
+): Partial<typeof target> {
+  if ((target.routeProfile || target.accountChosenByOwner) && !supported) {
+    throw new Error("Update the host to switch profiles using account order.");
+  }
+  return {
+    ...(target.routeProfile ? { routeProfile: true } : {}),
+    ...(target.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
+  };
+}
+
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
 // A batch imports one conversation after another and streams each result, so it may run long.
 // It has no overall deadline; it gives up only when the host has said nothing for this long.
@@ -5997,6 +6010,10 @@ export class DaemonClient {
   ): Promise<AgentProfileSwitchResult | undefined> {
     const features = this.lastServerInfoMessage?.features;
     this.assertProfileSwitchTiming(target);
+    const routeFields = profileSwitchRouteFields(
+      target,
+      features?.agentProfileSwitchRoute === true,
+    );
     const requiresPreview =
       target.dryRun !== undefined ||
       target.explanation !== undefined ||
@@ -6010,7 +6027,7 @@ export class DaemonClient {
     }
     // An older host has no history lookups to allow, so the owner's answer is only sent where
     // it means something.
-    const { historyLookups, ...rest } = target;
+    const { historyLookups, routeProfile: _route, accountChosenByOwner: _picked, ...rest } = target;
     const answered = historyLookups !== undefined && features?.agentHistoryLookup === true;
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -6018,6 +6035,7 @@ export class DaemonClient {
       agentId,
       ...rest,
       ...(answered ? { historyLookups } : {}),
+      ...routeFields,
       requestId,
     });
     const payload = await this.sendRequest({

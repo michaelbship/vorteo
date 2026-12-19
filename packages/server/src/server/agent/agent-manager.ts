@@ -931,6 +931,11 @@ export interface CreateAgentOptions {
   createdByAgentId?: string | null;
 }
 
+export interface AgentConfigEditOptions {
+  /** An authenticated owner made a single-setting edit from the client. */
+  ownerManualEdit?: true;
+}
+
 /** How long an approval waits on a supervising thread before the owner sees it too (#659). */
 export const PERMISSION_OWNER_ESCALATION_MS = 3 * 60_000;
 
@@ -8821,7 +8826,11 @@ export class AgentManager {
     }
   }
 
-  async setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null> {
+  async setAgentMode(
+    agentId: string,
+    modeId: string,
+    options?: AgentConfigEditOptions,
+  ): Promise<AgentProviderNotice | null> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
         const factoryRunner = this.factoryProjects.has(agentId)
@@ -8833,6 +8842,7 @@ export class AgentManager {
         const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
         agent.config.modeId = currentMode ?? undefined;
         agent.currentModeId = currentMode;
+        detachOrdinaryProfileAfterEdit(agent, options);
         // Update runtimeInfo to reflect the new mode
         if (agent.runtimeInfo) {
           agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
@@ -9245,7 +9255,11 @@ export class AgentManager {
     );
   }
 
-  async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
+  async setAgentModel(
+    agentId: string,
+    modelId: string | null,
+    options?: AgentConfigEditOptions,
+  ): Promise<void> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
         const normalizedModelId =
@@ -9258,6 +9272,7 @@ export class AgentManager {
 
         agent.config.model = normalizedModelId ?? undefined;
         delete agent.config.defaultModelId;
+        detachOrdinaryProfileAfterEdit(agent, options);
         if (agent.runtimeInfo) {
           agent.runtimeInfo = { ...agent.runtimeInfo, model: normalizedModelId };
         }
@@ -9271,6 +9286,7 @@ export class AgentManager {
   async setAgentThinkingOption(
     agentId: string,
     thinkingOptionId: string | null,
+    options?: AgentConfigEditOptions,
   ): Promise<AgentProviderNotice | null> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
@@ -9293,6 +9309,7 @@ export class AgentManager {
 
         agent.config.thinkingOptionId = effectiveThinkingOptionId ?? undefined;
         delete agent.config.defaultModelId;
+        detachOrdinaryProfileAfterEdit(agent, options);
         if (agent.runtimeInfo) {
           agent.runtimeInfo = {
             ...agent.runtimeInfo,
@@ -9306,7 +9323,12 @@ export class AgentManager {
     );
   }
 
-  async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+  async setAgentFeature(
+    agentId: string,
+    featureId: string,
+    value: unknown,
+    options?: AgentConfigEditOptions,
+  ): Promise<void> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
         if (!agent.session.setFeature) {
@@ -9316,6 +9338,7 @@ export class AgentManager {
         await agent.session.setFeature(featureId, value);
         await this.drainSessionEvents(agentId);
         agent.config.featureValues = { ...agent.config.featureValues, [featureId]: value };
+        detachOrdinaryProfileAfterEdit(agent, options);
         this.touchUpdatedAt(agent);
         this.emitState(agent);
       }),
@@ -11151,6 +11174,7 @@ export class AgentManager {
   async profileSwitchCeilingRefusal(input: {
     agentId: string;
     callerAgentId?: string;
+    targetProvider?: AgentProvider;
     next: { modeId?: string | null; featureValues?: Record<string, unknown> };
     serverId?: string;
     providers?: MutableDaemonConfig["providers"];
@@ -11176,6 +11200,7 @@ export class AgentManager {
       const refusal = await profileUpdateCeilingRefusal({
         supervisor: judge ? snapshotRecord(judge) : self,
         child,
+        targetProvider: input.targetProvider,
         change: {
           ...(input.next.modeId !== undefined ? { modeId: input.next.modeId } : {}),
           ...(input.next.featureValues !== undefined
@@ -16248,6 +16273,29 @@ function ceilingCreator(thread: {
 }): string | null {
   if (thread.config?.nodePolicy?.independent) return null;
   return thread.createdByAgentId ?? null;
+}
+
+/** Supervisors and workers keep their frozen profile binding and policy after an owner edit. */
+function detachOrdinaryProfileAfterEdit(
+  agent: ManagedAgent,
+  options: AgentConfigEditOptions | undefined,
+): void {
+  if (
+    !options?.ownerManualEdit ||
+    agent.createdByAgentId ||
+    getParentAgentIdFromLabels(agent.labels)
+  )
+    return;
+  const launch = agent.config.profileLaunch;
+  if (
+    launch?.worker ||
+    launch?.workers ||
+    launch?.profile.workerProfileId?.trim() ||
+    launch?.profile.workerProfileIds?.length
+  )
+    return;
+  delete agent.config.profileLaunch;
+  delete agent.config.profileId;
 }
 
 /** A stored thread as the access ceiling reads it: its provider and last mode sit on the record. */

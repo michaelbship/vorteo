@@ -301,16 +301,12 @@ async function applyProfileSwitchPreservation(input: {
   config: AgentSessionConfig;
   resolved: AgentSessionConfig;
   settings: MutableDaemonConfig | undefined;
-  preservation: {
-    sourceProvider: AgentSessionConfig["provider"];
-    sourceModel?: string | null;
-    settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
-    frozenWorker?: AgentSessionConfig["profileLaunch"];
-    rescueContext?: CrossProviderRescueContext;
-  };
+  preservation: SwitchPreservation;
+  /** Set when account order chose the account: the routed account and model stand. */
+  routing?: SwitchRouting;
 }): Promise<void> {
-  const { dependencies, config, resolved, settings, preservation } = input;
-  if (resolved.provider !== config.provider)
+  const { dependencies, config, resolved, settings, preservation, routing } = input;
+  if (!routing && resolved.provider !== config.provider)
     throw new Error("The selected profile belongs to a different target account.");
   const rescueContext: CrossProviderRescueContext = {
     ...preservation.rescueContext,
@@ -328,9 +324,8 @@ async function applyProfileSwitchPreservation(input: {
     Boolean(sourceFamily && sourceFamily === targetFamily);
   if (isSameFamily) {
     const namedProfile = Boolean(config.profileId && !preservation.frozenWorker);
-    // Account moves continue the selected execution model, even when it was previously unset.
-    // A named profile's resolved model wins over the model the request carried.
-    const requestedModel = namedProfile ? undefined : config.model;
+    // The named profile's resolved model already includes the selected route.
+    const requestedModel = routing || namedProfile ? undefined : config.model;
     resolved.model = requestedModel ?? resolved.model ?? preservation.sourceModel ?? undefined;
     if (!resolved.model) {
       throw new ProfileSwitchError(
@@ -369,6 +364,20 @@ async function applyProfileSwitchPreservation(input: {
     );
     return;
   }
+  // An ordinary owner switch to a named profile takes the routed line's settings.
+  // An explained rescue still has to map the source settings across providers.
+  if (routing?.allowFamilyChange) return;
+  await applyCrossProviderRescue({ dependencies, config, resolved, preservation, rescueContext });
+}
+
+async function applyCrossProviderRescue(input: {
+  dependencies: CreateAgentCommandDependencies;
+  config: AgentSessionConfig;
+  resolved: AgentSessionConfig;
+  preservation: SwitchPreservation;
+  rescueContext: CrossProviderRescueContext;
+}): Promise<void> {
+  const { dependencies, config, resolved, preservation, rescueContext } = input;
   const targetProfileModeId = resolved.modeId;
   const targetProfileThinkingOptionId = config.thinkingOptionId ?? resolved.thinkingOptionId;
   const targetProfileFeatureValues = resolved.featureValues;
@@ -391,18 +400,18 @@ async function applyProfileSwitchPreservation(input: {
 export async function resolveProfileSwitchConfig(
   dependencies: CreateAgentCommandDependencies,
   config: AgentSessionConfig,
-  preservation?: {
-    sourceProvider: AgentSessionConfig["provider"];
-    sourceModel?: string | null;
-    settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
-    frozenWorker?: AgentSessionConfig["profileLaunch"];
-    rescueContext?: CrossProviderRescueContext;
-  },
+  preservation?: SwitchPreservation,
+  routing?: SwitchRouting,
 ): Promise<AgentSessionConfig> {
   const bindings = observeLaunchBindings(dependencies);
   dependencies = await admitProfileDependencies(bindings.dependencies, config.profileId);
   const settings = dependencies.getSharedProviderConfig?.();
   const frozen = preservation?.frozenWorker;
+  if (routing && frozen)
+    throw new ProfileSwitchError(
+      "A frozen worker keeps its account selection.",
+      "incompatible-target",
+    );
   let resolved: AgentSessionConfig;
   if (frozen) {
     const { profileId: _, ...base } = config;
@@ -421,8 +430,13 @@ export async function resolveProfileSwitchConfig(
       Date.now(),
       settings,
       undefined,
-      { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
+      {
+        installationProfilesAdmitted: dependencies.installationProfilesAdmitted,
+        deferLineCheck: routing !== undefined,
+      },
     );
+    if (routing)
+      resolved = await routeSwitchProfile({ dependencies, config, resolved, settings, routing });
     // A switch keeps the thread's Nodes and never applies the target profile's selection; a
     // chat-only target only narrows: tools off, and the switch command clears the Nodes.
     if (profileNodeSelection(resolved.profileLaunch?.profile)?.kind === "chat-only")
@@ -436,6 +450,7 @@ export async function resolveProfileSwitchConfig(
       resolved,
       settings,
       preservation,
+      routing,
     });
   }
   const created = await dependencies.providerSnapshotManager.resolveCreateConfig({
@@ -455,6 +470,76 @@ export async function resolveProfileSwitchConfig(
   await captureLaunchPolicy(dependencies, sessionConfig, { requestedProfileId: config.profileId });
   bindings.assertCurrent();
   return sessionConfig;
+}
+
+interface SwitchRouting {
+  sourceProvider: string;
+  accountChosenByOwner: boolean;
+  allowFamilyChange: boolean;
+}
+
+interface SwitchPreservation {
+  sourceProvider: AgentSessionConfig["provider"];
+  sourceModel?: string | null;
+  settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+  frozenWorker?: AgentSessionConfig["profileLaunch"];
+  rescueContext?: CrossProviderRescueContext;
+}
+
+async function routeSwitchProfile(input: {
+  dependencies: CreateAgentCommandDependencies;
+  config: AgentSessionConfig;
+  resolved: AgentSessionConfig;
+  settings: MutableDaemonConfig | undefined;
+  routing: SwitchRouting;
+}): Promise<AgentSessionConfig> {
+  const { dependencies, config, settings, routing } = input;
+  let resolved = input.resolved;
+  const readRouteFacts = dependencies.readProfileRouteFacts;
+  const providers = settings?.providers ?? {};
+  const sourceType = resolveProviderType(routing.sourceProvider, providers);
+  if (
+    !readRouteFacts ||
+    !config.profileId ||
+    (!routing.allowFamilyChange && sourceType !== resolveProviderType(config.provider, providers))
+  ) {
+    throw new ProfileSwitchError(
+      "Choose an account from the thread's provider to route this profile.",
+      "incompatible-target",
+    );
+  }
+
+  resolved = await routeNewThreadProfile({
+    config: {
+      profileId: config.profileId,
+      provider: config.provider,
+      accountChosenByOwner: routing.accountChosenByOwner,
+    },
+    built: resolved,
+    settings,
+    readFacts: async (request) => {
+      const facts = await readRouteFacts(request);
+      return routing.allowFamilyChange
+        ? facts
+        : {
+            ...facts,
+            accounts: facts.accounts.filter((account) => account.providerType === sourceType),
+          };
+    },
+    readExclusions: (cwd) =>
+      readProjectExclusions(settings, dependencies.installationSettingsReader, cwd),
+    logger: dependencies.logger,
+  });
+  if (
+    !routing.allowFamilyChange &&
+    resolveProviderType(resolved.provider, providers) !== sourceType
+  ) {
+    throw new ProfileSwitchError(
+      "The routed account uses a different provider.",
+      "incompatible-target",
+    );
+  }
+  return resolved;
 }
 
 /**

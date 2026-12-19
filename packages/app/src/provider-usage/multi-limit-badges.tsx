@@ -1,14 +1,25 @@
-import { memo } from "react";
+import { memo, useCallback, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ArrowRight, Brain, Calendar, Clock, Coins, Timer } from "lucide-react-native";
+import {
+  ArrowRight,
+  Brain,
+  Calendar,
+  ChevronRight,
+  Clock,
+  Coins,
+  Timer,
+} from "lucide-react-native";
 import { FadeText } from "@/components/ui/fade-text";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Theme } from "@/styles/theme";
 import type {
   AccountMultiLimit,
   ModelCapReading,
   MultiLimitTone,
+  ProfileRouteNext,
+  ProfileRouteSummary,
   WindowReading,
 } from "./multi-limit";
 
@@ -18,6 +29,7 @@ const ThemedBrain = withUnistyles(Brain);
 const ThemedCoins = withUnistyles(Coins);
 const ThemedClock = withUnistyles(Clock);
 const ThemedArrowRight = withUnistyles(ArrowRight);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 
 function iconColorFor(tone: MultiLimitTone) {
   return function iconColor(theme: Theme) {
@@ -193,6 +205,76 @@ export const NextAccountBadge = memo(function NextAccountBadge({
   );
 });
 
+function RouteNextSlot({ next }: { next: ProfileRouteNext }) {
+  if (next.kind === "account") {
+    return <NextAccountBadge name={next.name} detail={next.detail} testID="profile-route-next" />;
+  }
+  const waiting = next.kind === "waiting";
+  let text = waiting ? "Waiting" : "Stays on account";
+  if (next.until) text = waiting ? `Wait · ${next.until}` : `Back ${next.until}`;
+  return (
+    <View style={styles.nextWrap} testID="profile-route-next">
+      <ThemedClock size={11} strokeWidth={2} uniProps={waiting ? ICON_WARNING : ICON_MUTED} />
+      <Text style={[styles.nextStatus, waiting && styles.warning]} numberOfLines={1}>
+        {text}
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * Active Profile Route Strip rendered at the top of the Composer's Profile dropdown: shows this
+ * profile's live account + multi-limit headroom, what account takes over next if rollover is on,
+ * and a compact jump to Settings › Accounts.
+ */
+export const ProfileRouteStrip = memo(function ProfileRouteStrip({
+  summary,
+  providerIcon,
+  onOpenOrder,
+}: {
+  summary: ProfileRouteSummary;
+  providerIcon?: ReactNode;
+  onOpenOrder?: (familyId: string) => void;
+}) {
+  const familyId = summary.orderFamilyId;
+  const canOpenOrder = Boolean(familyId && onOpenOrder);
+  const handleOpenOrder = useCallback(() => {
+    if (familyId && onOpenOrder) onOpenOrder(familyId);
+  }, [familyId, onOpenOrder]);
+  return (
+    <View style={styles.routeStrip} testID="unified-profile-route-strip">
+      <View style={styles.routeRow}>
+        <View style={styles.routeActive}>
+          {providerIcon ? <View style={styles.routeIconWrap}>{providerIcon}</View> : null}
+          <FadeText style={styles.routeActiveName} testID="profile-route-active-name">
+            {summary.activeAccountName}
+          </FadeText>
+          {summary.multiLimit ? (
+            <MultiLimitBadges reading={summary.multiLimit} testIDPrefix="profile-route" />
+          ) : null}
+        </View>
+        {summary.next || canOpenOrder ? (
+          <View style={styles.routeTrailing}>
+            {summary.next ? <RouteNextSlot next={summary.next} /> : null}
+            {canOpenOrder ? (
+              <PressHighlight
+                style={styles.orderLink}
+                onPress={handleOpenOrder}
+                accessibilityRole="button"
+                accessibilityLabel="Open account order in Settings"
+                testID="profile-route-order-link"
+              >
+                <Text style={styles.orderLinkText}>Order</Text>
+                <ThemedChevronRight size={11} strokeWidth={2} uniProps={ICON_MUTED} />
+              </PressHighlight>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+});
+
 const styles = StyleSheet.create((theme) => ({
   badgeRow: {
     flexDirection: "row",
@@ -250,5 +332,71 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     flexShrink: 1,
     minWidth: 0,
+  },
+  nextStatus: {
+    fontSize: theme.fontSize.sm - 1,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foregroundMuted,
+    fontVariant: ["tabular-nums"],
+  },
+
+  routeStrip: {
+    paddingHorizontal: theme.spacing[2] + 2,
+    paddingVertical: theme.spacing[2] - 1,
+    marginBottom: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.divider,
+    backgroundColor: theme.colors.surface1,
+  },
+  routeRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    rowGap: 4,
+    columnGap: theme.spacing[2],
+  },
+  routeActive: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  routeIconWrap: {
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  routeActiveName: {
+    fontSize: theme.fontSize.sm - 1,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: 128,
+  },
+  routeTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginLeft: "auto",
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  orderLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 1,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: theme.borderRadius.sm,
+    flexShrink: 0,
+  },
+  orderLinkText: {
+    fontSize: 11,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foregroundMuted,
   },
 }));

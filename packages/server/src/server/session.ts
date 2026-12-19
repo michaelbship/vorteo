@@ -1540,6 +1540,7 @@ export class Session {
       host: {
         emit: (msg) => this.emit(msg),
       },
+      isOwner: () => this.isOwnerAccountOrderSend(),
       operations: {
         ensureLoaded: async (agentId) => {
           await ensureUnarchivedAgentLoaded(agentId, {
@@ -1548,13 +1549,13 @@ export class Session {
             logger: this.sessionLogger,
           });
         },
-        setMode: async (agentId, modeId) =>
-          (await setAgentModeCommand({ agentManager }, { agentId, modeId })).notice,
-        setModel: (agentId, modelId) => agentManager.setAgentModel(agentId, modelId),
-        setFeature: (agentId, featureId, value) =>
-          agentManager.setAgentFeature(agentId, featureId, value),
-        setThinking: (agentId, thinkingOptionId) =>
-          agentManager.setAgentThinkingOption(agentId, thinkingOptionId),
+        setMode: async (agentId, modeId, edit) =>
+          (await setAgentModeCommand({ agentManager }, { agentId, modeId }, edit)).notice,
+        setModel: (agentId, modelId, edit) => agentManager.setAgentModel(agentId, modelId, edit),
+        setFeature: (agentId, featureId, value, edit) =>
+          agentManager.setAgentFeature(agentId, featureId, value, edit),
+        setThinking: (agentId, thinkingOptionId, edit) =>
+          agentManager.setAgentThinkingOption(agentId, thinkingOptionId, edit),
       },
       logger: this.sessionLogger,
     });
@@ -7172,6 +7173,24 @@ export class Session {
     });
   }
 
+  private assertProfileSwitchRouteRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+  ): void {
+    if (msg.routeProfile || msg.accountChosenByOwner) {
+      const ownerSwitch = this.isOwnerAccountOrderSend() && msg.callerAgentId === undefined;
+      if (
+        !ownerSwitch ||
+        !msg.profileId ||
+        !msg.routeProfile ||
+        !this.readProfileRouteFacts ||
+        msg.recordedContext ||
+        msg.dryRun
+      ) {
+        throw new Error("This request cannot use account order to switch profiles.");
+      }
+    }
+  }
+
   private async handleAgentProfileSwitchRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
     socket?: object,
@@ -7181,6 +7200,7 @@ export class Session {
     this.sessionLogger.info(logFields, "session: agent.profile.switch.request");
     const ownerHistoryLookups = this.ownerHistoryLookupAnswer(msg, socket);
     try {
+      this.assertProfileSwitchRouteRequest(msg);
       if (msg.callerAgentId && !msg.dryRun)
         await this.sessionPresetFence("session_switch_agent_profile", msg.callerAgentId, {
           kind: "change",
@@ -7203,6 +7223,7 @@ export class Session {
             providerSnapshotManager: this.providerSnapshotManager,
             getAgentProfiles: () => this.daemonConfigStore.get().agentProfiles ?? [],
             getSharedProviderConfig: () => this.daemonConfigStore.get(),
+            readProfileRouteFacts: this.readProfileRouteFacts,
             validateSharedConfiguration: (selection) =>
               this.providerSnapshotManager.validateAgentConfiguration(selection),
           },
