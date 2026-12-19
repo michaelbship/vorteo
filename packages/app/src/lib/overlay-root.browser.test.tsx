@@ -3,8 +3,58 @@ import { useOverlayRegistration } from "@/keyboard";
 import React, { type RefCallback } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { Portal, PortalProvider } from "@gorhom/portal";
+import { RewindMenu } from "@/components/rewind/rewind-menu";
+import { RewindTimeline, useRewindTimeline } from "@/components/rewind/timeline";
 import { hasOpenDomPopover, keyBelongsToDomPopover } from "@/keyboard/internal/dom-popover";
+
+// Gorhom mounts on a later frame and keeps its portal alive during the exit animation.
+vi.mock("@gorhom/bottom-sheet", async (original) => ({
+  ...(await original<typeof import("@gorhom/bottom-sheet")>()),
+  BottomSheetModal: React.forwardRef(function Sheet(
+    {
+      children,
+      onDismiss,
+      onChange,
+    }: React.PropsWithChildren<{ onDismiss?: () => void; onChange?: (index: number) => void }>,
+    ref,
+  ) {
+    const [open, setOpen] = React.useState(false);
+    const show = React.useCallback(() => {
+      setOpen(true);
+      onChange?.(0);
+    }, [onChange]);
+    React.useImperativeHandle(
+      ref,
+      () => ({
+        present: () => requestAnimationFrame(show),
+        dismiss: () => setOpen(false),
+      }),
+      [show],
+    );
+    const finishExit = React.useCallback(
+      async (remove: () => void) => {
+        await nextFrame();
+        remove();
+        onDismiss?.();
+      },
+      [onDismiss],
+    );
+    return open ? <Portal handleOnUnmount={finishExit}>{children}</Portal> : null;
+  }),
+}));
+
+const rewindCapabilities = {
+  supportsStreaming: true,
+  supportsSessionPersistence: true,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: false,
+  supportsRewindFiles: true,
+};
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -49,6 +99,59 @@ describe("useOverlayRegistration in the browser", () => {
     });
     await nextFrame();
   }
+
+  it("focuses Cancel in the compact Rewind sheet and returns to the menu trigger", async () => {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    await page.viewport(390, 800);
+    const rewind = vi.fn();
+    function Menu() {
+      const timeline = useRewindTimeline([], false, true, null);
+      return (
+        <PortalProvider>
+          <RewindTimeline.Provider value={timeline}>
+            <RewindMenu capabilities={rewindCapabilities} rewoundText="" onRewind={rewind} />
+          </RewindTimeline.Provider>
+        </PortalProvider>
+      );
+    }
+    try {
+      root.render(<Menu />);
+      const trigger = page.getByTestId("rewind-menu-trigger");
+      await trigger.click();
+      await page.getByTestId("rewind-menu-files").click();
+      const cancel = page.getByTestId("rewind-cancel");
+      await expect.element(cancel).toBeInTheDocument();
+      await nextFrame();
+      expect(document.activeElement).toBe(cancel.element());
+      await userEvent.keyboard("{Tab}");
+      expect(document.activeElement).toBe(page.getByTestId("rewind-confirm").element());
+      await userEvent.keyboard("{Enter}");
+      expect(rewind).not.toHaveBeenCalled();
+      await userEvent.keyboard("{Tab}");
+      expect(cancel.element().closest('[role="dialog"]')?.contains(document.activeElement)).toBe(
+        true,
+      );
+      opener.focus();
+      await nextFrame();
+      expect(document.activeElement).toBe(cancel.element());
+      await userEvent.keyboard("{Enter}");
+      await expect.element(cancel).not.toBeInTheDocument();
+      await nextFrame();
+      expect(rewind).not.toHaveBeenCalled();
+      expect.soft(document.activeElement).toBe(trigger.element());
+
+      await trigger.click();
+      await page.getByTestId("rewind-menu-files").click();
+      await expect.element(cancel).toHaveFocus();
+      await userEvent.keyboard("{Tab}{Escape}");
+      await expect.element(cancel).not.toBeInTheDocument();
+      await nextFrame();
+      expect(document.activeElement).toBe(trigger.element());
+    } finally {
+      await page.viewport(width, height);
+    }
+  });
 
   it("skips focus restoration for active scope detach but restores focus when closing", async () => {
     await renderHarness(true, true);

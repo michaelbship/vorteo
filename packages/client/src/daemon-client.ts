@@ -5267,6 +5267,11 @@ export class DaemonClient {
     return this.sendAgentMessage(agentId, text, options);
   }
 
+  // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+  supportsRewindProgress(): boolean {
+    return this.lastServerInfoMessage?.features?.rewindProgress === true;
+  }
+
   async rewindAgent(
     agentId: string,
     messageId: string,
@@ -5283,6 +5288,7 @@ export class DaemonClient {
     const payload = await this.sendRequest({
       requestId,
       message,
+      timeout: this.supportsRewindProgress() ? 0 : DEFAULT_SESSION_RPC_TIMEOUT_MS,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "agent.rewind.response") {
@@ -5294,16 +5300,22 @@ export class DaemonClient {
         return msg.payload;
       },
     });
-    if (!payload.ok) {
+    if (!payload.ok && !payload.stopped) {
       throw new Error(payload.error ?? "Agent rewind failed");
     }
     return payload;
   }
 
-  async cancelAgent(agentId: string): Promise<void> {
+  async cancelAgent(
+    agentId: string,
+    control?: { rewindId: string } | { dismissRewindId: string },
+  ): Promise<void> {
+    if (control && !this.supportsRewindProgress())
+      throw new Error("Targeted Rewind controls unavailable");
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "cancel_agent_request",
+      ...control,
       agentId,
       requestId,
     });

@@ -185,7 +185,9 @@ export interface MessageInputProps {
   beforeVoiceContent?: React.ReactNode;
   /** Auxiliary content to render on the right side after the voice button. */
   rightContent?: React.ReactNode;
-  /** Primary action to render when the agent is active and the composer has no sendable content. */
+  /** Keep Stop available even while the owner types the next draft. */
+  rewinding?: boolean;
+  /** Primary action while busy, normally replaced by Send for a draft. */
   activeActionContent?: React.ReactNode;
   voiceServerId?: string;
   voiceAgentId?: string;
@@ -1002,6 +1004,15 @@ function hasSendableComposerContent(input: {
   hasExternalContent: boolean;
 }): boolean {
   return input.hasText || input.attachments.length > 0 || input.hasExternalContent;
+}
+
+function resolveComposerActionKind(
+  rewinding: boolean | undefined,
+  fullscreen: boolean,
+  kind: PrimaryActionKind,
+): PrimaryActionKind {
+  if (rewinding) return "active";
+  return fullscreen ? "send" : kind;
 }
 
 function PrimaryAction({
@@ -2023,6 +2034,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const shouldHandleWebKeyPress = isWeb;
     const shouldSubmitOnEnter = isWeb && !isCompact;
 
+    const rewinding = props.rewinding;
     const primaryAction = resolvePrimaryAction({
       hasSendableContent: hasSendableComposerContent({
         hasText: hasLiveText,
@@ -2406,10 +2418,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       () => (onQueue && !readOnly ? handleAcceptAndQueueRecording : undefined),
       [onQueue, readOnly, handleAcceptAndQueueRecording],
     );
+
     const sendButton = useMemo(
       () => (
         <PrimaryAction
-          kind={isFullscreen ? "send" : buttonKind}
+          kind={resolveComposerActionKind(rewinding, isFullscreen, buttonKind)}
           activeActionContent={activeActionContent}
           shouldShow
           canPressLoadingButton={canPressLoadingButton}
@@ -2438,6 +2451,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         submitIcon,
         sendTooltipLabel,
         isFullscreen,
+        rewinding,
         buttonKind,
         buttonDisabled,
         buttonPresentation,

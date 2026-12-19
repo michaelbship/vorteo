@@ -15,6 +15,28 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
+test("refuses a new reservation while any run is tracked", () => {
+  const runs = new AgentRunState();
+  for (const phase of ["pending", "started", "failed", "autonomous"]) {
+    const current =
+      phase === "autonomous"
+        ? runs.trackAutonomousRun("agent", "turn")
+        : runs.createPendingRun("agent");
+    if (current.kind === "foreground" && phase === "started")
+      runs.settleForegroundStart(current, { status: "started", turnId: "turn" });
+    if (current.kind === "foreground" && phase === "failed")
+      runs.settleForegroundStart(current, { status: "failed", error: "refused" });
+    for (const purpose of ["turn", "idle-release", "rewind"] as const) {
+      expect(() => runs.createPendingRun("agent", purpose)).toThrow(/active run/);
+    }
+    expect(runs.trackAutonomousRun("agent", "other")).toBe(current);
+    expect(runs.getRun("agent")).toBe(current);
+    expect(current.settled).toBe(false);
+    runs.clearAgentRun("agent");
+    expect(current.settled).toBe(true);
+  }
+});
+
 describe("waitForForegroundStart", () => {
   test("resolves once the starting turn has an id", async () => {
     const runs = new AgentRunState();

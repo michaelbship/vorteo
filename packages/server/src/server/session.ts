@@ -241,6 +241,7 @@ import {
 import {
   AgentManager,
   AgentRunCancellationError,
+  RewindStoppedError,
   type ProviderSubagentHistoryEvent,
 } from "./agent/agent-manager.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -4367,7 +4368,7 @@ export class Session {
       case "refresh_agent_request":
         return this.handleRefreshAgentRequest(msg);
       case "cancel_agent_request":
-        return this.handleCancelAgentRequest(msg.agentId, msg.requestId);
+        return this.handleCancelAgentRequest(msg);
       case "agent_permission_response":
         return this.handleAgentPermissionResponse(msg.agentId, msg.requestId, msg.response);
       case "clear_agent_attention":
@@ -8444,14 +8445,23 @@ export class Session {
     }
   }
 
-  private async handleCancelAgentRequest(agentId: string, requestId?: string): Promise<void> {
+  private async handleCancelAgentRequest({
+    agentId,
+    requestId,
+    rewindId,
+    dismissRewindId,
+  }: Extract<SessionInboundMessage, { type: "cancel_agent_request" }>): Promise<void> {
     this.sessionLogger.info({ agentId }, `Cancel request received for agent ${agentId}`);
 
     try {
-      await cancelAgentRunCommand(
-        { agentManager: this.agentManager, logger: this.sessionLogger },
-        agentId,
-      );
+      if (dismissRewindId) await this.agentManager.dismissRewind(agentId, dismissRewindId);
+      else if (rewindId)
+        await this.agentManager.cancelAgentRun(agentId, { reason: "manual", rewindId });
+      else
+        await cancelAgentRunCommand(
+          { agentManager: this.agentManager, logger: this.sessionLogger },
+          agentId,
+        );
       if (requestId) {
         const agent = this.agentManager.getAgent(agentId);
         const payload = agent ? await this.buildAgentPayload(agent) : null;
@@ -8515,6 +8525,7 @@ export class Session {
             requestId: msg.requestId,
             agentId: msg.agentId,
             ok: false,
+            ...(error instanceof RewindStoppedError ? { stopped: true } : {}),
             error: error instanceof Error ? error.message : "Failed to rewind agent",
           },
         },

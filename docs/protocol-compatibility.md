@@ -173,6 +173,14 @@ optional `nativeSessionBusy` error field only to those workers. Older hosts igno
 and keep their text error. Older workers receive the same text-only frame from new hosts.
 The prefix preserves the existing Factory capability suffixes. `COMPAT(sessionHostNativeSessionBusy)`.
 
+## Rewind progress and recovery
+
+`COMPAT(rewindProgress)` was added on 2026-12-19. Remove the fallback after 2027-06-19 once all supported daemons advertise `server_info.features.rewindProgress`.
+
+With this flag the app waits for the Rewind response without the usual deadline. Optional snapshot fields `rewind` and `rewindNotice` describe the operation and any stop notice. The optional `stopping` flag marks a pending Stop. The app sends `rewindId` or `dismissRewindId` on `cancel_agent_request` only to supporting daemons. Older daemons would discard the identifier and cancel the current turn. The optional `stopped` response tells the initiating app to leave the draft alone.
+
+Older apps keep the existing request and cancellation behavior. Against older daemons the app keeps the pending menu and the original timeout. Notices survive a page reload and idle session closure. Restarting the daemon clears them.
+
 ## Client capability ownership
 
 The client package advertises the protocol behavior it implements. Add each new capability to

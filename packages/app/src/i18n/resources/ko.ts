@@ -2519,7 +2519,32 @@ export const ko: TranslationResources = {
     },
   },
   rewind: {
+    submit: "되감기",
+    confirm: {
+      conversation: "대화를 되감을까요?",
+      files: "파일을 되감을까요?",
+      both: "대화와 파일을 되감을까요?",
+    },
+    removeOne: "이 메시지가 삭제됩니다.",
+    removeTail: "이 메시지와 이후의 메시지가 삭제됩니다.",
+    removeLater: "이 메시지와 이후 메시지 {{number}}개가 삭제됩니다.",
+    restoreFiles: "이 메시지 이후에 변경된 파일이 복원됩니다.",
+    progress: {
+      conversation: "대화 되감는 중",
+      files: "파일 되감는 중",
+      both: "대화와 파일 되감는 중",
+    },
+    long: "아직 되감는 중입니다. 멈춘 경우 중지하세요",
+    elapsed: "{{seconds}}초",
+    partial: "되감기가 도중에 중지됨",
+    stopped: "되감기가 중지됨",
+    fileWarning:
+      "일부 파일만 복원되었을 수 있습니다. 대화는 변경되지 않았습니다. 다음 메시지를 보내기 전에 변경 사항을 확인하세요.",
+    unchanged: "대화는 변경되지 않았습니다.",
+    dismissError: "알림을 닫을 수 없습니다.",
+    removePair: "이 메시지와 다음 메시지가 삭제됩니다.",
     tooltip: "이 메시지로 되감기",
+    confirmWarning: "이 작업은 되돌릴 수 없습니다.",
     warning: "이 작업은 되돌릴 수 없습니다",
     actions: {
       conversation: "대화 되감기",

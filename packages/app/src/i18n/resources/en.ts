@@ -3132,7 +3132,32 @@ export const en = {
     },
   },
   rewind: {
+    submit: "Rewind",
+    confirm: {
+      conversation: "Rewind conversation?",
+      files: "Rewind files?",
+      both: "Rewind conversation and files?",
+    },
+    removeOne: "This message leaves the chat.",
+    removeTail: "This message and all later messages leave the chat.",
+    removeLater: "This message and {{number}} later messages leave the chat.",
+    restoreFiles: "Files changed since this message go back.",
+    progress: {
+      conversation: "Rewinding conversation",
+      files: "Rewinding files",
+      both: "Rewinding conversation and files",
+    },
+    long: "Still rewinding. Stop if stuck",
+    elapsed: "{{seconds}}s",
+    partial: "Rewind stopped partway",
+    stopped: "Rewind stopped",
+    fileWarning:
+      "Some files may have gone back and others may not have. The chat was not changed. Check the file changes before the next message.",
+    unchanged: "The chat was not changed.",
+    dismissError: "Could not dismiss the Rewind notice.",
+    removePair: "This message and 1 later message leave the chat.",
     tooltip: "Rewind to this message",
+    confirmWarning: "This action cannot be undone.",
     warning: "This action cannot be undone",
     actions: {
       conversation: "Rewind conversation",

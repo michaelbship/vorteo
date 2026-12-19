@@ -107,6 +107,10 @@ it("gives a dialog's opening focus to its confirming action unless it has a fiel
   const focusable = Array.from(scope.querySelectorAll<HTMLElement>("button"));
   // Enter confirms: not the header's close button, Cancel, or an action that is unavailable.
   expect(defaultDialogAction(scope, focusable)?.id).toBe("confirm");
+  const cancel = scope.querySelector("#cancel")!;
+  cancel.setAttribute("data-dialog-initial-focus", "true");
+  expect(defaultDialogAction(scope, focusable)).toBe(cancel);
+  cancel.removeAttribute("data-dialog-initial-focus");
   // A dialog the owner types into keeps its first focus, so Enter cannot confirm by surprise.
   scope.append(document.createElement("textarea"));
   expect(defaultDialogAction(scope, focusable)).toBeNull();

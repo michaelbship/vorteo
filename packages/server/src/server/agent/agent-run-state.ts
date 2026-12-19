@@ -18,6 +18,7 @@ type ForegroundRunStart =
 export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
+  readonly purpose: "turn" | "rewind" | "idle-release";
   stagedEvents: AgentStreamEvent[];
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
@@ -47,10 +48,18 @@ export interface ForegroundRunAgentState {
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
 
-  createPendingRun(agentId: string): PendingForegroundRun {
-    const pendingRun = createPendingForegroundRun();
-    this.runs.set(agentId, pendingRun);
-    return pendingRun;
+  private registerRun<T extends TrackedAgentRun>(agentId: string, run: T): T {
+    // Overwriting would bypass clearRun, orphaning the current run's hold and waiters.
+    if (this.runs.has(agentId)) throw new Error(`Agent ${agentId} already has an active run`);
+    this.runs.set(agentId, run);
+    return run;
+  }
+
+  createPendingRun(
+    agentId: string,
+    purpose: PendingForegroundRun["purpose"] = "turn",
+  ): PendingForegroundRun {
+    return this.registerRun(agentId, createPendingForegroundRun(purpose));
   }
 
   getPendingRun(agentId: string): PendingForegroundRun | null {
@@ -111,8 +120,7 @@ export class AgentRunState {
       turnId,
       started: true,
     };
-    this.runs.set(agentId, run);
-    return run;
+    return this.registerRun(agentId, run);
   }
 
   settleTerminalRun(agentId: string, turnId: string | undefined): void {
@@ -302,7 +310,9 @@ export class ForegroundTurnStream {
   }
 }
 
-function createPendingForegroundRun(): PendingForegroundRun {
+function createPendingForegroundRun(
+  purpose: PendingForegroundRun["purpose"],
+): PendingForegroundRun {
   let resolveTurnStarted!: () => void;
   const turnStartedPromise = new Promise<void>((resolvePromise) => {
     resolveTurnStarted = resolvePromise;
@@ -310,6 +320,7 @@ function createPendingForegroundRun(): PendingForegroundRun {
   return {
     ...createTrackedRunState(),
     kind: "foreground",
+    purpose,
     start: { status: "pending" },
     turnStartedPromise,
     resolveTurnStarted,

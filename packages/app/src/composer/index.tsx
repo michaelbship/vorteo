@@ -78,6 +78,7 @@ import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
+  selectRewindAgent,
   useSessionStore,
 } from "@/stores/session-store";
 import { useFilePicker } from "@/hooks/use-file-picker";
@@ -1688,10 +1689,15 @@ function ComposerContentImpl({
   const hasActiveTurn = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isActive,
   );
-  const isCancellingAgent = useSessionStore(
+  // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+  const rewind = useSessionStore(
+    (state) => selectRewindAgent(state.sessions[serverId], agentId)?.rewind,
+  );
+  const cancellingTurn = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
-  const isAgentRunning = hasActiveTurn;
+  const isCancellingAgent = cancellingTurn || Boolean(rewind?.stopping);
+  const isAgentRunning = hasActiveTurn || Boolean(rewind);
 
   const activeSendBehavior = "queue";
   const hasAgent = agentState.status !== null;
@@ -2160,6 +2166,15 @@ function ComposerContentImpl({
 
   const handleCancelAgent = useCallback(() => {
     const targetAgentId = agentIdRef.current;
+    if (rewind) {
+      if (client && !rewind.stopping)
+        void client
+          .cancelAgent(targetAgentId, { rewindId: rewind.id })
+          .catch((error) =>
+            toastErrorRef.current(resolveErrorMessage(error) || t("rewind.errors.failed")),
+          );
+      return;
+    }
     const cancellation = cancelComposerAgent({
       client,
       agentId: targetAgentId,
@@ -2180,7 +2195,7 @@ function ComposerContentImpl({
         getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId]);
+  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId, rewind, t]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
@@ -2635,6 +2650,7 @@ function ComposerContentImpl({
   const isSubmitLoadingVisible =
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
   const isSubmitDisabled =
+    Boolean(rewind) ||
     configurationRequired ||
     isSubmitLoadingVisible ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving);
@@ -2857,6 +2873,7 @@ function ComposerContentImpl({
                   disabled={isSubmitLoading}
                   leftContent={agentControls ? null : leftContent}
                   rightContent={rightContent}
+                  rewinding={Boolean(rewind)}
                   activeActionContent={activeActionContent}
                   voiceServerId={serverId}
                   voiceAgentId={agentId}

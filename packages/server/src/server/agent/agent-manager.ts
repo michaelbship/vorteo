@@ -269,7 +269,7 @@ import {
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
 } from "./agent-run-state.js";
-import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
+import { resolveRewindCapability, type RewindMode } from "./rewind/rewind.js";
 import {
   hasArmedFinishNotification,
   isSystemInjectedEnvelope,
@@ -1207,7 +1207,25 @@ interface RegistrationMetadata {
   authority: Pick<ManagedAgentBase, "workerGovernance" | "createdByAgentId">;
 }
 
+export class RewindStoppedError extends Error {
+  constructor() {
+    super("Rewind stopped");
+  }
+}
+
+class RewindControl {
+  published = false;
+  stop?: Promise<AgentRunCancellationResult>;
+  recovery?: Promise<void>;
+  retire!: () => void;
+  readonly retired = new Promise<void>((fulfill) => {
+    this.retire = fulfill;
+  });
+}
+
 interface ManagedAgentBase {
+  rewind?: AgentSnapshotPayload["rewind"];
+  rewindNotice?: AgentSnapshotPayload["rewindNotice"];
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
   tasks?: import("./agent-sdk-types.js").AgentTaskItem[];
@@ -2995,6 +3013,11 @@ export class AgentManager {
   private readonly stateNotBroadcast = new Set<string>();
   /** The updatedAt of each live agent's last broadcast state. */
   private readonly broadcastUpdatedAt = new Map<string, Date>();
+  private readonly rewindNotices = new Map<
+    string,
+    NonNullable<AgentSnapshotPayload["rewindNotice"]>
+  >();
+  private readonly rewindControls = new WeakMap<PendingForegroundRun, RewindControl>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   /** Threads whose running turn has produced model output on a session still unconfirmed. */
   private readonly carriedTurnOutput = new Set<string>();
@@ -5773,6 +5796,7 @@ export class AgentManager {
     validProviders: Iterable<AgentProvider>,
   ): AgentSnapshotPayload {
     const payload = buildStoredAgentPayload(record, validProviders);
+    payload.rewindNotice = this.rewindNotices.get(record.id) ?? null;
     const backgroundWork = this.readClosedBackgroundWork(record);
     return backgroundWork ? { ...payload, backgroundWork } : payload;
   }
@@ -7132,19 +7156,27 @@ export class AgentManager {
       throw new ToolAccessError("Delivery has no saved provider session to reload.");
   }
 
-  private async reloadAgentSessionInternal(
-    agentId: string,
-    overrides?: Partial<AgentSessionConfig>,
-    options?: { rehydrateFromDisk?: boolean },
-  ): Promise<ManagedAgent> {
+  private async prepareReload(agentId: string, recovery?: PendingForegroundRun) {
     this.assertAcceptingAgentRegistrations();
     let existing = this.requireSessionAgent(agentId);
     await this.assertFactoryReloadHasHandle(existing);
-    if (this.hasInFlightRun(agentId)) {
+
+    if (recovery && this.runs.getRun(agentId) !== recovery) throw new Error("Rewind already ended");
+    if (!recovery && this.hasInFlightRun(agentId)) {
       await this.cancelAgentRunBefore(agentId, "reload");
       existing = this.requireSessionAgent(agentId);
     }
-    const rehydrateFromDisk = options?.rehydrateFromDisk ?? false;
+    return existing;
+  }
+
+  private async reloadAgentSessionInternal(
+    agentId: string,
+    overrides?: Partial<AgentSessionConfig>,
+    options: { rehydrateFromDisk?: boolean; recoveringRewind?: PendingForegroundRun } = {},
+  ): Promise<ManagedAgent> {
+    const recovery = options.recoveringRewind;
+    const existing = await this.prepareReload(agentId, recovery);
+    const rehydrateFromDisk = options.rehydrateFromDisk ?? false;
     const preservedHistoryPrimed = existing.historyPrimed;
     const preservedLastUsage = existing.lastUsage;
     const preservedLastError = existing.lastError;
@@ -7191,12 +7223,7 @@ export class AgentManager {
     let closedExisting: ManagedAgentClosed | undefined;
     let handedToRegistration = false;
     try {
-      // A persisted thread can have only one writer, even when its turn is idle.
-      await this.closeReloadedSession(existing.session, agentId);
-      await this.drainSessionEvents(agentId);
-      this.cancelRunningProviderSubagents(agentId);
-      closedExisting = this.prepareAgentForClosure(existing, "agent reloaded");
-      await this.persistSnapshot(closedExisting);
+      closedExisting = await this.closeSessionForReload(existing, recovery);
       this.assertAcceptingAgentRegistrations();
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
@@ -7235,17 +7262,11 @@ export class AgentManager {
         restoring: true,
       });
     } catch (error) {
-      if (closedExisting) {
-        this.emitClosedAgent(closedExisting, { persist: false });
-      } else if (this.agents.get(agentId) === existing) {
-        existing.lifecycle = "error";
-        existing.lastError = error instanceof Error ? error.message : String(error);
-        this.emitState(existing);
-      }
+      this.reportReloadFailure(existing, closedExisting, error, recovery);
       throw error;
     } finally {
       if (!handedToRegistration) {
-        this.detachPluginTools(agentId);
+        if (!recovery || closedExisting) this.detachPluginTools(agentId);
         if (hadPreviousPaseoToolPolicy) {
           this.paseoToolPolicies.set(agentId, previousPaseoToolPolicy);
         } else {
@@ -7255,6 +7276,44 @@ export class AgentManager {
           await this.closeUnregisteredSession(session);
         }
       }
+    }
+  }
+
+  private async closeSessionForReload(
+    existing: ActiveManagedAgent,
+    recovery?: PendingForegroundRun,
+  ) {
+    const agentId = existing.id;
+    // A persisted thread can have only one writer, even when its turn is idle.
+    await this.closeReloadedSession(existing.session, agentId);
+    await this.drainSessionEvents(agentId);
+    if (!recovery) this.cancelRunningProviderSubagents(agentId);
+    const closedExisting = this.prepareAgentForClosure(existing, "agent reloaded");
+    await this.persistSnapshot(closedExisting);
+    if (recovery && !this.rewindControls.get(recovery)?.published) {
+      closedExisting.rewindNotice = this.stopNotice(existing);
+    }
+    return closedExisting;
+  }
+
+  private reportReloadFailure(
+    existing: ActiveManagedAgent,
+    closedExisting: ManagedAgentClosed | undefined,
+    error: unknown,
+    recovery?: PendingForegroundRun,
+  ) {
+    const agentId = existing.id;
+    // A Stop timeout is retryable. Never fail the thread.
+    if (recovery) {
+      if (closedExisting) this.emitClosedAgent(closedExisting, { persist: false });
+      return;
+    }
+    if (closedExisting) {
+      this.emitClosedAgent(closedExisting, { persist: false });
+    } else if (this.agents.get(agentId) === existing) {
+      existing.lifecycle = "error";
+      existing.lastError = error instanceof Error ? error.message : String(error);
+      this.emitState(existing);
     }
   }
 
@@ -8877,8 +8936,8 @@ export class AgentManager {
     if (!this.isIdleReleasable(agentId, expected)) return false;
     // The marker, unlike the reservation, cannot be settled by a Stop or a replacement's
     // cancellation timeout, so admission stays closed until the close itself settles.
+    const reservation = this.runs.createPendingRun(agentId, "idle-release");
     this.automaticCloses.set(agentId, "release");
-    const reservation = this.runs.createPendingRun(agentId);
     const hosted = Boolean(this.agents.get(agentId)?.session?.isDurablyHosted?.());
     try {
       // The host additionally refuses atomically if its session is no longer idle.
@@ -9392,6 +9451,7 @@ export class AgentManager {
         config: buildStoredAgentConfig(record),
         runtimeInfo: undefined,
         lifecycle: "closed",
+        rewindNotice: this.rewindNotices.get(record.id),
         backgroundWork: this.readClosedBackgroundWork(record),
         createdAt: new Date(record.createdAt),
         updatedAt,
@@ -12186,14 +12246,14 @@ export class AgentManager {
     const { agent, agentId, pendingRun, prompt, options } = params;
     let handOff: OwnerCommandHandOff<AgentRunOptions> | undefined;
     try {
-      handOff = this.handOff(agentId, prompt, options);
+      // A refused held turn does no preparation either; the hand-off checks again.
+      this.assertHeldTurnAllowed(agentId, options);
       // Only a Factory thread waits here, so any other turn keeps its ordering.
       if (this.factoryAdmissionApplies(agentId))
         await this.admitFactoryTurn(agent, prompt, options);
       // Only a due refresh waits, so a turn with nothing to refresh keeps its ordering.
       if (this.skillRefreshDue(agent)) await this.refreshSkillsBeforeTurn(agent);
-      // A refused held turn does no preparation either; the hand-off checks again.
-      this.assertHeldTurnAllowed(agentId, options);
+      handOff = this.handOff(agentId, prompt, options);
       const result = await this.startTurnWithOwedContext(agent, handOff.prompt, handOff.options);
       handOff.accepted();
       if (pendingRun.settled) {
@@ -12350,12 +12410,11 @@ export class AgentManager {
       throw new Error(`Agent ${agentId} already has an active run`);
     }
 
+    const pendingRun = this.runs.createPendingRun(agentId);
     const agent = existingAgent;
     const isReplacement = agent.pendingReplacement;
     agent.lastError = undefined;
-
     if (!options?.automaticRecoveryPermit) this.stoppedRestartContinuations.delete(agentId);
-    const pendingRun = this.runs.createPendingRun(agentId);
 
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnId: string;
@@ -12969,6 +13028,14 @@ export class AgentManager {
 
   async cancelAgentRun(
     agentId: string,
+    options?: { reason: "manual"; rewindId?: string },
+  ): Promise<AgentRunCancellationResult> {
+    if (options?.rewindId) return this.stopRewind(agentId, options.rewindId);
+    return this.cancelCurrentRun(agentId, options);
+  }
+
+  private async cancelCurrentRun(
+    agentId: string,
     options?: { reason: "manual" },
   ): Promise<AgentRunCancellationResult> {
     const controlled = this.agents.get(agentId);
@@ -13086,6 +13153,8 @@ export class AgentManager {
       });
       await run.settledPromise;
     } else if (settlement === "timed_out" && run.kind === "foreground") {
+      // A native rewind still mutates the session. Only its own completion can free it.
+      if (run.purpose === "rewind") return { status: "refused" };
       this.logger.warn(
         { agentId, kind: run.kind },
         "cancelAgentRun: acknowledged pending turn still active after timeout, clearing it",
@@ -13173,6 +13242,7 @@ export class AgentManager {
     const agent = this.requireSessionAgent(agentId);
     try {
       await this.hydrateTimelineFromLegacyProviderHistory(agent, options);
+      if (this.agents.get(agentId) !== agent) return;
       // Quiet history hydration still needs to restore descriptors cleared by an unloaded list.
       // Publish the final snapshot without replaying the parent's timeline or child history.
       for (const subagent of this.providerSubagents.list(agentId)) {
@@ -13240,10 +13310,86 @@ export class AgentManager {
     });
   }
 
-  async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
-    const agent = this.requireSessionAgent(agentId);
-    // Rewind cancels any reservation, so it must not run while an idle release is closing.
-    this.assertNotAutomaticallyClosing(agentId);
+  private markUserMessage(agent: ManagedAgent) {
+    agent.lastUserMessageAt = new Date();
+    if (agent.rewindNotice && !agent.rewindNotice.files) {
+      this.rewindNotices.delete(agent.id);
+      agent.rewindNotice = null;
+    }
+  }
+
+  async dismissRewind(agentId: string, id: string): Promise<void> {
+    if (this.rewindNotices.get(agentId)?.id !== id) return;
+    const stored = this.agents.has(agentId) ? undefined : await this.registry?.get(agentId);
+    if (this.rewindNotices.get(agentId)?.id !== id) return;
+    this.rewindNotices.delete(agentId);
+    const agent = this.agents.get(agentId);
+    if (!agent) {
+      if (stored) this.dispatchStoredAgentState(stored);
+      return;
+    }
+    agent.rewindNotice = null;
+    this.emitState(agent, { persist: false });
+  }
+
+  private async stopRewind(agentId: string, id: string): Promise<AgentRunCancellationResult> {
+    const agent = this.agents.get(agentId);
+    const run = this.runs.getPendingRun(agentId);
+    if (!run || run.token !== id || agent?.rewind?.id !== id) return { status: "not_running" };
+    const control = this.rewindControls.get(run);
+    if (!control) return { status: "not_running" };
+    control.stop ??= this.interruptRewind(agent, run, control);
+    return control.stop;
+  }
+
+  private async interruptRewind(
+    agent: ActiveManagedAgent,
+    run: PendingForegroundRun,
+    control: RewindControl,
+  ): Promise<AgentRunCancellationResult> {
+    const agentId = agent.id;
+    const progress = agent.rewind;
+    if (!progress) return { status: "not_running" };
+    agent.rewind = { ...progress, stopping: true };
+    this.emitState(agent, { persist: false });
+    // Start the grace period even if interrupt itself hangs.
+    void this.interruptSession(agent.session, agentId);
+    await this.waitWithTimeout({ operation: run.settledPromise, timeoutMs: 2000 });
+    if (this.runs.getRun(agentId) !== run) return { status: "settled" };
+    const recovery = this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(agentId, async () => {
+        if (this.agents.get(agentId) !== agent || this.runs.getRun(agentId) !== run) return;
+        await this.reloadAgentSessionInternal(agentId, undefined, { recoveringRewind: run });
+      }),
+    );
+    // Stop reports a failed resume. The initiating request still ended by Stop
+    // once its old session was retired, even if the replacement failed to open.
+    control.recovery = recovery;
+    try {
+      await recovery;
+      return { status: "settled" };
+    } finally {
+      if (this.agents.get(agentId) !== agent) control.retire();
+      else {
+        // A failed close cannot free the provider reservation. Allow a retry.
+        control.recovery = undefined;
+        control.stop = undefined;
+        agent.rewind = progress;
+        this.emitState(agent, { persist: false });
+      }
+    }
+  }
+
+  private stopNotice(agent: ManagedAgent) {
+    const progress = agent.rewind;
+    if (!progress) return agent.rewindNotice;
+    if (agent.rewindNotice?.files && progress.mode === "conversation") return agent.rewindNotice;
+    const notice = { id: progress.id, files: progress.mode !== "conversation" };
+    this.rewindNotices.set(agent.id, notice);
+    return notice;
+  }
+
+  private resolveRewindMessage(agentId: string, messageId: string) {
     const submittedRow = this.timelineStore
       .getRows(agentId)
       .find(
@@ -13255,75 +13401,196 @@ export class AgentManager {
     if (submittedRow && !submittedRow.providerMessageId) {
       throw new Error("Cannot rewind before the provider acknowledges the submitted prompt");
     }
-    const providerMessageId = submittedRow?.providerMessageId ?? messageId;
+    return submittedRow?.providerMessageId ?? messageId;
+  }
 
+  async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
+    const agent = this.requireSessionAgent(agentId);
+    // Rewind cancels any reservation, so it must not run while an idle release is closing.
+    this.assertNotAutomaticallyClosing(agentId);
+    const providerMessageId = this.resolveRewindMessage(agentId, messageId);
+    const control = new RewindControl();
     // Reserve an idle agent before queue persistence yields to new prompts.
-    let lock = this.hasInFlightRun(agentId) ? undefined : this.runs.createPendingRun(agentId);
+    let lock = this.hasInFlightRun(agentId)
+      ? undefined
+      : this.runs.createPendingRun(agentId, "rewind");
     try {
-      if (mode !== "files") await this.messageQueueControl?.pause(agentId);
       if (!lock) {
         await this.cancelAgentRunBefore(agentId, "rewind");
-        lock = this.runs.createPendingRun(agentId);
+        // Another sender can acquire a hold or reserve the next run during cancellation.
+        this.assertNotAutomaticallyClosing(agentId);
+        if (
+          this.agents.get(agentId) !== agent ||
+          this.hasInFlightRun(agentId) ||
+          agent.activeTurnId
+        )
+          throw new Error("Cannot rewind a busy or closed agent");
+        lock = this.runs.createPendingRun(agentId, "rewind");
       }
+      this.rewindControls.set(lock, control);
+      agent.rewind = { id: lock.token, mode, messageId, startedAt: Date.now() };
+      this.emitState(agent, { persist: false });
       this.logger.info(
         { agentId, provider: agent.provider, messageId, mode },
         "agent.rewind.start",
       );
-      if (mode !== "files" && this.messageQueueControl) {
-        const rows = this.timelineStore.getRows(agentId);
-        const target = rows.findIndex(
-          (row) =>
-            row.item.type === "user_message" &&
-            (row.item.messageId === messageId ||
-              row.item.clientMessageId === messageId ||
-              row.providerMessageId === providerMessageId),
-        );
-        if (target < 0 && (await this.messageQueueControl.acceptedHistory(agentId)).length) {
-          throw new Error("Reload the conversation before rewinding queued message history.");
-        }
-        const removedIds = rows.slice(Math.max(0, target)).flatMap((row) => {
-          if (row.item.type !== "user_message") return [];
-          return [row.item.messageId, row.item.clientMessageId, row.providerMessageId].filter(
-            (id): id is string => typeof id === "string",
-          );
-        });
-        await this.messageQueueControl.suppressHistoryRestoration(agentId, removedIds);
-      }
-      await invokeRewindCapability(agent.session, { messageId: providerMessageId, mode });
-      if (mode !== "files") {
-        await this.hydrateTimelineFromProvider(agentId, {
-          force: true,
-          broadcast: true,
-          broadcastTimeline: false,
-        });
-        this.dispatch({
-          type: "timeline_replacement",
-          agentId,
-          epoch: this.timelineStore.getEpoch(agentId),
-        });
-      }
-      // Rewind stages provider events under the run lock; publish its final state directly.
-      this.refreshSessionPersistence(agent);
-      await this.refreshSessionState(agent, { emit: false });
-      await this.persistSnapshot(agent);
-      this.emitState(agent, { persist: false });
+      await Promise.race([
+        this.performRewind(agent, mode, messageId, providerMessageId, control),
+        control.retired,
+      ]);
+      if (control.recovery) throw new RewindStoppedError();
+      if (this.agents.get(agentId) !== agent) return;
       this.logger.info(
         { agentId, provider: agent.provider, messageId, mode },
         "agent.rewind.complete",
       );
     } catch (error) {
+      if (control.recovery) {
+        await this.settleRecoveredRewind(agent, control.recovery, control.published);
+        return;
+      }
+      if (
+        !control.published &&
+        agent.rewind?.stopping &&
+        lock &&
+        this.agents.get(agentId) === agent
+      ) {
+        agent.rewindNotice = this.stopNotice(agent);
+        throw new RewindStoppedError();
+      }
+      if (!lock || this.agents.get(agentId) !== agent) throw error;
       // Native rewind can commit a fork before history refresh fails. Recovery
       // must resume that latest handle rather than the abandoned conversation.
       this.refreshSessionPersistence(agent);
       await this.persistSnapshot(agent);
+      if (this.agents.get(agentId) !== agent) throw error;
       this.logger.warn(
         { err: error, agentId, provider: agent.provider, messageId, mode },
         "agent.rewind.failed",
       );
       throw error;
     } finally {
-      if (lock) this.runs.settleForegroundRun(agentId, lock.token);
+      if (lock) this.releaseRewind(agent, lock);
     }
+  }
+
+  private async settleRecoveredRewind(
+    agent: ActiveManagedAgent,
+    recovery: Promise<void>,
+    published: boolean,
+  ) {
+    try {
+      await recovery;
+    } catch (error) {
+      if (this.agents.get(agent.id) === agent) throw error;
+    }
+    // A late Stop can release a stalled metadata refresh after the chat changed.
+    if (!published) throw new RewindStoppedError();
+  }
+
+  private releaseRewind(agent: ActiveManagedAgent, lock: PendingForegroundRun) {
+    if (this.agents.get(agent.id) === agent && agent.rewind?.id === lock.token) {
+      agent.rewind = null;
+      this.emitState(agent, { persist: false });
+    }
+    this.runs.settleForegroundRun(agent.id, lock.token);
+  }
+
+  private async performRewind(
+    agent: ActiveManagedAgent,
+    mode: RewindMode,
+    messageId: string,
+    providerMessageId: string,
+    control: RewindControl,
+  ) {
+    const agentId = agent.id;
+    const revert = resolveRewindCapability(agent.session, mode);
+    const removedIds =
+      mode === "files" ? null : await this.planRewindQueue(agent, messageId, providerMessageId);
+    if (this.agents.get(agentId) !== agent) throw new Error("Cannot rewind a closed agent");
+    // Up to here a refused or stopped Rewind has changed nothing, the queue included.
+    if (agent.rewind?.stopping) throw new RewindStoppedError();
+    if (removedIds) {
+      await this.commitRewindQueue(agent, removedIds);
+      // A Stop during the queue change still stops; the queue stays paused for the owner.
+      if (agent.rewind?.stopping) throw new RewindStoppedError();
+    }
+    await revert({ messageId: providerMessageId });
+    // Closing or archiving retires this object. The same ID may already be open again.
+    if (this.agents.get(agentId) !== agent) return;
+    if (control.recovery) return;
+    await this.finishRewind(agent, mode, control);
+  }
+
+  private async finishRewind(
+    agent: ActiveManagedAgent,
+    mode: RewindMode,
+    control: RewindControl,
+  ): Promise<void> {
+    const agentId = agent.id;
+    if (mode !== "files") {
+      await this.hydrateTimelineFromProvider(agentId, {
+        force: true,
+        broadcast: true,
+        broadcastTimeline: false,
+      });
+      // A forced recovery may have started during hydration. Check again
+      // after history I/O, before notifying tabs of a changed conversation.
+      if (this.agents.get(agentId) !== agent || control.recovery) return;
+      control.published = true;
+      this.dispatch({
+        type: "timeline_replacement",
+        agentId,
+        epoch: this.timelineStore.getEpoch(agentId),
+      });
+    } else control.published = true;
+    // Rewind stages provider events under the run lock; publish its final state directly.
+    this.refreshSessionPersistence(agent);
+    await this.refreshSessionState(agent, { emit: false });
+    if (this.agents.get(agentId) !== agent) return;
+    await this.persistSnapshot(agent);
+    if (this.agents.get(agentId) !== agent) return;
+    this.emitState(agent, { persist: false });
+  }
+
+  /** Checks the queue for a conversation Rewind and lists the messages it removes, changing nothing. */
+  private async planRewindQueue(
+    agent: ActiveManagedAgent,
+    messageId: string,
+    providerMessageId: string,
+  ): Promise<string[] | null> {
+    const queue = this.messageQueueControl;
+    if (!queue) return null;
+    const agentId = agent.id;
+    const rows = this.timelineStore.getRows(agentId);
+    const target = rows.findIndex(
+      (row) =>
+        row.item.type === "user_message" &&
+        (row.item.messageId === messageId ||
+          row.item.clientMessageId === messageId ||
+          row.providerMessageId === providerMessageId),
+    );
+    if (target < 0) {
+      const accepted = await queue.acceptedHistory(agentId);
+      if (this.agents.get(agentId) !== agent) return null;
+      if (accepted.length)
+        throw new Error("Reload the conversation before rewinding queued message history.");
+    }
+    return rows.slice(Math.max(0, target)).flatMap((row) => {
+      if (row.item.type !== "user_message") return [];
+      return [row.item.messageId, row.item.clientMessageId, row.providerMessageId].filter(
+        (id): id is string => typeof id === "string",
+      );
+    });
+  }
+
+  /** Pauses the queue and keeps the removed messages from coming back; the Rewind owns the run. */
+  private async commitRewindQueue(agent: ActiveManagedAgent, removedIds: string[]): Promise<void> {
+    const queue = this.messageQueueControl;
+    if (!queue) return;
+    await queue.pause(agent.id);
+    if (this.agents.get(agent.id) !== agent) return;
+    await queue.suppressHistoryRestoration(agent.id, removedIds);
   }
 
   async deleteAgentState(agentId: string): Promise<void> {
@@ -14096,6 +14363,7 @@ export class AgentManager {
     }
     return {
       id: resolvedAgentId,
+      rewindNotice: this.rewindNotices.get(resolvedAgentId),
       provider: config.provider,
       cwd: config.cwd,
       workspaceId: options?.workspaceId,
@@ -14189,6 +14457,7 @@ export class AgentManager {
     return {
       ...agent,
       backgroundWork,
+      rewind: null,
       lifecycle: "closed",
       session: null,
       activeForegroundTurnId: null,
@@ -14209,6 +14478,7 @@ export class AgentManager {
   private discardRetainedAgentState(agentId: string): void {
     this.ownerPickedAccounts.delete(agentId);
     this.routedLaunches.delete(agentId);
+    this.rewindNotices.delete(agentId);
     this.closedBackgroundWork.delete(agentId);
     this.privateAcceptanceOutput.delete(agentId);
     this.completeRetainedTimelines.delete(agentId);
@@ -14858,8 +15128,10 @@ export class AgentManager {
       agent.session.streamHistory(),
     );
 
+    if (this.agents.get(agent.id) !== agent) return;
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     await this.deleteCommittedTimeline(agent.id);
+    if (this.agents.get(agent.id) !== agent) return;
     this.timelineStore.delete(agent.id);
     this.timelineStore.initialize(agent.id, { timestamp: new Date().toISOString() });
     agent.historyPrimed = true;
@@ -15335,7 +15607,7 @@ export class AgentManager {
       this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId);
       if (item.type === "todo") this.emitState(agent);
       if (item.type === "user_message") {
-        agent.lastUserMessageAt = new Date();
+        this.markUserMessage(agent);
         this.emitState(agent);
       }
       flags.shouldNotifyWaiters = true;
@@ -15803,7 +16075,7 @@ export class AgentManager {
     )
       return;
     this.touchUpdatedAt(agent);
-    if (item.type === "user_message") agent.lastUserMessageAt = new Date();
+    if (item.type === "user_message") this.markUserMessage(agent);
     this.recordAndDispatchTimelineItem(agent.id, item, agent.provider, options?.turnId, options);
   }
 
@@ -15866,6 +16138,7 @@ export class AgentManager {
 
     const text = `${SYSTEM_ERROR_ROW_PREFIX} ${normalized}`;
     const lastItem = await this.getLastItemFromStores(agent.id);
+    if (this.agents.get(agent.id) !== agent) return;
     if (lastItem?.type === "assistant_message" && lastItem.text === text) {
       return;
     }

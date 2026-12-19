@@ -56,6 +56,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 
 import {
   AgentManager,
+  RewindStoppedError,
   AgentManagerShuttingDownError,
   RestartCheckpointError,
   commandMayHaveChangedExternalState,
@@ -1600,6 +1601,340 @@ test("orders a concurrent replacement after a pending accepted steer", async () 
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+describe("replacement ownership", () => {
+  function captureFailure(error: unknown) {
+    if (error instanceof Error) return error;
+    throw error;
+  }
+
+  async function fixture(preparation = false, stored = true, reloadSessionCloseMs?: number) {
+    const cwd = mkdtempSync(join(tmpdir(), "replacement-"));
+    const registry = new AgentStorage(join(cwd, "agents"), logger);
+    const provider = preparation ? "claude" : "codex";
+    const session = new SteeringTestSession({ provider, cwd });
+    if (preparation) Object.assign(session, { getCurrentMode: async () => "default" });
+    const client = new TestAgentClient(provider);
+    vi.spyOn(client, "createSession").mockResolvedValue(session);
+    const manager = new AgentManager({
+      clients: { [provider]: client },
+      registry: stored ? registry : undefined,
+      rescueTimeouts: { reloadSessionCloseMs },
+      logger,
+      providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+    });
+    const { id } = await manager.createAgent(
+      { provider, cwd, ...(preparation ? { toolAccess: "none" as const, modeId: "default" } : {}) },
+      undefined,
+      { workspaceId: randomUUID() },
+    );
+    const states: string[] = [];
+    const heldTerminals: string[] = [];
+    const rejectedPrompt = deferred<void>();
+    const unsubscribe = manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") {
+          const { lifecycle, pendingReplacement } = event.agent;
+          states.push(lifecycle);
+          if (pendingReplacement && (lifecycle === "idle" || lifecycle === "error"))
+            heldTerminals.push(lifecycle);
+        }
+        if (
+          event.type === "agent_stream" &&
+          event.event.type === "timeline" &&
+          event.event.item.type === "user_message" &&
+          event.event.item.clientMessageId === "first-client"
+        ) {
+          rejectedPrompt.resolve();
+        }
+      },
+      { agentId: id, replayState: false },
+    );
+    onTestFinished(async () => {
+      unsubscribe();
+      if (manager.getAgent(id)) await manager.closeAgent(id);
+      await manager.flush();
+      await registry.flush();
+      rmSync(cwd, { recursive: true, force: true });
+    });
+    const begin = async () => {
+      await startAgentRun(manager, id, "initial", logger);
+      await manager.waitForAgentRunStart(id);
+      states.length = 0;
+    };
+    const expectQuiescent = async () => {
+      expect(heldTerminals).toEqual([]);
+      expect(manager.getAgent(id)).toMatchObject({ lifecycle: "idle", pendingReplacement: false });
+      expect(manager.hasInFlightRun(id)).toBe(false);
+      expect(manager["runs"].hasRun(id)).toBe(false);
+      const stream = manager.startQueuedMessage(id, "queued", {
+        id: "queued-client",
+        text: "queued",
+        revision: 0,
+        createdAt: new Date().toISOString(),
+        delivery: { status: "queued" },
+        attachments: [],
+      });
+      if (!stream) throw new Error("Queue admission failed");
+      const drained = drainAsyncGenerator(stream);
+      await manager.waitForAgentRunStart(id);
+      expect(session.startPrompts.at(-1)).toBe("queued");
+      await manager.cancelAgentRun(id);
+      await drained;
+    };
+    return {
+      manager,
+      session,
+      client,
+      registry,
+      id,
+      begin,
+      states,
+      rejectedPrompt,
+      expectQuiescent,
+    };
+  }
+
+  function holdFileRewind(session: SteeringTestSession) {
+    const entered = deferred<void>();
+    const gate = deferred<void>();
+    Object.assign(session, {
+      capabilities: { ...session.capabilities, supportsRewindFiles: true },
+      revertFiles: async () => {
+        entered.resolve();
+        await gate.promise;
+      },
+    });
+    return { entered, gate };
+  }
+
+  test.each(["close timeout", "resume failure"])(
+    "targeted Stop recovers from %s",
+    async (failure) => {
+      const { manager, session, client, registry, id, states } = await fixture(false, true, 50);
+      const { entered, gate } = holdFileRewind(session);
+      const closing = deferred<void>();
+      const rewind = manager.rewind(id, "target", "files").catch(captureFailure);
+      await entered.promise;
+      const rewindId = manager.getAgent(id)?.rewind?.id;
+      if (!rewindId) throw new Error("Missing operation");
+      const stop = () => manager.cancelAgentRun(id, { reason: "manual", rewindId });
+      try {
+        if (failure === "close timeout") {
+          const close = vi.spyOn(session, "close").mockImplementation(() => closing.promise);
+          await expect(stop()).rejects.toThrow(/timed out/i);
+          await registry.flush();
+          expect.soft(states).not.toContain("error");
+          expect.soft((await registry.get(id))?.lastStatus).not.toBe("error");
+          expect
+            .soft(manager.getAgent(id))
+            .toMatchObject({ lifecycle: "idle", rewind: { id: rewindId } });
+          expect(manager.hasInFlightRun(id)).toBe(true);
+          closing.resolve();
+          await expect(stop()).resolves.toEqual({ status: "settled" });
+          expect(close).toHaveBeenCalledOnce();
+          expect.soft(manager.getAgent(id)?.lastError).toBeUndefined();
+        } else {
+          const error = new Error("Provider offline");
+          vi.spyOn(client, "resumeSession").mockRejectedValueOnce(error);
+          await expect(stop()).rejects.toBe(error);
+          expect(manager.getAgent(id)).toBeNull();
+          const record = await registry.get(id);
+          if (!record) throw new Error("Missing record");
+          expect
+            .soft(manager.projectStoredAgent(record, ["codex"]).rewindNotice)
+            .toEqual({ id: rewindId, files: true });
+          await expect(stop()).resolves.toEqual({ status: "not_running" });
+          states.length = 0;
+          await manager.dismissRewind(id, rewindId);
+          expect(states).toContain("closed");
+          expect(manager.projectStoredAgent(record, ["codex"]).rewindNotice).toBeNull();
+        }
+        expect(await rewind).toBeInstanceOf(RewindStoppedError);
+      } finally {
+        closing.resolve();
+        gate.resolve();
+        await rewind;
+      }
+    },
+  );
+
+  test("targeted Stop after publication releases stuck metadata refresh without reporting a stopped rewind", async () => {
+    const { manager, session, id } = await fixture();
+    const refreshing = deferred<void>();
+    const gate = deferred<void>();
+    Object.assign(session, {
+      capabilities: { ...session.capabilities, supportsRewindConversation: true },
+      revertConversation: async () => {},
+      streamHistory: async function* () {
+        yield* [];
+      },
+      getAvailableModes: async () => {
+        refreshing.resolve();
+        await gate.promise;
+        return [];
+      },
+    });
+    const rewind = manager.rewind(id, "target", "conversation").catch(captureFailure);
+    try {
+      await refreshing.promise;
+      const rewindId = manager.getAgent(id)?.rewind?.id;
+      if (!rewindId) throw new Error("Missing rewind");
+      await manager.cancelAgentRun(id, { reason: "manual", rewindId });
+      expect(manager.getAgent(id)?.session).not.toBe(session);
+      expect(manager.getAgent(id)?.rewindNotice).toBeFalsy();
+      expect(await rewind).toBeUndefined();
+    } finally {
+      gate.resolve();
+      await rewind;
+    }
+  });
+
+  test("targeted Stop keeps the rewind reservation until close and reloads in place", async () => {
+    const { manager, session, id, registry } = await fixture();
+    const { entered, gate } = holdFileRewind(session);
+    const closing = deferred<void>();
+    const close = vi.spyOn(session, "close").mockImplementation(() => closing.promise);
+    const rewind = manager.rewind(id, "target", "files").catch(captureFailure);
+    await entered.promise;
+    const snapshot = manager.getAgent(id);
+    if (!snapshot) throw new Error("Missing thread");
+    const operation = toAgentPayload(snapshot).rewind?.id ?? "missing";
+    expect.soft(toAgentPayload(snapshot).rewind).toMatchObject({
+      id: expect.any(String),
+      messageId: "target",
+      mode: "files",
+      startedAt: expect.any(Number),
+    });
+    await expect(
+      manager.cancelAgentRun(id, { reason: "manual", rewindId: "stale" }),
+    ).resolves.toEqual({ status: "not_running" });
+    const stop = manager.cancelAgentRun(id, { reason: "manual", rewindId: operation });
+    try {
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce(), { timeout: 4000 });
+      expect(session.interruptCount).toBe(1);
+      expect(() => manager.streamAgent(id, "too early")).toThrow(/active run/);
+      expect(manager["runs"].hasRun(id)).toBe(true);
+      closing.resolve();
+      await expect(stop).resolves.toEqual({ status: "settled" });
+      await expect(rewind).resolves.toBeInstanceOf(Error);
+      const current = manager.getAgent(id);
+      if (!current) throw new Error("Thread was closed");
+      expect(current.session).not.toBe(session);
+      expect(toAgentPayload(current).rewind).toBeNull();
+      expect(toAgentPayload(current).rewindNotice).toMatchObject({ id: operation, files: true });
+      await manager.dismissRewind(id, operation);
+      expect(manager.getAgent(id)?.rewindNotice).toBeNull();
+      expect((await registry.get(id))?.archivedAt).toBeFalsy();
+      expect(manager.hasInFlightRun(id)).toBe(false);
+    } finally {
+      closing.resolve();
+      gate.resolve();
+      await rewind;
+    }
+  });
+
+  test("Stop interrupts a native rewind and waits for its actual result", async () => {
+    const { manager, session, id, expectQuiescent } = await fixture(false, false);
+    const { entered, gate } = holdFileRewind(session);
+    const failure = new Error("Rewind interrupted");
+    const rewind = manager.rewind(id, "target", "files").catch(captureFailure);
+    await entered.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stop = manager.cancelAgentRun(id, { reason: "manual" });
+      await vi.advanceTimersByTimeAsync(1);
+      expect.soft(session.interruptCount).toBe(1);
+      expect(() => manager.streamAgent(id, "too early")).toThrow(/active run/);
+      gate.reject(failure);
+      expect(await rewind).toBe(failure);
+      await expect(stop).resolves.toEqual({ status: "settled" });
+    } finally {
+      vi.useRealTimers();
+      gate.resolve();
+    }
+    await expectQuiescent();
+  });
+
+  test.each(["close", "archive"])(
+    "a stuck rewind stays locked until %s when the provider ignores Stop",
+    async (exit) => {
+      const { manager, session, id, registry, states } = await fixture();
+      const { entered, gate } = holdFileRewind(session);
+      const rewind = manager.rewind(id, "target", "files");
+      await entered.promise;
+      await expect(manager.cancelAgentRun(id, { reason: "manual" })).resolves.toEqual({
+        status: "refused",
+      });
+      expect.soft(session.interruptCount).toBe(1);
+      expect(() => manager.streamAgent(id, "too early")).toThrow(/active run/);
+      if (exit === "close") await manager.closeAgent(id);
+      else await manager.archiveAgent(id);
+      expect(manager.getAgent(id)).toBeNull();
+      expect(manager["runs"].hasRun(id)).toBe(false);
+      await registry.flush();
+      const before = await registry.get(id);
+      expect(before?.lastStatus).toBe("closed");
+      states.length = 0;
+      gate.resolve();
+      await rewind;
+      await registry.flush();
+      const after = await registry.get(id);
+      expect.soft(after?.lastStatus).toBe("closed");
+      expect(after?.archivedAt).toBe(before?.archivedAt);
+      expect.soft(states).toEqual([]);
+      if (exit === "close") {
+        await ensureAgentLoaded(id, { agentManager: manager, agentStorage: registry, logger });
+        const sent = await startAgentRun(manager, id, "after reopen", logger);
+        expect(sent.disposition).toBe("turn_started");
+      }
+    },
+  );
+
+  test("a late rewind failure cannot save over a reopened thread", async () => {
+    const { manager, session, id, registry, states } = await fixture();
+    const { entered, gate } = holdFileRewind(session);
+    const rewind = manager.rewind(id, "target", "files").catch(captureFailure);
+    await entered.promise;
+    await manager.closeAgent(id);
+    await ensureAgentLoaded(id, { agentManager: manager, agentStorage: registry, logger });
+    const save = vi.spyOn(registry, "applySnapshot");
+    states.length = 0;
+    const failure = new Error("Old rewind failed");
+    gate.reject(failure);
+    expect(await rewind).toBe(failure);
+    expect(save.mock.calls.some(([agent]) => agent.session === session)).toBe(false);
+    expect(states).toEqual([]);
+  });
+
+  test("a retired rewind cannot publish history after close during replay", async () => {
+    const { manager, session, id, registry, states } = await fixture();
+    const entered = deferred<void>();
+    const gate = deferred<void>();
+    Object.assign(session, {
+      capabilities: { ...session.capabilities, supportsRewindConversation: true },
+      revertConversation: async () => {},
+      streamHistory: async function* () {
+        entered.resolve();
+        await gate.promise;
+        yield {
+          type: "timeline",
+          provider: "codex",
+          item: { type: "assistant_message", text: "old history" },
+        };
+      },
+    });
+    const rewind = manager.rewind(id, "target", "conversation");
+    await entered.promise;
+    await manager.closeAgent(id);
+    states.length = 0;
+    gate.resolve();
+    await rewind;
+    await registry.flush();
+    expect(states).toEqual([]);
+    expect((await registry.get(id))?.lastStatus).toBe("closed");
+  });
 });
 
 test("does not replace a newer foreground turn after unavailable steer fallback is admitted", async () => {
@@ -24359,6 +24694,61 @@ test("a held thread starts or steers a turn only for the owner's own app, whatev
   manager.noteOwnerQueuedMessage(agent.id, "q-owner");
   await manager.runAgent(agent.id, "Go on.", { queuedMessage: queued("q-owner") });
   expect(turns).toBe(2);
+});
+
+test("a Rewind stopped while it prepares leaves the queue as it was", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-rewind-stop-queue-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const revertConversation = vi.fn(async () => {});
+  const session = manager.getAgent(agent.id)!.session!;
+  Object.assign(session, {
+    capabilities: { ...session.capabilities, supportsRewindConversation: true },
+    revertConversation,
+  });
+  const preparing = deferred<void>();
+  const gate = deferred<void>();
+  const queueChanges: string[] = [];
+  manager.setMessageQueueControl({
+    queueRestartContinuation: async () => {},
+    wake() {},
+    pause: async () => {
+      queueChanges.push("pause");
+    },
+    acceptedHistory: async () => {
+      preparing.resolve();
+      await gate.promise;
+      return [];
+    },
+    reconcileHistory: async () => {},
+    recordProviderMessageId: async () => {},
+    suppressHistoryRestoration: async () => {
+      queueChanges.push("suppress");
+    },
+  });
+
+  const rewind = manager.rewind(agent.id, "message-1", "conversation").then(
+    () => null,
+    (error: unknown) => error,
+  );
+  await preparing.promise;
+  const rewindId = manager.getAgent(agent.id)?.rewind?.id;
+  if (!rewindId) throw new Error("Missing rewind");
+  const stop = manager.cancelAgentRun(agent.id, { reason: "manual", rewindId });
+  gate.resolve();
+
+  expect(await rewind).toBeInstanceOf(RewindStoppedError);
+  await stop;
+  // Nothing was rewound, so queued messages keep flowing and their history still restores.
+  expect(revertConversation).not.toHaveBeenCalled();
+  expect(queueChanges).toEqual([]);
 });
 
 /**

@@ -1305,6 +1305,18 @@ const AgentActiveTurnPayloadSchema = z.object({
   startedAt: z.string().nullable(),
 });
 
+export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
+
+// COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+const RunningRewindSchema = z.object({
+  id: z.string(),
+  mode: AgentRewindModeSchema,
+  messageId: z.string(),
+  startedAt: z.number(),
+  stopping: z.boolean().optional(),
+});
+const RewindNoticeSchema = z.object({ id: z.string(), files: z.boolean() });
+
 // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
 const NodePolicySchema = z.object({ independent: z.boolean(), shareWithWorkers: z.boolean() });
 
@@ -1397,6 +1409,8 @@ const agentSnapshotPayloadShape = {
   updatedAt: z.string(),
   lastUserMessageAt: z.string().nullable(),
   status: AgentStatusSchema,
+  rewind: RunningRewindSchema.nullable().optional(),
+  rewindNotice: RewindNoticeSchema.nullable().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
@@ -3024,6 +3038,8 @@ export const RefreshAgentRequestMessageSchema = z.object({
 
 export const CancelAgentRequestMessageSchema = z.object({
   type: z.literal("cancel_agent_request"),
+  rewindId: z.string().min(1).optional(),
+  dismissRewindId: z.string().min(1).optional(),
   agentId: z.string(),
   requestId: z.string().optional(),
 });
@@ -3438,8 +3454,6 @@ export const AgentHistoryLookupDisableResponseMessageSchema = z.object({
   payload: AgentActionResponsePayloadSchema,
 });
 
-export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
-
 export const AgentRewindRequestMessageSchema = z.object({
   type: z.literal("agent.rewind.request"),
   agentId: z.string(),
@@ -3451,6 +3465,7 @@ export const AgentRewindRequestMessageSchema = z.object({
 export const AgentRewindResponseMessageSchema = z.object({
   type: z.literal("agent.rewind.response"),
   payload: z.object({
+    stopped: z.boolean().optional(),
     requestId: z.string(),
     agentId: z.string(),
     ok: z.boolean(),
@@ -5386,6 +5401,8 @@ export const ServerInfoStatusPayloadSchema = z
         "terminal-grapheme-widths": z.boolean().optional(),
         // COMPAT(rewind): added in v0.1.X, drop the gate when floor >= v0.1.X.
         rewind: z.boolean().optional(),
+        // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+        rewindProgress: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: z.boolean().optional(),
         // COMPAT(agentTimelinePromptIndexAfterSeq): added in v0.11.0, remove gate after 2027-04-29.

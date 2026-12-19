@@ -2578,7 +2578,32 @@ export const fr: TranslationResources = {
     },
   },
   rewind: {
+    submit: "Rembobiner",
+    confirm: {
+      conversation: "Rembobiner la conversation ?",
+      files: "Rembobiner les fichiers ?",
+      both: "Rembobiner la conversation et les fichiers ?",
+    },
+    removeOne: "Ce message sera retiré de la discussion.",
+    removeTail: "Ce message et les suivants seront retirés de la discussion.",
+    removeLater: "Ce message et les {{number}} suivants seront retirés de la discussion.",
+    restoreFiles: "Les fichiers modifiés depuis ce message seront restaurés.",
+    progress: {
+      conversation: "Rembobinage de la conversation",
+      files: "Rembobinage des fichiers",
+      both: "Rembobinage de la conversation et des fichiers",
+    },
+    long: "Rembobinage en cours. Arrêtez en cas de blocage",
+    elapsed: "{{seconds}} s",
+    partial: "Rembobinage partiel",
+    stopped: "Rembobinage arrêté",
+    fileWarning:
+      "Certains fichiers seulement ont peut-être été restaurés. La discussion reste inchangée. Vérifiez les modifications avant le prochain message.",
+    unchanged: "La discussion reste inchangée.",
+    dismissError: "Impossible de fermer cet avis.",
+    removePair: "Ce message et le suivant seront retirés de la discussion.",
     tooltip: "Revenir à ce message",
+    confirmWarning: "Cette action est irréversible.",
     warning: "Cette action est irréversible",
     actions: {
       conversation: "Revenir en arrière sur la conversation",

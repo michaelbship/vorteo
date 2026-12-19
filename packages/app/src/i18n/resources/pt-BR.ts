@@ -2583,7 +2583,32 @@ export const ptBR: TranslationResources = {
     },
   },
   rewind: {
+    submit: "Voltar",
+    confirm: {
+      conversation: "Voltar a conversa?",
+      files: "Restaurar os arquivos?",
+      both: "Voltar a conversa e restaurar os arquivos?",
+    },
+    removeOne: "Esta mensagem sairá da conversa.",
+    removeTail: "Esta mensagem e as seguintes sairão da conversa.",
+    removeLater: "Esta mensagem e as {{number}} seguintes sairão da conversa.",
+    restoreFiles: "Os arquivos alterados desde esta mensagem serão restaurados.",
+    progress: {
+      conversation: "Voltando a conversa",
+      files: "Restaurando arquivos",
+      both: "Voltando a conversa e restaurando arquivos",
+    },
+    long: "Ainda em andamento. Pare se travar",
+    elapsed: "{{seconds}} s",
+    partial: "Operação interrompida no meio",
+    stopped: "Operação interrompida",
+    fileWarning:
+      "Talvez só alguns arquivos tenham sido restaurados. A conversa não mudou. Confira as alterações antes da próxima mensagem.",
+    unchanged: "A conversa não mudou.",
+    dismissError: "Não foi possível fechar o aviso.",
+    removePair: "Esta mensagem e a próxima sairão da conversa.",
     tooltip: "Voltar para esta mensagem",
+    confirmWarning: "Esta ação não pode ser desfeita.",
     warning: "Esta ação não pode ser desfeita",
     actions: {
       conversation: "Reverter conversa",

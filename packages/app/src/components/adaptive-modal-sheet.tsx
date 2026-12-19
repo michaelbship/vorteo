@@ -1,6 +1,6 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Keyboard, Pressable, Text, View } from "react-native";
@@ -583,6 +583,8 @@ export interface AdaptiveModalSheetProps {
   accessibilityLabel?: string;
   /** The `nativeID` of text that explains the dialog, read when focus enters it. */
   accessibilityDescribedBy?: string;
+  /** Return focus here instead of the opener, or pass null to handle it in onDismiss. */
+  restoreFocusRef?: RefObject<View | null> | null;
   /**
    * The title row with the close button. Leave it out when the body draws its own chrome, such as
    * a full-height side rail: the desktop card then floats the close button over its top-right
@@ -723,6 +725,7 @@ function CompactSheetBody({
 export function AdaptiveModalSheet({
   accessibilityLabel,
   accessibilityDescribedBy: describedBy,
+  restoreFocusRef,
   header,
   visible,
   onClose,
@@ -821,6 +824,7 @@ export function AdaptiveModalSheet({
     keys: ["Escape"],
     active: visible,
     layer: modalLayer,
+    restoreFocusRef,
     onKeyDown: handleOverlayKeyDown,
   });
 

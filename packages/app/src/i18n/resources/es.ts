@@ -2681,7 +2681,32 @@ export const es: TranslationResources = {
     },
   },
   rewind: {
+    submit: "Rebobinar",
+    confirm: {
+      conversation: "¿Rebobinar la conversación?",
+      files: "¿Rebobinar los archivos?",
+      both: "¿Rebobinar la conversación y los archivos?",
+    },
+    removeOne: "Se quitará este mensaje del chat.",
+    removeTail: "Se quitarán este mensaje y los siguientes del chat.",
+    removeLater: "Se quitarán este mensaje y {{number}} mensajes posteriores del chat.",
+    restoreFiles: "Se restaurarán los archivos modificados desde este mensaje.",
+    progress: {
+      conversation: "Rebobinando la conversación",
+      files: "Rebobinando los archivos",
+      both: "Rebobinando la conversación y los archivos",
+    },
+    long: "Sigue rebobinando. Detén el proceso si se bloquea",
+    elapsed: "{{seconds}} s",
+    partial: "Rebobinado parcial",
+    stopped: "Rebobinado detenido",
+    fileWarning:
+      "Puede que solo se hayan restaurado algunos archivos. El chat no cambió. Revisa los cambios antes de enviar otro mensaje.",
+    unchanged: "El chat no cambió.",
+    dismissError: "No se pudo cerrar el aviso.",
+    removePair: "Se quitarán este mensaje y el siguiente del chat.",
     tooltip: "Rebobinar a este mensaje",
+    confirmWarning: "Esta acción no se puede deshacer.",
     warning: "Esta acción no se puede deshacer.",
     actions: {
       conversation: "Rebobinar conversación",

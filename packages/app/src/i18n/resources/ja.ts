@@ -2535,7 +2535,32 @@ export const ja: TranslationResources = {
     },
   },
   rewind: {
+    submit: "巻き戻す",
+    confirm: {
+      conversation: "会話を巻き戻しますか？",
+      files: "ファイルを巻き戻しますか？",
+      both: "会話とファイルを巻き戻しますか？",
+    },
+    removeOne: "このメッセージを削除します。",
+    removeTail: "このメッセージとそれ以降のメッセージを削除します。",
+    removeLater: "このメッセージとそれ以降の{{number}}件を削除します。",
+    restoreFiles: "このメッセージ以降に変更されたファイルを元に戻します。",
+    progress: {
+      conversation: "会話を巻き戻しています",
+      files: "ファイルを巻き戻しています",
+      both: "会話とファイルを巻き戻しています",
+    },
+    long: "巻き戻し中です。進まない場合は停止してください",
+    elapsed: "{{seconds}}秒",
+    partial: "巻き戻しを途中で停止しました",
+    stopped: "巻き戻しを停止しました",
+    fileWarning:
+      "一部のファイルのみ元に戻った可能性があります。会話に変更はありません。次の送信前に変更を確認してください。",
+    unchanged: "会話に変更はありません。",
+    dismissError: "通知を閉じられませんでした。",
+    removePair: "このメッセージと次の1件を削除します。",
     tooltip: "このメッセージに巻き戻す",
+    confirmWarning: "この操作は元に戻せません。",
     warning: "この操作は元に戻せません",
     actions: {
       conversation: "会話を巻き戻す",

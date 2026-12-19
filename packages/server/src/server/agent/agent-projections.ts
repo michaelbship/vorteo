@@ -174,6 +174,10 @@ function hostedFlag(agent: ManagedAgent): Pick<AgentSnapshotPayload, "hosted"> {
   return agent.session?.isDurablyHosted?.() === true ? { hosted: true } : {};
 }
 
+function projectRewind(agent: ManagedAgent) {
+  return { rewind: agent.rewind ?? null, rewindNotice: agent.rewindNotice ?? null };
+}
+
 function projectActiveTurn(agent: ManagedAgent): AgentSnapshotPayload["activeTurn"] {
   return agent.activeTurnId
     ? { turnId: agent.activeTurnId, startedAt: agent.activeTurnStartedAt?.toISOString() ?? null }
@@ -250,6 +254,7 @@ export function toAgentPayload(
     lastUserMessageAt: agent.lastUserMessageAt ? agent.lastUserMessageAt.toISOString() : null,
     status: agent.lifecycle,
     activeTurn: projectActiveTurn(agent),
+    ...projectRewind(agent),
     capabilities: cloneCapabilities(agent.capabilities),
     ...(agent.goalState
       ? { goalState: projectQueueGoalState(agent.goalState, agent.queueGoalHold) }
