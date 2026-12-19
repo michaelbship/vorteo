@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { compressFile } from "./compress-web-asset.mjs";
+import { compressFile, SIDECAR_EXTENSIONS } from "./compress-web-asset.mjs";
 import { fallbackIcons, isReviewedFallback } from "./web-icon-migration.mjs";
 import {
   digest,
@@ -90,7 +90,8 @@ try {
   }
   const reserved = new Set(["index.html", "metadata.json"]);
   const assets = Object.keys(files).filter(
-    (name) => !reserved.has(name) && !name.endsWith(".br") && !name.endsWith(".gz"),
+    (name) =>
+      !reserved.has(name) && !SIDECAR_EXTENSIONS.some((extension) => name.endsWith(extension)),
   );
   for (const name of Object.keys(fallbackIcons)) {
     const target = await fs.readlink(path.join(destination, name)).catch((error) => {
@@ -100,6 +101,7 @@ try {
     if (target === `.current/${name}` && !assets.includes(name))
       throw new Error(`Export omits selected fallback icon: ${name}`);
   }
+  const verifiedSidecars = new Map();
   for (const name of assets) {
     if (
       name.split("/").some((part) => part.startsWith(".")) ||
@@ -118,7 +120,7 @@ try {
     if (!reviewedIcon && existing && digest(existing) !== files[name])
       throw new Error(`Asset URL collision: ${name}. Export a new content-addressed filename.`);
     if ([".js", ".css", ".json", ".svg", ".map"].includes(path.extname(name))) {
-      await compressFile(path.join(staging, name));
+      verifiedSidecars.set(name, await compressFile(path.join(staging, name)));
     }
   }
   if (binding) {
@@ -150,10 +152,9 @@ try {
       continue;
     }
     await installAsset(name);
-    for (const extension of [".br", ".gz"]) {
-      await installAsset(name + extension).catch((error) => {
-        if (error.code !== "ENOENT") throw error;
-      });
+    // Install only sidecars verified against the source asset bytes by compressFile().
+    for (const extension of verifiedSidecars.get(name) ?? []) {
+      await installAsset(name + extension);
     }
   }
   await prepareCurrent(live);

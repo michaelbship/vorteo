@@ -6,10 +6,12 @@ import type { ExecutionInstallation } from "@getpaseo/protocol/execution-install
  * strictly, so an extra descriptor field would fail older interfaces at startup.
  */
 export type ServedInstallation = ExecutionInstallation & { recoveryOrigin?: string };
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import { createReadStream, statSync, type Stats } from "node:fs";
+import { open, stat as statFile } from "node:fs/promises";
 import path from "node:path";
+import { Transform } from "node:stream";
 import { promisify } from "node:util";
-import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
+import zlib, { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import type { Request, RequestHandler, Response } from "express";
 import type { Logger } from "pino";
 
@@ -57,9 +59,52 @@ function getContentType(filePath: string): string {
   return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
 
-type WebEncoding = "br" | "gzip" | "identity";
+type WebEncoding = "zstd" | "br" | "gzip" | "identity";
 const compressBrotli = promisify(brotliCompress);
 const compressGzip = promisify(gzip);
+
+export interface ZstdCodec {
+  compress: (input: Buffer, level: number) => Promise<Buffer>;
+  createCompressStream: (level: number) => Transform;
+}
+
+/**
+ * Node 22.15 and 24 ship zstd; the declared Node types predate it, so it is looked up and
+ * checked at runtime. Older runtimes get null and keep Brotli and gzip.
+ */
+function loadZstd(): ZstdCodec | null {
+  const compress: unknown = Reflect.get(zlib, "zstdCompress");
+  const createStream: unknown = Reflect.get(zlib, "createZstdCompress");
+  const levelParameter: unknown = Reflect.get(zlibConstants, "ZSTD_c_compressionLevel");
+  if (
+    typeof compress !== "function" ||
+    typeof createStream !== "function" ||
+    typeof levelParameter !== "number"
+  ) {
+    return null;
+  }
+  return {
+    compress: (input, level) =>
+      new Promise((resolve, reject) => {
+        const done = (error: Error | null, result: Buffer) => {
+          if (error) reject(error);
+          else resolve(result);
+        };
+        Reflect.apply(compress, zlib, [input, { params: { [levelParameter]: level } }, done]);
+      }),
+    createCompressStream: (level) => {
+      const stream: unknown = Reflect.apply(createStream, zlib, [
+        { params: { [levelParameter]: level } },
+      ]);
+      if (!(stream instanceof Transform)) throw new Error("zstd compressor is not a stream");
+      return stream;
+    },
+  };
+}
+
+export const zstdCodec = loadZstd();
+/** Per-request HTML is small; level 3 compresses it in well under a millisecond. */
+const HTML_ZSTD_LEVEL = 3;
 
 function acceptedEncodings(header: string): Map<string, number> {
   const weights = new Map<string, number>();
@@ -79,11 +124,14 @@ function acceptedEncodings(header: string): Map<string, number> {
   return weights;
 }
 
-function selectEncoding(
+/** Picks the highest-weighted available encoding; ties go to the earlier one in `available`. */
+export function selectEncoding(
   acceptEncoding: string | undefined,
   available: readonly WebEncoding[],
 ): WebEncoding | null {
-  if (!acceptEncoding) return "identity";
+  if (acceptEncoding === undefined || acceptEncoding.trim() === "") {
+    return available.includes("identity") ? "identity" : null;
+  }
   const weights = acceptedEncodings(acceptEncoding);
   let selected: WebEncoding | null = null;
   let bestWeight = 0;
@@ -97,6 +145,35 @@ function selectEncoding(
     }
   }
   return selected;
+}
+
+/** Whether a final representation encoding (or identity when absent) satisfies Accept-Encoding. */
+export function isEncodingAcceptable(
+  acceptEncoding: string | undefined,
+  contentEncoding: string | undefined,
+): boolean {
+  // RFC 9110 §12.5.3: absent Accept-Encoding indicates no preference; an empty field requests
+  // no content coding (identity only).
+  if (acceptEncoding === undefined) return true;
+  const trimmed = acceptEncoding.trim();
+  const raw = (contentEncoding ?? "").trim().toLowerCase();
+  const codings = raw
+    ? raw
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+    : ["identity"];
+  if (!trimmed) {
+    return codings.every((coding) => coding === "identity");
+  }
+  const weights = acceptedEncodings(trimmed);
+  for (const coding of codings) {
+    const identityDefault = weights.get("*") === 0 ? 0 : 1;
+    const fallback = coding === "identity" ? identityDefault : (weights.get("*") ?? 0);
+    const weight = weights.get(coding) ?? fallback;
+    if (weight <= 0) return false;
+  }
+  return true;
 }
 
 function isHashedAsset(filePath: string): boolean {
@@ -161,6 +238,9 @@ function safeStat(filePath: string): ReturnType<typeof statSync> | null {
   }
 }
 
+/** Precompressed copies written by scripts/compress-web-asset.mjs. */
+const SIDECAR_EXTENSION = { zstd: ".zst", br: ".br", gzip: ".gz" } as const;
+
 interface ContentEncodingResult {
   finalFile: string;
   contentEncoding: string | null;
@@ -172,15 +252,21 @@ function resolveContentEncoding(
   acceptEncoding: string | undefined,
 ): ContentEncodingResult {
   const available: WebEncoding[] = [];
-  if (safeStat(`${resolvedFile}.br`)?.isFile()) available.push("br");
-  if (safeStat(`${resolvedFile}.gz`)?.isFile()) available.push("gzip");
+  for (const encoding of ["zstd", "br", "gzip"] as const) {
+    if (safeStat(`${resolvedFile}${SIDECAR_EXTENSION[encoding]}`)?.isFile())
+      available.push(encoding);
+  }
   available.push("identity");
   const encoding = selectEncoding(acceptEncoding, available);
-  if (encoding === "br")
-    return { finalFile: `${resolvedFile}.br`, contentEncoding: "br", acceptable: true };
-  if (encoding === "gzip")
-    return { finalFile: `${resolvedFile}.gz`, contentEncoding: "gzip", acceptable: true };
-  return { finalFile: resolvedFile, contentEncoding: null, acceptable: encoding === "identity" };
+  if (encoding === null)
+    return { finalFile: resolvedFile, contentEncoding: null, acceptable: false };
+  if (encoding === "identity")
+    return { finalFile: resolvedFile, contentEncoding: null, acceptable: true };
+  return {
+    finalFile: `${resolvedFile}${SIDECAR_EXTENSION[encoding]}`,
+    contentEncoding: encoding,
+    acceptable: true,
+  };
 }
 
 function setResponseCacheHeaders(res: Response, isIndexHtml: boolean, resolvedFile: string): void {
@@ -313,7 +399,7 @@ export const INJECTED_BODY_HTML = "vorteoInjectedBodyHtml";
 export interface WebUiHtmlResponse {
   status: 200 | 406;
   body: Buffer;
-  contentEncoding: "br" | "gzip" | null;
+  contentEncoding: "zstd" | "br" | "gzip" | null;
 }
 
 interface WebUiHtmlOptions {
@@ -321,15 +407,17 @@ interface WebUiHtmlOptions {
   req: Pick<Request, "headers" | "protocol">;
   label: string;
   installation?: ServedInstallation;
+  /** Defaults to the runtime's zstd codec; pass null to test runtimes without zstd. */
+  zstd?: ZstdCodec | null;
 }
 
 /** Compress after injecting the public hint; sealed HTML encodings lack that hint. */
 export async function prepareWebUiHtml(options: WebUiHtmlOptions): Promise<WebUiHtmlResponse> {
-  const encoding = selectEncoding(options.req.headers["accept-encoding"], [
-    "br",
-    "gzip",
-    "identity",
-  ]);
+  const codec = options.zstd === undefined ? zstdCodec : options.zstd;
+  const encoding = selectEncoding(
+    options.req.headers["accept-encoding"],
+    codec ? ["zstd", "br", "gzip", "identity"] : ["br", "gzip", "identity"],
+  );
   if (encoding === null) return { status: 406, body: Buffer.alloc(0), contentEncoding: null };
   const injected = injectConnectionHint(
     options.html,
@@ -338,6 +426,10 @@ export async function prepareWebUiHtml(options: WebUiHtmlOptions): Promise<WebUi
     options.installation,
   );
   const bytes = Buffer.from(injected, "utf8");
+  if (encoding === "zstd" && codec) {
+    const body = await codec.compress(bytes, HTML_ZSTD_LEVEL);
+    return { status: 200, body, contentEncoding: "zstd" };
+  }
   if (encoding === "br") {
     const body = await compressBrotli(bytes, {
       params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
@@ -354,6 +446,72 @@ function beforeBodyEnd(html: string, fragment: string): string {
   return end === -1 ? `${html}${fragment}` : `${html.slice(0, end)}${fragment}${html.slice(end)}`;
 }
 
+interface CachedTemplate {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  html: string;
+}
+
+/**
+ * Raw index templates on disk, keyed by path and revalidated against the file's identity on
+ * every request, so a publication that swaps the file is served at once. Only the unmodified
+ * template is kept: per-request hints, names and indicators are added afterwards and never
+ * shared between requests.
+ */
+const templateCache = new Map<string, CachedTemplate>();
+const TEMPLATE_CACHE_LIMIT = 8;
+
+async function readIndexTemplate(filePath: string): Promise<string> {
+  let info: Stats;
+  try {
+    info = await statFile(filePath);
+  } catch (error) {
+    templateCache.delete(filePath);
+    throw error;
+  }
+  const cached = templateCache.get(filePath);
+  if (
+    cached &&
+    cached.dev === info.dev &&
+    cached.ino === info.ino &&
+    cached.size === info.size &&
+    cached.mtimeMs === info.mtimeMs &&
+    cached.ctimeMs === info.ctimeMs
+  ) {
+    return cached.html;
+  }
+  // Stat and read through the same open file descriptor on a cache miss so a concurrent
+  // release swap and later rollback can never pair release A's inode with release B's bytes.
+  const handle = await open(filePath, "r");
+  let openInfo: Stats;
+  let bytes: Buffer;
+  try {
+    openInfo = await handle.stat();
+    bytes = await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+  const html = bytes.toString("utf8");
+  templateCache.delete(filePath);
+  if (bytes.length !== openInfo.size) return html;
+  if (templateCache.size >= TEMPLATE_CACHE_LIMIT) {
+    const oldest = templateCache.keys().next();
+    if (!oldest.done) templateCache.delete(oldest.value);
+  }
+  templateCache.set(filePath, {
+    dev: openInfo.dev,
+    ino: openInfo.ino,
+    size: openInfo.size,
+    mtimeMs: openInfo.mtimeMs,
+    ctimeMs: openInfo.ctimeMs,
+    html,
+  });
+  return html;
+}
+
 async function sendIndexHtml(
   res: Response,
   filePath: string,
@@ -362,7 +520,7 @@ async function sendIndexHtml(
   installation?: ServedInstallation,
 ): Promise<void> {
   try {
-    const raw = readFileSync(filePath, "utf-8");
+    const raw = await readIndexTemplate(filePath);
     const extra: unknown = res.locals[INJECTED_BODY_HTML];
     const html = typeof extra === "string" ? beforeBodyEnd(raw, extra) : raw;
     const result = await prepareWebUiHtml({ html, req, label, installation });

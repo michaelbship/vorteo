@@ -209,8 +209,8 @@
               ],
               // Speech child process: model-file validation runs in the worker-backed local speech provider.
               "server/speech/providers/local/sherpa/sherpa-tts.ts": ["existsSync"],
-              // TODO: static request selection and index injection need bounded async serving with response/error ownership; keep this as a separate request-path conversion.
-              "server/web-ui.ts": ["readFileSync", "statSync"],
+              // TODO: static request selection still stats files and sidecars synchronously; move it to bounded async serving with response/error ownership.
+              "server/web-ui.ts": ["statSync"],
               // Startup registry hydration: check persisted workspace directories before the runtime reconciliation service starts.
               "server/workspace-registry-bootstrap.ts": ["statSync"],
               // Terminal child process: hook config installation/removal is owned by terminal creation and teardown in the worker.

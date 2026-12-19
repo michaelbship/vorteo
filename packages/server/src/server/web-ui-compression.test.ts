@@ -1,4 +1,4 @@
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import zlib, { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { ExecutionInstallationSchema } from "@getpaseo/protocol/execution-installation";
 import { prepareWebUiHtml } from "./web-ui.js";
@@ -8,6 +8,19 @@ const HTML =
   "bounded startup payload ".repeat(2000) +
   "</body></html>";
 const LABEL = "fixture </script><script>private sentinel</script>";
+
+const HAS_ZSTD =
+  typeof Reflect.get(zlib, "zstdCompressSync") === "function" &&
+  typeof Reflect.get(zlib, "zstdDecompressSync") === "function";
+
+/** Node 22.15+/24 decodes zstd; the declared Node types predate it. */
+function zstdDecompressSync(input: Buffer): Buffer {
+  const decode: unknown = Reflect.get(zlib, "zstdDecompressSync");
+  if (typeof decode !== "function") throw new Error("This Node has no zstd decoder");
+  const output: unknown = Reflect.apply(decode, zlib, [input]);
+  if (!Buffer.isBuffer(output)) throw new Error("zstd did not return bytes");
+  return output;
+}
 
 async function response(acceptEncoding?: string) {
   return prepareWebUiHtml({
@@ -21,13 +34,18 @@ async function response(acceptEncoding?: string) {
 }
 
 describe("final injected HTML content encoding", () => {
-  it.each(["br", "gzip"])(
+  const supportedEncodings: ReadonlyArray<readonly [string, (input: Buffer) => Buffer]> = [
+    ...(HAS_ZSTD ? ([["zstd", zstdDecompressSync]] as const) : []),
+    ["br", brotliDecompressSync],
+    ["gzip", gunzipSync],
+  ];
+
+  it.each(supportedEncodings)(
     "compresses final injected bytes using %s without a second payload download",
-    async (encoding) => {
+    async (encoding, decode) => {
       const identity = await response();
       const encoded = await response(encoding);
-      const decoded =
-        encoding === "br" ? brotliDecompressSync(encoded.body) : gunzipSync(encoded.body);
+      const decoded = decode(encoded.body);
       expect(encoded.status).toBe(200);
       expect(encoded.contentEncoding).toBe(encoding);
       expect(decoded).toEqual(identity.body);
@@ -42,11 +60,14 @@ describe("final injected HTML content encoding", () => {
 
   it.each([
     [undefined, null],
+    ["", null],
     ["br, gzip", "br"],
+    ["gzip, deflate, br, zstd", HAS_ZSTD ? "zstd" : "br"],
+    ["zstd;q=0.5, br, gzip", "br"],
     ["br;q=0, gzip", "gzip"],
     ["gzip;q=0.5, identity;q=0", "gzip"],
     ["gzip;q=0.5", null],
-    ["*;q=0.5, identity;q=0", "br"],
+    ["*;q=0.5, identity;q=0", HAS_ZSTD ? "zstd" : "br"],
     ["br;q=invalid, gzip", "gzip"],
   ])("negotiates %s with explicit exclusions and quality", async (header, expected) => {
     const result = await response(header);
@@ -54,7 +75,7 @@ describe("final injected HTML content encoding", () => {
     expect(result.contentEncoding).toBe(expected);
   });
 
-  it.each(["*;q=0", "identity;q=0,br;q=0,gzip;q=0"])(
+  it.each(["*;q=0", "identity;q=0,br;q=0,gzip;q=0,zstd;q=0"])(
     "refuses %s when no available representation is acceptable",
     async (header) => {
       const result = await response(header);
@@ -81,7 +102,8 @@ describe("final injected HTML content encoding", () => {
         },
       ],
     });
-    for (const encoding of [undefined, "br", "gzip"]) {
+    const descriptorEncodings = [undefined, ...(HAS_ZSTD ? ["zstd"] : []), "br", "gzip"] as const;
+    for (const encoding of descriptorEncodings) {
       const result = await prepareWebUiHtml({
         html: HTML.replace("<head>", "<head><title>Vorteo</title>"),
         label: "fixture",
@@ -94,6 +116,7 @@ describe("final injected HTML content encoding", () => {
       let decoded = result.body;
       if (encoding === "br") decoded = brotliDecompressSync(decoded);
       if (encoding === "gzip") decoded = gunzipSync(decoded);
+      if (encoding === "zstd") decoded = zstdDecompressSync(decoded);
       const descriptor = /__VORTEO_EXECUTION_INSTALLATION__=(.*?)<\/script>/.exec(
         decoded.toString(),
       )?.[1];

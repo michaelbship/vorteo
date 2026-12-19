@@ -1,9 +1,17 @@
 import type { Request, RequestHandler, Response } from "express";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { connect } from "node:net";
-import type { Duplex } from "node:stream";
+import { pipeline, type Duplex, type Transform } from "node:stream";
+import { createGzip } from "node:zlib";
 import type { Logger } from "pino";
-import { INJECTED_BODY_HTML, prepareWebUiHtml, type ServedInstallation } from "../../web-ui.js";
+import {
+  INJECTED_BODY_HTML,
+  isEncodingAcceptable,
+  prepareWebUiHtml,
+  selectEncoding,
+  zstdCodec,
+  type ServedInstallation,
+} from "../../web-ui.js";
 import {
   injectBeforeBodyEnd,
   liveDevIndicatorHtml,
@@ -169,6 +177,50 @@ function fetchPage(port: number, req: Request, upstreamHost?: string): Promise<s
   });
 }
 
+/**
+ * Metro compresses with single-threaded gzip level 6, which costs about two seconds of CPU on
+ * a cold web bundle. The proxy asks Metro for plain bytes and streams them through a fast
+ * codec instead: zstd level 3 when the browser takes it, otherwise gzip level 1.
+ */
+const LIVE_ZSTD_LEVEL = 3;
+const LIVE_GZIP_LEVEL = 1;
+const COMPRESSIBLE_TYPE =
+  /^\s*(?:text\/|application\/(?:javascript|x-javascript|ecmascript|json|manifest\+json|source-map)|image\/svg\+xml)/i;
+const COMPRESSIBLE_PATH = /\.(?:bundle|map|js|mjs|cjs|css|json|svg|txt|html)$/i;
+
+interface LiveEncoding {
+  name: "zstd" | "gzip";
+  createCompressor: () => Transform;
+}
+
+function isCompressiblePath(rawPath: string): boolean {
+  return COMPRESSIBLE_PATH.test(rawPath);
+}
+
+function liveEncoding(req: Request): LiveEncoding | null {
+  if (req.method !== "GET") return null;
+  const zstd = zstdCodec;
+  const selected = selectEncoding(
+    req.headers["accept-encoding"],
+    zstd ? ["zstd", "gzip", "identity"] : ["gzip", "identity"],
+  );
+  if (selected === "zstd" && zstd)
+    return { name: "zstd", createCompressor: () => zstd.createCompressStream(LIVE_ZSTD_LEVEL) };
+  if (selected === "gzip")
+    return { name: "gzip", createCompressor: () => createGzip({ level: LIVE_GZIP_LEVEL }) };
+  return null;
+}
+
+function isCompressibleAsset(rawPath: string, upstreamRes: IncomingMessage): boolean {
+  if (upstreamRes.statusCode !== 200 || upstreamRes.headers["content-encoding"] !== undefined)
+    return false;
+  if (rawPath.endsWith(".bundle") || rawPath.endsWith(".map")) return true;
+  return COMPRESSIBLE_TYPE.test(upstreamRes.headers["content-type"] ?? "");
+}
+
+/** Failures already destroyed every stream; the browser sees the cut connection. */
+function ignorePipelineEnd(): void {}
+
 function pipeAsset(
   port: number,
   req: Request,
@@ -176,6 +228,10 @@ function pipeAsset(
   next: () => void,
   upstreamHost?: string,
 ): void {
+  const rawPath = requestPath(req);
+  const encoding = isCompressiblePath(rawPath) ? liveEncoding(req) : null;
+  let responded = false;
+  let clientClosed = false;
   const upstream = httpRequest(
     {
       host: "127.0.0.1",
@@ -185,26 +241,70 @@ function pipeAsset(
       headers: {
         host: upstreamHost ?? req.headers.host,
         accept: req.headers.accept ?? "*/*",
-        "accept-encoding": req.headers["accept-encoding"] ?? "identity",
+        // Only override Accept-Encoding to identity on paths the proxy intends to compress.
+        "accept-encoding": encoding ? "identity" : (req.headers["accept-encoding"] ?? "identity"),
       },
     },
     (upstreamRes: IncomingMessage) => {
-      res.status(upstreamRes.statusCode ?? 502);
-      for (const header of ["content-type", "content-encoding", "content-length", "etag"]) {
-        const value = upstreamRes.headers[header];
-        if (value !== undefined) res.setHeader(header, value);
+      responded = true;
+      if (clientClosed || res.destroyed) {
+        upstreamRes.destroy();
+        return;
       }
+      const compressAs =
+        encoding !== null && isCompressibleAsset(rawPath, upstreamRes) ? encoding : null;
       res.setHeader("Cache-Control", "no-store");
       // Sibling *.ts.net hosts count as same-site; they must not embed live bundles.
       res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-      upstreamRes.pipe(res);
+      res.vary("Accept-Encoding");
+      if (compressAs === null) {
+        const upstreamEncoding =
+          typeof upstreamRes.headers["content-encoding"] === "string"
+            ? upstreamRes.headers["content-encoding"]
+            : undefined;
+        if (!isEncodingAcceptable(req.headers["accept-encoding"], upstreamEncoding)) {
+          upstreamRes.resume();
+          upstream.destroy();
+          res.status(406).end();
+          return;
+        }
+        res.status(upstreamRes.statusCode ?? 502);
+        for (const header of ["content-type", "content-encoding", "content-length", "etag"]) {
+          const value = upstreamRes.headers[header];
+          if (value !== undefined) res.setHeader(header, value);
+        }
+        // pipeline owns IncomingMessage errors after response headers arrive as well as close.
+        pipeline(upstreamRes, res, ignorePipelineEnd);
+        return;
+      }
+      let compressor: Transform;
+      try {
+        compressor = compressAs.createCompressor();
+      } catch {
+        upstreamRes.destroy();
+        if (!res.headersSent && !res.destroyed) res.status(502).end();
+        else res.destroy();
+        return;
+      }
+      res.status(upstreamRes.statusCode ?? 502);
+      // A re-encoded body has another length, and the identity ETag does not name it.
+      const contentType = upstreamRes.headers["content-type"];
+      if (contentType !== undefined) res.setHeader("content-type", contentType);
+      res.setHeader("Content-Encoding", compressAs.name);
+      // pipeline applies backpressure and destroys every stream when any one fails or the
+      // browser goes away, so an abandoned bundle never keeps compressing.
+      pipeline(upstreamRes, compressor, res, ignorePipelineEnd);
     },
   );
   upstream.setTimeout(ASSET_TIMEOUT_MS, () => upstream.destroy());
-  res.on("close", () => upstream.destroy());
+  res.on("close", () => {
+    clientClosed = true;
+    upstream.destroy();
+  });
   upstream.on("error", () => {
-    if (!res.headersSent) next();
-    else res.end();
+    if (clientClosed || res.destroyed) return;
+    if (!responded && !res.headersSent) next();
+    else if (!res.writableEnded) res.destroy();
   });
   upstream.end();
 }
