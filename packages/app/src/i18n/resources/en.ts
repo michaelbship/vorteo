@@ -890,6 +890,8 @@ export const en = {
     actions: {
       copyCode: "Copy code",
       copyTurn: "Copy turn",
+      selectionStart: "Selection start",
+      selectionEnd: "Selection end",
       copyMessage: "Copy message",
       forkMenu: "Fork thread from here",
       forkInNewTab: "Fork in a new tab",

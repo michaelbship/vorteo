@@ -1,4 +1,5 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode, type ComponentProps } from "react";
+import { SelectionBody, useSystemTextSelection } from "@/assistant-selection-copy/selection-body";
 import { View, Text, type StyleProp, type ViewStyle } from "react-native";
 import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { ScrollView as SharedScrollView } from "@/components/ui/scroll-view";
@@ -23,7 +24,18 @@ import { isWeb } from "@/constants/platform";
 
 // Native nests gesture-handler scrollers inside the sheet; web uses the shared fading scroller.
 // Output fades vertically like any list, but code lines never fade sideways (edgeFade={false}).
+const DETAIL_TEXT = { detailText: "true" };
+const DETAIL_CODE = { ...CODE_SURFACE_DATASET, ...DETAIL_TEXT };
 const ScrollView = (isWeb ? SharedScrollView : GHScrollView) as typeof SharedScrollView;
+
+function DetailText(props: ComponentProps<typeof Text>) {
+  const systemSelection = useSystemTextSelection();
+  return (
+    <SelectionBody>
+      <Text {...props} selectable={systemSelection} />
+    </SelectionBody>
+  );
+}
 
 // ---- Content Component ----
 
@@ -171,11 +183,11 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
             contentContainerStyle={styles.codeHorizontalContent}
           >
             <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
-              <Text selectable style={styles.scrollText}>
+              <DetailText style={styles.scrollText} dataSet={DETAIL_TEXT}>
                 <Text style={styles.shellPrompt}>$ </Text>
                 {normalizedCommand}
                 {hasOutput ? `\n\n${commandOutput}` : ""}
-              </Text>
+              </DetailText>
             </View>
           </ScrollView>
         </ScrollView>
@@ -241,9 +253,9 @@ function ScrollableTextSection({
         {keyedLines ? (
           <HighlightedLines lines={keyedLines} startLine={startLine} />
         ) : (
-          <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+          <DetailText style={styles.scrollText} dataSet={DETAIL_CODE}>
             {content}
-          </Text>
+          </DetailText>
         )}
       </ScrollView>
     </ScrollView>
@@ -268,9 +280,9 @@ function FetchDetailSection({ url, result, ds }: FetchDetailProps) {
         showsVerticalScrollIndicator
       >
         <ScrollView horizontal edgeFade={false} nestedScrollEnabled showsHorizontalScrollIndicator>
-          <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+          <DetailText style={styles.scrollText} dataSet={DETAIL_CODE}>
             {result ? `${url}\n\n${result}` : url}
-          </Text>
+          </DetailText>
         </ScrollView>
       </ScrollView>
     </View>
@@ -286,9 +298,9 @@ function ScrollablePlainTextSection({ text, ds }: { text: string; ds: DetailStyl
         nestedScrollEnabled
         showsVerticalScrollIndicator
       >
-        <Text selectable style={styles.plainText}>
+        <DetailText dataSet={DETAIL_TEXT} style={styles.plainText}>
           {text}
-        </Text>
+        </DetailText>
       </ScrollView>
     </View>
   );
@@ -319,9 +331,9 @@ function buildSearchSections(detail: SearchDetail, ds: DetailStyles): ReactNode[
             nestedScrollEnabled
             showsHorizontalScrollIndicator
           >
-            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+            <DetailText style={styles.scrollText} dataSet={DETAIL_CODE}>
               {detail.content}
-            </Text>
+            </DetailText>
           </ScrollView>
         </ScrollView>
       </View>,
@@ -330,27 +342,27 @@ function buildSearchSections(detail: SearchDetail, ds: DetailStyles): ReactNode[
   if (detail.filePaths && detail.filePaths.length > 0) {
     out.push(
       <View key="search-files" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+        <DetailText style={styles.scrollText} dataSet={DETAIL_CODE}>
           {detail.filePaths.join("\n")}
-        </Text>
+        </DetailText>
       </View>,
     );
   }
   if (detail.webResults && detail.webResults.length > 0) {
     out.push(
       <View key="search-web-results" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+        <DetailText style={styles.scrollText} dataSet={DETAIL_CODE}>
           {detail.webResults.map((entry) => `${entry.title}\n${entry.url}`).join("\n\n")}
-        </Text>
+        </DetailText>
       </View>,
     );
   }
   if (detail.annotations && detail.annotations.length > 0) {
     out.push(
       <View key="search-annotations" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+        <DetailText style={styles.scrollText} dataSet={DETAIL_CODE}>
           {detail.annotations.join("\n\n")}
-        </Text>
+        </DetailText>
       </View>,
     );
   }
@@ -413,9 +425,9 @@ function buildUnknownSections(detail: UnknownDetail, ds: DetailStyles, t: TFunct
           contentContainerStyle={styles.jsonContent}
           showsHorizontalScrollIndicator={true}
         >
-          <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+          <DetailText style={styles.scrollText} dataSet={DETAIL_CODE}>
             {value}
-          </Text>
+          </DetailText>
         </ScrollView>
       </View>,
     );
@@ -428,17 +440,17 @@ function PaseoDetailSection({ section }: { section: PaseoToolDetailSection }) {
     <View style={styles.paseoSection}>
       <Text style={styles.paseoSectionTitle}>{section.title}</Text>
       {section.kind === "prose" ? (
-        <Text selectable style={styles.paseoProse}>
+        <DetailText dataSet={DETAIL_TEXT} style={styles.paseoProse}>
           {section.text}
-        </Text>
+        </DetailText>
       ) : (
         <View style={styles.paseoFields}>
           {section.fields.map((field) => (
             <View key={field.label} style={styles.paseoFieldRow}>
               <Text style={styles.paseoFieldLabel}>{field.label}</Text>
-              <Text selectable style={styles.paseoFieldValue}>
+              <DetailText dataSet={DETAIL_TEXT} style={styles.paseoFieldValue}>
                 {field.value}
-              </Text>
+              </DetailText>
             </View>
           ))}
         </View>
@@ -529,13 +541,9 @@ function ErrorSection({ errorText, ds }: { errorText: string; ds: DetailStyles }
         contentContainerStyle={styles.jsonContent}
         showsHorizontalScrollIndicator={true}
       >
-        <Text
-          selectable
-          style={[styles.scrollText, styles.errorText]}
-          dataSet={CODE_SURFACE_DATASET}
-        >
+        <DetailText style={[styles.scrollText, styles.errorText]} dataSet={DETAIL_CODE}>
           {errorText}
-        </Text>
+        </DetailText>
       </ScrollView>
     </View>
   );

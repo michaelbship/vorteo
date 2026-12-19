@@ -504,6 +504,8 @@ export const zhCN: TranslationResources = {
     actions: {
       copyCode: "复制代码",
       copyTurn: "复制回合",
+      selectionStart: "选区起点",
+      selectionEnd: "选区终点",
       copyMessage: "复制消息",
       forkMenu: "从这里分叉对话",
       forkInNewTab: "分叉到新标签页",

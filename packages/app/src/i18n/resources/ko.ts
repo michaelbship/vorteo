@@ -409,6 +409,8 @@ export const ko: TranslationResources = {
     actions: {
       copyCode: "코드 복사",
       copyTurn: "턴 복사",
+      selectionStart: "선택 영역 시작",
+      selectionEnd: "선택 영역 끝",
       copyMessage: "메시지 복사",
       forkMenu: "여기에서 스레드 분기",
       forkInNewTab: "새 탭으로 분기",
