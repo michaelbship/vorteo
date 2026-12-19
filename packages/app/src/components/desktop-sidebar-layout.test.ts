@@ -9,6 +9,7 @@ import {
   canDesktopAppSidebarShare,
   resolveDesktopAppChromeLayout,
   resolveDesktopAppContentMinimum,
+  resolveDesktopSidebarCompact,
   resolveDesktopSidebarPanels,
   resolveDesktopSidebarVisibility,
   resolveDesktopSidebarWidth,
@@ -160,6 +161,17 @@ describe("desktop sidebar layout", () => {
         viewportWidth: 751,
       }),
     ).toBe(true);
+  });
+
+  // An explicit expansion in a narrow window must not draw an expanded sidebar too narrow for its
+  // fixed controls: with no room past the snap width it shows the rail, one decision for all.
+  it("shows the rail when an explicitly expanded sidebar has no room past the snap width", () => {
+    const expandedWidth = resolveDesktopSidebarWidth({ requestedWidth: 320, viewportWidth: 520 });
+    expect(expandedWidth).toBeLessThanOrEqual(160);
+    expect(resolveDesktopSidebarCompact({ savedCompact: false, expandedWidth })).toBe(true);
+    const roomy = resolveDesktopSidebarWidth({ requestedWidth: 320, viewportWidth: 600 });
+    expect(resolveDesktopSidebarCompact({ savedCompact: false, expandedWidth: roomy })).toBe(false);
+    expect(resolveDesktopSidebarCompact({ savedCompact: true, expandedWidth: roomy })).toBe(true);
   });
 
   // A docked frame splits the expanded sidebar into two boxes without adding, dropping or

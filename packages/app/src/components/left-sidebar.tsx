@@ -99,6 +99,7 @@ import { COMPACT_RAIL_MARGIN, SIDEBAR_OUTER_GAP } from "@/stores/panel-store/sta
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 
 import {
+  resolveDesktopSidebarCompact,
   resolveDesktopSidebarPanels,
   resolveDesktopSidebarWidth,
 } from "@/components/desktop-sidebar-layout";
@@ -1207,9 +1208,6 @@ function DesktopSidebar({
   const { sidebarCompact: savedCompact, sidebarNarrow: narrow } = useResponsiveSidebar();
   const [measuredWidth, setMeasuredWidth] = useState(() => resizePresentationWidth(sidebarWidth));
   const [resizePressed, setResizePressed] = useState(false);
-  const compact = resizePressed ? measuredWidth <= 96 : savedCompact;
-  // The footer moves into the docked lower box; the parts and their order stay the same.
-  const twoPanel = resolveDesktopSidebarPanels({ docked, compact }).length === 2;
   const setCompact = usePanelStore((state) => state.setSidebarCompact);
   const expandSidebar = useCallback(() => {
     setCompact(false);
@@ -1228,13 +1226,30 @@ function DesktopSidebar({
   const { width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const viewportWidth = windowWidth - insets.left - insets.right;
-  const visibleSidebarWidth = resolveDesktopSidebarWidth({
+  const expandedSidebarWidth = resolveDesktopSidebarWidth({
     requestedWidth: sidebarWidth,
     viewportWidth,
     compact: savedCompact,
     narrow,
     hasTopLeftWindowControls: ownsTopLeft,
   });
+  // A narrow window can leave an expanded sidebar no room for its controls; it shows the rail.
+  const railForWidth = resolveDesktopSidebarCompact({
+    savedCompact,
+    expandedWidth: expandedSidebarWidth,
+  });
+  const visibleSidebarWidth =
+    railForWidth && !savedCompact
+      ? resolveDesktopSidebarWidth({
+          requestedWidth: sidebarWidth,
+          viewportWidth,
+          compact: true,
+          hasTopLeftWindowControls: ownsTopLeft,
+        })
+      : expandedSidebarWidth;
+  const compact = resizePressed ? measuredWidth <= 96 : railForWidth;
+  // The footer moves into the docked lower box; the parts and their order stay the same.
+  const twoPanel = resolveDesktopSidebarPanels({ docked, compact }).length === 2;
 
   const startWidthRef = useRef(visibleSidebarWidth);
   const resizeWidth = useSharedValue(visibleSidebarWidth);

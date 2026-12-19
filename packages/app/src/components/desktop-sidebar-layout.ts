@@ -82,6 +82,18 @@ export function resolveDesktopSidebarWidth(input: {
   });
 }
 
+/**
+ * Whether the desktop sidebar shows the rail. A saved collapse does; so does an expansion whose
+ * resolved width leaves no room past the snap width, as in a narrow window, where the expanded
+ * toolbar could not fit its fixed controls. One decision for the panel and its buttons.
+ */
+export function resolveDesktopSidebarCompact(input: {
+  savedCompact: boolean;
+  expandedWidth: number;
+}): boolean {
+  return input.savedCompact || input.expandedWidth <= SIDEBAR_COMPACT_SNAP_WIDTH;
+}
+
 export function resolveDesktopAppContentMinimum(input: {
   isSettingsRoute: boolean;
   explorerVisible?: boolean;
