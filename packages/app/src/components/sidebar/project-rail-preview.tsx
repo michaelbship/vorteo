@@ -1,3 +1,4 @@
+import { SIDEBAR_EXPAND_NEEDS_ROOM, SidebarCanExpandContext } from "./sidebar-width";
 import { useOverlayRegistration, hasActiveOverlay, type KeyboardInputEvent } from "@/keyboard";
 import { getInterfaceScale } from "@/appearance/interface-zoom";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -51,6 +52,8 @@ export function ProjectRailPreview({
     [],
   );
   const touch = useVortonTouch();
+  // Where the window forces the rail, showing the project in the sidebar cannot expand it.
+  const canExpand = useContext(SidebarCanExpandContext);
   const { width, height } = useWindowDimensions();
   const clear = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -225,9 +228,10 @@ export function ProjectRailPreview({
                 variant="ghost"
                 leftIcon={ChevronsRight}
                 onPress={selectProject}
+                disabled={!canExpand}
                 testID="project-rail-show-in-sidebar"
               >
-                Show project in sidebar
+                {canExpand ? "Show project in sidebar" : SIDEBAR_EXPAND_NEEDS_ROOM}
               </Button>
             </FloatingSurface>
           </View>

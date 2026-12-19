@@ -5,6 +5,8 @@ import { useAddHost } from "@/hosts/add-host";
 import {
   SidebarWidthContext,
   sidebarPresentationWidth,
+  SIDEBAR_EXPAND_NEEDS_ROOM,
+  SidebarCanExpandContext,
   useSidebarWidth,
 } from "./sidebar/sidebar-width";
 import {
@@ -99,6 +101,7 @@ import { COMPACT_RAIL_MARGIN, SIDEBAR_OUTER_GAP } from "@/stores/panel-store/sta
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 
 import {
+  desktopSidebarHasRoomToExpand,
   resolveDesktopSidebarCompact,
   resolveDesktopSidebarPanels,
   resolveDesktopSidebarWidth,
@@ -540,6 +543,21 @@ function sidebarNavigationVisibility(fit: number, rail: boolean) {
 const NOT_BESIDE_WINDOW = { inset: 0, fit: Infinity };
 const SidebarToolbarBesideWindow = createContext<{ inset: number; fit: number }>(NOT_BESIDE_WINDOW);
 
+/** The rail's Expand button; disabled, saying why, where the window forces the rail. */
+function RailExpandButton({ onExpand, theme }: { onExpand: () => void; theme: SidebarTheme }) {
+  const canExpand = useContext(SidebarCanExpandContext);
+  return (
+    <FooterIconButton
+      icon={PanelLeftOpen}
+      onPress={onExpand}
+      disabled={!canExpand}
+      label={canExpand ? "Expand sidebar" : SIDEBAR_EXPAND_NEEDS_ROOM}
+      testID="sidebar-expand"
+      theme={theme}
+    />
+  );
+}
+
 function SidebarToolbar({
   handleAddHost,
   rail = false,
@@ -849,13 +867,7 @@ function SidebarToolbar({
       >
         <IconButtonChromeProvider value={rail ? "default" : "sidebar"}>
           {rail && onExpand ? (
-            <FooterIconButton
-              icon={PanelLeftOpen}
-              onPress={onExpand}
-              label="Expand sidebar"
-              testID="sidebar-expand"
-              theme={theme}
-            />
+            <RailExpandButton onExpand={onExpand} theme={theme} />
           ) : (
             <SidebarMenuToggle
               insideSidebar
@@ -1248,6 +1260,12 @@ function DesktopSidebar({
         })
       : expandedSidebarWidth;
   const compact = resizePressed ? measuredWidth <= 96 : railForWidth;
+  const canExpand = desktopSidebarHasRoomToExpand({
+    requestedWidth: sidebarWidth,
+    viewportWidth,
+    narrow,
+    hasTopLeftWindowControls: ownsTopLeft,
+  });
   // The footer moves into the docked lower box; the parts and their order stay the same.
   const twoPanel = resolveDesktopSidebarPanels({ docked, compact }).length === 2;
 
@@ -1470,54 +1488,56 @@ function DesktopSidebar({
       fontSize={titleFontSize}
       statusWidth={statusWidth}
     >
-      <Animated.View
-        accessibilityElementsHidden={!active}
-        importantForAccessibility={active ? "auto" : "no-hide-descendants"}
-        pointerEvents={active ? "auto" : "none"}
-        style={desktopSidebarStyle}
-        onLayout={measureSidebar}
-      >
-        <View
-          style={desktopSidebarBorderStyle}
-          onLayout={handleDesktopPanelLayout}
-          testID="floating-sidebar"
+      <SidebarCanExpandContext.Provider value={canExpand}>
+        <Animated.View
+          accessibilityElementsHidden={!active}
+          importantForAccessibility={active ? "auto" : "no-hide-descendants"}
+          pointerEvents={active ? "auto" : "none"}
+          style={desktopSidebarStyle}
+          onLayout={measureSidebar}
         >
-          {compact ? (
-            <>
-              {ownsTopLeft ? (
-                <View style={styles.desktopChromeRow}>
-                  <TitlebarDragRegion />
-                </View>
-              ) : null}
-              <CompactProjectRail
-                header={toolbar}
-                footer={railFooter}
-                workspaceEntries={workspaceEntriesByKey}
-                projects={projects}
-                onSelectProject={selectRailProject}
-                onFocused={expandSidebar}
-              />
-            </>
-          ) : (
-            <DesktopSidebarSections twoPanel={twoPanel}>
-              {sidebarTop}
-              <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
-              <SidebarBottomFooter surface="sidebar" />
-            </DesktopSidebarSections>
-          )}
+          <View
+            style={desktopSidebarBorderStyle}
+            onLayout={handleDesktopPanelLayout}
+            testID="floating-sidebar"
+          >
+            {compact ? (
+              <>
+                {ownsTopLeft ? (
+                  <View style={styles.desktopChromeRow}>
+                    <TitlebarDragRegion />
+                  </View>
+                ) : null}
+                <CompactProjectRail
+                  header={toolbar}
+                  footer={railFooter}
+                  workspaceEntries={workspaceEntriesByKey}
+                  projects={projects}
+                  onSelectProject={selectRailProject}
+                  onFocused={expandSidebar}
+                />
+              </>
+            ) : (
+              <DesktopSidebarSections twoPanel={twoPanel}>
+                {sidebarTop}
+                <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
+                <SidebarBottomFooter surface="sidebar" />
+              </DesktopSidebarSections>
+            )}
 
-          {compact ? <SidebarBottomFooter surface="rail" /> : null}
+            {compact ? <SidebarBottomFooter surface="rail" /> : null}
 
-          <SidebarResizeHandle
-            edge="right"
-            floating={!docked}
-            onPointerDown={handlePointerResize}
-            gesture={resizeGesture}
-            pressed={resizePressed}
-            testID="left-sidebar-resize-handle"
-          />
-        </View>
-      </Animated.View>
+            <SidebarResizeHandle
+              edge="right"
+              floating={!docked}
+              onPointerDown={handlePointerResize}
+              gesture={resizeGesture}
+              pressed={resizePressed}
+              testID="left-sidebar-resize-handle"
+            />
+          </View>
+        </Animated.View>
+      </SidebarCanExpandContext.Provider>
     </SidebarPresentation>
   );
 }

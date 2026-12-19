@@ -94,6 +94,19 @@ export function resolveDesktopSidebarCompact(input: {
   return input.savedCompact || input.expandedWidth <= SIDEBAR_COMPACT_SNAP_WIDTH;
 }
 
+/** Whether expanding the sidebar would leave it room past the snap width in this window. */
+export function desktopSidebarHasRoomToExpand(input: {
+  requestedWidth: number;
+  viewportWidth: number;
+  narrow?: boolean;
+  hasTopLeftWindowControls?: boolean;
+}): boolean {
+  return !resolveDesktopSidebarCompact({
+    savedCompact: false,
+    expandedWidth: resolveDesktopSidebarWidth(input),
+  });
+}
+
 export function resolveDesktopAppContentMinimum(input: {
   isSettingsRoute: boolean;
   explorerVisible?: boolean;

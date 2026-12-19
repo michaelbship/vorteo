@@ -9,6 +9,7 @@ import {
   canDesktopAppSidebarShare,
   resolveDesktopAppChromeLayout,
   resolveDesktopAppContentMinimum,
+  desktopSidebarHasRoomToExpand,
   resolveDesktopSidebarCompact,
   resolveDesktopSidebarPanels,
   resolveDesktopSidebarVisibility,
@@ -172,6 +173,13 @@ describe("desktop sidebar layout", () => {
     const roomy = resolveDesktopSidebarWidth({ requestedWidth: 320, viewportWidth: 600 });
     expect(resolveDesktopSidebarCompact({ savedCompact: false, expandedWidth: roomy })).toBe(false);
     expect(resolveDesktopSidebarCompact({ savedCompact: true, expandedWidth: roomy })).toBe(true);
+  });
+
+  // Where the window forces the rail, Expand and "Show project in sidebar" cannot do what they
+  // say, so they are offered disabled with the reason.
+  it("reports no room to expand the sidebar where the window forces the rail", () => {
+    expect(desktopSidebarHasRoomToExpand({ requestedWidth: 320, viewportWidth: 520 })).toBe(false);
+    expect(desktopSidebarHasRoomToExpand({ requestedWidth: 320, viewportWidth: 600 })).toBe(true);
   });
 
   // A docked frame splits the expanded sidebar into two boxes without adding, dropping or

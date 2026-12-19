@@ -5,6 +5,13 @@ import { createContext, useContext } from "react";
 export const SidebarWidthContext = createContext(Infinity);
 export const SIDEBAR_OPTIONAL_MARKS_WIDTH = 280;
 
+/**
+ * Whether the window leaves the sidebar room to expand. False where it forces the rail, so the
+ * rail's Expand and "Show project in sidebar" are disabled and say why instead of doing nothing.
+ */
+export const SidebarCanExpandContext = createContext(true);
+export const SIDEBAR_EXPAND_NEEDS_ROOM = "Widen the window to expand the sidebar";
+
 export function useSidebarWidth() {
   return useContext(SidebarWidthContext);
 }
