@@ -76,6 +76,7 @@ function allThreadFolderRecords(source: ThreadFolderRecords) {
     treeArchived: source.treeArchived,
     treeSetup: source.treeSetup,
     sidebarViewMode: source.sidebarViewMode,
+    appliedEdits: source.appliedEdits,
   } satisfies Record<(typeof THREAD_FOLDER_STATE_KEYS)[number], unknown>;
 }
 

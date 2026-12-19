@@ -21,6 +21,7 @@ export const THREAD_FOLDER_STATE_KEYS = [
   "treeArchived",
   "treeSetup",
   "sidebarViewMode",
+  "appliedEdits",
 ] as const satisfies readonly (keyof SidebarState)[];
 
 export interface SidebarOutbox {
@@ -35,7 +36,8 @@ export interface SidebarOutboxStorage {
 
 /**
  * A patch may also carry fields that exist only on the way to the Host: a set-up, a named
- * restore of a removed folder, field-level folder edits and what a removal expects to find.
+ * restore of a removed folder, field-level folder edits, what a removal expects to find, the
+ * identity of a structural edit and the thread entries whose saved position is dropped.
  */
 const THREAD_FOLDER_PATCH_KEYS: readonly (keyof SidebarStatePatch)[] = [
   ...THREAD_FOLDER_STATE_KEYS,
@@ -43,6 +45,8 @@ const THREAD_FOLDER_PATCH_KEYS: readonly (keyof SidebarStatePatch)[] = [
   "restoreFolders",
   "treeFolderEdits",
   "removeExpecting",
+  "editId",
+  "dropEntries",
 ];
 
 /**
