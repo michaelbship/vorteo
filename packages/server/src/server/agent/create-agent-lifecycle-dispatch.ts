@@ -7,6 +7,7 @@ import type pino from "pino";
 import type { ForgeService } from "../../services/forge-service.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "../workspace-archive-service.js";
+import type { WorkspaceLifecycleLock } from "../workspace-lifecycle/lock.js";
 import type {
   CreatePaseoWorktreeWorkflowFn,
   CreatePaseoWorktreeWorkflowResult,
@@ -39,6 +40,7 @@ interface CreateAgentLifecycleDispatchDependencies {
   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
   killTerminalsForWorkspace: (workspaceId: string) => Promise<void>;
+  workspaceLock?: WorkspaceLifecycleLock;
   logger: pino.Logger;
 }
 
@@ -226,6 +228,7 @@ export class CreateAgentLifecycleDispatch {
         markWorkspaceArchiving: this.dependencies.markWorkspaceArchiving,
         clearWorkspaceArchiving: this.dependencies.clearWorkspaceArchiving,
         killTerminalsForWorkspace: this.dependencies.killTerminalsForWorkspace,
+        workspaceLock: this.dependencies.workspaceLock,
         sessionLogger: this.dependencies.logger,
       },
       {

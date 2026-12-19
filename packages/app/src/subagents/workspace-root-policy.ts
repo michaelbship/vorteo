@@ -8,14 +8,17 @@ type WorkspaceAgent = Pick<Agent, "parentAgentId" | "workspaceId">;
 
 export function isWorkspaceRootAgent(
   agent: WorkspaceAgent,
-  parentAgent: Pick<Agent, "workspaceId"> | undefined,
+  parentAgent: (Pick<Agent, "workspaceId"> & { archivedAt?: Date | string | null }) | undefined,
 ): boolean {
   if (!agent.parentAgentId) {
     return true;
   }
+  if (!parentAgent || parentAgent.archivedAt) {
+    return true;
+  }
 
   const workspaceId = normalizeWorkspaceOpaqueId(agent.workspaceId);
-  const parentWorkspaceId = normalizeWorkspaceOpaqueId(parentAgent?.workspaceId);
+  const parentWorkspaceId = normalizeWorkspaceOpaqueId(parentAgent.workspaceId);
   return Boolean(workspaceId && parentWorkspaceId && workspaceId !== parentWorkspaceId);
 }
 

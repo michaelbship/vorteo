@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
-import { getAgentPresentationIndex, resolveAgentPresentation } from "./workspace-root-policy";
+import {
+  getAgentPresentationIndex,
+  isWorkspaceRootAgent,
+  resolveAgentPresentation,
+} from "./workspace-root-policy";
 
 function makeAgent(overrides: Partial<Agent> & { id: string; workspaceId: string | null }): Agent {
   return {
@@ -171,5 +175,46 @@ describe("resolveAgentPresentation durable workspace boundary", () => {
       rootAgentId: "builds",
       workspaceId: "wks_builds",
     });
+  });
+});
+
+describe("isWorkspaceRootAgent", () => {
+  test("treats an agent without a parent as a workspace root", () => {
+    expect(isWorkspaceRootAgent({ parentAgentId: null, workspaceId: "wks_a" }, undefined)).toBe(
+      true,
+    );
+  });
+
+  test("treats a child whose parent is missing or unavailable as a workspace root", () => {
+    expect(
+      isWorkspaceRootAgent({ parentAgentId: "missing-parent", workspaceId: "wks_a" }, undefined),
+    ).toBe(true);
+  });
+
+  test("treats a child whose parent is archived as a workspace root", () => {
+    expect(
+      isWorkspaceRootAgent(
+        { parentAgentId: "archived-parent", workspaceId: "wks_a" },
+        { workspaceId: "wks_a", archivedAt: new Date("2026-12-09T00:00:00.000Z") },
+      ),
+    ).toBe(true);
+  });
+
+  test("keeps a same-workspace child with an active parent non-root", () => {
+    expect(
+      isWorkspaceRootAgent(
+        { parentAgentId: "active-parent", workspaceId: "wks_a" },
+        { workspaceId: "wks_a", archivedAt: null },
+      ),
+    ).toBe(false);
+  });
+
+  test("treats a cross-workspace child as a workspace root", () => {
+    expect(
+      isWorkspaceRootAgent(
+        { parentAgentId: "active-parent", workspaceId: "wks_child" },
+        { workspaceId: "wks_parent", archivedAt: null },
+      ),
+    ).toBe(true);
   });
 });

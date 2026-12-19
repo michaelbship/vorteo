@@ -29,6 +29,7 @@ import {
   FileBackedProjectRegistry,
   FileBackedWorkspaceRegistry,
 } from "../workspace-registry.js";
+import { archiveWorkspaceContents } from "../workspace-archive-service.js";
 import {
   createWorkspaceProvisioningService,
   type WorkspaceProvisioningService,
@@ -1561,6 +1562,14 @@ test("reports what it verified, and one failure does not stop the rest", async (
   const billing = (await harness.workspaces.list()).find(
     (workspace) => workspace.cwd === harness.folders.billing,
   )!;
+  await archiveWorkspaceContents(
+    {
+      agentManager: harness.manager,
+      agentStorage: harness.storage,
+      killTerminalsForWorkspace: async () => {},
+    },
+    billing.workspaceId,
+  );
   await harness.workspaces.archive(billing.workspaceId, "2026-12-02T00:00:00.000Z");
   const failedReopen = await importConversations(harness.deps, {
     conversations: [{ providerId: "claude", providerHandleId: SESSION.keys }],

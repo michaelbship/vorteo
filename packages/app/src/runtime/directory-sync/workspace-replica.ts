@@ -51,6 +51,8 @@ export class WorkspaceDirectoryReplica {
     workspaces: Map<string, WorkspaceDescriptor>;
     projects: Map<string, ProjectDescriptor>;
   }): void {
+    // Only a live snapshot can confirm an empty directory.
+    if (input.workspaces.size === 0 && input.projects.size === 0) return;
     this.replace({
       workspaces: new Map([...input.workspaces, ...this.workspaces]),
       projects: new Map([...input.projects, ...this.projects]),

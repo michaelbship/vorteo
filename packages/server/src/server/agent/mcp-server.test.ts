@@ -740,6 +740,7 @@ function buildAgentStorageSpies() {
     upsert: vi.fn().mockResolvedValue(undefined),
     applySnapshot: vi.fn(),
     list: vi.fn().mockResolvedValue([]),
+    listByWorkspace: vi.fn().mockResolvedValue([]),
     remove: vi.fn(),
   };
 }
@@ -1362,7 +1363,20 @@ async function createAgentMcpServer(
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
     finishSubscriptions: () => subscriptions,
-    workspaceRegistry: { get: async () => null, list: async () => [], upsert: async () => {} },
+    workspaceRegistry: {
+      get: async (workspaceId) => ({
+        workspaceId,
+        projectId: "prj_test",
+        cwd: process.cwd(),
+        kind: "directory",
+        displayName: workspaceId,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        archivedAt: null,
+      }),
+      list: async () => [],
+      upsert: async () => {},
+    },
     ...options,
   });
   serverSubscriptionRecords.set(server, records);
@@ -4017,6 +4031,64 @@ describe("create_agent MCP tool", () => {
     });
   });
 
+  it("refuses agent-scoped create_agent when the caller workspace is archived (omitted workspaceId and workspace current)", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const archivedWorkspace = {
+      workspaceId: "wks_archived_caller",
+      projectId: "prj_1",
+      cwd: existingCwd,
+      kind: "directory" as const,
+      displayName: "Archived caller workspace",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+      archivedAt: "2026-12-02T00:00:00.000Z",
+    };
+    const parentAgent = {
+      id: "parent-agent",
+      config: {},
+      cwd: existingCwd,
+      workspaceId: archivedWorkspace.workspaceId,
+      provider: "codex",
+      currentModeId: "full-access",
+    } as ManagedAgent;
+    spies.agentManager.getAgent.mockImplementation((agentId: string) =>
+      agentId === "parent-agent" ? parentAgent : null,
+    );
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      callerAgentId: "parent-agent",
+      workspaceRegistry: {
+        get: async (workspaceId: string) =>
+          workspaceId === archivedWorkspace.workspaceId ? archivedWorkspace : null,
+        list: async () => [archivedWorkspace],
+      } as never,
+      listActiveWorkspaces: async () => [],
+      logger,
+    });
+
+    const tool = registeredTool(server, "create_agent");
+    await expect(
+      invokeToolWithParsedInput(tool, {
+        title: "Child omitted workspace",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+      }),
+    ).rejects.toThrow(/archived/i);
+
+    await expect(
+      invokeToolWithParsedInput(tool, {
+        ...subagentCurrentWorkspace(),
+        title: "Child current workspace",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+      }),
+    ).rejects.toThrow(/archived/i);
+
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+  });
+
   it("returns notify-on-finish guidance for caller-created agents", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const parentAgent = {
@@ -6416,6 +6488,54 @@ describe("send_agent_prompt MCP tool", () => {
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }
+  });
+
+  it("refuses send_agent_prompt when the target thread is archived in an active workspace without registering a finish subscription", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const registerSubscription = vi.fn();
+    const enqueue = vi.fn();
+    spies.agentManager.getAgent.mockReturnValue(null);
+    spies.agentStorage.get.mockResolvedValue({
+      id: "archived-worker",
+      workspaceId: "wks_active",
+      archivedAt: "2026-12-01T01:00:00.000Z",
+    } as StoredAgentRecord);
+
+    const workspaceRegistry = {
+      get: vi.fn(async (id: string) =>
+        id === "wks_active"
+          ? createPersistedWorkspaceRecord({
+              workspaceId: "wks_active",
+              projectId: "prj_active",
+              cwd: process.cwd(),
+              kind: "directory",
+              displayName: "Active",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            })
+          : null,
+      ),
+    } as unknown as WorkspaceRegistry;
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      workspaceRegistry,
+      agentMessages: () => ({ enqueue }) as unknown as AgentMessageDelivery,
+      finishSubscriptions: () =>
+        ({ register: registerSubscription }) as unknown as FinishSubscriptions,
+      callerAgentId: "caller-coordinator",
+      logger,
+    });
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(server, "send_agent_prompt"), {
+        agentId: "archived-worker",
+        prompt: "Follow up on task",
+      }),
+    ).rejects.toMatchObject({ code: "agent_archived" });
+    expect(registerSubscription).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
   });
 });
 

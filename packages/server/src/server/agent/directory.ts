@@ -1,5 +1,5 @@
 import type { AgentSnapshotPayload } from "../messages.js";
-import type { WorkspaceRegistry } from "../workspace-registry.js";
+import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 
@@ -51,15 +51,28 @@ export class AgentDirectory {
     includeArchived?: boolean;
     includeBackground?: boolean;
     includeUnavailablePersisted?: boolean;
+    workspaces?: readonly PersistedWorkspaceRecord[];
   }): Promise<AgentSnapshotPayload[]> {
     const live = this.deps.manager.listAgents();
     const liveIds = new Set(live.map((agent) => agent.id));
     const labels = Object.entries(filter?.labels ?? {});
+    const workspaces =
+      filter?.workspaces ??
+      (filter?.includeBackground && filter?.includeArchived
+        ? []
+        : await this.deps.workspaces.list());
     const backgroundIds = new Set(
       filter?.includeBackground
         ? []
-        : (await this.deps.workspaces.list())
+        : workspaces
             .filter((workspace) => workspace.background)
+            .map((workspace) => workspace.workspaceId),
+    );
+    const archivedWorkspaceIds = new Set(
+      filter?.includeArchived
+        ? []
+        : workspaces
+            .filter((workspace) => Boolean(workspace.archivedAt))
             .map((workspace) => workspace.workspaceId),
     );
     const matches = (agent: {
@@ -67,7 +80,9 @@ export class AgentDirectory {
       workspaceId?: string;
       labels?: Record<string, string>;
     }) =>
-      (filter?.includeArchived || !agent.archivedAt) &&
+      (filter?.includeArchived ||
+        (!agent.archivedAt &&
+          (!agent.workspaceId || !archivedWorkspaceIds.has(agent.workspaceId)))) &&
       (filter?.includeBackground || !agent.workspaceId || !backgroundIds.has(agent.workspaceId)) &&
       labels.every(([key, value]) => agent.labels?.[key] === value);
     const stored = (await this.deps.storage.list())

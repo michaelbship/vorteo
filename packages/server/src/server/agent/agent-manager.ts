@@ -121,8 +121,14 @@ import {
   isOpenAgentTabLabel,
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import { strictestApprovalModeForProvider } from "../migrations/dev-import-sanitizers.js";
+import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import {
+  WorkspaceArchivedError,
+  type WorkspaceLifecycleLock,
+} from "../workspace-lifecycle/lock.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import type { ArchiveWorkerRefusal } from "@getpaseo/protocol/archive-worker-refusal";
 import type { Logger } from "pino";
@@ -970,6 +976,10 @@ export interface AgentManagerOptions {
   getSharedProviderConfig?: () => MutableDaemonConfig;
   installationSettingsReader?: InstallationSettingsReader;
   assertWorkspaceArchiveAllowed?: (workspaceId: string) => Promise<void>;
+  /** Looks up a persisted workspace record to enforce active-workspace invariants. */
+  workspaceLookup?: (workspaceId: string) => Promise<PersistedWorkspaceRecord | null>;
+  /** Serializes workspace-level lifecycle transitions (archive, restore, create, unarchive). */
+  workspaceLock?: WorkspaceLifecycleLock;
   /** Archive admission for one thread; falls back to the workspace check when absent. */
   assertThreadArchiveAllowed?: (input: {
     workspaceId: string;
@@ -1571,7 +1581,10 @@ function shouldDetachFromArchivedParent(
 }
 
 function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
-  const patch: AgentLabelPatch = { [PARENT_AGENT_ID_LABEL]: null };
+  const patch: AgentLabelPatch = {
+    [PARENT_AGENT_ID_LABEL]: null,
+    [PARENT_SERVER_ID_LABEL]: null,
+  };
   for (const label of Object.keys(labels)) {
     if (isOpenAgentTabLabel(label)) {
       patch[label] = null;
@@ -2988,6 +3001,10 @@ export class AgentManager {
 
   readonly assertWorkspaceArchiveAllowed?: AgentManagerOptions["assertWorkspaceArchiveAllowed"];
   private readonly assertThreadArchiveAllowed?: AgentManagerOptions["assertThreadArchiveAllowed"];
+  private readonly workspaceLookup?: (
+    workspaceId: string,
+  ) => Promise<PersistedWorkspaceRecord | null>;
+  private readonly workspaceLock?: WorkspaceLifecycleLock;
 
   private readonly isProviderOutOfUseOption?: (provider: AgentProvider) => boolean;
   constructor(options: AgentManagerOptions) {
@@ -2998,6 +3015,8 @@ export class AgentManager {
     this.installationSettingsReader = options.installationSettingsReader;
     this.assertWorkspaceArchiveAllowed = options.assertWorkspaceArchiveAllowed;
     this.assertThreadArchiveAllowed = options.assertThreadArchiveAllowed;
+    this.workspaceLookup = options.workspaceLookup;
+    this.workspaceLock = options.workspaceLock;
     this.now = options.now ?? Date.now;
     this.idFactory = options.idFactory ?? (() => randomUUID());
     this.registry = options.registry;
@@ -6012,6 +6031,7 @@ export class AgentManager {
     options: CreateAgentOptions,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
+    await this.assertCreateWorkspaceActive(config, options);
     const assertInternalBindings = await this.admitInternalAgent(config);
     const resolvedAgentId = validateAgentId(agentId ?? this.idFactory(), "createAgent");
     ({ config, options } = await this.applyCreatePluginDefaults(config, options));
@@ -6091,7 +6111,7 @@ export class AgentManager {
       storedConfig.provider,
     );
     if (pausedAt) storedConfig.quotaPausedAt = pausedAt;
-    const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
+    const agent = await this.registerCreatedSession(session, storedConfig, resolvedAgentId, {
       labels: options.labels,
       initialTitle: options.initialTitle,
       workspaceId: options.workspaceId,
@@ -6111,6 +6131,42 @@ export class AgentManager {
       });
     }
     return agent;
+  }
+
+  private async assertCreateWorkspaceActive(
+    config: AgentSessionConfig,
+    options: CreateAgentOptions,
+  ): Promise<void> {
+    if (options.workspaceId && !config.internal) {
+      await this.assertWorkspaceActive(options.workspaceId);
+    }
+  }
+
+  private async registerCreatedSession(
+    session: AgentSession,
+    storedConfig: AgentSessionConfig,
+    resolvedAgentId: string,
+    registerOptions: Parameters<AgentManager["registerSession"]>[3],
+  ): Promise<ManagedAgent> {
+    const workspaceId = registerOptions?.workspaceId;
+    const shouldGuardWorkspace = Boolean(workspaceId && !storedConfig.internal);
+    const registerWithWorkspaceGuard = async (): Promise<ManagedAgent> => {
+      if (shouldGuardWorkspace) {
+        try {
+          await this.assertWorkspaceActive(workspaceId);
+        } catch (error) {
+          this.paseoToolPolicies.delete(resolvedAgentId);
+          this.detachPluginTools(resolvedAgentId);
+          await this.closeUnregisteredSession(session);
+          throw error;
+        }
+      }
+      return this.registerSession(session, storedConfig, resolvedAgentId, registerOptions);
+    };
+    if (shouldGuardWorkspace && workspaceId && this.workspaceLock) {
+      return this.workspaceLock.withLock(workspaceId, registerWithWorkspaceGuard);
+    }
+    return registerWithWorkspaceGuard();
   }
 
   private buildCreateSessionOptions(options?: {
@@ -6356,6 +6412,7 @@ export class AgentManager {
     labels?: Record<string, string>;
   }): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
+    await this.assertWorkspaceActive(input.workspaceId);
     if (isPrivateAcceptanceWorkspace(input.cwd))
       throw new Error("Private Factory Acceptance sessions cannot be imported.");
     const records = await this.registry?.listByProviderSession(
@@ -6432,16 +6489,21 @@ export class AgentManager {
       handedToRegistration = true;
       let agent: ManagedAgent;
       try {
-        agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
-          labels: input.labels,
-          workspaceId: input.workspaceId,
-          timelineRows,
-          timelineNextSeq: timelineRows.length + 1,
-          persistence: imported.persistence,
-          historyPrimed: true,
-          initialTitle,
-          publishWhenReady: true,
-        });
+        agent = await this.registerCreatedSession(
+          imported.session,
+          importedConfig,
+          resolvedAgentId,
+          {
+            labels: input.labels,
+            workspaceId: input.workspaceId,
+            timelineRows,
+            timelineNextSeq: timelineRows.length + 1,
+            persistence: imported.persistence,
+            historyPrimed: true,
+            initialTitle,
+            publishWhenReady: true,
+          },
+        );
       } catch (error) {
         await this.forgetFailedImport(resolvedAgentId, imported.session);
         throw error;
@@ -8474,6 +8536,40 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, () => this.archiveAgentUnlocked(agentId));
   }
 
+  /**
+   * Idempotent archive path used by workspace teardown when archiving every agent in a workspace
+   * concurrently. Parent-to-child cascade or concurrent idle runtime release can archive or retire
+   * a live child while teardown iterates; this serializes per agent via runLifecycleMutation and
+   * succeeds when the agent is already archived or retired, while propagating genuine failures.
+   */
+  async archiveAgentForWorkspaceTeardown(
+    agentId: string,
+    archivedAt = new Date().toISOString(),
+  ): Promise<{ archivedAt: string } | null> {
+    const liveBeforeLock = this.agents.get(agentId);
+    const storedBeforeLock = liveBeforeLock ? null : await this.registry?.get(agentId);
+    if (liveBeforeLock || (storedBeforeLock && !storedBeforeLock.archivedAt)) {
+      const workspaceId = liveBeforeLock?.workspaceId ?? storedBeforeLock?.workspaceId;
+      if (workspaceId) await this.assertThreadArchive(workspaceId, agentId);
+    }
+    await this.messageQueueControl?.pause(agentId);
+    return this.runLifecycleMutation(agentId, async () => {
+      if (this.agents.has(agentId)) {
+        return this.archiveAgentUnlocked(agentId, archivedAt);
+      }
+      const stored = this.registry ? await this.registry.get(agentId) : null;
+      if (!stored) {
+        // Internal agents are not persisted and are already gone once retired by parent cascade.
+        return null;
+      }
+      if (stored.archivedAt) {
+        return { archivedAt: stored.archivedAt };
+      }
+      await this.archiveSnapshotUnlocked(agentId, archivedAt);
+      return { archivedAt };
+    });
+  }
+
   private async archiveFinishedWorker(
     agentId: string,
     expectedParent: AgentAddress,
@@ -9676,23 +9772,50 @@ export class AgentManager {
     });
   }
 
+  async assertWorkspaceActive(workspaceId: string | undefined, agentId?: string): Promise<void> {
+    if (!workspaceId || !this.workspaceLookup) return;
+    const workspace = await this.workspaceLookup(workspaceId);
+    if (!workspace || workspace.archivedAt) {
+      throw new WorkspaceArchivedError(workspaceId, agentId);
+    }
+  }
+
   async unarchiveSnapshot(
     agentId: string,
     updates?: { workspaceId?: string; labels?: AgentLabelPatch; refreshImportedSettings?: boolean },
   ): Promise<boolean> {
-    return this.runLifecycleMutation(agentId, () =>
-      this.unarchiveSnapshotUnlocked(agentId, updates),
-    );
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const preRead = updates?.workspaceId ? null : await this.registry?.get(agentId);
+      const targetWorkspaceId = updates?.workspaceId ?? preRead?.workspaceId;
+      const run = () =>
+        this.runLifecycleMutation(agentId, () =>
+          this.unarchiveSnapshotUnlocked(agentId, updates, targetWorkspaceId),
+        );
+      const outcome =
+        targetWorkspaceId && this.workspaceLock
+          ? await this.workspaceLock.withLock(targetWorkspaceId, run)
+          : await run();
+      if (outcome !== "retry_lock") return outcome;
+    }
+    throw new Error(`Workspace assignment changed repeatedly while unarchiving ${agentId}`);
   }
 
   private async unarchiveSnapshotUnlocked(
     agentId: string,
     updates?: { workspaceId?: string; labels?: AgentLabelPatch; refreshImportedSettings?: boolean },
-  ): Promise<boolean> {
+    lockedWorkspaceId?: string,
+  ): Promise<boolean | "retry_lock"> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
     if (!record || !record.archivedAt) {
       return false;
+    }
+    const targetWorkspaceId = updates?.workspaceId ?? record.workspaceId;
+    if (targetWorkspaceId && this.workspaceLock && lockedWorkspaceId !== targetWorkspaceId) {
+      return "retry_lock";
+    }
+    if (!record.internal) {
+      await this.assertWorkspaceActive(targetWorkspaceId, agentId);
     }
 
     // Close and native restore share the lifecycle lane with persisted resume.

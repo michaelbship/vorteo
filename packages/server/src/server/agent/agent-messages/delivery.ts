@@ -70,6 +70,8 @@ interface DispatchRequest {
   sessionMode?: string;
   clearPendingPermissions: boolean;
   unarchive: boolean;
+  /** True when the batch includes at least one agent-to-agent prompt (not only notifications or owner commands). */
+  hasAgentMessages: boolean;
   /** Leave a running turn alone when it cannot take the batch; see AgentMessageDispatchResult. */
   deferWhenBusy: boolean;
   /**
@@ -326,7 +328,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       activeTurnBehavior: messages[0]!.activeTurnBehavior ?? "steer",
       sessionMode: messages.find((message) => message.sessionMode)?.sessionMode,
       clearPendingPermissions: messages.some((message) => message.clearPendingPermissions),
-      unarchive: messages.some((message) => message.unarchive !== false),
+      unarchive: messages.some((message) => message.unarchive === true),
+      hasAgentMessages: messages.some((message) => message.source.kind === "agent-message"),
       // A steer never replaces a running turn: it waits for the boundary however long the turn
       // runs. A live 15-minute fallback replaced a coordinator's working turn and let a worker
       // message jump ahead of queued owner messages. The owner can still stop a stuck turn.

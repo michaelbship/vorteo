@@ -50,6 +50,11 @@ import { reopenWorkerAfterUsageLimit } from "../usage-limit/worker-recovery.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "../agent-loading.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
+  AgentArchivedError,
+  WorkspaceArchivedError,
+  type WorkspaceLifecycleLock,
+} from "../../workspace-lifecycle/lock.js";
+import {
   archiveByScope,
   killTerminalsForWorkspace,
   listWorkspaceContents,
@@ -213,6 +218,7 @@ export interface PaseoToolHostDependencies {
   listActiveWorkspaces?: ArchiveDependencies["listActiveWorkspaces"];
   listRetainedFactoryWorkspaces?: ArchiveDependencies["listRetainedFactoryWorkspaces"];
   archiveWorkspaceRecord?: ArchiveDependencies["archiveWorkspaceRecord"];
+  workspaceLock?: WorkspaceLifecycleLock;
   emitWorkspaceUpdatesForWorkspaceIds?: ArchiveDependencies["emitWorkspaceUpdatesForWorkspaceIds"];
   workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "list" | "upsert">;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
@@ -2656,6 +2662,9 @@ function createToolCatalog(
       ...(options.ensureWorkspaceForCreate
         ? { ensureWorkspaceForCreate: options.ensureWorkspaceForCreate }
         : {}),
+      ...(options.workspaceRegistry
+        ? { getWorkspace: (workspaceId) => options.workspaceRegistry!.get(workspaceId) }
+        : {}),
       ...(options.serverId ? { serverId: options.serverId } : {}),
     };
   }
@@ -2808,6 +2817,12 @@ function createToolCatalog(
     if (!caller?.workspaceId) {
       throw new PaseoToolInputError(`Caller agent ${callerAgentId} has no current workspace`);
     }
+    if (options.workspaceRegistry) {
+      const workspace = await options.workspaceRegistry.get(caller.workspaceId);
+      if (!workspace || workspace.archivedAt) {
+        throw new WorkspaceArchivedError(caller.workspaceId);
+      }
+    }
     return { cwd: undefined, workspaceId: caller.workspaceId };
   }
 
@@ -2931,6 +2946,12 @@ function createToolCatalog(
       if (!callerAgent?.workspaceId) {
         throw new PaseoToolInputError(`Caller agent ${callerAgentId} has no current workspace`);
       }
+      if (options.workspaceRegistry) {
+        const currentWorkspace = await options.workspaceRegistry.get(callerAgent.workspaceId);
+        if (!currentWorkspace || currentWorkspace.archivedAt) {
+          throw new WorkspaceArchivedError(callerAgent.workspaceId);
+        }
+      }
       return {
         cwd: workspace.cwd,
         workspaceId: callerAgent.workspaceId,
@@ -3012,6 +3033,24 @@ function createToolCatalog(
   const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
     "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
 
+  async function assertCallerPromptTargetAvailable(agentId: string): Promise<void> {
+    if (!callerAgentId) return;
+    const liveTarget = agentManager.getAgent(agentId);
+    const storedTarget = liveTarget ? null : await agentStorage.get(agentId);
+    if (!liveTarget && !storedTarget) {
+      throw new PaseoToolInputError(`Agent ${agentId} not found`);
+    }
+    if (storedTarget?.archivedAt) {
+      if (storedTarget.workspaceId && options.workspaceRegistry) {
+        const targetWorkspace = await options.workspaceRegistry.get(storedTarget.workspaceId);
+        if (!targetWorkspace || targetWorkspace.archivedAt) {
+          throw new WorkspaceArchivedError(storedTarget.workspaceId, agentId);
+        }
+      }
+      throw new AgentArchivedError(agentId);
+    }
+  }
+
   registerTool(
     "send_agent_prompt",
     {
@@ -3035,9 +3074,7 @@ function createToolCatalog(
       notifyOnFinish = Boolean(callerAgentId),
       activeTurnBehavior = callerAgentId ? "steer" : "interrupt",
     }) => {
-      if (callerAgentId && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
-        throw new PaseoToolInputError(`Agent ${agentId} not found`);
-      }
+      await assertCallerPromptTargetAvailable(agentId);
       if (sessionMode)
         await presetFence("send_agent_prompt", {
           kind: "change",
@@ -3473,6 +3510,7 @@ function createToolCatalog(
         agentManager,
         agentStorage,
         workspaceRegistry,
+        workspaceLock: options.workspaceLock,
         artifacts: agentManager.previews,
       };
       const requester: AgentMoveRequester = callerAgentId
@@ -4571,6 +4609,7 @@ function archiveWorktreeDependencies(
     emitWorkspaceUpdatesForWorkspaceIds: options.emitWorkspaceUpdatesForWorkspaceIds,
     markWorkspaceArchiving: options.markWorkspaceArchiving,
     clearWorkspaceArchiving: options.clearWorkspaceArchiving,
+    workspaceLock: options.workspaceLock,
     killTerminalsForWorkspace: (workspaceId: string) =>
       killTerminalsForWorkspace(
         {

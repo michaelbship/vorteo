@@ -54,11 +54,18 @@ import {
 import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
-import type { StoredAgentRecord } from "./agent/agent-storage.js";
-import type { AgentConfigEditOptions, AgentManagerEvent } from "./agent/agent-manager.js";
+import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import {
+  AgentManager,
+  type AgentConfigEditOptions,
+  type AgentManagerEvent,
+} from "./agent/agent-manager.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
-import { createPersistedProjectRecord } from "./workspace-registry.js";
+import {
+  createPersistedProjectRecord,
+  createPersistedWorkspaceRecord,
+} from "./workspace-registry.js";
 import { deriveProjectKey } from "./project-key.js";
 import type { SessionOptions } from "./session.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "./messages.js";
@@ -8728,4 +8735,107 @@ test("create_agent_request with an explicit Node list needs the owner's app, lik
     undefined,
     expect.anything(),
   );
+});
+
+test("resume_agent_request and refresh_agent_request refuse to unarchive a thread in an archived workspace for modern clients", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "session-archived-ws-unarchive-"));
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(join(dir, "agents"), logger);
+  try {
+    await storage.initialize();
+    const archivedWorkspace = {
+      ...createPersistedWorkspaceRecord({
+        workspaceId: "wks_archived",
+        projectId: "prj_1",
+        cwd: dir,
+        kind: "directory",
+        displayName: "Archived",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      }),
+      archivedAt: "2026-12-02T00:00:00.000Z",
+    };
+    const originalArchivedAt = "2026-12-02T00:00:00.000Z";
+    await storage.upsert({
+      id: "agent-archived-ws",
+      provider: "codex",
+      cwd: dir,
+      workspaceId: archivedWorkspace.workspaceId,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+      lastActivityAt: "2026-12-02T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Archived thread",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: "sess-archived-1" },
+      persistence: { provider: "codex", sessionId: "sess-archived-1" },
+      archivedAt: originalArchivedAt,
+    });
+    const manager = new AgentManager({
+      registry: storage,
+      logger,
+      workspaceLookup: async (workspaceId) =>
+        workspaceId === archivedWorkspace.workspaceId ? archivedWorkspace : null,
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      paseoHome: dir,
+      agentManager: {
+        getAgent: (id: string) => manager.getAgent(id),
+        unarchiveSnapshot: (
+          id: string,
+          updates?: Parameters<AgentManager["unarchiveSnapshot"]>[1],
+        ) => manager.unarchiveSnapshot(id, updates),
+        notifyAgentState: (id: string) => manager.notifyAgentState(id),
+      },
+      agentStorage: {
+        get: (id: string) => storage.get(id),
+        list: () => storage.list(),
+        listByProviderSession: (provider: string, sessionId: string) =>
+          storage.listByProviderSession(provider, sessionId),
+      },
+      workspaceRegistry: {
+        get: vi.fn(async (workspaceId: string) =>
+          workspaceId === archivedWorkspace.workspaceId ? archivedWorkspace : null,
+        ),
+        list: vi.fn(async () => [archivedWorkspace]),
+      },
+      appVersion: "0.2.0",
+    });
+
+    await session.handleMessage({
+      type: "resume_agent_request",
+      handle: { provider: "codex", sessionId: "sess-archived-1" },
+      requestId: "req-resume-archived-ws",
+    });
+    expect(findByType(messages, "rpc_error")).toMatchObject({
+      type: "rpc_error",
+      payload: {
+        requestId: "req-resume-archived-ws",
+        code: "agent_workspace_archived",
+      },
+    });
+    expect((await storage.get("agent-archived-ws"))?.archivedAt).toBe(originalArchivedAt);
+
+    messages.length = 0;
+    await session.handleMessage({
+      type: "refresh_agent_request",
+      agentId: "agent-archived-ws",
+      requestId: "req-refresh-archived-ws",
+    });
+    expect(findByType(messages, "rpc_error")).toMatchObject({
+      type: "rpc_error",
+      payload: {
+        requestId: "req-refresh-archived-ws",
+        code: "agent_workspace_archived",
+      },
+    });
+    expect((await storage.get("agent-archived-ws"))?.archivedAt).toBe(originalArchivedAt);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -10381,6 +10381,7 @@ test("detachAgent removes relationship lifecycle labels from a live agent and em
     {
       labels: {
         [PARENT_AGENT_ID_LABEL]: parent.id,
+        [PARENT_SERVER_ID_LABEL]: "srv_remote",
         [DESKTOP_OPEN_AGENT_TAB_LABEL]: "true",
         [MOBILE_OPEN_AGENT_TAB_LABEL]: "false",
         team: "infra",

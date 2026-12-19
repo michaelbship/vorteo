@@ -5,8 +5,14 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { createGitHubService } from "../../../services/github-service.js";
 import type { ForgeService } from "../../../services/forge-service.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import { createNoopWorkspaceGitService } from "../../test-utils/workspace-git-service-stub.js";
+import {
+  createWorkspaceLifecycleLock,
+  type WorkspaceLifecycleLock,
+} from "../../workspace-lifecycle/lock.js";
 import { archiveByScope, archiveWorkspaceContents } from "../../workspace-archive-service.js";
 import {
   createPersistedWorkspaceRecord,
@@ -208,6 +214,7 @@ async function fixture() {
   const moves: AgentMovedEvent[] = [];
   manager.onAgentMoved((event) => moves.push(event));
   const workspaces = new FakeWorkspaces();
+  const workspaceLock = createWorkspaceLifecycleLock();
   workspaces.add(workspace("ws-alpha", alpha));
   workspaces.add(workspace("ws-alpha-twin", alpha));
   workspaces.add(workspace("ws-alpha-elsewhere", alpha, { projectId: "project-two" }));
@@ -219,6 +226,7 @@ async function fixture() {
     agentManager: manager,
     agentStorage: storage,
     workspaceRegistry: workspaces,
+    workspaceLock,
     artifacts: {
       moveThread: async (agentId: string, workspaceId: string) => {
         artifactMoves.push(`${agentId} to ${workspaceId}`);
@@ -466,6 +474,97 @@ test("regroup then archive: an emptied checkout workspace goes, and nothing it s
   } finally {
     for (const session of codex.sessions) session.completeTurn();
     await run;
+    cleanup();
+  }
+});
+
+test.each([
+  { side: "destination", archiveId: "ws-alpha-twin", refusal: "destination-unavailable" },
+  { side: "origin", archiveId: "ws-alpha", refusal: "archived" },
+])("a thread move waits for an archive of the $side", async ({ side, archiveId, refusal }) => {
+  const { alpha, storage, manager, workspaces, dependencies, createIn, cleanup } = await fixture();
+  const lock = createWorkspaceLifecycleLock();
+  const enumerated = Promise.withResolvers<void>();
+  const resumeArchive = Promise.withResolvers<void>();
+  const moveQueued = Promise.withResolvers<void>();
+  let paused = false;
+  const workspaceLock: WorkspaceLifecycleLock = {
+    withLock(workspaceId, operation) {
+      if (paused && workspaceId === archiveId) moveQueued.resolve();
+      return lock.withLock(workspaceId, operation);
+    },
+  };
+
+  try {
+    const agent = await createIn("ws-alpha");
+    const archive = archiveByScope(
+      {
+        github: createGitHubService(),
+        workspaceGitService: createNoopWorkspaceGitService(),
+        agentManager: manager,
+        agentStorage: {
+          async listByWorkspace(workspaceId) {
+            const records = await storage.listByWorkspace(workspaceId);
+            if (!paused) {
+              paused = true;
+              enumerated.resolve();
+              await resumeArchive.promise;
+            }
+            return records;
+          },
+        },
+        workspaceLock,
+        findWorkspaceIdForCwd: async () => null,
+        getWorkspace: (workspaceId) => workspaces.get(workspaceId),
+        listActiveWorkspaces: async () => [],
+        archiveWorkspaceRecord: async (workspaceId) => {
+          workspaces.add(workspace(workspaceId, alpha, { archivedAt: MOVED_AT }));
+        },
+        emitWorkspaceUpdatesForWorkspaceIds: async () => {},
+        markWorkspaceArchiving: () => {},
+        clearWorkspaceArchiving: () => {},
+        killTerminalsForWorkspace: async () => {},
+      },
+      { scope: { kind: "workspace", workspaceId: archiveId }, requestId: "archive-during-move" },
+    );
+    await Promise.race([enumerated.promise, archive]);
+
+    const moveDependencies = { ...dependencies, workspaceLock };
+    const move = moveAgentCommand(moveDependencies, {
+      agentId: agent.id,
+      workspaceId: "ws-alpha-twin",
+      requester: OWNER,
+    }).then(
+      () => "moved",
+      (error: unknown) => {
+        if (error instanceof AgentMoveRefusal) return error.code;
+        throw error;
+      },
+    );
+    const beforeArchiveResumed = await Promise.race([move, moveQueued.promise]);
+    resumeArchive.resolve();
+    const [archived, outcome] = await Promise.allSettled([archive, move]);
+    await manager.flush();
+
+    expect(beforeArchiveResumed).toBeUndefined();
+    expect(archived).toMatchObject({
+      status: "fulfilled",
+      value: { archivedWorkspaceIds: [archiveId] },
+    });
+    expect(outcome).toEqual({ status: "fulfilled", value: refusal });
+    const record = await storage.get(agent.id);
+    expect(record?.workspaceId).toBe("ws-alpha");
+    if (side === "origin") {
+      expect(record?.archivedAt).toEqual(expect.any(String));
+    } else {
+      expect(record?.archivedAt ?? null).toBeNull();
+      expect(manager.getAgent(agent.id)).toMatchObject({
+        workspaceId: "ws-alpha",
+        internal: false,
+      });
+    }
+  } finally {
+    resumeArchive.resolve();
     cleanup();
   }
 });

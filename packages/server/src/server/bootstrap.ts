@@ -49,6 +49,7 @@ import {
   assertWorkspaceArchiveAllowed,
 } from "./workspace-lifecycle/policy.js";
 import { assertWorkspaceUnprotected } from "./workspace-lifecycle/policy.js";
+import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
@@ -306,6 +307,8 @@ import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   archiveByScope,
   archivePersistedWorkspaceRecord,
+  archiveWorkspaceContents,
+  cleanupArchivedWorkspacePreviews,
   killTerminalsForWorkspace,
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
@@ -1389,6 +1392,7 @@ export async function createPaseoDaemon(
     { assertArchiveAllowed },
   );
   workspaceRegistry = archiveWorkspaceRegistry;
+  const workspaceLock = createWorkspaceLifecycleLock();
   const workspaceLabelService = createWorkspaceLabelService({
     paseoHome: config.paseoHome,
     workspaceRegistry,
@@ -1462,6 +1466,7 @@ export async function createPaseoDaemon(
     workspaceRegistry,
     workspaceGitService,
     isDirectory: async (target) => (await stat(target).catch(() => null))?.isDirectory() ?? false,
+    workspaceLock,
     logger,
   });
   const { connector: sessionHostConnector, routing: sessionHostRouting } =
@@ -1513,6 +1518,8 @@ export async function createPaseoDaemon(
     getSharedProviderConfig: () => daemonConfigStore.get(),
     isProviderOutOfUse: (provider) => providersOutOfUse().includes(provider),
     assertWorkspaceArchiveAllowed: assertArchiveAllowed,
+    workspaceLookup: (workspaceId) => workspaceRegistry.get(workspaceId),
+    workspaceLock,
     assertThreadArchiveAllowed: async ({ workspaceId, agentId, running }) => {
       const workspace = await archiveWorkspaceRegistry.get(workspaceId);
       // Only a Vorteo System workspace narrows to per-thread rules; every other
@@ -1699,7 +1706,6 @@ export async function createPaseoDaemon(
     },
     report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
   });
-  await restartRecovery.prepareStartup();
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapWorkspaceRegistries({
     serverId,
@@ -1711,6 +1717,9 @@ export async function createPaseoDaemon(
     workspaceGitService,
     logger,
   });
+  // Run startup recovery preparation AFTER workspace registries are initialized and orphaned
+  // workspace agents have been reconciled so running/open-question orphans are inspected intact.
+  await restartRecovery.prepareStartup();
   // Settles with the environment once the System project exists; never, when it is off.
   let resolveSystemSeeded: (environment: SystemEnvironment) => void = () => {};
   const systemSeeded = new Promise<SystemEnvironment>((resolve) => {
@@ -1782,8 +1791,32 @@ export async function createPaseoDaemon(
     workspaceRegistry,
     logger,
     workspaceGitService,
+    workspaceLock,
     onProjectUpdate: (update) => wsServer?.publishProjectUpdate(update),
-    onWorkspaceArchived: teardownArchivedWorkspaceRuntime,
+    beforeWorkspaceArchived: async (workspaceId) => {
+      await assertArchiveAllowed(workspaceId);
+      await archiveWorkspaceContents(
+        {
+          agentManager,
+          agentStorage,
+          killTerminalsForWorkspace: (id) =>
+            killTerminalsForWorkspace({ terminalManager, sessionLogger: logger }, id),
+          sessionLogger: logger,
+        },
+        workspaceId,
+      );
+    },
+    onWorkspaceArchived: async (workspaceId) => {
+      teardownArchivedWorkspaceRuntime(workspaceId);
+      await cleanupArchivedWorkspacePreviews(
+        {
+          agentManager,
+          sessionLogger: logger,
+        },
+        [workspaceId],
+        `reconcile-${workspaceId}`,
+      );
+    },
     onWorkspacesChanged: async (workspaceIds) => {
       await fanOutReconciledWorkspaceUpdates({
         sessions: wsServer?.listSessions() ?? [],
@@ -1930,6 +1963,7 @@ export async function createPaseoDaemon(
     markWorkspaceArchiving: markWorkspaceArchivingExternal,
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
+    workspaceLock,
   });
 
   const createPaseoWorktreeForTools = async (
@@ -2023,6 +2057,7 @@ export async function createPaseoDaemon(
     providerSnapshotManager,
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
+    getWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
   };
   const accountOrderTurns: AccountOrderTurnOptions = {
     store: accountOrderStore,
@@ -2155,6 +2190,7 @@ export async function createPaseoDaemon(
         stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
         assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
           assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
+        workspaceLock,
         sessionLogger: logger,
       },
       { scope: { kind: "workspace", workspaceId }, requestId },
@@ -2180,6 +2216,7 @@ export async function createPaseoDaemon(
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     killTerminalsForWorkspace: (workspaceId) =>
       killTerminalsForWorkspace({ terminalManager, sessionLogger: logger }, workspaceId),
+    workspaceLock,
     logger,
   });
   const hubRelationships = new HubRelationshipController({
@@ -2284,6 +2321,7 @@ export async function createPaseoDaemon(
         stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
         assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
           assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
+        workspaceLock,
         sessionLogger: logger,
       },
       {
@@ -2922,6 +2960,7 @@ export async function createPaseoDaemon(
     listActiveWorkspaces: listActiveWorkspacesExternal,
     listRetainedFactoryWorkspaces: listRetainedFactoryWorkspacesExternal,
     archiveWorkspaceRecord: archiveWorkspaceRecordExternal,
+    workspaceLock,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,
     projectRegistry,
@@ -3211,6 +3250,7 @@ export async function createPaseoDaemon(
               {
                 coordinatorBootstrap,
                 ownerCommandLedger,
+                workspaceLock,
                 maintenanceRestart: config.maintenanceRestart,
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
@@ -3297,6 +3337,9 @@ export async function createPaseoDaemon(
             leanFactory?.activate();
             checklistMonitoring = true;
             checklistWakes.start();
+            await wsServer.reconcileSidebarState().catch((error: unknown) => {
+              logger.warn({ err: error }, "Sidebar state startup reconciliation failed");
+            });
             wsServer.beginAcceptingConnections();
             void projectFactoryService
               ?.start()

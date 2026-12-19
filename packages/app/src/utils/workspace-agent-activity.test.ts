@@ -712,7 +712,7 @@ describe("workspace thread rows shared across a sidebar", () => {
       edit: (m) => patch(m, "2", { workspaceId: "W3" }),
       changed: 3,
     },
-    { name: "missing parent", edit: (m) => void m.delete("2"), changed: 4 },
+    { name: "missing parent", edit: (m) => void m.delete("2"), changed: 2 },
     { name: "pending archive", pending: new Set(["30"]), changed: 2 },
     { name: "archive canceled", pending: new Set(), changed: 2 },
     {

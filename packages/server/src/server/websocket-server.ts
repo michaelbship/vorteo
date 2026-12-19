@@ -1,4 +1,11 @@
 import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
+import {
+  AgentArchivedError,
+  isAgentArchivedError,
+  isWorkspaceArchivedError,
+  WorkspaceArchivedError,
+  type WorkspaceLifecycleLock,
+} from "./workspace-lifecycle/lock.js";
 import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
@@ -251,6 +258,7 @@ function ownerCommandLedgerFor(config: WebSocketServerConfig, paseoHome: string)
 interface WebSocketServerConfig {
   /** Loaded by the daemon before any thread is shown; a server built without one starts empty. */
   ownerCommandLedger?: OwnerCommandLedger;
+  workspaceLock?: WorkspaceLifecycleLock;
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   allowedOrigins?: Set<string>;
@@ -725,6 +733,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceAutoName: WorkspaceAutoName;
   private readonly downloadTokenStore: DownloadTokenStore;
   private readonly sidebarState: SidebarStateStore;
+  private readonly workspaceLock: WorkspaceLifecycleLock | undefined;
   private readonly paseoHome: string;
   private readonly connectedHosts: ConnectedHosts;
   readonly executionNodes: ExecutionNodeRegistry;
@@ -873,6 +882,7 @@ export class VoiceAssistantWebSocketServer {
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
+    this.workspaceLock = wsConfig.workspaceLock;
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
@@ -955,6 +965,18 @@ export class VoiceAssistantWebSocketServer {
         });
         // Only owner sends follow the account order, so only they are ever held into the queue.
         if (disposition === "queued") throw new Error("An agent message was held unexpectedly.");
+        if (skipped && batch.hasAgentMessages) {
+          const storedTarget = await agentStorage.get(batch.recipientId);
+          if (storedTarget?.archivedAt) {
+            if (storedTarget.workspaceId && workspaceRegistry) {
+              const targetWorkspace = await workspaceRegistry.get(storedTarget.workspaceId);
+              if (!targetWorkspace || targetWorkspace.archivedAt) {
+                throw new WorkspaceArchivedError(storedTarget.workspaceId, batch.recipientId);
+              }
+            }
+            throw new AgentArchivedError(batch.recipientId);
+          }
+        }
         if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
@@ -963,7 +985,10 @@ export class VoiceAssistantWebSocketServer {
         agentManager.assertNoQuotaLatch(recipientId);
         agentManager.assertAgentAccountSignedIn(recipientId);
       },
-      isRefusal: isQuotaAdmissionRefusal,
+      isRefusal: (error) =>
+        isQuotaAdmissionRefusal(error) ||
+        isWorkspaceArchivedError(error) ||
+        isAgentArchivedError(error),
       onError: (err, batch) =>
         isRestartHoldError(err)
           ? this.logger.info(
@@ -2294,9 +2319,23 @@ export class VoiceAssistantWebSocketServer {
     return this.workspaceMatchSuggestionsInstance;
   }
 
+  async reconcileSidebarState(): Promise<void> {
+    if (!this.supportsSidebarState()) return;
+    const [projects, workspaces] = await Promise.all([
+      this.projectRegistry.list(),
+      this.workspaceRegistry.list(),
+    ]);
+    await this.sidebarState.reconcileWithRegistries({
+      serverId: this.serverId,
+      projects,
+      workspaces,
+    });
+  }
+
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
       sidebarState: this.supportsSidebarState() ? this.sidebarState : undefined,
+      workspaceLock: this.workspaceLock,
       coordinatorBootstrap: this.coordinatorBootstrap,
       maintenanceRestart: this.maintenanceRestart,
       connectedHosts: this.connectedHosts,

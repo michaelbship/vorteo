@@ -384,6 +384,12 @@ import {
   archivePersistedWorkspaceRecord,
   archiveWorkspaceContents,
 } from "./workspace-archive-service.js";
+import {
+  AgentArchivedError,
+  isWorkspaceArchivedError,
+  WorkspaceArchivedError,
+  type WorkspaceLifecycleLock,
+} from "./workspace-lifecycle/lock.js";
 import type { ServiceProxySubsystem } from "./service-proxy.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
 import {
@@ -772,6 +778,7 @@ export interface SessionOptions {
    * tests that do not exercise the suggestion construct a session without one.
    */
   workspaceMatchSuggestions?: WorkspaceMatchSuggestions;
+  workspaceLock?: WorkspaceLifecycleLock;
   sidebarState?: SidebarStateStore;
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
@@ -1155,6 +1162,7 @@ export class Session {
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
   private readonly sidebarState: SidebarStateStore | undefined;
+  private readonly workspaceLock: WorkspaceLifecycleLock | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly webPush: WebPush | undefined;
@@ -1243,6 +1251,7 @@ export class Session {
 
   constructor(options: SessionOptions) {
     this.sidebarState = options.sidebarState;
+    this.workspaceLock = options.workspaceLock;
     this.coordinatorBootstrap = options.coordinatorBootstrap;
     this.maintenanceRestart = options.maintenanceRestart;
     const {
@@ -1400,6 +1409,7 @@ export class Session {
       projectRegistry: this.projectRegistry,
       workspaceGitService: this.workspaceGitService,
       isDirectory: (path) => this.filesystem.isDirectory(path),
+      workspaceLock: this.workspaceLock,
       logger: this.sessionLogger,
     });
     this.workspaceRecovery = createWorkspaceRecoveryService({
@@ -1410,10 +1420,13 @@ export class Session {
       getProject: (projectId) => this.projectRegistry.get(projectId),
       isDirectory: (path) => this.filesystem.isDirectory(path),
       unarchiveWorkspace: async (workspace) => {
-        await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+        await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace, {
+          lockHeld: true,
+        });
       },
       unarchiveWorkspaceGuarded: (expected) =>
         unarchiveWorkspaceGuarded(this.workspaceRegistry, expected),
+      workspaceLock: this.workspaceLock,
     });
     this.checkoutSession = new CheckoutSession({
       host: {
@@ -1683,6 +1696,7 @@ export class Session {
       clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
       killTerminalsForWorkspace: (workspaceId) =>
         this.terminalController.killTerminalsForWorkspace(workspaceId),
+      workspaceLock: this.workspaceLock,
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
@@ -1733,8 +1747,12 @@ export class Session {
       logger: this.sessionLogger,
       projectRegistry: this.projectRegistry,
       workspaceRegistry: this.workspaceRegistry,
-      listAgentPayloads: () =>
-        this.listAgentPayloads({ includeUnavailablePersisted: true, includeBackground: true }),
+      listAgentPayloads: (listOptions) =>
+        this.listAgentPayloads({
+          includeUnavailablePersisted: true,
+          includeBackground: true,
+          ...(listOptions?.workspaces ? { workspaces: listOptions.workspaces } : {}),
+        }),
       workspaceLastUserMessageTimes: () => this.agentDirectory.workspaceLastUserMessageTimes(),
       listProviderSubagentActivity: async () => this.agentManager.listProviderSubagentActivity(),
       listTerminalActivityContributions: () => this.listTerminalActivityContributions(),
@@ -5604,6 +5622,7 @@ export class Session {
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           workspaceRegistry: this.workspaceRegistry,
+          workspaceLock: this.workspaceLock,
           artifacts: this.agentManager.previews,
         },
         {
@@ -6127,17 +6146,24 @@ export class Session {
       const removedWorkspaceIds: string[] = [];
       try {
         for (const workspaceId of activeWorkspaceIds) {
-          await archiveWorkspaceContents(
-            {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              killTerminalsForWorkspace: (id) =>
-                this.terminalController.killTerminalsForWorkspace(id),
-              sessionLogger: this.sessionLogger,
-            },
-            workspaceId,
-          );
-          await this.archiveWorkspaceRecord(workspaceId);
+          const archiveOne = async () => {
+            await archiveWorkspaceContents(
+              {
+                agentManager: this.agentManager,
+                agentStorage: this.agentStorage,
+                killTerminalsForWorkspace: (id) =>
+                  this.terminalController.killTerminalsForWorkspace(id),
+                sessionLogger: this.sessionLogger,
+              },
+              workspaceId,
+            );
+            await this.archiveWorkspaceRecord(workspaceId);
+          };
+          if (this.workspaceLock) {
+            await this.workspaceLock.withLock(workspaceId, archiveOne);
+          } else {
+            await archiveOne();
+          }
           removedWorkspaceIds.push(workspaceId);
         }
 
@@ -7219,6 +7245,7 @@ export class Session {
             agentStorage: this.agentStorage,
             logger: this.sessionLogger,
             providerSnapshotManager: this.providerSnapshotManager,
+            getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
             getAgentProfiles: () => this.daemonConfigStore.get().agentProfiles ?? [],
             getSharedProviderConfig: () => this.daemonConfigStore.get(),
             readProfileRouteFacts: this.readProfileRouteFacts,
@@ -7562,6 +7589,7 @@ export class Session {
           paseoHome: this.paseoHome,
           worktreesRoot: this.worktreesRoot,
           providerSnapshotManager: this.providerSnapshotManager,
+          getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
           getAgentProfiles: () => this.daemonConfigStore.get().agentProfiles ?? [],
           getSharedProviderConfig: () => this.daemonConfigStore.get(),
           validateSharedConfiguration: (selection) =>
@@ -8013,7 +8041,7 @@ export class Session {
             requestId,
             requestType: msg.type,
             error: message,
-            code: "agent_resume_failed",
+            code: isWorkspaceArchivedError(error) ? error.code : "agent_resume_failed",
           },
         });
       }
@@ -8270,13 +8298,19 @@ export class Session {
       const message = getErrorMessage(error);
       this.sessionLogger.error({ err: error, agentId }, `Failed to refresh agent ${agentId}`);
       if (requestId) {
+        let code = "agent_refresh_failed";
+        if (isWorkspaceArchivedError(error)) {
+          code = error.code;
+        } else if (error instanceof WorktreeRequestError) {
+          code = error.code;
+        }
         this.emit({
           type: "rpc_error",
           payload: {
             requestId,
             requestType: msg.type,
             error: message,
-            code: error instanceof WorktreeRequestError ? error.code : "agent_refresh_failed",
+            code,
           },
         });
       }
@@ -9274,6 +9308,7 @@ export class Session {
         clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
         killTerminalsForWorkspace: (workspaceId) =>
           this.terminalController.killTerminalsForWorkspace(workspaceId),
+        workspaceLock: this.workspaceLock,
         sessionLogger: this.sessionLogger,
       },
       msg,
@@ -12045,6 +12080,7 @@ export class Session {
           killTerminalsForWorkspace: (workspaceId) =>
             this.terminalController.killTerminalsForWorkspace(workspaceId),
           stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
+          workspaceLock: this.workspaceLock,
           sessionLogger: this.sessionLogger,
         },
         {
@@ -12997,6 +13033,7 @@ export class Session {
       let deliveryStatus: "queued" | undefined;
       const send = async () => {
         if (msg.sourceAgentId) {
+          await this.assertAgentMessageTargetAvailable(agentId);
           const receipt = this.agentMessages.enqueue({
             recipientId: agentId,
             messageId: msg.messageId,
@@ -13118,6 +13155,19 @@ export class Session {
         },
       });
     }
+  }
+
+  private async assertAgentMessageTargetAvailable(agentId: string): Promise<void> {
+    const liveTarget = this.agentManager.getAgent(agentId);
+    const storedTarget = liveTarget ? null : await this.agentStorage.get(agentId);
+    if (!storedTarget?.archivedAt) return;
+    if (storedTarget.workspaceId) {
+      const targetWorkspace = await this.workspaceRegistry.get(storedTarget.workspaceId);
+      if (!targetWorkspace || targetWorkspace.archivedAt) {
+        throw new WorkspaceArchivedError(storedTarget.workspaceId, agentId);
+      }
+    }
+    throw new AgentArchivedError(agentId);
   }
 
   private async handleWaitForFinish(
