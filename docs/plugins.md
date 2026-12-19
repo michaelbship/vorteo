@@ -840,10 +840,15 @@ for the runtime-patching rules the appearance settings share.
 Optional fields refine the expansion. Extra `colors` set derived tones the small palette otherwise
 infers (among them `selection`, which tints the selected sidebar row and the active tab through
 `surfaceSidebarSelected` and `surfaceSelectedTab`, `panel`, the cards' `surfacePanel`, and
-`accentHover`, the primary button's hover fill, which otherwise follows `accentBright`),
+`accentHover`, the primary button's hover fill, which otherwise follows `accentBright`;
+`accentText`, `sidebarHover`, `selectedTab` and `destructiveForeground`, for accent-coloured text,
+the hovered sidebar row, the active tab apart from `selection` and the label on destructive
+buttons, where the derived value reads poorly; a plugin theme's logo is a gradient from its text
+colour to its accent text, in a light theme only once it sets `accentText`),
 `status` replaces the status family (badge tints derive from it), `signalMarks: "colored"`
 maps the [signal tokens](design.md#1-character) to that status family (agent-state marks keep
-the built-in status mark colours, which a plugin theme cannot set yet), `projectIcons: "color"`
+the built-in status mark colours, except `status.held`, the mark of a thread paused until its
+account's usage resets, which otherwise takes the warning mark's colour), `projectIcons: "color"`
 drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
 app's. `shape` sets the desktop [shape tokens](design.md#1-character): each field may only shrink its
 default, within 24px and the default height, with a header of at least 28px that fits its controls;

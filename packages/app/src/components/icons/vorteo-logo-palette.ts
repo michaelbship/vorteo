@@ -14,11 +14,16 @@ const palettes: Record<string, LogoPalette> = {
   neon: { mode: "gradient", start: "#bba4ff", end: "#69c8ff" },
 };
 
+/**
+ * Built-in appearances have their own logo. A theme without one (a plugin theme) draws a gradient
+ * from its text colour to its accent text: always in dark themes, where accent text defaults to
+ * the bright accent, and in light themes only when the theme sets an accent text of its own;
+ * otherwise light themes keep Starship Light's logo.
+ */
 export function logoPalette(theme: Theme): LogoPalette {
-  return (
-    palettes[theme.appearance?.id ?? ""] ??
-    (theme.colorScheme === "light"
-      ? palettes["starship-light"]
-      : { mode: "gradient", start: theme.colors.foreground, end: theme.colors.accentBright })
-  );
+  const own = palettes[theme.appearance?.id ?? ""];
+  if (own) return own;
+  const { foreground, accent, accentText } = theme.colors;
+  if (theme.colorScheme === "light" && accentText === accent) return palettes["starship-light"];
+  return { mode: "gradient", start: foreground, end: accentText };
 }

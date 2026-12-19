@@ -12,6 +12,7 @@ import {
   type PluginThemeOption,
 } from "./themes";
 import { createMarkdownStyles } from "@/components/markdown/styles";
+import { logoPalette } from "@/components/icons/vorteo-logo-palette";
 import { toPluginTheme } from "./theme";
 import type { InstalledPlugin } from "./types";
 
@@ -200,6 +201,59 @@ describe("plugin theme palettes", () => {
       "#2f3a33",
     ]);
     expect(theme.colors.surfacePanel).toBe("#26283a");
+
+    // Accent text, sidebar hover, the active tab, destructive labels and the held mark keep
+    // today's values unless the theme sets them.
+    expect(plain.colors.accentText).toBe(plain.colors.accentBright);
+    expect(plain.colors.surfaceSidebarHover).toBe(plain.colors.surface1);
+    expect(plain.colors.destructiveForeground).toBe("#ffffff");
+    expect(plain.colors.statusDotHeld).toBe(plain.colors.statusDotWarning);
+    const refined: PluginThemeContribution = {
+      ...tinted,
+      colors: {
+        ...tinted.colors,
+        accentText: "#f5c2e7",
+        sidebarHover: "#232334",
+        selectedTab: "#1e1e2e",
+        destructiveForeground: "#000000",
+      },
+      status: {
+        success: "#a6e3a1",
+        danger: "#f38ba8",
+        warning: "#f9e2af",
+        merged: "#cba6f7",
+        held: "#fab387",
+      },
+    };
+    const own = collectPluginThemes([installed("host-a", [refined])], hosts)[0].theme;
+    expect(own.colors).toMatchObject({
+      accentText: "#f5c2e7",
+      surfaceSidebarHover: "#232334",
+      surfaceSidebarSelected: "#2f3a33",
+      surfaceSelectedTab: "#1e1e2e",
+      destructiveForeground: "#000000",
+      statusDotHeld: "#fab387",
+    });
+
+    // The logo of a theme without a built-in one: unchanged until a theme sets its accent text.
+    expect(logoPalette(plain)).toEqual({
+      mode: "gradient",
+      start: plain.colors.foreground,
+      end: plain.colors.accentBright,
+    });
+    expect(logoPalette(own).end).toBe("#f5c2e7");
+    const latte = collectPluginThemes([installed("host-a", [LATTE])], hosts)[0].theme;
+    expect(logoPalette(latte).mode).toBe("rainbow");
+    const latteText: PluginThemeContribution = {
+      ...LATTE,
+      colors: { ...LATTE.colors, accentText: "#1e66f5" },
+    };
+    const ownLatte = collectPluginThemes([installed("host-a", [latteText])], hosts)[0].theme;
+    expect(logoPalette(ownLatte)).toEqual({
+      mode: "gradient",
+      start: ownLatte.colors.foreground,
+      end: "#1e66f5",
+    });
   });
 
   it("keeps the floating frame and stock controls unless a theme asks for docked or hairline", () => {

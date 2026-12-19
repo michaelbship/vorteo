@@ -26,6 +26,7 @@ const testTheme = {
     statusDotSuccess: "#299f51",
     statusDotDanger: "#f12e2f",
     statusDotWarning: "#b37824",
+    statusDotHeld: "#b37824",
     statusDotRunning: "#268ae0",
     accent: "#2563eb",
     accentForeground: "#ffffff",

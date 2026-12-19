@@ -97,6 +97,10 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
     terminalBrightBlack: hexColorSchema.optional(),
     selection: hexColorSchema.optional(),
     panel: hexColorSchema.optional(),
+    accentText: hexColorSchema.optional(),
+    sidebarHover: hexColorSchema.optional(),
+    selectedTab: hexColorSchema.optional(),
+    destructiveForeground: hexColorSchema.optional(),
   }),
   status: z
     .object({
@@ -104,6 +108,7 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
       danger: hexColorSchema,
       warning: hexColorSchema,
       merged: hexColorSchema,
+      held: hexColorSchema.optional(),
     })
     .optional(),
   signalMarks: z.enum(["muted", "colored"]).optional(),
@@ -174,6 +179,7 @@ function buildDarkPluginTheme(contribution: PluginThemeContribution): BaseTheme 
         accent,
         accentBright: colors.accentBright ?? accent,
         accentHover: colors.accentHover,
+        accentText: colors.accentText,
         accentForeground: colors.accentForeground ?? colors.background,
         destructive: colors.destructive ?? darkTheme.colors.destructive,
         terminalBlack: colors.terminalBlack ?? colors.control,
@@ -209,6 +215,7 @@ function buildLightPluginTheme(contribution: PluginThemeContribution): BaseTheme
       accent,
       accentBright: colors.accentBright ?? accent,
       accentHover: colors.accentHover,
+      accentText: colors.accentText,
       accentForeground: colors.accentForeground ?? colors.background,
       primary: colors.foreground,
       primaryForeground: colors.background,
@@ -245,10 +252,15 @@ function refinePluginTheme(base: BaseTheme, contribution: PluginThemeContributio
   if (contribution.signalMarks === "colored")
     colors = { ...colors, ...coloredSignalColors(colors) };
   if (contribution.projectIcons === "color") colors = { ...colors, artworkFilter: "none" };
-  const { selection, panel } = contribution.colors;
+  const { selection, panel, sidebarHover, selectedTab, destructiveForeground } =
+    contribution.colors;
   if (selection)
     colors = { ...colors, surfaceSidebarSelected: selection, surfaceSelectedTab: selection };
   if (panel) colors = { ...colors, surfacePanel: panel };
+  if (sidebarHover) colors = { ...colors, surfaceSidebarHover: sidebarHover };
+  if (selectedTab) colors = { ...colors, surfaceSelectedTab: selectedTab };
+  if (destructiveForeground) colors = { ...colors, destructiveForeground };
+  if (status?.held) colors = { ...colors, statusDotHeld: status.held };
   // Plugin themes have always rendered in the app's typeface, which the appearance updater read
   // from the slot's registered Starship theme; `system` opts into the platform's interface font.
   const appFont = (light ? lightTheme : darkTheme).fontFamily;

@@ -92,6 +92,17 @@ export interface PluginThemeColors {
   selection?: string;
   /** Cards in the card column. Defaults to `sidebar`. */
   panel?: string;
+  /**
+   * Accent-colored text, when neither the accent nor `accentBright` reads well as text. Defaults
+   * to `accent` (light) or `accentBright` (dark).
+   */
+  accentText?: string;
+  /** A hovered sidebar row, when the derived hover is too close to `sidebar`. */
+  sidebarHover?: string;
+  /** The active workspace tab, when it differs from the selected sidebar row. Defaults to `selection`. */
+  selectedTab?: string;
+  /** Text and icons on destructive buttons. Defaults to the built-in value for the appearance. */
+  destructiveForeground?: string;
 }
 
 /** Status hues for success, danger, warning and merged signals; badge tints derive from them. */
@@ -100,6 +111,11 @@ export interface PluginThemeStatusColors {
   danger: string;
   warning: string;
   merged: string;
+  /**
+   * The mark of a thread paused until its account's usage resets. Defaults to the warning mark
+   * colour. The first agent-state mark colour a theme can set.
+   */
+  held?: string;
 }
 
 /**
@@ -160,7 +176,7 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
   status?: PluginThemeStatusColors;
   /**
    * Diff stats, CI and service footnotes, the merged glyph and the context meter. Default `muted`.
-   * Agent-state marks keep the built-in status mark colours, which a theme cannot set yet.
+   * Agent-state marks keep the built-in status mark colours, except the held mark (`status.held`).
    */
   signalMarks?: "muted" | "colored";
   /** Project icon artwork in color or grayscale. Default `monochrome`. */

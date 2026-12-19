@@ -379,6 +379,8 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     ...lightStatusColors,
     ...lightStatusTints,
     ...lightStatusDotColors,
+    // A thread paused until its account's usage resets; a plugin theme may set `status.held`.
+    statusDotHeld: lightStatusDotColors.statusDotWarning,
 
     terminal: {
       background: tint.surface0,
@@ -501,6 +503,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     ...darkStatusColors,
     ...darkStatusTints,
     ...darkStatusDotColors,
+    statusDotHeld: darkStatusDotColors.statusDotWarning,
 
     terminal: {
       background: tint.surface0,
