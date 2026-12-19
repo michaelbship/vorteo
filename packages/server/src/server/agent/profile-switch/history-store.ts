@@ -29,19 +29,10 @@ const SegmentHeaderSchema = z.object({
 });
 type SegmentHeader = z.infer<typeof SegmentHeaderSchema>;
 
-export class SwitchHistoryTooLargeError extends Error {
-  constructor(readonly maxBytes: number) {
-    super(`Switch history exceeds ${Math.round(maxBytes / (1024 * 1024))} MB`);
-    this.name = "SwitchHistoryTooLargeError";
-  }
-}
-
 export interface SwitchSegmentInput {
   switchId: string;
   previousSwitchId: string | null;
   events: Iterable<SwitchHistoryEvent>;
-  /** Refuse the write, leaving nothing behind, once the segment exceeds this many bytes. */
-  maxBytes?: number;
 }
 
 export interface SwitchHistoryReadOptions {
@@ -88,12 +79,7 @@ export class SwitchHistoryStore {
       version: 1,
       previousSwitchId: input.previousSwitchId,
     };
-    await writeSegmentFile(
-      this.segmentPath(agentId, input.switchId),
-      header,
-      input.events,
-      input.maxBytes,
-    );
+    await writeSegmentFile(this.segmentPath(agentId, input.switchId), header, input.events);
   }
 
   /**
@@ -247,34 +233,26 @@ class SegmentWriter {
   private readonly temp: string;
   private readonly digest = createHash("sha256");
   private buffer = "";
-  private bytes = 0;
   events = 0;
 
   private constructor(
     private readonly file: string,
     private readonly handle: fs.FileHandle,
-    private readonly maxBytes: number,
     temp: string,
   ) {
     this.temp = temp;
   }
 
-  static async open(
-    file: string,
-    header: SegmentHeader,
-    maxBytes = Number.POSITIVE_INFINITY,
-  ): Promise<SegmentWriter> {
+  static async open(file: string, header: SegmentHeader): Promise<SegmentWriter> {
     await fs.mkdir(path.dirname(file), { recursive: true });
     const temp = tempPathFor(file);
-    const writer = new SegmentWriter(file, await fs.open(temp, "w"), maxBytes, temp);
+    const writer = new SegmentWriter(file, await fs.open(temp, "w"), temp);
     writer.buffer = `${JSON.stringify(header)}\n`;
     return writer;
   }
 
   async append(event: SwitchHistoryEvent): Promise<void> {
     const line = JSON.stringify(event);
-    this.bytes += Buffer.byteLength(line, "utf8") + 1;
-    if (this.bytes > this.maxBytes) throw new SwitchHistoryTooLargeError(this.maxBytes);
     this.digest.update(line);
     this.buffer += `${line}\n`;
     this.events += 1;
@@ -306,9 +284,8 @@ async function writeSegmentFile(
   file: string,
   header: SegmentHeader,
   events: Iterable<SwitchHistoryEvent>,
-  maxBytes?: number,
 ): Promise<void> {
-  const writer = await SegmentWriter.open(file, header, maxBytes);
+  const writer = await SegmentWriter.open(file, header);
   try {
     for (const event of events) await writer.append(event);
     await writer.finish();
@@ -337,22 +314,17 @@ async function readHeader(file: string): Promise<SegmentHeader> {
   throw new Error(`Switch history segment ${file} is empty`);
 }
 
-async function* readSegmentEvents(file: string): AsyncGenerator<{
-  event: SwitchHistoryEvent;
-  bytes: number;
-}> {
+/** A segment's event lines, unparsed, so a reader can pass over the ones it will not replay. */
+async function* readSegmentLines(file: string): AsyncGenerator<string> {
   let headerRead = false;
   for await (const line of lines(file)) {
-    if (!headerRead) {
-      headerRead = true;
-      continue;
-    }
-    if (!line) continue;
-    yield {
-      event: SwitchHistoryEventSchema.parse(JSON.parse(line)),
-      bytes: Buffer.byteLength(line, "utf8") + 1,
-    };
+    if (!headerRead) headerRead = true;
+    else if (line) yield line;
   }
+}
+
+function parseEvent(line: string): SwitchHistoryEvent {
+  return SwitchHistoryEventSchema.parse(JSON.parse(line));
 }
 
 async function* readChain(
@@ -370,18 +342,20 @@ async function* readChain(
       skipBytes -= segment.bytes;
       continue;
     }
-    let pending: SwitchHistoryEvent | null = null;
-    for await (const { event, bytes } of readSegmentEvents(segment.file)) {
+    let pending: string | null = null;
+    for await (const line of readSegmentLines(segment.file)) {
       if (skipBytes > 0) {
-        skipBytes -= bytes;
+        // Skipped lines are counted, never parsed: a long thread has far more of them than
+        // lines it replays.
+        skipBytes -= Buffer.byteLength(line, "utf8") + 1;
         // Hold the newest skipped event so the latest marker survives any budget.
-        pending = index === last ? event : null;
+        pending = index === last ? line : null;
         continue;
       }
       pending = null;
-      yield event;
+      yield parseEvent(line);
     }
-    if (pending) yield pending;
+    if (pending !== null) yield parseEvent(pending);
   }
 }
 
@@ -522,7 +496,8 @@ async function verifyStagedSegment(switchId: string, segment: StagedSegment): Pr
   const digest = createHash("sha256");
   let count = 0;
   let last: SwitchHistoryEvent | null = null;
-  for await (const { event } of readSegmentEvents(segment.file)) {
+  for await (const line of readSegmentLines(segment.file)) {
+    const event = parseEvent(line);
     digest.update(JSON.stringify(event));
     count += 1;
     last = event;

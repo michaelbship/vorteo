@@ -34,7 +34,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { SwitchHistoryStore } from "./history-store.js";
-import { insertCarriedSwitchMarkers, splitCarriedSwitches } from "./history.js";
+import {
+  insertCarriedSwitchMarkers,
+  selectSwitchSegmentEvents,
+  splitCarriedSwitches,
+} from "./history.js";
 import { readCarriedInstructions } from "./context.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
@@ -347,14 +351,13 @@ class FakeClient implements AgentClient {
 
 class TestSwitchHistory extends SwitchHistoryStore {
   beforeWrite?: () => Promise<void>;
-  testMaxBytes?: number;
 
   override async writeSegment(
     agentId: string,
     input: Parameters<SwitchHistoryStore["writeSegment"]>[1],
   ) {
     await this.beforeWrite?.();
-    return super.writeSegment(agentId, { ...input, maxBytes: this.testMaxBytes ?? input.maxBytes });
+    return super.writeSegment(agentId, input);
   }
 }
 
@@ -1570,7 +1573,7 @@ test("a carried switch whose host may still be opening fails instead of opening 
   }
 });
 
-test("a second native carry skips the oversized fallback segment", async () => {
+test("a second native carry writes only its link segment", async () => {
   const { manager, storage, agent, workdir, second, codex, record, historyDir, cleanup } =
     await switchWithinFamily("carried");
   try {
@@ -1581,11 +1584,6 @@ test("a second native carry skips the oversized fallback segment", async () => {
     });
     codex.carryNativeSession = async ({ handle }) => ({ ...handle, provider: codex.provider });
     const sessionId = manager.getAgent(agent.id)?.persistence?.sessionId;
-    await manager.appendTimelineItem(agent.id, {
-      type: "assistant_message",
-      text: "x".repeat(4_096),
-    });
-    storage.switchHistory.testMaxBytes = 1_024;
     let writes = 0;
     storage.switchHistory.beforeWrite = async () => {
       writes += 1;
@@ -1609,23 +1607,80 @@ test("a second native carry skips the oversized fallback segment", async () => {
       .slice(1)
       .map((line) => JSON.parse(line).item);
     expect(events).toEqual([record.marker, latest?.marker]);
-
-    // If the carry is declined, the limit still protects the saved thread.
-    second.carryNativeSession = async () => null;
-    await expect(
-      manager.switchAgentProfile(agent.id, {
-        config: { provider: second.provider, cwd: workdir },
-        reason: "manual",
-        carriedContextChars: 0,
-      }),
-    ).rejects.toThrow("history since its last switch is too large");
-    expect(second.created).toEqual([]);
-    expect((await storage.get(agent.id))?.provider).toBe(codex.provider);
-    expect((await storage.get(agent.id))?.profileSwitches?.at(-1)).toEqual(latest);
-    expect(readdirSync(historyDir)).toEqual([file]);
   } finally {
     await manager.flush();
     cleanup();
+  }
+});
+
+test("a long thread's segment keeps every row and shortens only tool calls older than a reload's window", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "switch-trim-"));
+  try {
+    const store = new SwitchHistoryStore({
+      directory: () => directory,
+      logger: createTestLogger(),
+    });
+    const shell = (callId: string): AgentTimelineItem => ({
+      type: "tool_call",
+      callId,
+      name: "Bash",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "shell",
+        command: `run ${callId}`,
+        output: callId.repeat(8_000),
+        exitCode: 0,
+      },
+    });
+    const items: AgentTimelineItem[] = [
+      { type: "user_message", text: "m".repeat(60_000) },
+      shell("old"),
+      { type: "assistant_message", text: "Done." },
+      shell("new"),
+    ];
+    const rows = items.map((item, index) => ({
+      seq: index + 1,
+      timestamp: `2026-05-01T10:0${index}:00.000Z`,
+      item,
+    }));
+    const marker: AgentTimelineItem & { type: "profile_switch" } = {
+      type: "profile_switch",
+      switchId: randomUUID(),
+      reason: "manual",
+      from: { provider: "codex" },
+      to: { provider: "claude" },
+      carriedContextChars: 0,
+    };
+    const record = { switchedAt: "2026-05-01T10:09:00.000Z", marker };
+    const replayBytes = 40_000;
+    await store.writeSegment("agent", {
+      switchId: marker.switchId,
+      previousSwitchId: null,
+      events: selectSwitchSegmentEvents(rows, null, record, replayBytes),
+    });
+    const read = async (maxBytes?: number) => {
+      const events = await store.read("agent", marker.switchId, { maxBytes });
+      if (!events) throw new Error("Missing segment");
+      const seen: AgentTimelineItem[] = [];
+      for await (const event of events) seen.push(event.item);
+      return seen;
+    };
+
+    // Everything is on disk: the message whole, the old tool call identifiable but short.
+    const saved = await read();
+    expect(saved).toHaveLength(5);
+    expect(saved[0]).toEqual(items[0]);
+    expect(saved[1]).toMatchObject({ callId: "old", detail: { command: "run old" } });
+    expect(JSON.stringify(saved[1]).length).toBeLessThan(4 * 1024);
+    expect(saved.slice(2)).toEqual([items[2], items[3], marker]);
+
+    // A reload within the budget skips the oldest rows and still ends on the exact ones.
+    const replayed = await read(replayBytes);
+    expect(replayed).not.toContainEqual(items[0]);
+    expect(replayed.slice(-3)).toEqual([items[2], items[3], marker]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -2806,7 +2861,6 @@ test("a cold profile switch retains recovered owner commands and their provenanc
     await storage.switchHistory.writeSegment(agent.id, {
       switchId: legacyId,
       previousSwitchId: null,
-      maxBytes: 20_000,
       events: [
         {
           timestamp: "2026-05-01T10:03:00.000Z",
