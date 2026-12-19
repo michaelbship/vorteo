@@ -2,8 +2,7 @@
  * The settings catalog: every settings section, the panes each section stacks,
  * and a searchable entry for every setting a pane renders.
  *
- * Settings render as one continuous column of sections. Each pane reuses an
- * existing settings component; the catalog only decides order, grouping,
+ * Each pane reuses an existing settings component. The catalog decides order, grouping,
  * availability and search. Keep it free of React so search and coverage tests
  * run in plain Node.
  *

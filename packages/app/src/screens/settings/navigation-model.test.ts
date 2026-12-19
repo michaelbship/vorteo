@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
-import { sectionForPath, settingsLink, matchPanes } from "./navigation-model";
-import { SETTINGS_SECTIONS, panesForSection } from "@/settings-catalog/catalog";
+import {
+  sectionForPath,
+  settingsLink,
+  matchPanes,
+  visibleSettingsSections,
+} from "./navigation-model";
+import { searchSettings } from "@/settings-catalog/search";
+import { SETTINGS_SECTIONS, getPane, panesForSection } from "@/settings-catalog/catalog";
 const context = {
   isDesktopApp: true,
   isWeb: true,
@@ -23,15 +29,40 @@ it("resolves old addresses and preserves precise row links", () => {
     "/settings/appearance?setting=appearance.theme",
   );
 });
+const sections = SETTINGS_SECTIONS.map((section) => ({
+  id: section.id,
+  label: section.label,
+  panes: panesForSection(section.id, context),
+}));
 it("finds moved panes by their row or section terms", () => {
-  const sections = SETTINGS_SECTIONS.map((section) => ({
-    id: section.id,
-    label: section.label,
-    panes: panesForSection(section.id, context),
-  }));
   expect(matchPanes(sections, "terminal")).toContain("terminal.terminal");
   expect(matchPanes(sections, "System")).toContain("general.about");
   expect(matchPanes(sections, "Workers")).toContain("environments.environments");
   expect(matchPanes(sections, "Skills")).toContain("agents.skills");
   expect(matchPanes(sections, "Plugins")).toContain("plugins.plugins");
+});
+
+it("replaces the current desktop page when a jump targets a pane in another section", () => {
+  const view = { kind: "section", section: "profiles" } as const;
+  const target = getPane("system.health")!;
+  const displayed = visibleSettingsSections(sections, target.section, view, false);
+  expect(displayed.map(({ id }) => id)).toEqual([target.section]);
+  expect(displayed[0]?.panes).toContain(target);
+});
+
+it("searches across desktop pages and shows only the chosen result's section after selection", () => {
+  const view = { kind: "section", section: "profiles" } as const;
+  const target = getPane("appearance.appearance")!;
+  const entry = {
+    id: "appearance.theme",
+    label: "Theme",
+    pane: target.id,
+    section: target.section,
+  };
+  const searching = visibleSettingsSections(sections, "profiles", view, true);
+  expect(searching).toBe(sections);
+  const [result] = searchSettings([entry], "theme");
+  const displayed = visibleSettingsSections(sections, result.entry.section, view, false);
+  expect(displayed.map(({ id }) => id)).toEqual(["appearance"]);
+  expect(displayed[0]?.panes).toContain(target);
 });

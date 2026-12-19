@@ -6,7 +6,19 @@ import {
   resolveSettingsTarget,
   type SettingsSectionId,
 } from "@/settings-catalog/catalog";
+import type { SettingsView } from "@/navigation/settings-navigation";
 import type { SettingsPageSection } from "./settings-scroll-page";
+
+export function visibleSettingsSections(
+  sections: SettingsPageSection[],
+  sectionId: SettingsSectionId,
+  view: SettingsView,
+  searching: boolean,
+): SettingsPageSection[] {
+  if (view.kind !== "section" || searching) return sections;
+  const current = sections.filter((section) => section.id === sectionId);
+  return current.length > 0 ? current : sections;
+}
 
 /**
  * The section the address names. Host overview addresses
