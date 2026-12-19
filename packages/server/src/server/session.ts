@@ -21,6 +21,7 @@ import {
   type BootstrapReviewService,
 } from "./execution-installation/coordinator-bootstrap-session.js";
 import { assertInstallationProviderRemoval } from "./execution-installation/settings/provider-admission.js";
+import { readInstallationProfileConfig } from "./execution-installation/profiles/admission.js";
 import {
   assertWorkspaceNotFactoryManaged,
   assertWorkspaceNotSystemManaged,
@@ -4146,6 +4147,8 @@ export class Session {
         return this.handleMoveAgentRequest(msg);
       case "agent.profile.switch.request":
         return this.handleAgentProfileSwitchRequest(msg, source);
+      case "agent.profile.apply_updates.request":
+        return this.handleAgentProfileApplyUpdatesRequest(msg);
       case "agent.history_lookup.disable.request":
         return this.handleHistoryLookupDisableRequest(msg);
       default:
@@ -7261,6 +7264,54 @@ export class Session {
           agentId,
           accepted: false,
           error: getErrorMessageOr(error, "Failed to switch the thread's account"),
+        },
+      });
+    }
+  }
+
+  private async handleAgentProfileApplyUpdatesRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.apply_updates.request" }>,
+  ): Promise<void> {
+    const { requestId, dryRun = false } = msg;
+    try {
+      const settings = await readInstallationProfileConfig(this.daemonConfigStore.get());
+      const authority = await this.daemonConfigStore.readInstallationSettingsAuthority();
+      const installation = authority
+        ? {
+            definitions: authority.settings.skillLibrary ?? [],
+            excludedIdentities:
+              authority.settings.resourceExclusions[authority.serverId]?.skillIdentities ?? [],
+          }
+        : undefined;
+      const items = await this.agentManager.applyProfileUpdates({
+        profileId: msg.profileId,
+        agentIds: msg.agentIds,
+        dryRun,
+        applyInstructions: msg.applyInstructions,
+        applySkills: msg.applySkills,
+        applyHelperCaps: msg.applyHelperCaps,
+        applyQuotaReserve: msg.applyQuotaReserve,
+        applyEffortAndPermissions: msg.applyEffortAndPermissions,
+        settings,
+        installation,
+        ...(this.serverId ? { serverId: this.serverId } : {}),
+      });
+      this.emit({
+        type: "agent.profile.apply_updates.response",
+        payload: { requestId, dryRun, items, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, requestId, profileId: msg.profileId },
+        "session: agent.profile.apply_updates error",
+      );
+      this.emit({
+        type: "agent.profile.apply_updates.response",
+        payload: {
+          requestId,
+          dryRun,
+          items: [],
+          error: getErrorMessageOr(error, "Failed to apply profile updates to threads"),
         },
       });
     }

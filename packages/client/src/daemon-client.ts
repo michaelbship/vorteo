@@ -219,6 +219,7 @@ import type {
   AgentConfigApply,
   AgentProfileSwitchRequestMessage,
   AgentProfileSwitchResult,
+  AgentProfileThreadUpdateItem,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
 } from "@getpaseo/protocol/messages";
@@ -6166,6 +6167,60 @@ export class DaemonClient {
       throw new Error(payload.error ?? "Failed to propose skill change.");
     }
     return payload.proposal;
+  }
+
+  /**
+   * Inspects (`dryRun: true`) or applies updated saved-profile lossless rules (instructions,
+   * skills, helper caps, quota reserve, and default effort/permissions) to existing threads on
+   * their next message. Gated on `server_info.features.agentProfileApplyUpdates`.
+   */
+  async applyProfileUpdates(input: {
+    profileId?: string;
+    agentIds?: readonly string[];
+    dryRun?: boolean;
+    applyInstructions?: boolean;
+    applySkills?: boolean;
+    applyHelperCaps?: boolean;
+    applyQuotaReserve?: boolean;
+    applyEffortAndPermissions?: boolean;
+  }): Promise<{ dryRun: boolean; items: AgentProfileThreadUpdateItem[] }> {
+    if (this.lastServerInfoMessage?.features?.agentProfileApplyUpdates !== true) {
+      throw new Error("Update the host to apply profile updates to existing threads.");
+    }
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.profile.apply_updates.request",
+      ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+      ...(input.agentIds !== undefined ? { agentIds: [...input.agentIds] } : {}),
+      ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
+      ...(input.applyInstructions !== undefined
+        ? { applyInstructions: input.applyInstructions }
+        : {}),
+      ...(input.applySkills !== undefined ? { applySkills: input.applySkills } : {}),
+      ...(input.applyHelperCaps !== undefined ? { applyHelperCaps: input.applyHelperCaps } : {}),
+      ...(input.applyQuotaReserve !== undefined
+        ? { applyQuotaReserve: input.applyQuotaReserve }
+        : {}),
+      ...(input.applyEffortAndPermissions !== undefined
+        ? { applyEffortAndPermissions: input.applyEffortAndPermissions }
+        : {}),
+      requestId,
+    });
+    const payload = await this.sendRequest({
+      requestId,
+      message,
+      timeout: PROFILE_SWITCH_TIMEOUT_MS,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "agent.profile.apply_updates.response") return null;
+        if (msg.payload.requestId !== requestId) return null;
+        return msg.payload;
+      },
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return { dryRun: payload.dryRun, items: payload.items };
   }
 
   private requireHeldRestart(options: RestartServerOptions | undefined): HeldRestart | undefined {

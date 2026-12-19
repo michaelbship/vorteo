@@ -147,6 +147,10 @@ hosts never receive these requests; older clients ignore the feature flag. `conn
 password-authenticated owner app session.
 `COMPAT(privateSkillsRepo)`, added 2026-12-19; retain gate through 2027-06-19.
 
+### Applying saved profile updates to existing threads
+
+The optional `server_info.features.agentProfileApplyUpdates` capability gates `agent.profile.apply_updates.request` and `.response`. Clients require `true` before sending a `dryRun` check or a live apply. An update applies the saved profile's custom instructions, skill policy, helper caps and team, quota reserve policy, and the effort and permissions of the thread's matching model line (switchable with the optional `applyHelperCaps`, `applyQuotaReserve` and `applyEffortAndPermissions` booleans, reported with the optional `helperCapsChanged`, `quotaReserveChanged` and `effortAndPermissionsChanged` item booleans), without changing the thread's model or history. Node access changes never touch a running thread and are reported with `nodeAccessRequiresRecreate: true`. A change the provider cannot confirm, or that a busy session only takes after it restarts, is saved and reported with the optional `appliesAfterRestart`. A thread that moved to another profile while a batch waited is reported as skipped. Older hosts never receive the request; older clients ignore the flag and the optional fields. `COMPAT(agentProfileApplyUpdates)`, added 2026-12-16; retain the gate through 2027-06-16.
+
 ### Native session refusals and continuing in a copy
 
 `send_agent_message_response` may carry an optional `refusal` when the thread's native session

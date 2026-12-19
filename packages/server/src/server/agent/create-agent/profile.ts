@@ -53,7 +53,8 @@ function lookupWorkerProfile(
   return library ? resolveProfileReference(library, workerId, settings?.providers) : undefined;
 }
 
-function resolveWorkerProfile(
+/** A worker member as a launch resolves it; refuses what a launch would refuse. */
+export function resolveWorkerProfile(
   profile: AgentProfile,
   workerId: string,
   profiles: readonly AgentProfile[],
@@ -154,14 +155,23 @@ function findMatchingLibraryModelEntry(
   const entries = profileModels(target);
   const exact = entries.find((entry) => entry.provider === provider);
   if (exact) return exact;
+  return entries.find((entry) => genericEntryServes(entry.provider, provider, providers));
+}
+
+/**
+ * Whether a profile line that does not name `provider` exactly still serves it: only a generic
+ * line naming a provider type serves an account of that type. A line naming a specific account
+ * or gateway serves that account only. Shared by launches and by profile updates (row U30).
+ */
+export function genericEntryServes(
+  entryProvider: string,
+  provider: string,
+  providers: MutableDaemonConfig["providers"] | undefined,
+): boolean {
   const providerMap = providers ?? {};
-  const targetType = resolveProviderType(provider, providerMap);
-  return entries.find((entry) => {
-    const entryType = resolveProviderType(entry.provider, providerMap);
-    // An entry naming a specific account or gateway only matches that exact account.
-    if (entry.provider !== entryType) return false;
-    return entryType === targetType;
-  });
+  const entryType = resolveProviderType(entryProvider, providerMap);
+  if (entryProvider !== entryType) return false;
+  return entryType === resolveProviderType(provider, providerMap);
 }
 
 function buildLibrarySelection(

@@ -22949,3 +22949,865 @@ test("a running thread takes up changed skills at its next turn, skips chat-only
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+// A saved profile whose permission mode changes, applied to threads that are already running.
+function profileUpdateFixture() {
+  const entry = { provider: "codex", model: "gpt-5.4" };
+  const frozen = {
+    id: "shared-profile/any/site-planner",
+    name: "Site Planner",
+    provider: "codex",
+    profileVersion: 2,
+    instructions: "Check timber tolerances first.",
+    models: [{ ...entry, modeId: "default" }],
+  } as const;
+  const saved = {
+    ...frozen,
+    models: [{ ...entry, modeId: "auto" }],
+  };
+  const settings = {
+    mcp: { injectIntoAgents: false },
+    providers: {},
+    profileLibrary: { version: 2, defaultProfileId: frozen.id, aliases: {}, profiles: [saved] },
+  } as unknown as import("../execution-installation/profiles/admission.js").AdmittedProfileConfig;
+  const config = (cwd: string): AgentSessionConfig => ({
+    provider: "codex",
+    model: "gpt-5.4",
+    modeId: "default",
+    cwd,
+    profileLaunch: { profile: structuredClone(frozen) as never },
+  });
+  return { frozen, saved, settings, config };
+}
+
+class ModeRecordingSession extends SteeringTestSession {
+  readonly modeCalls: string[] = [];
+  failMode: Error | null = null;
+  held: ReturnType<typeof deferred<void>> | null = null;
+  entered = deferred<void>();
+
+  override async setMode(modeId?: string): Promise<void> {
+    this.modeCalls.push(String(modeId));
+    this.entered.resolve();
+    if (this.held) await this.held.promise;
+    if (this.failMode) throw this.failMode;
+  }
+}
+
+function profileUpdateManager(sessions: ModeRecordingSession[]) {
+  const queue = [...sessions];
+  return new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return queue.shift()!;
+        }
+      })(),
+    },
+    logger,
+  });
+}
+
+test.each([
+  { kind: "effort refused after the mode would widen", refused: true },
+  { kind: "mode refused", refused: true },
+  { kind: "speed tier the profile no longer sets", refused: false },
+  { kind: "toggle the profile no longer sets", refused: false },
+  { kind: "speed tier the provider does not describe", refused: false },
+] as const)(
+  "a live profile update that is refused midway changes nothing: $kind",
+  async ({ kind }) => {
+    const fixture = profileUpdateFixture();
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-midway-"));
+    const calls: Array<[string, unknown]> = [];
+    const session = new (class extends ModeRecordingSession {
+      mode = "default";
+      override async setMode(id?: string): Promise<void> {
+        if (kind === "mode refused") throw new Error("refused mode");
+        this.mode = id ?? "default";
+      }
+      override async getCurrentMode(): Promise<string> {
+        return this.mode;
+      }
+      async setThinkingOption(id: string | null): Promise<void> {
+        calls.push(["effort", id]);
+        if (kind === "effort refused after the mode would widen")
+          throw new Error("effort unavailable");
+      }
+      async setFeature(id: string, value: unknown): Promise<void> {
+        calls.push([id, value]);
+        if (id === "service_tier" && typeof value !== "string")
+          throw new Error("speed must be a string");
+      }
+      override get features() {
+        return [
+          {
+            type: "select" as const,
+            id: "service_tier",
+            label: "Speed",
+            value: "default",
+            options: [
+              { id: "default", label: "Default" },
+              { id: "fast", label: "Fast" },
+            ],
+          },
+          { type: "toggle" as const, id: "plan_mode", label: "Plan", value: false },
+        ].filter(
+          (feature) =>
+            kind !== "speed tier the provider does not describe" || feature.id !== "service_tier",
+        );
+      }
+    })({ provider: "codex", cwd: workdir });
+    const manager = profileUpdateManager([session]);
+    try {
+      const before: Record<string, Record<string, unknown>> = {
+        "speed tier the profile no longer sets": { service_tier: "fast" },
+        "toggle the profile no longer sets": { plan_mode: true },
+        "speed tier the provider does not describe": { service_tier: "fast" },
+      };
+      const beforeFeatures = before[kind];
+      const config = fixture.config(workdir);
+      if (beforeFeatures && config.profileLaunch) {
+        config.featureValues = beforeFeatures;
+        config.profileLaunch.profile.models = [
+          { ...fixture.frozen.models[0], featureValues: beforeFeatures },
+        ];
+      }
+      const thinking =
+        kind === "effort refused after the mode would widen" ? { thinkingOptionId: "high" } : {};
+      const settings = {
+        ...fixture.settings,
+        profileLibrary: {
+          ...fixture.settings.profileLibrary!,
+          profiles: [{ ...fixture.saved, models: [{ ...fixture.saved.models[0], ...thinking }] }],
+        },
+      } as typeof fixture.settings;
+      const agent = await manager.createAgent(config, undefined, { workspaceId: undefined });
+      const [item] = await manager.applyProfileUpdates({
+        profileId: fixture.frozen.id,
+        agentIds: [agent.id],
+        settings,
+      });
+      if (kind === "effort refused after the mode would widen" || kind === "mode refused") {
+        expect(item?.outcome).toBe("error");
+        expect(session.mode).toBe("default");
+        expect(manager.getAgent(agent.id)?.config.modeId).toBe("default");
+      } else if (kind === "speed tier the provider does not describe") {
+        // Nothing is guessed for a setting the provider does not describe: it is not sent, and the
+        // change applies when the session restarts.
+        expect(item?.outcome).toBe("updated");
+        expect(item?.appliesAfterRestart).toBe(true);
+        expect(calls.filter(([id]) => id === "service_tier")).toEqual([]);
+      } else {
+        expect(item?.outcome).toBe("updated");
+        expect(calls).toContainEqual(
+          kind === "speed tier the profile no longer sets"
+            ? ["service_tier", "default"]
+            : ["plan_mode", false],
+        );
+      }
+    } finally {
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("applying a profile update waits for a mode change already running on the thread", async () => {
+  const fixture = profileUpdateFixture();
+  const session = new ModeRecordingSession({ provider: "codex", cwd: process.cwd() });
+  session.held = deferred<void>();
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-lock-"));
+  const manager = profileUpdateManager([session]);
+  try {
+    const agent = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: undefined,
+    });
+    const modeChange = manager.setAgentMode(agent.id, "plan");
+    await session.entered.promise;
+    const applying = manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      settings: fixture.settings,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(session.modeCalls).toEqual(["plan"]);
+
+    session.held.resolve();
+    await modeChange;
+    const [item] = await applying;
+    expect(item?.outcome).toBe("updated");
+    expect(session.modeCalls).toEqual(["plan", "auto"]);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a thread the provider refuses keeps its settings and does not stop the rest of a bulk apply", async () => {
+  const fixture = profileUpdateFixture();
+  const refusing = new ModeRecordingSession({ provider: "codex", cwd: process.cwd() });
+  refusing.failMode = new Error("mode refused by provider");
+  const accepting = new ModeRecordingSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-error-"));
+  const manager = profileUpdateManager([refusing, accepting]);
+  try {
+    const first = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: undefined,
+    });
+    const second = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: undefined,
+    });
+    const items = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      agentIds: [first.id, second.id],
+      settings: fixture.settings,
+    });
+
+    expect(items.map((item) => [item.agentId, item.outcome])).toEqual([
+      [first.id, "error"],
+      [second.id, "updated"],
+    ]);
+    expect(items[0]?.error).toContain("mode refused by provider");
+    expect(manager.getAgent(first.id)?.config.modeId).toBe("default");
+    expect(manager.getAgent(first.id)?.config.profileLaunch?.profile.models?.[0]?.modeId).toBe(
+      "default",
+    );
+    expect(manager.getAgent(second.id)?.config.modeId).toBe("auto");
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("instructions changed on a busy thread are reported as applying after it restarts", async () => {
+  const fixture = profileUpdateFixture();
+  const session = new ModeRecordingSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-busy-"));
+  const manager = profileUpdateManager([session]);
+  try {
+    const agent = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: undefined,
+    });
+    const run = manager.streamAgent(agent.id, "go");
+    void (async () => {
+      for await (const _event of run) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+
+    const settings = {
+      ...fixture.settings,
+      profileLibrary: {
+        ...fixture.settings.profileLibrary!,
+        profiles: [{ ...fixture.saved, instructions: "Check cabinet clearances first." }],
+      },
+    } as typeof fixture.settings;
+    const [item] = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      applyEffortAndPermissions: false,
+      settings,
+    });
+    expect(item?.outcome).toBe("updated");
+    expect(item?.instructionsChanged).toBe(true);
+    expect(item?.appliesAfterRestart).toBe(true);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+function storedProfileUpdateManager(workdir: string) {
+  const registry = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return new ModeRecordingSession({ provider: "codex", cwd: process.cwd() });
+        }
+      })(),
+    },
+    registry,
+    logger,
+  });
+  return { registry, manager };
+}
+
+test("a profile update on a stored thread that is not loaded is saved and reported as updated", async () => {
+  const fixture = profileUpdateFixture();
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-stored-"));
+  const { registry, manager } = storedProfileUpdateManager(workdir);
+  try {
+    const agent = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: randomUUID(),
+    });
+    await manager.closeAgent(agent.id);
+    expect(manager.getAgent(agent.id)).toBeNull();
+
+    const settings = {
+      ...fixture.settings,
+      profileLibrary: {
+        ...fixture.settings.profileLibrary!,
+        profiles: [{ ...fixture.saved, instructions: "Check cabinet clearances first." }],
+      },
+    } as typeof fixture.settings;
+    const [item] = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      agentIds: [agent.id],
+      settings,
+    });
+
+    expect(item?.outcome).toBe("updated");
+    expect(item?.error).toBeUndefined();
+    expect(item?.instructionsChanged).toBe(true);
+    expect((await registry.get(agent.id))?.config.profileLaunch?.profile.instructions).toBe(
+      "Check cabinet clearances first.",
+    );
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a worker needs a fresh usage reading after its stored supervisor's profile reserve changes", async () => {
+  const fixture = profileUpdateFixture();
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-stored-profile-reserve-"));
+  const registry = new AgentStorage(join(workdir, "agents"), logger);
+  const now = () => 1000;
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry,
+    logger,
+    now,
+  });
+  const previousPolicy = { kind: "protected", cruisePct: 20, redlinePct: 10 } as const;
+  const updatedPolicy = { ...previousPolicy, cruisePct: 30 };
+  try {
+    const supervisor = await manager.createAgent(
+      {
+        ...fixture.config(workdir),
+        quotaReserve: {
+          policy: previousPolicy,
+          state: { kind: "ready", revision: 0, changedAt: new Date(0).toISOString() },
+        },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await manager.closeAgent(supervisor.id);
+    await manager.updateQuotaReserveState(supervisor.id, {
+      trigger: "observation",
+      observation: {
+        windows: [{ id: "weekly", label: "Weekly", remainingPct: 25 }],
+        requiredWindowIds: ["weekly"],
+        observedAtMs: now(),
+        nowMs: now(),
+        maxAgeMs: 30_000,
+      },
+    });
+    const worker = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
+    });
+    expect(manager.getAgent(supervisor.id)).toBeNull();
+    await manager.prepareQuotaReserveAdmission(worker.id);
+
+    const [item] = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      agentIds: [supervisor.id],
+      applyEffortAndPermissions: false,
+      settings: {
+        ...fixture.settings,
+        profileLibrary: {
+          ...fixture.settings.profileLibrary!,
+          profiles: [{ ...fixture.saved, quotaReservePolicy: updatedPolicy }],
+        },
+      },
+    });
+    expect(item).toMatchObject({ outcome: "updated", quotaReserveChanged: true });
+    expect((await registry.get(supervisor.id))?.config.quotaReserve?.policy).toEqual(updatedPolicy);
+    await expect(manager.prepareQuotaReserveAdmission(worker.id)).rejects.toMatchObject({
+      reason: "usage_unavailable",
+    });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A held thread that keeps its asking mode needs an import hold, which this change does not add.
+test("a mode change reaches a stored thread that is not loaded", async () => {
+  const fixture = profileUpdateFixture();
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-stored-mode-"));
+  const { registry, manager } = storedProfileUpdateManager(workdir);
+  try {
+    const agent = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: randomUUID(),
+    });
+    await manager.closeAgent(agent.id);
+    // A stored record keeps the provider beside its config, not inside it.
+    expect((await registry.get(agent.id))?.config.provider).toBeUndefined();
+
+    const [item] = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      agentIds: [agent.id],
+      settings: fixture.settings,
+    });
+
+    const stored = await registry.get(agent.id);
+    expect({ outcome: item?.outcome, mode: stored?.config.modeId }).toEqual({
+      outcome: "updated",
+      mode: "auto",
+    });
+    expect(stored?.config.provider).toBeUndefined();
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a profile update cannot raise a thread above the agent that started it", async () => {
+  const fixture = profileUpdateFixture();
+  const frozenFor = (row: {
+    childProvider?: string;
+    childMode?: string;
+    childFeatures?: object;
+  }) => ({
+    ...fixture.frozen,
+    provider: row.childProvider ?? "codex",
+    models: [
+      {
+        provider: row.childProvider ?? "codex",
+        model: "gpt-5.4",
+        modeId: row.childMode ?? "auto",
+        ...(row.childFeatures ? { featureValues: row.childFeatures } : {}),
+      },
+    ],
+  });
+  const raised = (
+    row: { childProvider?: string; childMode?: string },
+    modeId: string | null,
+    featureValues?: Record<string, boolean>,
+  ) => ({
+    ...frozenFor(row),
+    models: [
+      {
+        provider: row.childProvider ?? "codex",
+        model: "gpt-5.4",
+        ...(modeId === null ? {} : { modeId }),
+        ...(featureValues ? { featureValues } : {}),
+      },
+    ],
+  });
+  const rows = [
+    {
+      name: "running child raised above its supervisor",
+      stored: false,
+      creator: true,
+      saved: "full-access",
+      refused: true,
+    },
+    {
+      name: "stored child raised above its supervisor",
+      stored: true,
+      creator: true,
+      saved: "full-access",
+      refused: true,
+    },
+    {
+      name: "running child given the owner's browser",
+      stored: false,
+      creator: true,
+      saved: "auto",
+      features: { chrome: true },
+      refused: true,
+    },
+    {
+      name: "running child kept within its supervisor",
+      stored: false,
+      creator: true,
+      saved: "read-only",
+      refused: false,
+    },
+    {
+      name: "child already above its supervisor, raised further",
+      stored: false,
+      creator: true,
+      supervisorMode: "read-only",
+      saved: "full-access",
+      refused: true,
+    },
+    {
+      name: "child already above its supervisor, access unchanged",
+      stored: false,
+      creator: true,
+      supervisorMode: "read-only",
+      saved: "auto",
+      features: { fast_mode: true },
+      refused: false,
+    },
+    {
+      name: "child moved to a mode the ceiling does not know",
+      stored: false,
+      creator: true,
+      saved: "madeUpMode",
+      refused: true,
+    },
+    {
+      name: "child of another provider given automatic approval where its mode is unresolved",
+      stored: false,
+      creator: true,
+      supervisorProvider: "claude",
+      supervisorMode: "default",
+      childProvider: "opencode",
+      childMode: "build",
+      saved: "build",
+      features: { auto_accept: true },
+      refused: true,
+    },
+    {
+      name: "supervisor in a mode the table does not map",
+      stored: false,
+      creator: true,
+      supervisorMode: "madeUpSupervisorMode",
+      saved: "full-access",
+      refused: true,
+    },
+    {
+      name: "unresolved child, features only turned off",
+      stored: false,
+      creator: true,
+      supervisorProvider: "claude",
+      supervisorMode: "default",
+      childProvider: "opencode",
+      childMode: "build",
+      childFeatures: { auto_accept: true },
+      saved: "build",
+      features: { auto_accept: false },
+      refused: false,
+    },
+    {
+      name: "child moved to a machine-reviewed mode in the same tier",
+      stored: false,
+      creator: true,
+      supervisorProvider: "claude",
+      supervisorMode: "default",
+      childProvider: "claude",
+      childMode: "default",
+      saved: "auto",
+      refused: true,
+    },
+    {
+      name: "child moved to a mode that writes without asking in the same tier",
+      stored: false,
+      creator: true,
+      supervisorProvider: "claude",
+      supervisorMode: "default",
+      childProvider: "claude",
+      childMode: "default",
+      saved: "acceptEdits",
+      refused: true,
+    },
+    {
+      name: "child moved to the reviewer-answered mode of its provider",
+      stored: false,
+      creator: true,
+      supervisorProvider: "codex",
+      supervisorMode: "auto",
+      childProvider: "codex",
+      childMode: "auto",
+      saved: "auto-review",
+      refused: true,
+    },
+    {
+      // Truthful rule: an agent can answer this child's prompts, so
+      // raising it from read-only to an asking mode is refused under an asking supervisor.
+      name: "account-named child raised from read-only to asking under an asking supervisor",
+      stored: false,
+      creator: true,
+      supervisorProvider: "claude-account-x",
+      supervisorMode: "default",
+      childProvider: "claude-account-x",
+      childMode: "plan",
+      saved: "default",
+      refused: true,
+    },
+    {
+      name: "account-named child raised from read-only to asking under an unattended supervisor",
+      stored: false,
+      creator: true,
+      supervisorProvider: "claude-account-x",
+      supervisorMode: "bypassPermissions",
+      childProvider: "claude-account-x",
+      childMode: "plan",
+      saved: "default",
+      refused: false,
+    },
+    {
+      name: "account-named child raised above its supervisor",
+      stored: false,
+      creator: true,
+      supervisorProvider: "claude-account-x",
+      supervisorMode: "default",
+      childProvider: "claude-account-x",
+      childMode: "default",
+      saved: "bypassPermissions",
+      refused: true,
+    },
+    {
+      name: "owner-launched thread, unchanged",
+      stored: false,
+      creator: false,
+      saved: "full-access",
+      refused: false,
+    },
+    {
+      name: "child's mode cleared, so it would launch with its provider's default",
+      stored: false,
+      creator: true,
+      saved: null,
+      refused: true,
+    },
+    {
+      name: "child raised while its supervisor is not loaded",
+      stored: false,
+      creator: true,
+      supervisorClosed: true,
+      saved: "full-access",
+      refused: true,
+    },
+    {
+      name: "child on an account the settings do not know",
+      stored: false,
+      creator: true,
+      childProvider: "account-unknown",
+      childMode: "read-only",
+      saved: "full-access",
+      refused: true,
+    },
+    {
+      name: "child's feature outside the access table changed, which cannot be judged",
+      stored: false,
+      creator: true,
+      supervisorMode: "read-only",
+      childMode: "read-only",
+      childFeatures: { made_up_feature: true },
+      saved: "read-only",
+      features: { made_up_feature: false },
+      refused: true,
+    },
+    {
+      name: "child given a mode from another provider's table",
+      stored: false,
+      creator: true,
+      saved: "bypassPermissions",
+      refused: true,
+    },
+  ];
+  for (const row of rows) {
+    const sessions: ModeRecordingSession[] = [];
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-ceiling-"));
+    const registry = new AgentStorage(join(workdir, "agents"), logger);
+    const manager = new AgentManager({
+      clients: Object.fromEntries(
+        ["codex", "claude", "opencode", "claude-account-x", "account-unknown"].map((provider) => [
+          provider,
+          new (class extends TestAgentClient {
+            override async createSession(): Promise<AgentSession> {
+              const session = new ModeRecordingSession({ provider: "codex", cwd: workdir });
+              sessions.push(session);
+              return session;
+            }
+          })(provider as "codex"),
+        ]),
+      ),
+      providerDefinitions: {
+        claude: { enabled: true, derivedFromProviderId: null },
+        opencode: { enabled: true, derivedFromProviderId: null },
+        "claude-account-x": { enabled: true, derivedFromProviderId: "claude" },
+        "account-unknown": { enabled: true, derivedFromProviderId: null },
+      },
+      registry,
+      serverId: "host",
+      logger,
+    });
+    try {
+      const frozen = frozenFor(row);
+      const config = (): AgentSessionConfig => ({
+        ...fixture.config(workdir),
+        provider: row.childProvider ?? "codex",
+        modeId: row.childMode ?? "auto",
+        ...(row.childFeatures ? { featureValues: row.childFeatures } : {}),
+        profileLaunch: { profile: structuredClone(frozen) as never },
+      });
+      const supervisor = await manager.createAgent(
+        {
+          provider: row.supervisorProvider ?? "codex",
+          cwd: workdir,
+          modeId: row.supervisorMode ?? "auto",
+        },
+        undefined,
+        { workspaceId: randomUUID() },
+      );
+      const child = await manager.createAgent(config(), undefined, {
+        workspaceId: randomUUID(),
+        ...(row.creator ? { createdByAgentId: supervisor.id } : {}),
+      });
+      if (row.stored) await manager.closeAgent(child.id);
+      if (row.supervisorClosed) await manager.closeAgent(supervisor.id);
+      const settings = {
+        ...fixture.settings,
+        providers: { "claude-account-x": { extends: "claude", enabled: true } },
+        profileLibrary: {
+          ...fixture.settings.profileLibrary!,
+          profiles: [raised(row, row.saved, row.features)],
+        },
+      } as typeof fixture.settings;
+
+      const [item] = await manager.applyProfileUpdates({
+        profileId: frozen.id,
+        agentIds: [child.id],
+        settings,
+        // The session passes its daemon's id; the access comparator refuses an environment
+        // without one.
+        serverId: "srv-profile-update-test",
+      });
+
+      const mode = row.stored
+        ? (await registry.get(child.id))?.config.modeId
+        : manager.getAgent(child.id)?.config.modeId;
+      expect({ row: row.name, outcome: item?.outcome, mode }).toEqual({
+        row: row.name,
+        outcome: row.refused ? "error" : "updated",
+        mode: row.refused ? (row.childMode ?? "auto") : row.saved,
+      });
+      if (row.refused) {
+        expect(item?.error).toContain("another agent");
+        expect(sessions.flatMap((session) => session.modeCalls)).toEqual([]);
+      }
+    } finally {
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a stored Factory thread is refused a mode its tool boundary does not allow", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "factory-profile-update-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const client = new TestAgentClient("claude");
+  const manager = new AgentManager({
+    clients: { claude: client },
+    providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+    registry: storage,
+    installationType: "lab",
+    logger,
+  });
+  const head = "a".repeat(40);
+  const id = randomUUID();
+  const workspaceId = randomUUID();
+  manager.trackFactoryHostRunner(id, "project");
+  manager.setFactoryHostRunnerLookup(async (agent, workspace) =>
+    agent === id && workspace === workspaceId
+      ? { role: "reviewer", account: "claude", head }
+      : null,
+  );
+  const entry = { provider: "claude", model: "claude-sonnet-4-6" };
+  const frozen = {
+    id: "shared-profile/any/reviewer",
+    name: "Reviewer",
+    provider: "claude",
+    profileVersion: 2,
+    models: [{ ...entry, modeId: "plan" }],
+  };
+  const saved = { ...frozen, models: [{ ...entry, modeId: "bypassPermissions" }] };
+  const settings = {
+    mcp: { injectIntoAgents: false },
+    providers: {},
+    profileLibrary: { version: 2, defaultProfileId: frozen.id, aliases: {}, profiles: [saved] },
+  } as unknown as import("../execution-installation/profiles/admission.js").AdmittedProfileConfig;
+  try {
+    await manager.createAgent(
+      {
+        provider: "claude",
+        model: "claude-sonnet-4-6",
+        cwd,
+        factoryReviewHead: head,
+        profileLaunch: { profile: structuredClone(frozen) as never },
+      },
+      id,
+      { workspaceId },
+    );
+    await manager.closeAgent(id);
+    await manager.flush();
+
+    const [item] = await manager.applyProfileUpdates({
+      profileId: frozen.id,
+      agentIds: [id],
+      settings,
+    });
+
+    expect(item?.outcome).toBe("error");
+    expect(item?.error).toContain("verified tool boundary");
+    expect((await storage.get(id))?.config?.modeId).toBe("plan");
+  } finally {
+    await manager.flush();
+  }
+});
+
+test("a batch asked for one profile skips a thread now on another profile", async () => {
+  const fixture = profileUpdateFixture();
+  const session = new ModeRecordingSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-moved-"));
+  const manager = profileUpdateManager([session]);
+  try {
+    const other = { ...fixture.saved, id: "shared-profile/any/other", name: "Other" };
+    const settings = {
+      ...fixture.settings,
+      profileLibrary: {
+        ...fixture.settings.profileLibrary!,
+        profiles: [fixture.saved, other],
+      },
+    } as typeof fixture.settings;
+    const agent = await manager.createAgent(
+      { ...fixture.config(workdir), profileLaunch: { profile: structuredClone(other) as never } },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const [item] = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      agentIds: [agent.id],
+      settings,
+    });
+    expect(item).toMatchObject({ outcome: "skipped" });
+    expect(item?.error).toContain("another profile");
+    expect(session.modeCalls).toEqual([]);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a mode the provider does not confirm is not reported as running; it applies at restart", async () => {
+  const fixture = profileUpdateFixture();
+  const session = new (class extends ModeRecordingSession {
+    // The provider takes the call but keeps its old mode.
+    override async getCurrentMode(): Promise<string | null> {
+      return "default";
+    }
+  })({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-readback-"));
+  const manager = profileUpdateManager([session]);
+  try {
+    const agent = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: undefined,
+    });
+    const [item] = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      settings: fixture.settings,
+    });
+    expect(session.modeCalls).toEqual(["auto"]);
+    expect(item?.outcome).toBe("updated");
+    // Not confirmed: the running thread still reports the mode it runs until its session restarts.
+    const live = manager.getAgent(agent.id);
+    expect(live?.currentModeId === "auto").toBe(false);
+    expect(item?.appliesAfterRestart === true || live?.session !== session).toBe(true);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

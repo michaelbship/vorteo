@@ -4,7 +4,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { RestartHoldError } from "./restart-hold.js";
 import { workerHold, type WorkerFinishFacts } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
-import type { HeldRestart } from "@getpaseo/protocol/messages";
+import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
+import type { AdmittedProfileConfig } from "../execution-installation/profiles/admission.js";
+import type { InstallationSkillScope } from "../orchestration-skills/internal/policy.js";
+import {
+  applyEvaluatedProfileUpdateToConfig,
+  describeThreadProfileUpdateNotice,
+  evaluateThreadProfileUpdate,
+  resolveSavedProfileForUpdate,
+  threadMatchesProfileId,
+} from "./profile-updates/apply.js";
 import {
   type ChecklistWakeAvailability,
   blockedReviewDue,
@@ -30,6 +39,8 @@ import {
   resolveStoredProviderFamily as resolveStoredFamily,
   type CrossProviderRescueContext,
 } from "./profile-switch/cross-provider.js";
+import { snapshotRecord, type CeilingAgentRecord } from "./access-ceiling/admit.js";
+import { profileUpdateCeilingRefusal } from "./profile-updates/ceiling.js";
 import { editThreadGoal, type ThreadGoalEdit } from "./agent-goal.js";
 import {
   LEAD_LAUNCH_EXPIRY_ACTOR,
@@ -10751,6 +10762,524 @@ export class AgentManager {
     }
   }
 
+  /**
+   * Inspects (`dryRun: true`) or applies updated saved-profile custom instructions and skill
+   * selections across one or more existing threads on their next message. Node access changes
+   * never mutate a running thread and are reported honestly as `nodeAccessRequiresRecreate`.
+   */
+  async applyProfileUpdates(input: {
+    profileId?: string;
+    agentIds?: readonly string[];
+    dryRun?: boolean;
+    applyInstructions?: boolean;
+    applySkills?: boolean;
+    applyHelperCaps?: boolean;
+    applyQuotaReserve?: boolean;
+    applyEffortAndPermissions?: boolean;
+    settings: AdmittedProfileConfig;
+    installation?: InstallationSkillScope;
+    home?: string;
+    /** This daemon's server id, for the access ceiling's environment. */
+    serverId?: string;
+  }): Promise<AgentProfileThreadUpdateItem[]> {
+    const {
+      profileId,
+      agentIds,
+      dryRun = false,
+      applyInstructions = true,
+      applySkills = true,
+      applyHelperCaps = true,
+      applyQuotaReserve = true,
+      applyEffortAndPermissions = true,
+      settings,
+      installation,
+      home,
+      serverId,
+    } = input;
+    const targets = await this.resolveProfileUpdateTargets(profileId, agentIds, settings);
+    const items: AgentProfileThreadUpdateItem[] = [];
+    for (const targetId of targets) {
+      // One thread's failure is that thread's result; the rest of a bulk apply still runs.
+      try {
+        items.push(
+          await this.applyProfileUpdateToSingleThread({
+            agentId: targetId,
+            dryRun,
+            applyInstructions,
+            applySkills,
+            applyHelperCaps,
+            applyQuotaReserve,
+            applyEffortAndPermissions,
+            settings,
+            installation,
+            home,
+            serverId,
+            requestedProfileId: profileId,
+          }),
+        );
+      } catch (error) {
+        this.logger.warn({ err: error, agentId: targetId }, "Could not apply a profile update");
+        items.push(failedProfileUpdateItem(targetId, error));
+      }
+    }
+    return items;
+  }
+
+  private async resolveProfileUpdateTargets(
+    profileId: string | undefined,
+    agentIds: readonly string[] | undefined,
+    settings: AdmittedProfileConfig,
+  ): Promise<string[]> {
+    if (agentIds && agentIds.length > 0) return [...new Set(agentIds)];
+    if (!profileId) return [];
+    const matched = new Set<string>();
+    for (const live of this.agents.values()) {
+      if (threadMatchesProfileId(live.config, profileId, settings)) matched.add(live.id);
+    }
+    if (this.registry) {
+      for (const record of await this.registry.list()) {
+        if (record.archivedAt || matched.has(record.id)) continue;
+        if (threadMatchesProfileId(record.config as AgentSessionConfig, profileId, settings)) {
+          matched.add(record.id);
+        }
+      }
+    }
+    return [...matched];
+  }
+
+  private async applyProfileUpdateToSingleThread(
+    input: ProfileUpdateThreadInput,
+  ): Promise<AgentProfileThreadUpdateItem> {
+    const live = this.agents.get(input.agentId);
+    if (live && input.dryRun) return (await this.applyProfileUpdateToLiveThread(live, input)).item;
+    if (live) return this.applyProfileUpdateToLockedLiveThread(input);
+    if (!this.registry) return skippedProfileUpdateItem(input.agentId);
+    const stored = await this.applyProfileUpdateToStoredThread(input);
+    // The thread loaded while this one waited its turn: apply to the running session instead.
+    if (stored === "became-live") return this.applyProfileUpdateToSingleThread(input);
+    return stored;
+  }
+
+  /**
+   * A change to a running thread's mode, effort or skills takes the thread's lifecycle lane like
+   * `setAgentMode` and `switchAgentProfile`, so it cannot interleave with a reload, a switch or a
+   * mode change already under way. The idle release comes after the lane is free.
+   */
+  private async applyProfileUpdateToLockedLiveThread(
+    input: ProfileUpdateThreadInput,
+  ): Promise<AgentProfileThreadUpdateItem> {
+    const applied = await this.runLifecycleMutation(input.agentId, () =>
+      this.withLiveInteractiveSessionUnlocked(input.agentId, (agent) =>
+        this.applyProfileUpdateToLiveThread(agent, input),
+      ),
+    );
+    if (applied.item.outcome !== "updated") return applied.item;
+    // Instructions, a switched-off helper team and anything the provider could not confirm reach
+    // the provider only when its session starts.
+    const needsNewSession =
+      applied.item.instructionsChanged || applied.delegationSwitchedOff || applied.needsRestart;
+    let released = false;
+    const live = this.agents.get(input.agentId);
+    if (needsNewSession && live?.lifecycle === "idle") {
+      released = await this.releaseIdleSession(input.agentId).catch(() => false);
+    }
+    const item: AgentProfileThreadUpdateItem =
+      needsNewSession && !released ? { ...applied.item, appliesAfterRestart: true } : applied.item;
+    if (this.agents.has(input.agentId))
+      this.emitState(this.agents.get(input.agentId)!, { persist: false });
+    await this.appendTimelineItem(input.agentId, {
+      type: "notification",
+      level: "info",
+      message: describeThreadProfileUpdateNotice(item),
+    });
+    return item;
+  }
+
+  /**
+   * Applies to the provider session first and records the new configuration only once the
+   * session took it, so the saved configuration never claims a mode, effort or feature the
+   * provider is not running. A provider refusal is this thread's `error` result.
+   */
+  private async applyProfileUpdateToLiveThread(
+    live: ActiveManagedAgent,
+    input: ProfileUpdateThreadInput,
+  ): Promise<{
+    item: AgentProfileThreadUpdateItem;
+    delegationSwitchedOff: boolean;
+    needsRestart?: boolean;
+  }> {
+    const launchId = live.config.profileLaunch?.profile.id;
+    const savedProfile = launchId
+      ? resolveSavedProfileForUpdate(launchId, input.settings)
+      : undefined;
+    if (!savedProfile) {
+      return {
+        item: skippedProfileUpdateItem(input.agentId, launchId),
+        delegationSwitchedOff: false,
+      };
+    }
+    // Checked again inside the lane: the thread may have switched profile while a batch waited.
+    if (profileChangedSinceRequest(input, savedProfile.id)) {
+      return { item: profileChangedItem(input.agentId, launchId), delegationSwitchedOff: false };
+    }
+    this.restoreLatestQuotaReserve(live.id, live.config);
+    const evaluated = await evaluateThreadProfileUpdate({
+      agentId: input.agentId,
+      config: live.config,
+      savedProfile,
+      settings: input.settings,
+      installation: input.installation,
+      home: input.home,
+      applyInstructions: input.applyInstructions,
+      applySkills: input.applySkills,
+      applyHelperCaps: input.applyHelperCaps,
+      applyQuotaReserve: input.applyQuotaReserve,
+      applyEffortAndPermissions: input.applyEffortAndPermissions,
+    });
+    await this.assertProfileUpdateWithinCreatorAccess(
+      ceilingCreator(live),
+      snapshotRecord(live),
+      evaluated,
+      input,
+    );
+    if (input.dryRun || !evaluated.hasChanges) {
+      return { item: evaluated.item, delegationSwitchedOff: false };
+    }
+    const hadHelpers = live.config.profileLaunch?.workers?.length !== 0;
+    const delegationSwitchedOff =
+      evaluated.nextHelperCaps?.workers !== undefined &&
+      evaluated.nextHelperCaps.workers.length === 0 &&
+      hadHelpers;
+    let confirmed: boolean;
+    try {
+      confirmed = await this.applyEvaluatedUpdateToSession(live, evaluated);
+    } catch (error) {
+      // A stale session is retried by the caller on a fresh one.
+      if (isStaleProviderSessionError(error)) throw error;
+      return {
+        item: {
+          ...evaluated.item,
+          outcome: "error",
+          error: error instanceof Error ? error.message : "The provider refused the update.",
+        },
+        delegationSwitchedOff: false,
+      };
+    }
+    applyEvaluatedProfileUpdateToConfig(live.config, evaluated);
+    if (evaluated.item.quotaReserveChanged) {
+      this.reserveObservations.delete(live.id);
+    }
+    await this.persistSnapshot(live);
+    // A second drift scan must find nothing left for what was applied (row U27).
+    if (
+      confirmed &&
+      evaluated.item.effortAndPermissionsChanged &&
+      (await this.profileUpdateStillDrifts(live, savedProfile, input))
+    ) {
+      return {
+        item: {
+          ...evaluated.item,
+          outcome: "error",
+          error: "The provider did not keep the profile's mode, effort or features.",
+        },
+        delegationSwitchedOff,
+      };
+    }
+    return {
+      item: { ...evaluated.item, outcome: "updated" },
+      delegationSwitchedOff,
+      // Not confirmed by the provider: the saved settings take effect when the session restarts.
+      needsRestart: !confirmed,
+    };
+  }
+
+  private async profileUpdateStillDrifts(
+    live: ActiveManagedAgent,
+    savedProfile: NonNullable<ReturnType<typeof resolveSavedProfileForUpdate>>,
+    input: ProfileUpdateThreadInput,
+  ): Promise<boolean> {
+    const rescan = await evaluateThreadProfileUpdate({
+      agentId: live.id,
+      config: live.config,
+      savedProfile,
+      settings: input.settings,
+      installation: input.installation,
+      home: input.home,
+      applyInstructions: false,
+      applySkills: false,
+      applyHelperCaps: false,
+      applyQuotaReserve: false,
+      applyEffortAndPermissions: true,
+    });
+    return rescan.item.effortAndPermissionsChanged === true;
+  }
+
+  /**
+   * The parts of an evaluated update the provider session itself has to take. Returns false when
+   * the provider cannot confirm it now: the change is saved and reaches the provider when its
+   * session restarts (rows U25 to U28).
+   */
+  private async applyEvaluatedUpdateToSession(
+    live: ActiveManagedAgent,
+    evaluated: Awaited<ReturnType<typeof evaluateThreadProfileUpdate>>,
+  ): Promise<boolean> {
+    const effortUpdate = evaluated.nextEffortAndPermissions;
+    if (effortUpdate?.modeChanged && effortUpdate.modeId) {
+      await this.assertProfileUpdateModeAllowed(live, effortUpdate.modeId);
+    }
+    let confirmed = true;
+    if (evaluated.item.effortAndPermissionsChanged && effortUpdate) {
+      confirmed = await this.applyLiveEffortAndPermissionsUpdate(live, effortUpdate);
+    }
+    if (live.session.refreshSkills && evaluated.item.skillsChanged) {
+      await live.session.refreshSkills(evaluated.nextSkillSnapshot ?? null);
+    }
+    return confirmed;
+  }
+
+  /** A thread another agent started stays within that agent's access; see ceiling.ts. */
+  private async assertProfileUpdateWithinCreatorAccess(
+    creatorId: string | null | undefined,
+    child: CeilingAgentRecord,
+    evaluated: Awaited<ReturnType<typeof evaluateThreadProfileUpdate>>,
+    input: Pick<ProfileUpdateThreadInput, "settings" | "serverId">,
+  ): Promise<void> {
+    if (!creatorId) return;
+    const next = evaluated.nextEffortAndPermissions;
+    if (!next || (!next.modeChanged && !next.featuresChanged)) return;
+    const creator = this.agents.get(creatorId);
+    const refusal = await profileUpdateCeilingRefusal({
+      supervisor: creator ? snapshotRecord(creator) : null,
+      child,
+      change: {
+        ...(next.modeChanged ? { modeId: next.modeId ?? null } : {}),
+        ...(next.featuresChanged ? { featureValues: next.featureValues ?? {} } : {}),
+      },
+      serverId: input.serverId,
+      providers: input.settings.providers ?? {},
+    });
+    if (refusal) throw new Error(refusal);
+  }
+
+  private async assertProfileUpdateModeAllowed(
+    live: Pick<ActiveManagedAgent, "id" | "workspaceId" | "config">,
+    modeId: string,
+  ): Promise<void> {
+    if (!this.factoryProjects.has(live.id)) return;
+    const factoryRunner = await this.factoryHostRunner(live.id, live.workspaceId);
+    if (factoryRunner) this.assertFactoryHostRunner(factoryRunner, live.config, modeId);
+  }
+
+  private async applyLiveEffortAndPermissionsUpdate(
+    live: ActiveManagedAgent,
+    effortUpdate: NonNullable<
+      Awaited<ReturnType<typeof evaluateThreadProfileUpdate>>["nextEffortAndPermissions"]
+    >,
+  ): Promise<boolean> {
+    // The mode goes last, and a step that throws puts back every step already sent, so a refused
+    // update never leaves the thread with a wider mode or feature than it had.
+    const before = liveEffortAndPermissions(live);
+    const sent: LiveSettingStep[] = [];
+    try {
+      sent.push("thinking");
+      const thinking = effortUpdate.thinkingChanged
+        ? await this.applyLiveThinkingUpdate(live, effortUpdate.thinkingOptionId ?? null)
+        : true;
+      sent.push("features");
+      const features = effortUpdate.featuresChanged
+        ? await this.applyLiveFeatureUpdate(live, effortUpdate.featureValues ?? {})
+        : true;
+      sent.push("mode");
+      const mode = effortUpdate.modeChanged
+        ? await this.applyLiveModeUpdate(live, effortUpdate)
+        : true;
+      return mode && thinking && features;
+    } catch (error) {
+      await this.restoreLiveEffortAndPermissions(live, before, effortUpdate, sent);
+      throw error;
+    }
+  }
+
+  /** Best effort: each step that was sent goes back to the value the thread had before. */
+  private async restoreLiveEffortAndPermissions(
+    live: ActiveManagedAgent,
+    before: ReturnType<typeof liveEffortAndPermissions>,
+    effortUpdate: { modeChanged?: boolean; thinkingChanged?: boolean; featuresChanged?: boolean },
+    sent: readonly LiveSettingStep[],
+  ): Promise<void> {
+    const attempt = async (step: string, run: () => Promise<unknown>) => {
+      try {
+        const notice = await run();
+        // A provider notice while putting a setting back is logged; the item already reports
+        // the error that started the rollback.
+        if (notice)
+          this.logger.info({ agentId: live.id, step, notice }, "Profile update rollback notice");
+      } catch (error) {
+        this.logger.warn({ err: error, agentId: live.id, step }, "Profile update rollback failed");
+      }
+    };
+    if (sent.includes("mode") && effortUpdate.modeChanged && before.modeId) {
+      const modeId = before.modeId;
+      await attempt("mode", async () => {
+        await live.session.setMode(modeId);
+        live.config.modeId = modeId;
+        live.currentModeId = modeId;
+        if (live.runtimeInfo) live.runtimeInfo = { ...live.runtimeInfo, modeId };
+      });
+    }
+    if (sent.includes("features") && effortUpdate.featuresChanged && live.session.setFeature) {
+      const setFeature = live.session.setFeature.bind(live.session);
+      for (const [id, value] of Object.entries(before.featureValues)) {
+        await attempt(`feature ${id}`, () => setFeature(id, value));
+      }
+    }
+    if (
+      sent.includes("thinking") &&
+      effortUpdate.thinkingChanged &&
+      live.session.setThinkingOption
+    ) {
+      const setThinking = live.session.setThinkingOption.bind(live.session);
+      await attempt("thinking", () => setThinking(before.thinkingOptionId));
+    }
+    await this.drainSessionEvents(live.id).catch(() => undefined);
+  }
+
+  /**
+   * Sets the mode and reads it back. A cleared mode is not sent: the provider's default comes with
+   * the next session, so it counts as not confirmed (row U26). Until confirmed, the thread keeps
+   * reporting the mode it runs, so the access check still sees the wider one.
+   */
+  private async applyLiveModeUpdate(
+    live: ActiveManagedAgent,
+    effortUpdate: { modeId?: string },
+  ): Promise<boolean> {
+    if (!effortUpdate.modeId) return false;
+    await live.session.setMode(effortUpdate.modeId);
+    await this.drainSessionEvents(live.id);
+    const currentMode = await live.session.getCurrentMode();
+    if (currentMode !== effortUpdate.modeId) return false;
+    live.config.modeId = currentMode;
+    live.currentModeId = currentMode;
+    if (live.runtimeInfo) live.runtimeInfo = { ...live.runtimeInfo, modeId: currentMode };
+    return true;
+  }
+
+  private async applyLiveThinkingUpdate(
+    live: ActiveManagedAgent,
+    nextThinking: string | null,
+  ): Promise<boolean> {
+    if (!live.session.setThinkingOption) return false;
+    await live.session.setThinkingOption(nextThinking);
+    await this.drainSessionEvents(live.id);
+    const runtimeInfo = await live.session.getRuntimeInfo();
+    // A provider that does not report its effort cannot confirm the change (row U28).
+    if (runtimeInfo.thinkingOptionId === undefined) return false;
+    if ((runtimeInfo.thinkingOptionId ?? null) !== nextThinking) return false;
+    live.config.thinkingOptionId = nextThinking ?? undefined;
+    if (live.runtimeInfo)
+      live.runtimeInfo = { ...live.runtimeInfo, thinkingOptionId: nextThinking };
+    return true;
+  }
+
+  /**
+   * Sends every changed feature, and a feature the profile no longer sets as switched off (a
+   * toggle) or back to the provider's "default" option (a select that offers one), then reads the
+   * provider's features back. A cleared feature with no such reset (a select without "default",
+   * or one the provider does not describe) is not guessed at: nothing is sent and the change
+   * applies at restart. A missing setter or read-back is not a match.
+   */
+  private async applyLiveFeatureUpdate(
+    live: ActiveManagedAgent,
+    nextValues: Record<string, unknown>,
+  ): Promise<boolean> {
+    const wanted: Record<string, unknown> = { ...nextValues };
+    for (const id of Object.keys(live.config.featureValues ?? {})) {
+      if (id in wanted) continue;
+      const cleared = clearedFeatureValue(live.session.features?.find((f) => f.id === id));
+      if (cleared === undefined) return false;
+      wanted[id] = cleared;
+    }
+    if (!live.session.setFeature) return false;
+    for (const [featureId, value] of Object.entries(wanted)) {
+      await live.session.setFeature(featureId, value);
+    }
+    await this.drainSessionEvents(live.id);
+    const reported = live.session.features;
+    if (!reported) return false;
+    return Object.entries(wanted).every(([id, value]) => {
+      const feature = reported.find((candidate) => candidate.id === id);
+      return feature !== undefined && isDeepStrictEqual(feature.value, value);
+    });
+  }
+
+  private async applyProfileUpdateToStoredThread(
+    input: ProfileUpdateThreadInput,
+  ): Promise<AgentProfileThreadUpdateItem | "became-live"> {
+    return this.runLifecycleMutation(input.agentId, async () => {
+      if (this.agents.has(input.agentId)) return "became-live" as const;
+      const registry = this.requireRegistry();
+      const record = await registry.get(input.agentId);
+      if (!record || record.archivedAt) return skippedProfileUpdateItem(input.agentId);
+      const storedConfig = structuredClone(record.config) as AgentSessionConfig;
+      const launchId = storedConfig.profileLaunch?.profile.id;
+      const savedProfile = launchId
+        ? resolveSavedProfileForUpdate(launchId, input.settings)
+        : undefined;
+      if (!savedProfile) return skippedProfileUpdateItem(input.agentId, launchId);
+      if (profileChangedSinceRequest(input, savedProfile.id))
+        return profileChangedItem(input.agentId, launchId);
+      const evaluated = await evaluateThreadProfileUpdate({
+        agentId: input.agentId,
+        // A stored record keeps its provider beside its config. The update is judged with it, and
+        // never written back into the stored config.
+        config: { ...storedConfig, provider: record.provider },
+        savedProfile,
+        settings: input.settings,
+        installation: input.installation,
+        home: input.home,
+        applyInstructions: input.applyInstructions,
+        applySkills: input.applySkills,
+        applyHelperCaps: input.applyHelperCaps,
+        applyQuotaReserve: input.applyQuotaReserve,
+        applyEffortAndPermissions: input.applyEffortAndPermissions,
+      });
+      const storedForJudging = { ...storedConfig, provider: record.provider };
+      await this.assertProfileUpdateWithinCreatorAccess(
+        ceilingCreator(record),
+        storedRecordForCeiling(record, storedForJudging),
+        evaluated,
+        input,
+      );
+      const stored = evaluated.nextEffortAndPermissions;
+      if (stored?.modeChanged && stored.modeId) {
+        await this.assertProfileUpdateModeAllowed(
+          { id: record.id, workspaceId: record.workspaceId, config: storedForJudging },
+          stored.modeId,
+        );
+      }
+      if (input.dryRun || !evaluated.hasChanges) return evaluated.item;
+      applyEvaluatedProfileUpdateToConfig(storedConfig, evaluated);
+      const updatedItem: AgentProfileThreadUpdateItem = { ...evaluated.item, outcome: "updated" };
+      const nextRecord: StoredAgentRecord = {
+        ...record,
+        config: storedConfig as StoredAgentRecord["config"],
+        ...(evaluated.item.effortAndPermissionsChanged &&
+        evaluated.nextEffortAndPermissions?.modeChanged
+          ? { lastModeId: evaluated.nextEffortAndPermissions.modeId ?? null }
+          : {}),
+        updatedAt: this.nextStoredUpdatedAt(record),
+      };
+      await registry.upsert(nextRecord);
+      if (evaluated.item.quotaReserveChanged) {
+        this.reserveObservations.delete(record.id);
+      }
+      this.dispatchStoredAgentState(nextRecord);
+      // No timeline notice: a thread that is not loaded has no live timeline to append to, and
+      // the change is already saved. The thread shows its new setup when it next loads.
+      return updatedItem;
+    });
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -15530,4 +16059,102 @@ export function applyRepinnedFingerprintsToConfig(
     updated.push(nodeId);
   }
   return updated;
+}
+
+interface ProfileUpdateThreadInput {
+  agentId: string;
+  dryRun: boolean;
+  applyInstructions: boolean;
+  applySkills: boolean;
+  applyHelperCaps: boolean;
+  applyQuotaReserve: boolean;
+  applyEffortAndPermissions: boolean;
+  settings: AdmittedProfileConfig;
+  installation?: InstallationSkillScope;
+  home?: string;
+  serverId?: string;
+  /** The profile a batch was asked for; a thread now on another profile is skipped (row U29). */
+  requestedProfileId?: string;
+}
+
+function profileChangedSinceRequest(input: ProfileUpdateThreadInput, savedId: string): boolean {
+  if (!input.requestedProfileId) return false;
+  return resolveSavedProfileForUpdate(input.requestedProfileId, input.settings)?.id !== savedId;
+}
+
+function profileChangedItem(agentId: string, profileId?: string): AgentProfileThreadUpdateItem {
+  return {
+    ...skippedProfileUpdateItem(agentId, profileId),
+    error: "This thread moved to another profile while the update waited.",
+  };
+}
+
+type LiveSettingStep = "thinking" | "features" | "mode";
+
+/** The live thread's mode, effort and features, to put back if an update is refused midway. */
+function liveEffortAndPermissions(live: ActiveManagedAgent) {
+  return {
+    modeId: live.currentModeId ?? live.config.modeId ?? null,
+    thinkingOptionId: live.config.thinkingOptionId ?? null,
+    featureValues: structuredClone(live.config.featureValues ?? {}),
+  };
+}
+
+/** The value a feature the profile no longer sets goes back to; undefined keeps its value. */
+function clearedFeatureValue(feature: AgentFeature | undefined): boolean | string | undefined {
+  if (!feature) return undefined;
+  if (feature.type === "toggle") return false;
+  return feature.options.some((option) => option.id === "default") ? "default" : undefined;
+}
+
+/**
+ * Whose access a profile update is judged against: the thread's creator, also after it was
+ * detached from it (detaching ends supervision, not the ceiling). A thread the owner made
+ * independent has none.
+ */
+function ceilingCreator(thread: {
+  createdByAgentId?: string | null;
+  config?: { nodePolicy?: { independent?: boolean } } | null;
+}): string | null {
+  if (thread.config?.nodePolicy?.independent) return null;
+  return thread.createdByAgentId ?? null;
+}
+
+/** A stored thread as the access ceiling reads it: its provider and last mode sit on the record. */
+function storedRecordForCeiling(
+  record: StoredAgentRecord,
+  config: AgentSessionConfig,
+): CeilingAgentRecord {
+  return {
+    id: record.id,
+    provider: record.provider,
+    cwd: record.cwd,
+    currentModeId: record.lastModeId ?? config.modeId ?? null,
+    runtimeInfo: undefined,
+    config,
+    features: undefined,
+  } as CeilingAgentRecord;
+}
+
+function failedProfileUpdateItem(agentId: string, error: unknown): AgentProfileThreadUpdateItem {
+  return {
+    ...skippedProfileUpdateItem(agentId),
+    outcome: "error",
+    error: error instanceof Error ? error.message : "The update could not be applied.",
+  };
+}
+
+function skippedProfileUpdateItem(agentId: string, profileId = ""): AgentProfileThreadUpdateItem {
+  return {
+    agentId,
+    profileId,
+    outcome: "skipped",
+    instructionsChanged: false,
+    skillsChanged: false,
+    skillChanges: [],
+    helperCapsChanged: false,
+    quotaReserveChanged: false,
+    effortAndPermissionsChanged: false,
+    nodeAccessRequiresRecreate: false,
+  };
 }

@@ -3204,6 +3204,60 @@ export const AgentProfileSwitchResponseMessageSchema = z.object({
 });
 
 /**
+ * Inspects or applies updated saved-profile lossless rules (custom instructions, skill selections,
+ * helper caps, quota reserve, and default effort/permissions for the thread's current model) to
+ * one or more existing threads on their next message without popups, model swaps, or losing
+ * conversation history. Node access changes always require recreating the thread and are reported
+ * honestly via `nodeAccessRequiresRecreate`. Gated on `server_info.features.agentProfileApplyUpdates`.
+ */
+export const AgentProfileApplyUpdatesRequestMessageSchema = z.object({
+  type: z.literal("agent.profile.apply_updates.request"),
+  profileId: z.string().optional(),
+  agentIds: z.array(z.string()).optional(),
+  dryRun: z.boolean().optional(),
+  applyInstructions: z.boolean().optional(),
+  applySkills: z.boolean().optional(),
+  applyHelperCaps: z.boolean().optional(),
+  applyQuotaReserve: z.boolean().optional(),
+  applyEffortAndPermissions: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentProfileThreadSkillChangeSchema = z.object({
+  change: z.enum(["added", "updated", "removed"]),
+  name: z.string(),
+  version: z.string(),
+});
+export type AgentProfileThreadSkillChange = z.infer<typeof AgentProfileThreadSkillChangeSchema>;
+
+export const AgentProfileThreadUpdateItemSchema = z.object({
+  agentId: z.string(),
+  profileId: z.string(),
+  outcome: z.enum(["updated", "up-to-date", "would-update", "skipped", "error"]),
+  instructionsChanged: z.boolean(),
+  skillsChanged: z.boolean(),
+  skillChanges: z.array(AgentProfileThreadSkillChangeSchema),
+  helperCapsChanged: z.boolean().optional(),
+  quotaReserveChanged: z.boolean().optional(),
+  effortAndPermissionsChanged: z.boolean().optional(),
+  nodeAccessRequiresRecreate: z.boolean(),
+  /** The change is saved but a busy or still-running session only takes it after it restarts. */
+  appliesAfterRestart: z.boolean().optional(),
+  error: z.string().optional(),
+});
+export type AgentProfileThreadUpdateItem = z.infer<typeof AgentProfileThreadUpdateItemSchema>;
+
+export const AgentProfileApplyUpdatesResponseMessageSchema = z.object({
+  type: z.literal("agent.profile.apply_updates.response"),
+  payload: z.object({
+    requestId: z.string(),
+    dryRun: z.boolean(),
+    items: z.array(AgentProfileThreadUpdateItemSchema),
+    error: z.string().nullable().optional(),
+  }),
+});
+
+/**
  * Continues a thread whose native session another program writes in a copy of that session:
  * the provider forks it with its whole history and the thread uses the copy from then on. The
  * other program keeps the original. `expectedSessionId` is the session the refusal named; a
@@ -4735,6 +4789,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureRequestMessageSchema,
   AgentConfigApplyRequestMessageSchema,
   AgentProfileSwitchRequestMessageSchema,
+  AgentProfileApplyUpdatesRequestMessageSchema,
   AgentDetachRequestMessageSchema,
   AgentNativeSessionContinueInCopyRequestMessageSchema,
   AgentMoveRequestMessageSchema,
@@ -5547,6 +5602,11 @@ export const ServerInfoStatusPayloadSchema = z
         // repository using the Host machine's already signed-in CLI (`gh`/`glab`/`tea`/`git`)
         // with zero stored tokens.
         privateSkillsRepo: z.boolean().optional(),
+        // COMPAT(agentProfileApplyUpdates): added 2026-12-19; retain gate through 2027-06-19.
+        // The daemon accepts `agent.profile.apply_updates.request` to inspect (`dryRun`) or apply
+        // updated saved-profile custom instructions and skill policy/library changes to existing
+        // threads (node access changes always require recreate).
+        agentProfileApplyUpdates: z.boolean().optional(),
         // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06. The
         // history tool, the switch's `historyLookups` answer, the snapshot's `historyLookup` and
         // the disable request.
@@ -9443,6 +9503,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureResponseMessageSchema,
   AgentConfigApplyResponseMessageSchema,
   AgentProfileSwitchResponseMessageSchema,
+  AgentProfileApplyUpdatesResponseMessageSchema,
   AgentDetachResponseMessageSchema,
   AgentNativeSessionContinueInCopyResponseMessageSchema,
   AgentMoveResponseMessageSchema,
@@ -9705,6 +9766,9 @@ export type AgentConfigApplyResponseMessage = z.infer<typeof AgentConfigApplyRes
 export type AgentProfileSwitchResponseMessage = z.infer<
   typeof AgentProfileSwitchResponseMessageSchema
 >;
+export type AgentProfileApplyUpdatesResponseMessage = z.infer<
+  typeof AgentProfileApplyUpdatesResponseMessageSchema
+>;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
 export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyResponseMessageSchema
@@ -9920,6 +9984,9 @@ export type SetAgentFeatureRequestMessage = z.infer<typeof SetAgentFeatureReques
 export type AgentConfigApplyRequestMessage = z.infer<typeof AgentConfigApplyRequestMessageSchema>;
 export type AgentProfileSwitchRequestMessage = z.infer<
   typeof AgentProfileSwitchRequestMessageSchema
+>;
+export type AgentProfileApplyUpdatesRequestMessage = z.infer<
+  typeof AgentProfileApplyUpdatesRequestMessageSchema
 >;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
 export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<
