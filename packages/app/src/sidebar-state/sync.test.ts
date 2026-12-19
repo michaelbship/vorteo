@@ -7,6 +7,7 @@ import {
   type SidebarStateSnapshot,
 } from "@getpaseo/protocol/sidebar-state";
 import { SidebarSync, type SidebarSyncStatus } from "./sync";
+import { createSidebarOutbox, splitThreadFolderPatch } from "./thread-folder-sync";
 
 test("reconnect adopts remote state without uploading stale cache and retains offline edits", async () => {
   let remote: SidebarStateSnapshot = {
@@ -354,4 +355,143 @@ test("applyRemoteSnapshot updates local state immediately and preserves pending 
   expect(local.collapsedPinned).toBe(true);
   expect(status).toBe("pending");
   sync.stop();
+});
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const items = new Map(Object.entries(initial));
+  return {
+    items,
+    getItem: async (key: string) => items.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      items.set(key, value);
+    },
+  };
+}
+
+test("M2: edits a sidebar host cannot store are held back, not sent and not called saved", async () => {
+  let advertised = false;
+  let remote: SidebarStateSnapshot = { revision: 1, state: emptySidebarState() };
+  let local = emptySidebarState();
+  let saved: SidebarStatePatch[] = [];
+  const statuses: SidebarSyncStatus[] = [];
+  const sent: SidebarStatePatch[] = [];
+  const sync = new SidebarSync({
+    pendingKey: "held-edits",
+    read: async () => remote,
+    change: async (change) => {
+      if (change.type !== "patch") throw new Error("Unexpected initialize");
+      sent.push(change.patch);
+      // A host without the feature strips what it does not know and answers as usual.
+      const { base } = splitThreadFolderPatch(change.patch);
+      const patch = advertised ? change.patch : (base ?? {});
+      remote = {
+        revision: remote.revision + 1,
+        state: applySidebarStatePatch(remote.state!, patch),
+      };
+      return remote;
+    },
+    readLocal: () => local,
+    applyLocal: (state) => {
+      local = state;
+    },
+    loadPending: async () => [],
+    savePending: async (patches) => {
+      saved = patches;
+    },
+    status: (status) => {
+      statuses.push(status);
+    },
+    hold: (patch) => {
+      if (advertised) return { send: patch, held: null };
+      const { base, threadFolders } = splitThreadFolderPatch(patch);
+      return { send: base ?? {}, held: threadFolders };
+    },
+  });
+  await sync.refresh();
+  sync.record({ startingPlaces: { host: { path: "/start" } } });
+  sync.record({ collapsedProjects: { a: true } });
+  await sync.refresh();
+
+  // The ordinary edit went; the place did not, stays queued and is not reported as saved.
+  expect(sent).toEqual([{ collapsedProjects: { a: true } }]);
+  expect(saved).toEqual([{ startingPlaces: { host: { path: "/start" } } }]);
+  expect(statuses.at(-1)).toBe("pending");
+  expect(local.startingPlaces).toEqual({ host: { path: "/start" } });
+
+  // Nothing more is sent while the feature stays off.
+  await sync.refresh();
+  expect(sent).toHaveLength(1);
+
+  // The host is updated: the held edit goes and the queue empties.
+  advertised = true;
+  await sync.refresh();
+  expect(sent.at(-1)).toEqual({ startingPlaces: { host: { path: "/start" } } });
+  expect(saved).toEqual([]);
+  expect(statuses.at(-1)).toBe("synced");
+  expect(remote.state?.startingPlaces).toEqual({ host: { path: "/start" } });
+});
+
+test("M1: an earlier app that empties the shared outbox leaves the folder edits waiting", async () => {
+  const storage = memoryStorage();
+  const outbox = createSidebarOutbox(storage, "host");
+  await outbox.save([
+    { collapsedProjects: { a: true }, startingPlaces: { host: { path: "/start" } } },
+    { folderPlaces: { shed: null } },
+  ]);
+
+  // An earlier app reads only the key it knows; nothing there names a record it would strip.
+  const shared = JSON.parse(storage.items.get("sidebar-sync-outbox:host") ?? "null");
+  expect(shared).toEqual([{ collapsedProjects: { a: true } }]);
+  // It sends what it read and writes back an empty outbox.
+  storage.items.set("sidebar-sync-outbox:host", "[]");
+
+  expect(await createSidebarOutbox(storage, "host").load()).toEqual([
+    { startingPlaces: { host: { path: "/start" } } },
+    { folderPlaces: { shed: null } },
+  ]);
+});
+
+test("fields that travel on a folder patch only are held and queued with the folder edits", async () => {
+  // An undo of a tidy, a rename and a guarded removal, each beside an ordinary edit.
+  const patchOnly: SidebarStatePatch[] = [
+    { collapsedProjects: { a: true }, restoreFolders: ["shed"] },
+    { treeFolderEdits: { shed: { name: "Garden shed" } } },
+    { removeExpecting: { shed: { entries: ["thread:host:t1"] } } },
+  ];
+  expect(patchOnly.map(splitThreadFolderPatch)).toEqual([
+    { base: { collapsedProjects: { a: true } }, threadFolders: { restoreFolders: ["shed"] } },
+    { base: null, threadFolders: patchOnly[1] },
+    { base: null, threadFolders: patchOnly[2] },
+  ]);
+
+  // None of them reaches the queue an earlier app rewrites, and all survive a reload.
+  const storage = memoryStorage();
+  await createSidebarOutbox(storage, "host").save(patchOnly);
+  expect(JSON.parse(storage.items.get("sidebar-sync-outbox:host") ?? "null")).toEqual([
+    { collapsedProjects: { a: true } },
+  ]);
+  expect(await createSidebarOutbox(storage, "host").load()).toEqual([
+    { collapsedProjects: { a: true } },
+    { restoreFolders: ["shed"] },
+    patchOnly[1],
+    patchOnly[2],
+  ]);
+});
+
+test("a damaged folder-edit outbox costs only the damaged entries", async () => {
+  const storage = memoryStorage({
+    "sidebar-sync-outbox:host": JSON.stringify([{ collapsedProjects: { a: true } }]),
+    "sidebar-thread-folders-outbox:host": JSON.stringify([
+      { startingPlaces: { host: { path: "" } } },
+      { startingPlaces: { host: { path: "/start" } } },
+    ]),
+  });
+  expect(await createSidebarOutbox(storage, "host").load()).toEqual([
+    { collapsedProjects: { a: true } },
+    { startingPlaces: { host: { path: "/start" } } },
+  ]);
+  storage.items.set("sidebar-thread-folders-outbox:host", "not json");
+  expect(await createSidebarOutbox(storage, "host").load()).toEqual([
+    { collapsedProjects: { a: true } },
+  ]);
 });

@@ -3,9 +3,7 @@ import { isIsolatedDemoPreview } from "@/demo/preview";
 import { useSessionStore } from "@/stores/session-store";
 import AsyncStorage from "@/storage/app-storage";
 import { useEffect, useState } from "react";
-import { z } from "zod";
 import { create } from "zustand";
-import { SidebarStatePatchSchema } from "@getpaseo/protocol/sidebar-state";
 import { useFetchQuery } from "@/data/query";
 import {
   getHostRuntimeStore,
@@ -23,6 +21,7 @@ import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { applyLocalSidebar, readLocalSidebar } from "./local";
 import { subscribeSidebarChanges } from "./changes";
 import { SidebarSync, type SidebarSyncStatus } from "./sync";
+import { createSidebarOutbox, sidebarSeed, splitThreadFolderPatch } from "./thread-folder-sync";
 
 export const useSidebarSyncStatus = create<{
   status: SidebarSyncStatus | "local";
@@ -33,6 +32,8 @@ export const useSidebarSyncStatus = create<{
   serverId?: string;
   /** Whether the sidebar authority stores folders. Folder controls appear only when it does. */
   foldersSupported: boolean;
+  /** Whether the sidebar authority files threads in folders and stores places for them. */
+  threadFoldersSupported: boolean;
   /**
    * Whether the sidebar authority applies `placeFirst`, so new rows can be placed race-free;
    * `unknown` until its server info arrives.
@@ -44,6 +45,7 @@ export const useSidebarSyncStatus = create<{
   status: "local",
   retrying: false,
   foldersSupported: false,
+  threadFoldersSupported: false,
   placementSupport: "unknown",
   hostSnapshotApplied: false,
 }));
@@ -132,6 +134,12 @@ export function useSidebarSync(): void {
       serverId !== undefined &&
       state.sessions[serverId]?.serverInfo?.features?.sidebarFolders === true,
   );
+  const threadFoldersSupported = useSessionStore(
+    (state) =>
+      !demo &&
+      serverId !== undefined &&
+      state.sessions[serverId]?.serverInfo?.features?.threadFolders === true,
+  );
   const placementSupport = useSessionStore((state) => {
     if (demo || serverId === undefined) return "unsupported" as const;
     const serverInfo = state.sessions[serverId]?.serverInfo;
@@ -149,8 +157,13 @@ export function useSidebarSync(): void {
   const runtimeClient = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   useEffect(() => {
-    useSidebarSyncStatus.setState({ foldersSupported, placementSupport, serverId });
-  }, [foldersSupported, placementSupport, serverId]);
+    useSidebarSyncStatus.setState({
+      foldersSupported,
+      threadFoldersSupported,
+      placementSupport,
+      serverId,
+    });
+  }, [foldersSupported, threadFoldersSupported, placementSupport, serverId]);
   const [sync, setSync] = useState<SidebarSync | null>(null);
   useEffect(() => {
     if (demo || !loaded || !serverId) return;
@@ -158,7 +171,12 @@ export function useSidebarSync(): void {
     let current: SidebarSync | null = null;
     let unsubscribe = () => {};
     useSidebarSyncStatus.setState({ status: "loading", hostSnapshotApplied: false, serverId });
-    const storageKey = `sidebar-sync-outbox:${serverId}`;
+    const outbox = createSidebarOutbox(AsyncStorage, serverId);
+    function threadFoldersAdvertised() {
+      return (
+        useSessionStore.getState().sessions[serverId!]?.serverInfo?.features?.threadFolders === true
+      );
+    }
     function client() {
       const snapshot = getHostRuntimeStore().getSnapshot(serverId!);
       if (!snapshot?.client || snapshot.connectionStatus !== "online")
@@ -173,7 +191,7 @@ export function useSidebarSync(): void {
     ]).then(() => {
       if (cancelled) return undefined;
       current = new SidebarSync({
-        pendingKey: storageKey,
+        pendingKey: `sidebar-sync-outbox:${serverId}`,
         read: async (ifNoneMatchRevision) => {
           const response = await client().readSidebarState(
             ifNoneMatchRevision !== undefined ? { ifNoneMatchRevision } : undefined,
@@ -183,18 +201,18 @@ export function useSidebarSync(): void {
             : response.snapshot;
         },
         change: async (change) => (await client().changeSidebarState(change)).snapshot,
-        readLocal: readLocalSidebar,
+        readLocal: () => sidebarSeed(readLocalSidebar()),
+        hold: (patch) => {
+          if (threadFoldersAdvertised()) return { send: patch, held: null };
+          const { base, threadFolders } = splitThreadFolderPatch(patch);
+          return { send: base ?? {}, held: threadFolders };
+        },
         applyLocal: (state) => {
           applyLocalSidebar(state);
           if (!cancelled) useSidebarSyncStatus.setState({ hostSnapshotApplied: true });
         },
-        loadPending: async () => {
-          const value = await AsyncStorage.getItem(storageKey);
-          return value === null ? [] : z.array(SidebarStatePatchSchema).parse(JSON.parse(value));
-        },
-        savePending: async (patches) => {
-          await AsyncStorage.setItem(storageKey, JSON.stringify(patches));
-        },
+        loadPending: outbox.load,
+        savePending: outbox.save,
         status: (status, error) => {
           if (!cancelled) useSidebarSyncStatus.setState({ status, error });
         },
@@ -235,7 +253,8 @@ export function useSidebarSync(): void {
     return () => {
       active = false;
     };
-  }, [demo, sync, isConnected, serverId]);
+    // Also when the authority starts advertising thread folders, so held edits go at once.
+  }, [demo, sync, isConnected, serverId, threadFoldersSupported]);
   useEffect(() => {
     if (demo || !sync || !sidebarStateEventsSupported || !runtimeClient || !isConnected) return;
     let seenSnapshot = false;
