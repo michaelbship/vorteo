@@ -3,6 +3,7 @@ import { i18n } from "@/i18n/i18next";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import type { PaseoSubagentRow, ProviderSubagentRow, SubagentRow } from "./select";
 import {
+  buildSubagentHeaderSummary,
   buildSubagentPillPresentation,
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
@@ -14,6 +15,8 @@ import {
   showsSubagentsGroup,
   subagentRowState,
 } from "./track-presentation";
+import { fitTriageStrip, selectVisibleTriagePills } from "@/agent-stream/card-triage-strip";
+import { managedWorkerBucket } from "./row-group";
 // From the controller's module, where Clear finished has always taken its rule from.
 import { isClearableSubagent } from "./archive-finished";
 
@@ -37,6 +40,11 @@ function row(
         : { phase: "idle", cancellationRequestId: null }),
     requiresAttention: overrides.requiresAttention ?? false,
     pendingPermissionCount: overrides.pendingPermissionCount,
+    openQuestionCount: overrides.openQuestionCount,
+    recordedWait: overrides.recordedWait,
+    waitReason: overrides.waitReason,
+    unfinishedBelow: overrides.unfinishedBelow,
+    hasRunningBelow: overrides.hasRunningBelow,
     lastError: overrides.lastError ?? null,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
     lastActivityAt: overrides.lastActivityAt ?? null,
@@ -266,7 +274,7 @@ describe("groupSubagentRows", () => {
       { ...provider("native-done", "completed"), updatedAt: at(5) },
     ]);
 
-    expect(ids(groups.needsYou)).toEqual(["asking", "failed-later", "failed-earlier"]);
+    expect(ids(groups.needsYou)).toEqual(["asking", "failed-earlier", "failed-later"]);
     expect(ids(groups.working)).toEqual(["working-later", "native-working", "working-earlier"]);
     // The fold names the first finished row, so it is the one that finished last.
     expect(ids(groups.finished)).toEqual(["done-later", "native-done", "done-earlier"]);
@@ -546,5 +554,68 @@ describe("buildSubagentRowDetails", () => {
 
   it("reports an idle worker without usage as idle only", () => {
     expect(buildSubagentRowDetails(i18n.t, row({ id: "b" }))).toEqual(["Idle"]);
+  });
+
+  it("maps waiting and unfinished-child workers to the waiting hourglass with hold-reason tooltips", () => {
+    const blocked = row({ id: "w1", recordedWait: true, waitReason: "blocked task" });
+    const withChild = row({ id: "w2", unfinishedBelow: true, waitReason: "active sub-agents" });
+
+    expect(managedWorkerBucket(blocked)).toBe("waiting");
+    expect(managedWorkerBucket(withChild)).toBe("waiting");
+    expect(buildSubagentRowPresentationData(blocked).statusBucket).toBe("waiting");
+    expect(subagentRowState(withChild)).toBe("waiting");
+    expect(buildSubagentRowDetails(i18n.t, blocked)).toEqual(["Waiting · blocked task"]);
+    expect(buildSubagentRowDetails(i18n.t, withChild)).toEqual(["Waiting · active sub-agents"]);
+  });
+});
+
+describe("buildSubagentHeaderSummary & bulk archive eligibility", () => {
+  beforeAll(async () => {
+    if (!i18n.isInitialized) await i18n.init();
+    await i18n.changeLanguage("en");
+  });
+
+  it("summarizes a 70-worker fleet (41 failed, 1 running, 28 waiting) identically expanded and compact", () => {
+    const fleet: SubagentRow[] = [
+      row({ id: "run-1", status: "running" }),
+      ...Array.from({ length: 41 }, (_, i) => row({ id: `fail-${i}`, status: "error" })),
+      ...Array.from({ length: 28 }, (_, i) => row({ id: `wait-${i}`, recordedWait: true })),
+    ];
+
+    const summary = buildSubagentHeaderSummary(i18n.t, fleet, "paseo");
+    expect(summary.pills.map((p) => [p.tone, p.label])).toEqual([
+      ["failed", "41"],
+      ["running", "1"],
+      ["waiting", "28"],
+    ]);
+    expect(summary.suffix).toBeNull();
+    // Minimized tile clamps to top 2 urgent buckets: never hides 41 failures behind a lone spinner.
+    expect(selectVisibleTriagePills(summary.pills, true).map((p) => [p.tone, p.label])).toEqual([
+      ["failed", "41"],
+      ["running", "1"],
+    ]);
+    // The header shows every pill and the done count when open, and only the top two in a tile.
+    const withDone = { ...summary, suffix: "· 2 done" };
+    const open = fitTriageStrip(withDone, { compact: false });
+    expect([open.pills.length, open.showSuffix]).toEqual([3, true]);
+    const tile = fitTriageStrip(withDone, { compact: true });
+    expect([tile.pills.map((p) => p.tone), tile.showSuffix]).toEqual([
+      ["failed", "running"],
+      false,
+    ]);
+  });
+
+  it("shows a quiet done count when all workers are cleanly finished, and a suffix when mixed", () => {
+    const allDone = [row({ id: "d1" }), row({ id: "d2" })];
+    const doneSummary = buildSubagentHeaderSummary(i18n.t, allDone, "paseo");
+    expect(doneSummary.pills.map((p) => [p.tone, p.label, p.narrowLabel])).toEqual([
+      ["quiet", "2 done", "2"],
+    ]);
+    expect(doneSummary.suffix).toBeNull();
+
+    const mixed = [row({ id: "f1", status: "error" }), row({ id: "d1" }), row({ id: "d2" })];
+    const mixedSummary = buildSubagentHeaderSummary(i18n.t, mixed, "paseo");
+    expect(mixedSummary.pills.map((p) => [p.tone, p.label])).toEqual([["failed", "1"]]);
+    expect(mixedSummary.suffix).toBe("· 2 done");
   });
 });

@@ -1,6 +1,6 @@
 import { workerHoldOf, type WorkerHold } from "@getpaseo/protocol/worker-finish";
 import type { Agent } from "@/stores/session-store";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStateBucket, SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 import type { PaseoSubagentRow, SubagentRow } from "./select";
@@ -18,8 +18,13 @@ export type ManagedWorkerFacts = Pick<PaseoSubagentRow, "status" | "turn"> & {
   pendingPermissionCount?: number;
   openQuestionCount?: number;
   recordedWait?: boolean;
+  usageLimitHeld?: boolean;
+  /** Concise reason why this worker is held in a waiting state (for row tooltips). */
+  waitReason?: string | null;
   /** A worker it started, which an archive of it would take along, is not finished. */
   unfinishedBelow?: boolean;
+  /** A descendant that archiving this worker would take along is still running or needs input. */
+  hasRunningBelow?: boolean;
   /** Its host does not advertise the shared rule, so the card judges it by main's rule. */
   mainFinishRule?: boolean;
 };
@@ -40,15 +45,18 @@ export function managedWorkerHold(worker: ManagedWorkerFacts): WorkerHold | null
     pendingPermissionCount: worker.pendingPermissionCount ?? 0,
     openQuestionCount: worker.openQuestionCount ?? 0,
     recordedWait: worker.recordedWait ?? false,
+    usageLimitHeld: worker.usageLimitHeld,
   });
 }
 
-export function managedWorkerBucket(worker: ManagedWorkerFacts): SidebarStateBucket {
+export function managedWorkerBucket(worker: ManagedWorkerFacts): SidebarStatusKeyState {
   const hold = managedWorkerHold(worker);
   if (hold === "needs_you") return "needs_input";
   // A worker keeps the error of a failed turn after its idle session is released (`closed`).
   if (hold === "failed") return "failed";
   if (hold === "working" && worker.turn.phase === "open") return "running";
+  if (hold === "waiting" && worker.usageLimitHeld) return "quota_held";
+  if (hold === "waiting" || (hold === null && worker.unfinishedBelow)) return "waiting";
   return deriveSidebarStateBucket({
     status: worker.status === "running" ? "idle" : worker.status,
     requiresAttention: false,
@@ -79,9 +87,9 @@ function mainManagedBucket(worker: ManagedWorkerFacts): SidebarStateBucket {
   });
 }
 
-function groupOfBucket(bucket: SidebarStateBucket, finished: boolean): SubagentRowGroup {
+function groupOfBucket(bucket: SidebarStatusKeyState, finished: boolean): SubagentRowGroup {
   if (bucket === "needs_input" || bucket === "failed") return "needsYou";
-  if (bucket === "running") return "working";
+  if (bucket === "running" || bucket === "waiting") return "working";
   return finished ? "finished" : "working";
 }
 
@@ -100,7 +108,7 @@ function mainRowBucket(row: SubagentRow): SidebarStateBucket {
   });
 }
 
-export function subagentRowBucket(row: SubagentRow): SidebarStateBucket {
+export function subagentRowBucket(row: SubagentRow): SidebarStatusKeyState {
   if (row.mainFinishRule) return mainRowBucket(row);
   if (row.kind === "paseo") return managedWorkerBucket(row);
   return deriveSidebarStateBucket({

@@ -529,10 +529,14 @@ export function TaskCardTitle({ children }: { children: string }) {
   );
 }
 
-export function TaskCardActions({ children }: { children: ReactNode }) {
+export function TaskCardActions({ children, testID }: { children: ReactNode; testID?: string }) {
   const tile = useContext(CardTileContext);
   if (tile.compact && tile.width < 320) return null;
-  return <View style={taskCardStyles.actions}>{children}</View>;
+  return (
+    <View testID={testID} style={taskCardStyles.actions}>
+      {children}
+    </View>
+  );
 }
 
 interface TaskCardActionProps extends Omit<

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
+import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
 import { TaskCard, TaskCardHeader } from "@/agent-stream/task-card";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TASK_CARD_BODY_INSET, taskCardStyles } from "@/agent-stream/task-card-styles";
@@ -11,7 +12,6 @@ import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
-import { CountBadge } from "@/components/ui/count-badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,6 +31,7 @@ import { formatTimeAgo } from "@/utils/time";
 import {
   collectWorkspaceLivePreviews,
   filterDismissedStoppedPreviews,
+  isLivePreviewRunning,
   LivePreviewRow,
   type LivePreviewRowItem,
 } from "./live-preview-rows";
@@ -218,6 +219,12 @@ function ArtifactsContent({
   }, []);
 
   const totalCount = liveRows.length + sortedLineages.length;
+  const unreadCount = useMemo(
+    () =>
+      review.seen ? sortedLineages.filter((item) => !review.seen!.has(item.newest.id)).length : 0,
+    [review.seen, sortedLineages],
+  );
+  const liveRunningCount = useMemo(() => liveRows.filter(isLivePreviewRunning).length, [liveRows]);
 
   const handleDismissLiveArtifact = useCallback(
     (versionId: string, lineage?: string) => {
@@ -241,17 +248,60 @@ function ArtifactsContent({
     });
   }, [actions, scope]);
 
-  const badge = useMemo(
-    () => (
-      <CountBadge
-        count={totalCount}
-        label={String(totalCount)}
-        accessibilityLabel={`${totalCount} ${totalCount === 1 ? "artifact" : "artifacts"}`}
-        testID="previews-count"
-      />
-    ),
-    [totalCount],
-  );
+  const triage = useMemo(() => {
+    let summary: CardHeaderSummary;
+    if (unreadCount > 0) {
+      summary = {
+        pills: [
+          {
+            tone: "attention",
+            mark: "attention",
+            label: `${unreadCount} new`,
+            narrowLabel: `${unreadCount} new`,
+            accessibilityLabel: `${unreadCount} new ${unreadCount === 1 ? "artifact" : "artifacts"}`,
+            testID: "previews-count",
+          },
+        ],
+        suffix: liveRunningCount > 0 ? `· ${liveRunningCount} live` : null,
+        accessibilityLabel:
+          liveRunningCount > 0
+            ? `${unreadCount} new artifacts, ${liveRunningCount} live`
+            : `${unreadCount} new artifacts`,
+      };
+    } else if (liveRunningCount > 0) {
+      summary = {
+        pills: [
+          {
+            tone: "attention",
+            mark: "attention",
+            label: `${liveRunningCount} live`,
+            narrowLabel: String(liveRunningCount),
+            accessibilityLabel: `${liveRunningCount} live ${liveRunningCount === 1 ? "preview" : "previews"}`,
+            testID: "previews-count",
+          },
+        ],
+        suffix: sortedLineages.length > 0 ? `· ${sortedLineages.length}` : null,
+        accessibilityLabel: `${liveRunningCount} live, ${totalCount} total artifacts`,
+      };
+    } else {
+      summary = {
+        pills:
+          totalCount > 0
+            ? [
+                {
+                  tone: "quiet",
+                  mark: null,
+                  label: String(totalCount),
+                  accessibilityLabel: `${totalCount} ${totalCount === 1 ? "artifact" : "artifacts"}`,
+                  testID: "previews-count",
+                },
+              ]
+            : [],
+        accessibilityLabel: `${totalCount} ${totalCount === 1 ? "artifact" : "artifacts"}`,
+      };
+    }
+    return <CardTriageStrip summary={summary} />;
+  }, [liveRunningCount, sortedLineages.length, totalCount, unreadCount]);
 
   // Pinned inside TaskCard's fixed header so the single-line toolbar stays on top while scrolling.
   const pinnedToolbar = useMemo(() => {
@@ -301,7 +351,7 @@ function ArtifactsContent({
           title="Artifacts"
           expanded={expanded}
           onPress={toggle}
-          count={badge}
+          triage={triage}
           testID="previews-toggle"
         />
       </TaskCardHeader>
