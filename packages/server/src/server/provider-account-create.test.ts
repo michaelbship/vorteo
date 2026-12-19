@@ -487,6 +487,7 @@ describe("generic provider account session & websocket wiring", () => {
         supportsChecklistWakeConditions: vi.fn(() => false),
         subscribe: vi.fn(() => () => {}),
         setAgentAttentionCallback: vi.fn(),
+        setQuestionAskedCallback: vi.fn(),
         setOwnerCommandRecords: vi.fn(),
         getMetricsSnapshot: vi.fn(() => ({
           total: 0,
@@ -560,6 +561,9 @@ describe("generic provider account session & websocket wiring", () => {
       principalId: "owner",
       getHostSourceId: () => "srv_test",
       getPermissions: () => [],
+      // Per-socket gates the payload asks the session about; closed here.
+      canMutateExecutionNodes: () => false,
+      canManageWebPush: () => false,
     });
     expect(serverInfo.features.genericAccountCreation).toBe(true);
     expect(serverInfo.features.claudeFullSignIn).toBe(true);
