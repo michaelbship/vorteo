@@ -2866,6 +2866,11 @@ export const fr: TranslationResources = {
       one: "{{count}} commande exécutée",
       other: "{{count}} commandes exécutées",
     },
+    failedCommands: {
+      one: "{{count}} en échec",
+      other: "{{count}} en échec",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "{{count}} fichier lu",
       other: "{{count}} fichiers lus",

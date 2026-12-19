@@ -2871,6 +2871,11 @@ export const ptBR: TranslationResources = {
       one: "executou {{count}} comando",
       other: "executou {{count}} comandos",
     },
+    failedCommands: {
+      one: "{{count}} falhou",
+      other: "{{count}} falharam",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "leu {{count}} arquivo",
       other: "leu {{count}} arquivos",

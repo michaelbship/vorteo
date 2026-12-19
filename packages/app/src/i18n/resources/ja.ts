@@ -2819,6 +2819,11 @@ export const ja: TranslationResources = {
       one: "{{count}}個のコマンドを実行",
       other: "{{count}}個のコマンドを実行",
     },
+    failedCommands: {
+      one: "{{count}}個が失敗",
+      other: "{{count}}個が失敗",
+    },
+    commandsWithFailed: "{{commands}}（{{failed}}）",
     readFiles: {
       one: "{{count}}個のファイルを読み取り",
       other: "{{count}}個のファイルを読み取り",

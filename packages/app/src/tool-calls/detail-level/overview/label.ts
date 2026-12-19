@@ -35,9 +35,18 @@ export function useOverviewSummaryLabel(
       [summary.otherToolCount, "toolCallGroup.otherTools"],
     ] as const;
     for (const [count, key] of entries) {
-      if (count > 0) {
-        parts.push(t(`${key}.${count === 1 ? "one" : "other"}`, { count }));
+      if (count === 0) continue;
+      let part = t(`${key}.${count === 1 ? "one" : "other"}`, { count });
+      // A failed command is said on the folded line, so it shows without opening the group.
+      const failed = summary.failedCommandCount;
+      if (key === "toolCallGroup.commands" && failed > 0) {
+        const failedKey = `toolCallGroup.failedCommands.${failed === 1 ? "one" : "other"}`;
+        part = t("toolCallGroup.commandsWithFailed", {
+          commands: part,
+          failed: t(failedKey, { count: failed }),
+        });
       }
+      parts.push(part);
     }
     for (const [action, count] of Object.entries(summary.paseoActions)) {
       parts.push(

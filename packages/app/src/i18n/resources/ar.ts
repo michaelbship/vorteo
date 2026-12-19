@@ -2813,6 +2813,11 @@ export const ar: TranslationResources = {
       one: "شغّل {{count}} أمرًا",
       other: "شغّل {{count}} أوامر",
     },
+    failedCommands: {
+      one: "فشل {{count}}",
+      other: "فشل {{count}}",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "قرأ {{count}} ملفًا",
       other: "قرأ {{count}} ملفات",

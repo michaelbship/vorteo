@@ -2818,6 +2818,11 @@ export const zhCN: TranslationResources = {
       one: "运行了 {{count}} 个命令",
       other: "运行了 {{count}} 个命令",
     },
+    failedCommands: {
+      one: "{{count}} 个失败",
+      other: "{{count}} 个失败",
+    },
+    commandsWithFailed: "{{commands}}（{{failed}}）",
     readFiles: {
       one: "读取了 {{count}} 个文件",
       other: "读取了 {{count}} 个文件",

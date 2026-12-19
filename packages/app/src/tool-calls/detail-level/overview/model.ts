@@ -9,6 +9,8 @@ export interface OverviewSummary {
   thoughtCount: number;
   editedFileCount: number;
   commandCount: number;
+  /** Shell commands among them that failed. */
+  failedCommandCount: number;
   readFileCount: number;
   searchCount: number;
   otherToolCount: number;
@@ -32,6 +34,7 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
   const readFiles = new Set<string>();
   let thoughtCount = 0;
   let commandCount = 0;
+  let failedCommandCount = 0;
   let searchCount = 0;
   let otherToolCount = 0;
   const paseoActions: Record<string, number> = {};
@@ -51,6 +54,7 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
       editedFiles.add(descriptor.detail.filePath);
     } else if (descriptor.detail.type === "shell") {
       commandCount += 1;
+      if (descriptor.status === "failed") failedCommandCount += 1;
     } else if (descriptor.detail.type === "read") {
       readFiles.add(descriptor.detail.filePath);
     } else if (descriptor.detail.type === "search" || isSearchCall(normalizedName)) {
@@ -64,6 +68,7 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
     thoughtCount,
     editedFileCount: editedFiles.size,
     commandCount,
+    failedCommandCount,
     readFileCount: readFiles.size,
     searchCount,
     otherToolCount,
