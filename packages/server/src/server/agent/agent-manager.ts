@@ -41,6 +41,7 @@ import {
 } from "./profile-switch/cross-provider.js";
 import { snapshotRecord, type CeilingAgentRecord } from "./access-ceiling/admit.js";
 import { profileUpdateCeilingRefusal } from "./profile-updates/ceiling.js";
+import { FEATURE_TABLE } from "./access-ceiling/levels.js";
 import { editThreadGoal, type ThreadGoalEdit } from "./agent-goal.js";
 import {
   LEAD_LAUNCH_EXPIRY_ACTOR,
@@ -7219,6 +7220,65 @@ export class AgentManager {
           "incompatible-target",
         );
     }
+  }
+
+  private isSupportedFeatureValue(
+    feature: AgentFeature,
+    value: unknown,
+  ): value is boolean | string {
+    return feature.type === "toggle"
+      ? typeof value === "boolean"
+      : feature.type === "select" &&
+          typeof value === "string" &&
+          feature.options.some((option) => option.id === value);
+  }
+
+  /**
+   * Resolves effective feature values when switching to a named profile in the same provider
+   * family. Keeps security-bearing features fail-closed (never enabling chrome or auto_accept
+   * unless the source already had them), applies supported neutral profile features, and drops
+   * source features the target model does not advertise (such as service_tier on older models).
+   */
+  async resolveSameFamilyProfileSwitchFeatures(
+    target: AgentSessionConfig,
+    preservedFeatures: AgentSessionConfig["featureValues"],
+    client?: AgentClient,
+  ): Promise<Record<string, boolean | string>> {
+    client ??= await this.requireAvailableClient({ provider: target.provider });
+    const supportedFeatures = (await client.listFeatures?.(target)) ?? [];
+    const resolved: Record<string, boolean | string> = {};
+    for (const feature of supportedFeatures) {
+      const rule = FEATURE_TABLE[feature.id];
+      if (rule === "owner-only-when-true" || rule === "unattended-when-true") {
+        resolved[feature.id] = preservedFeatures?.[feature.id] === true;
+        continue;
+      }
+      if (rule === undefined) {
+        const fromSource = preservedFeatures?.[feature.id];
+        if (!this.isSupportedFeatureValue(feature, fromSource)) {
+          throw new ProfileSwitchError(
+            "Incompatible target: effective source feature values are unknown.",
+            "unknown-setting",
+          );
+        }
+        resolved[feature.id] = fromSource;
+        continue;
+      }
+      const fromProfile = target.featureValues?.[feature.id];
+      if (this.isSupportedFeatureValue(feature, fromProfile)) {
+        resolved[feature.id] = fromProfile;
+        continue;
+      }
+      const fromSource = preservedFeatures?.[feature.id];
+      if (this.isSupportedFeatureValue(feature, fromSource)) {
+        resolved[feature.id] = fromSource;
+        continue;
+      }
+      if (this.isSupportedFeatureValue(feature, feature.value)) {
+        resolved[feature.id] = feature.value;
+      }
+    }
+    return resolved;
   }
 
   private async switchAgentProfileInternal(

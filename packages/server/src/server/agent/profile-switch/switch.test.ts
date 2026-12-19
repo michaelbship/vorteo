@@ -640,7 +640,6 @@ test.each([
         {
           agentId: agent.id,
           provider: "codex-second",
-          profileId: "target",
           explanation: "Continue work",
         },
         { includeResult: true },
@@ -1057,7 +1056,6 @@ test("switch preparation preserves effective settings over target profile defaul
     const target = {
       agentId: agent.id,
       provider: "codex-second",
-      profileId: "target",
       explanation: "Continue on the second account",
     };
     await expect(switchAgentProfileCommand(dependencies, target)).rejects.toMatchObject({
@@ -1107,6 +1105,118 @@ test("switch preparation preserves effective settings over target profile defaul
       { agentId: agent.id, provider: "claude" },
     );
     expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+    await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
+test("coordinator switch to a named profile applies profile thinking, drops unsupported features, and keeps mode and owner-only features fail-closed", async () => {
+  const { workdir, storage, codex, second, manager, cleanup } = await fixture();
+  try {
+    codex.features = [
+      {
+        type: "select",
+        id: "service_tier",
+        label: "Service tier",
+        value: "fast",
+        options: [
+          { id: "standard", label: "Standard" },
+          { id: "fast", label: "Fast" },
+        ],
+      },
+      { type: "toggle", id: "chrome", label: "Chrome", value: false },
+    ];
+    // Target model (gpt-5.3-codex) does not offer service_tier, only chrome.
+    second.features = [{ type: "toggle", id: "chrome", label: "Chrome", value: false }];
+    second.catalog = {
+      models: [
+        {
+          provider: "codex-second",
+          id: "gpt-5.3-codex",
+          label: "GPT-5.3 Codex",
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        },
+        {
+          provider: "codex-second",
+          id: "gpt-5.4",
+          label: "GPT-5.4",
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+      modes: [{ id: "bypassPermissions", label: "Bypass" }],
+    };
+    const agent = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        model: "gpt-5.4",
+        modeId: "bypassPermissions",
+        thinkingOptionId: "high",
+        featureValues: { service_tier: "fast", chrome: false },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const dependencies = {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+      getAgentProfiles: () => [
+        {
+          id: "openai-max-planner",
+          name: "OpenAI Max Planner",
+          provider: "codex-second",
+          model: "gpt-5.3-codex",
+          modeId: "default",
+          thinkingOptionId: "low",
+          // Attempts to turn on owner-only chrome — must remain false when source lacked it.
+          featureValues: { chrome: true },
+        },
+      ],
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(
+          input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+        ) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    };
+
+    // Plain account move without a profile still refuses when the target lacks service_tier.
+    await expect(
+      switchAgentProfileCommand(dependencies, {
+        agentId: agent.id,
+        provider: "codex-second",
+        explanation: "Plain account move",
+      }),
+    ).rejects.toMatchObject({ code: "incompatible-target" });
+
+    // Named-profile switch applies the profile's thinking ("low"), drops unsupported service_tier,
+    // keeps the source permission mode ("bypassPermissions"), and keeps owner-only chrome off.
+    await switchAgentProfileCommand(dependencies, {
+      agentId: agent.id,
+      provider: "codex-second",
+      profileId: "openai-max-planner",
+      explanation: "Switch to planner profile",
+    });
+    expect(second.created[0]).toMatchObject({
+      model: "gpt-5.3-codex",
+      modeId: "bypassPermissions",
+      thinkingOptionId: "low",
+      featureValues: { chrome: false },
+    });
+    expect(second.created[0]?.featureValues).not.toHaveProperty("service_tier");
     await manager.closeAgent(agent.id);
   } finally {
     cleanup();

@@ -306,6 +306,7 @@ async function applyProfileSwitchPreservation(input: {
     sourceProvider: AgentSessionConfig["provider"];
     sourceModel?: string | null;
     settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+    frozenWorker?: AgentSessionConfig["profileLaunch"];
     rescueContext?: CrossProviderRescueContext;
   };
 }): Promise<void> {
@@ -335,6 +336,28 @@ async function applyProfileSwitchPreservation(input: {
         "Cannot establish the source model. Load the source thread to record its runtime model, or select an explicit model or a profile with a model before switching accounts.",
         "incompatible-target",
       );
+    }
+    if (config.profileId && !preservation.frozenWorker) {
+      // Named-profile switches preserve the source permission mode (never widening) while
+      // applying the chosen profile's effort and filtering features to what the target model offers.
+      resolved.modeId = preservation.settings.modeId;
+      resolved.featureValues =
+        await dependencies.agentManager.resolveSameFamilyProfileSwitchFeatures(
+          resolved,
+          preservation.settings.featureValues,
+        );
+      await dependencies.agentManager.validateProfileSwitchSettings(
+        preservation.sourceProvider,
+        {
+          modeId: resolved.modeId,
+          thinkingOptionId: resolved.thinkingOptionId,
+          featureValues: resolved.featureValues,
+        },
+        resolved,
+        undefined,
+        rescueContext,
+      );
+      return;
     }
     Object.assign(resolved, structuredClone(preservation.settings));
     await dependencies.agentManager.validateProfileSwitchSettings(

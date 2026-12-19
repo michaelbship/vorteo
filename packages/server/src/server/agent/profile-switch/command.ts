@@ -430,10 +430,23 @@ async function prepareCommand(
       if (!recordedContextOnly) throw error;
       return [];
     });
+  const effectivePreservedSettings = resolveEffectivePreservedSettings({
+    agentManager,
+    sourceProvider: sourceConfig.provider,
+    targetProvider: config.provider,
+    targetProfileId: target.profileId,
+    preserveProfile: Boolean(
+      options.workerRecovery || options.accountOrderReturnAfter !== undefined,
+    ),
+    recordedContextOnly,
+    preservedSettings,
+    crossProviderRescue,
+    config,
+  });
   const input = {
     validateScope: options.validateScope,
     expectedSource,
-    preservedSettings: recordedContextOnly ? undefined : preservedSettings,
+    preservedSettings: effectivePreservedSettings,
     crossProviderRescue,
     storedSource,
     config,
@@ -467,6 +480,44 @@ function assertQuotaTarget(options: ProfileSwitchOptions, config: AgentSessionCo
       "The model changed after quota selection. Select the account again.",
       "source-changed",
     );
+}
+
+/**
+ * A switch to a named profile in the same provider family keeps the source's permission mode
+ * (never widening) but takes the profile's effort and the features its model offers. Other
+ * switches keep the source's settings as before.
+ */
+function resolveEffectivePreservedSettings(input: {
+  agentManager: ProfileSwitchDependencies["agentManager"];
+  sourceProvider: AgentSessionConfig["provider"];
+  targetProvider: AgentSessionConfig["provider"];
+  targetProfileId: string | undefined;
+  preserveProfile: boolean;
+  recordedContextOnly: boolean;
+  preservedSettings:
+    | Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">
+    | undefined;
+  crossProviderRescue: CrossProviderRescueContext | undefined;
+  config: AgentSessionConfig;
+}): Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues"> | undefined {
+  if (input.recordedContextOnly || !input.preservedSettings) return undefined;
+  if (!input.targetProfileId || input.preserveProfile) return input.preservedSettings;
+  const sourceFamily = input.agentManager.resolveStoredProviderFamily(
+    input.sourceProvider,
+    input.crossProviderRescue,
+  );
+  const targetFamily = input.agentManager.resolveStoredProviderFamily(input.targetProvider, {
+    sharedProviders: input.crossProviderRescue?.sharedProviders,
+  });
+  const isSameFamily =
+    input.sourceProvider === input.targetProvider ||
+    Boolean(sourceFamily && sourceFamily === targetFamily);
+  if (!isSameFamily) return input.preservedSettings;
+  return {
+    modeId: input.preservedSettings.modeId,
+    thinkingOptionId: input.config.thinkingOptionId,
+    featureValues: input.config.featureValues,
+  };
 }
 
 /**

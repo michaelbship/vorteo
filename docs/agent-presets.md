@@ -131,6 +131,10 @@ Aliases for the same account share a persistent operation record under the Vorte
 
 Results distinguish applied, already redeemed, no credit, and nothing to reset. A failed balance refresh does not turn a confirmed result into an unknown redemption. Redemption neither buys credits nor switches accounts or resumes work. A successful reset unlocks earlier quota-stopped threads on the selected provider. Newer quota stops remain locked, and duplicate confirmation uses the original operation cutoff. Grant schedules and availability remain provider-controlled.
 
+## Switching to a named profile in the same provider family
+
+Coordinator switches to a named `profileId` within the same provider family preserve the source thread's permission mode and keep security-bearing features (`chrome`, `auto_accept`) fail-closed, while applying the target profile's effort and dropping neutral features the target model does not advertise (such as `service_tier` when switching to a model that lacks it). Plain same-family account moves without a `profileId` continue to preserve mode, effort, and features strictly.
+
 ## Review boundaries
 
 Vorteo has one product behavior. There is no Standard or Paseo mode switch. Legacy mode preferences are discarded without deleting accounts, profiles or running tasks. Installing Vorteo does not install a separate Paseo app; independently installed Paseo is configured through its own interface.
