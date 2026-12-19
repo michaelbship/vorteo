@@ -141,3 +141,108 @@ export const SkillLibraryResultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("applied"), entry: SkillAuditSchema }),
 ]);
 export type SkillLibraryResult = z.infer<typeof SkillLibraryResultSchema>;
+
+export const PrivateSkillsRepoForgeSchema = z.enum(["github", "gitlab", "gitea", "git"]);
+export type PrivateSkillsRepoForge = z.infer<typeof PrivateSkillsRepoForgeSchema>;
+
+export const PrivateSkillsRepoSyncedSkillSchema = z.object({
+  name: z.string().min(1),
+  directory: z.string().min(1),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  revision: z.string().regex(/^[a-f0-9]{40}$/),
+  targetPath: z.string().min(1),
+  state: z.enum(["in_sync", "locally_modified", "missing"]),
+});
+export type PrivateSkillsRepoSyncedSkill = z.infer<typeof PrivateSkillsRepoSyncedSkillSchema>;
+
+export const PrivateSkillsRepoConfigSchema = z.object({
+  repository: z.string().min(1),
+  remoteUrl: z.string().min(1),
+  forge: PrivateSkillsRepoForgeSchema,
+  host: z.string().min(1),
+  branch: z.string().min(1),
+  skillsSubpath: z.string(),
+  connectedAt: z.string(),
+});
+export type PrivateSkillsRepoConfig = z.infer<typeof PrivateSkillsRepoConfigSchema>;
+
+export const PrivateSkillsRepoCliStatusSchema = z.object({
+  forge: PrivateSkillsRepoForgeSchema,
+  binary: z.string().min(1),
+  installed: z.boolean(),
+  authenticated: z.boolean(),
+  detail: z.string().nullable(),
+});
+export type PrivateSkillsRepoCliStatus = z.infer<typeof PrivateSkillsRepoCliStatusSchema>;
+
+export const PrivateSkillsRepoConflictSchema = z.object({
+  skillName: z.string().min(1),
+  reason: z.string().min(1),
+});
+export type PrivateSkillsRepoConflict = z.infer<typeof PrivateSkillsRepoConflictSchema>;
+
+export const PrivateSkillsRepoSyncSummarySchema = z.object({
+  revision: z.string().regex(/^[a-f0-9]{40}$/),
+  added: z.array(z.string()),
+  updated: z.array(z.string()),
+  removed: z.array(z.string()),
+  unchanged: z.array(z.string()),
+  conflicts: z.array(PrivateSkillsRepoConflictSchema),
+  skipped: z.array(PrivateSkillsRepoConflictSchema),
+  syncedAt: z.string(),
+});
+export type PrivateSkillsRepoSyncSummary = z.infer<typeof PrivateSkillsRepoSyncSummarySchema>;
+
+export const PrivateSkillsRepoStatusSchema = z.object({
+  config: PrivateSkillsRepoConfigSchema.nullable(),
+  cli: PrivateSkillsRepoCliStatusSchema.nullable(),
+  syncedSkills: z.array(PrivateSkillsRepoSyncedSkillSchema),
+  lastSyncedAt: z.string().nullable(),
+  lastSyncedRevision: z.string().nullable(),
+  lastError: z.string().nullable(),
+});
+export type PrivateSkillsRepoStatus = z.infer<typeof PrivateSkillsRepoStatusSchema>;
+
+export const PrivateSkillsRepoConnectInputSchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      action: z.literal("connect"),
+      repository: z.string().min(1).max(300),
+      forge: PrivateSkillsRepoForgeSchema.optional(),
+      branch: z.string().min(1).max(120).optional(),
+      skillsSubpath: z.string().max(240).optional(),
+      syncNow: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("disconnect"),
+    })
+    .strict(),
+]);
+export type PrivateSkillsRepoConnectInput = z.infer<typeof PrivateSkillsRepoConnectInputSchema>;
+
+export const PrivateSkillsRepoProposeChangeInputSchema = z
+  .object({
+    skillName: z.string().min(1).max(120),
+    title: z.string().min(1).max(200),
+    body: z.string().max(8000).optional(),
+    branchName: z.string().min(1).max(120).optional(),
+  })
+  .strict();
+export type PrivateSkillsRepoProposeChangeInput = z.infer<
+  typeof PrivateSkillsRepoProposeChangeInputSchema
+>;
+
+export const PrivateSkillsRepoProposeChangeResultSchema = z.object({
+  skillName: z.string().min(1),
+  baseBranch: z.string().min(1),
+  headBranch: z.string().min(1),
+  commitSha: z.string().regex(/^[a-f0-9]{40}$/),
+  prUrl: z.string().nullable(),
+  prCreated: z.boolean(),
+  detail: z.string().nullable(),
+});
+export type PrivateSkillsRepoProposeChangeResult = z.infer<
+  typeof PrivateSkillsRepoProposeChangeResultSchema
+>;

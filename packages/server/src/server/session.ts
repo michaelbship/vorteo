@@ -1026,6 +1026,13 @@ function allowsPaidMoves(value: { nextModel?: boolean; gateways?: string } | und
   return value?.nextModel === true && value.gateways === "profile";
 }
 
+/**
+ * Connecting a private skills repository, or pushing a skill to it, reaches outside this Host, so
+ * it needs the same direct, password-authenticated owner app session as changing execution nodes.
+ */
+const PRIVATE_SKILLS_REPO_OWNER_ONLY =
+  "Only a direct, password-authenticated owner app session can connect a private skills repository or propose a change to it.";
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly executionNodes?: ExecutionNodeRegistry;
@@ -3386,7 +3393,7 @@ export class Session {
       this.dispatchWorkspaceLifecycleMessage(msg) ??
       this.dispatchWorkspaceFileMessage(msg, source) ??
       this.dispatchProviderMessage(msg) ??
-      this.dispatchOrchestrationSkillsMessage(msg) ??
+      this.dispatchOrchestrationSkillsMessage(msg, source) ??
       this.dispatchPluginDirectoryMessage(msg) ??
       this.dispatchPluginMessage(msg) ??
       this.dispatchPluginRpcMessage(msg, source) ??
@@ -3510,6 +3517,7 @@ export class Session {
 
   private dispatchOrchestrationSkillsMessage(
     msg: SessionInboundMessage,
+    source: object | undefined,
   ): Promise<void> | undefined {
     if (!this.orchestrationSkills || !msg.type.startsWith("agent.skills.")) return undefined;
     const emitStatus = (
@@ -3539,6 +3547,123 @@ export class Session {
             payload: { requestId: msg.requestId, result },
           });
         });
+      case "agent.skills.repo.get_status.request":
+        return this.orchestrationSkills.privateRepo
+          .getStatus()
+          .then((status) => {
+            this.emit({
+              type: "agent.skills.repo.get_status.response",
+              payload: { requestId: msg.requestId, status },
+            });
+            return undefined;
+          })
+          .catch((error: unknown) => {
+            this.emit({
+              type: "agent.skills.repo.get_status.response",
+              payload: {
+                requestId: msg.requestId,
+                status: null,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            });
+            return undefined;
+          });
+      case "agent.skills.repo.connect.request":
+        if (!this.canMutateExecutionNodes(source)) {
+          this.emit({
+            type: "agent.skills.repo.connect.response",
+            payload: {
+              requestId: msg.requestId,
+              status: null,
+              sync: null,
+              error: PRIVATE_SKILLS_REPO_OWNER_ONLY,
+            },
+          });
+          return Promise.resolve();
+        }
+        return this.orchestrationSkills.privateRepo
+          .connect(msg.input)
+          .then((result) => {
+            this.emit({
+              type: "agent.skills.repo.connect.response",
+              payload: {
+                requestId: msg.requestId,
+                status: result.status,
+                sync: result.sync,
+              },
+            });
+            return undefined;
+          })
+          .catch((error: unknown) => {
+            this.emit({
+              type: "agent.skills.repo.connect.response",
+              payload: {
+                requestId: msg.requestId,
+                status: null,
+                sync: null,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            });
+            return undefined;
+          });
+      case "agent.skills.repo.sync.request":
+        return this.orchestrationSkills.privateRepo
+          .sync()
+          .then((result) => {
+            this.emit({
+              type: "agent.skills.repo.sync.response",
+              payload: {
+                requestId: msg.requestId,
+                status: result.status,
+                sync: result.sync,
+              },
+            });
+            return undefined;
+          })
+          .catch((error: unknown) => {
+            this.emit({
+              type: "agent.skills.repo.sync.response",
+              payload: {
+                requestId: msg.requestId,
+                status: null,
+                sync: null,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            });
+            return undefined;
+          });
+      case "agent.skills.repo.propose_change.request":
+        if (!this.canMutateExecutionNodes(source)) {
+          this.emit({
+            type: "agent.skills.repo.propose_change.response",
+            payload: {
+              requestId: msg.requestId,
+              proposal: null,
+              error: PRIVATE_SKILLS_REPO_OWNER_ONLY,
+            },
+          });
+          return Promise.resolve();
+        }
+        return this.orchestrationSkills.privateRepo
+          .proposeChange(msg.input)
+          .then((proposal) => {
+            this.emit({
+              type: "agent.skills.repo.propose_change.response",
+              payload: { requestId: msg.requestId, proposal },
+            });
+            return undefined;
+          })
+          .catch((error: unknown) => {
+            this.emit({
+              type: "agent.skills.repo.propose_change.response",
+              payload: {
+                requestId: msg.requestId,
+                proposal: null,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            });
+            return undefined;
+          });
       case "agent.skills.get_status.request":
         return emitStatus(
           "agent.skills.get_status.response",

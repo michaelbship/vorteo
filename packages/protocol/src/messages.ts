@@ -27,10 +27,27 @@ import {
   InstallationResourceBindingsSchema,
 } from "./installation-settings.js";
 import {
+  PrivateSkillsRepoConnectInputSchema,
+  PrivateSkillsRepoProposeChangeInputSchema,
+  PrivateSkillsRepoProposeChangeResultSchema,
+  PrivateSkillsRepoStatusSchema,
+  PrivateSkillsRepoSyncSummarySchema,
   SkillLibraryReadSchema,
   SkillLibraryChangeSchema,
   SkillLibraryResultSchema,
   SkillSnapshotSchema,
+} from "./skill-library.js";
+export type {
+  PrivateSkillsRepoCliStatus,
+  PrivateSkillsRepoConfig,
+  PrivateSkillsRepoConflict,
+  PrivateSkillsRepoConnectInput,
+  PrivateSkillsRepoForge,
+  PrivateSkillsRepoProposeChangeInput,
+  PrivateSkillsRepoProposeChangeResult,
+  PrivateSkillsRepoStatus,
+  PrivateSkillsRepoSyncSummary,
+  PrivateSkillsRepoSyncedSkill,
 } from "./skill-library.js";
 import { SharedProviderPreferencesSchema } from "./provider-preferences.js";
 export {
@@ -2485,6 +2502,61 @@ export const SkillLibraryChangeResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), result: SkillLibraryResultSchema }),
 });
 
+export const AgentSkillsRepoGetStatusRequestSchema = agentSkillsRequest(
+  "agent.skills.repo.get_status.request",
+);
+export const AgentSkillsRepoGetStatusResponseSchema = z.object({
+  type: z.literal("agent.skills.repo.get_status.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: PrivateSkillsRepoStatusSchema.nullable(),
+    error: z.string().optional(),
+  }),
+});
+export const AgentSkillsRepoConnectRequestSchema = z
+  .object({
+    type: z.literal("agent.skills.repo.connect.request"),
+    requestId: z.string(),
+    input: PrivateSkillsRepoConnectInputSchema,
+  })
+  .strict();
+export const AgentSkillsRepoConnectResponseSchema = z.object({
+  type: z.literal("agent.skills.repo.connect.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: PrivateSkillsRepoStatusSchema.nullable(),
+    sync: PrivateSkillsRepoSyncSummarySchema.nullable().optional(),
+    error: z.string().optional(),
+  }),
+});
+export const AgentSkillsRepoSyncRequestSchema = agentSkillsRequest(
+  "agent.skills.repo.sync.request",
+);
+export const AgentSkillsRepoSyncResponseSchema = z.object({
+  type: z.literal("agent.skills.repo.sync.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: PrivateSkillsRepoStatusSchema.nullable(),
+    sync: PrivateSkillsRepoSyncSummarySchema.nullable().optional(),
+    error: z.string().optional(),
+  }),
+});
+export const AgentSkillsRepoProposeChangeRequestSchema = z
+  .object({
+    type: z.literal("agent.skills.repo.propose_change.request"),
+    requestId: z.string(),
+    input: PrivateSkillsRepoProposeChangeInputSchema,
+  })
+  .strict();
+export const AgentSkillsRepoProposeChangeResponseSchema = z.object({
+  type: z.literal("agent.skills.repo.propose_change.response"),
+  payload: z.object({
+    requestId: z.string(),
+    proposal: PrivateSkillsRepoProposeChangeResultSchema.nullable(),
+    error: z.string().optional(),
+  }),
+});
+
 export const AgentSkillsGetStatusRequestSchema = agentSkillsRequest(
   "agent.skills.get_status.request",
 );
@@ -4568,6 +4640,10 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineAppendRequestSchema,
   SkillLibraryReadRequestSchema,
   SkillLibraryChangeRequestSchema,
+  AgentSkillsRepoGetStatusRequestSchema,
+  AgentSkillsRepoConnectRequestSchema,
+  AgentSkillsRepoSyncRequestSchema,
+  AgentSkillsRepoProposeChangeRequestSchema,
   AgentSkillsGetStatusRequestSchema,
   AgentSkillsReconcileRequestSchema,
   AgentSkillsUninstallRequestSchema,
@@ -5465,6 +5541,12 @@ export const ServerInfoStatusPayloadSchema = z
         // proves nothing: some daemons build that record without advertising it, and older ones
         // copy recent messages only.
         agentProfileSwitchFullerRecord: z.boolean().optional(),
+        // COMPAT(privateSkillsRepo): added 2026-12-19; retain gate through 2027-06-19.
+        // The daemon accepts `agent.skills.repo.{get_status,connect,sync,propose_change}.request`
+        // to connect, atomically sync, and propose PR-only changes to a private Git skills
+        // repository using the Host machine's already signed-in CLI (`gh`/`glab`/`tea`/`git`)
+        // with zero stored tokens.
+        privateSkillsRepo: z.boolean().optional(),
         // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06. The
         // history tool, the switch's `historyLookups` answer, the snapshot's `historyLookup` and
         // the disable request.
@@ -9214,6 +9296,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineAppendResponseSchema,
   SkillLibraryReadResponseSchema,
   SkillLibraryChangeResponseSchema,
+  AgentSkillsRepoGetStatusResponseSchema,
+  AgentSkillsRepoConnectResponseSchema,
+  AgentSkillsRepoSyncResponseSchema,
+  AgentSkillsRepoProposeChangeResponseSchema,
   AgentSkillsGetStatusResponseSchema,
   AgentSkillsReconcileResponseSchema,
   AgentSkillsUninstallResponseSchema,

@@ -133,6 +133,20 @@ keep their earlier behaviour, including switches between provider families.
 
 `COMPAT(hostedSkillRefresh)`, added 2026-12-19: a session host that advertises `capabilities.skillRefresh` accepts `refreshSkills`, which hands a thread's changed skills to its provider at the next turn. The daemon never sends the call to a host without the capability; a thread there keeps the skills it launched with. Retain the gate through 2027-06-19, once the session host floor supports it.
 
+### Connected private skills repository
+
+The optional `server_info.features.privateSkillsRepo` capability gates
+`agent.skills.repo.{get_status,connect,sync,propose_change}.request` and their matching
+`.response` messages. Clients require `true` before sending private repository reads or
+mutations. The daemon persists only non-secret connection and sync metadata (`0o600`), uses the
+Host machine's already signed-in CLI (`gh`, `glab`, `tea`, or `git`) with zero stored tokens,
+atomically installs validated skill folders into `~/.agents/skills` and `~/.claude/skills`, and
+pushes proposed edits only to a pull-request branch (never directly to the default branch). Older
+hosts never receive these requests; older clients ignore the feature flag. `connect` and
+`propose_change` are answered with an `error` unless the session is a direct,
+password-authenticated owner app session.
+`COMPAT(privateSkillsRepo)`, added 2026-12-19; retain gate through 2027-06-19.
+
 ### Native session refusals and continuing in a copy
 
 `send_agent_message_response` may carry an optional `refusal` when the thread's native session
