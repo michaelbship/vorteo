@@ -367,7 +367,9 @@ const PROFILES = {
 
 /**
  * The shared list for the Profiles editor: the same names, ids in the shared form, and a
- * Planner that allows a Claude model, then a Codex one. The default is Builder.
+ * Planner that allows a Claude model, a Codex one, then OpenCode, saved before profiles had one
+ * permission level: its models use different modes, and OpenCode sets its own. The default is
+ * Builder.
  */
 function createProfileLibrary(): ProfileLibrary {
   const profiles: AgentProfile[] = Object.entries(PROFILES).flatMap(([provider, names]) =>
@@ -378,8 +380,14 @@ function createProfileLibrary(): ProfileLibrary {
         { id, name, provider },
         name === "Planner"
           ? [
-              { provider: "claude", model: "fable-5.2", thinkingOptionId: "high" },
-              { provider: "codex", model: "astra", thinkingOptionId: "max" },
+              {
+                provider: "claude",
+                model: "fable-5.2",
+                modeId: "bypassPermissions",
+                thinkingOptionId: "high",
+              },
+              { provider: "codex", model: "astra", modeId: "auto", thinkingOptionId: "max" },
+              { provider: "opencode", modeId: "build" },
             ]
           : [{ provider, model, thinkingOptionId: "high" }],
       );
