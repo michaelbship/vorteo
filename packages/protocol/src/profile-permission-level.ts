@@ -43,9 +43,9 @@ export const PROFILE_PERMISSION_LEVEL_MODES: Readonly<Record<string, Partial<Rec
 };
 
 /**
- * What a line does when the profile's level cannot be checked for its provider (row P6): keep
- * the line's own mode, marked "Set by the provider", or refuse the line as in P5. Open with the
- * owner (build plan card 4); "keep-marked" is the recommended answer until then.
+ * What a line does when the profile's level cannot be checked for its provider: keep the line's
+ * own mode, marked as set by that tool, or refuse it like a line no mode fits. One constant, so
+ * the choice is one edit.
  */
 export const UNVERIFIABLE_LINE_RULE: "keep-marked" | "refuse" = "keep-marked";
 

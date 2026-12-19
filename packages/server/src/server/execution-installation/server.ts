@@ -166,6 +166,9 @@ import {
   RestartDecisionSchema,
   InstallationProfilesPatchSchema,
   InstallationProfileLibraryPatchSchema,
+  ProfileDeleteRequestSchema,
+  ProfileDeleteConfirmationSchema,
+  ProfileDeleteUndoSchema,
   type InstallationProfilesSnapshot,
 } from "@getpaseo/protocol/execution-installation";
 import { extractHttpBearerToken, isBearerTokenValidAsync } from "../auth.js";
@@ -3479,6 +3482,24 @@ export function createInstallationServer(
       res.setHeader("X-Vorteo-Profile-Library", "1");
       return res.json(library ? { ...snapshot, profileLibrary: library } : snapshot);
     }, next);
+  });
+  // COMPAT(profileUnlink): owner-only actions, advertised on the list snapshot.
+  app.post("/api/installation/owner/profiles/delete-preview", (req, res, next) => {
+    const input = ProfileDeleteRequestSchema.parse(req.body);
+    res.setHeader("Cache-Control", "no-store");
+    void profiles.previewDeletion(input).then((impact) => res.json(impact), next);
+  });
+  app.post("/api/installation/owner/profiles/delete", (req, res, next) => {
+    const input = ProfileDeleteConfirmationSchema.parse(req.body);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Vorteo-Profile-Library", "1");
+    void profiles.deleteProfile(input).then((snapshot) => res.json(snapshot), next);
+  });
+  app.post("/api/installation/owner/profiles/undo-delete", (req, res, next) => {
+    const input = ProfileDeleteUndoSchema.parse(req.body);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Vorteo-Profile-Library", "1");
+    void profiles.undoDeletion(input).then((snapshot) => res.json(snapshot), next);
   });
   app.post("/api/installation/owner/profiles/synchronize", (_req, res, next) => {
     void profiles.synchronize().then(() => res.json(profiles.status()), next);
