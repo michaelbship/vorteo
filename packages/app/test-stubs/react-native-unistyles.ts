@@ -1,5 +1,5 @@
 import React from "react";
-import { lightHighlightColors } from "@getpaseo/highlight";
+import { lightHighlightColors } from "@getpaseo/highlight/colors";
 
 const testTheme = {
   colorScheme: "light",

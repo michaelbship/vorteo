@@ -36,7 +36,6 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { Buffer } from "buffer";
 import {
   ArrowLeft,
   Settings,
@@ -90,7 +89,7 @@ import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
 import { hoverStyle } from "@/styles/hover";
 import { floatingPanelStyles, FLOATING_PANEL_INSET } from "@/styles/floating-panel";
-import { THINKING_TONE_NATIVE_PCM_BASE64 } from "@/utils/thinking-tone.native-pcm";
+import { thinkingToneSource } from "@/audio/thinking-tone";
 import { toErrorMessage } from "@/utils/error-messages";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
 import {
@@ -1285,16 +1284,9 @@ export default function SettingsScreen({
     setPlaybackTestResult(null);
 
     try {
-      const bytes = Buffer.from(THINKING_TONE_NATIVE_PCM_BASE64, "base64");
       await voiceAudioEngine.initialize();
       voiceAudioEngine.stop();
-      await voiceAudioEngine.play({
-        type: "audio/pcm;rate=16000;bits=16",
-        size: bytes.byteLength,
-        async arrayBuffer() {
-          return Uint8Array.from(bytes).buffer;
-        },
-      });
+      await voiceAudioEngine.play(thinkingToneSource);
       setPlaybackTestResult(null);
     } catch (error) {
       console.error("[Settings] Playback test failed", error);

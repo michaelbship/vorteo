@@ -28,6 +28,8 @@ if (process.env.PASEO_METRO_CACHE_DIRECTORY) {
 // Expo inlines app config into dependency code; cached transforms must not retain another build's SHA.
 config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}:vorton:${resolveBuildCommit(path.resolve(projectRoot, "../..")) ?? "unknown"}`;
 const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
+// Supplies the release notes module's text at bundle time; see the transformer for why.
+config.transformer.babelTransformerPath = require.resolve("./metro-babel-transformer.cjs");
 
 // Keep app exports deterministic across dev machines and CI. Metro's Watchman
 // crawler behavior depends on the host Watchman build/capabilities, while the
@@ -91,7 +93,23 @@ function resolveWithCustomWebOverlay(context, moduleName, platform) {
   return defaultResolveRequest(context, moduleName, platform);
 }
 
+// The app renders Markdown with math off (`latexMath: false`; `enableMath: false` in
+// package.json), yet the web renderer's KaTeX loader holds a literal `require("katex")`.
+// Resolve it to an empty module there: the loader then reports KaTeX as missing and skips
+// math, and the web bundle drops KaTeX.
+const enrichedMarkdownPath = /[/\\]react-native-enriched-markdown[/\\]/;
+function isUnusedWebKatex(context, moduleName, platform) {
+  return (
+    platform === "web" &&
+    moduleName === "katex" &&
+    enrichedMarkdownPath.test(context.originModulePath)
+  );
+}
+
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (isUnusedWebKatex(context, moduleName, platform)) {
+    return { type: "empty" };
+  }
   if (
     isWatchdogBuild &&
     platform === "android" &&

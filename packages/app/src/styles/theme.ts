@@ -6,7 +6,7 @@ import {
 import { hexColorWithAlpha, opaqueHexColor } from "@/utils/color";
 import { Platform } from "react-native";
 import { resolveAppearanceFont } from "./appearance-font";
-import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
+import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/colors";
 
 /** Internal rules retain the border hue at just over half its opacity. */
 function internalDividerColor(border: string): string {

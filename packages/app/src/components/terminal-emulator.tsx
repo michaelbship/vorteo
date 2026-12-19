@@ -17,7 +17,6 @@ import {
 } from "react";
 import type { DOMProps } from "expo/dom";
 import { useDOMImperativeHandle, type DOMImperativeFactory } from "expo/dom";
-import "@xterm/xterm/css/xterm.css";
 import type { ITheme } from "@xterm/xterm";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
 import type { PendingTerminalModifiers } from "../utils/terminal-keys";
@@ -36,6 +35,11 @@ import type { TerminalClipboardWriter } from "../terminal/native-renderer/termin
 import type { TerminalRendererReadyChange } from "../utils/terminal-renderer-readiness";
 import { openExternalUrl } from "../utils/open-external-url";
 import { focusWithRetries } from "../utils/web-focus";
+import { addStyleSheet } from "../utils/add-style-sheet";
+import xtermCss from "../terminal/xterm-css-text";
+
+// This module loads with the first terminal (terminal-panel.tsx), so xterm's styles do too.
+addStyleSheet("vorteo-xterm-styles", xtermCss);
 
 export interface TerminalEmulatorHandle {
   find?: TerminalFindHandle;

@@ -2452,6 +2452,7 @@ export const ar: TranslationResources = {
     },
   },
   panels: {
+    loadFailed: "تعذّر تحميل هذه اللوحة. تحقّق من الاتصال وأعد المحاولة.",
     draft: {
       newAgent: "وكيل جديد",
       creatingAgent: "وكيل الخلق",

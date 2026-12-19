@@ -1,3 +1,5 @@
+/** The Markdown image gallery's styles, layered over the clip player's frame. */
+export const IMAGE_GALLERY_CSS = `
 .v-clip.v-image-gallery {
   width: min(100%, 44rem);
   max-width: 100%;
@@ -73,3 +75,4 @@
     box-shadow: 0 0 0 2px var(--clip-ink);
   }
 }
+`;

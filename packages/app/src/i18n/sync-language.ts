@@ -2,6 +2,8 @@ import type { SupportedLocale } from "./locales";
 
 interface I18nLanguageController {
   language?: string;
+  /** Set by i18next while a change waits for its translations; absent from its typings. */
+  isLanguageChangingTo?: string;
   changeLanguage: (language: SupportedLocale) => Promise<unknown>;
 }
 
@@ -16,7 +18,8 @@ export function ensureI18nLanguageForRender(
   i18n: I18nLanguageController,
   reportError: I18nErrorReporter = reportI18nError,
 ): void {
-  if (i18n.language === locale) {
+  // On web a language downloads first, and the provider renders again meanwhile.
+  if (i18n.language === locale || i18n.isLanguageChangingTo === locale) {
     return;
   }
 

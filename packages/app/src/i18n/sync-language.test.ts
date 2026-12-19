@@ -19,6 +19,18 @@ describe("ensureI18nLanguageForRender", () => {
     expect(calls).toEqual(["zh-CN"]);
   });
 
+  it("does not request a language again while it is still downloading", () => {
+    const changeLanguage = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+
+    ensureI18nLanguageForRender("ja", {
+      language: "en",
+      isLanguageChangingTo: "ja",
+      changeLanguage,
+    });
+
+    expect(changeLanguage).not.toHaveBeenCalled();
+  });
+
   it("does not call changeLanguage when the current language already matches", () => {
     const changeLanguage = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 

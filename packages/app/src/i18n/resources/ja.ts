@@ -2460,6 +2460,7 @@ export const ja: TranslationResources = {
     },
   },
   panels: {
+    loadFailed: "このパネルを読み込めませんでした。接続を確認して再試行してください。",
     draft: {
       newAgent: "新しいエージェント",
       creatingAgent: "エージェントを作成中",

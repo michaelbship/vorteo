@@ -3,8 +3,8 @@ import { playwright } from "@vitest/browser-playwright";
 import path from "path";
 import fs from "fs";
 import { transformSync } from "@babel/core";
-import { build } from "esbuild";
 import { groupUnitTestFiles } from "./vitest.isolation";
+import { textSourceFor, textModuleSource } from "./bundled-text-modules.cjs";
 
 // Set this before Vite resolves dependencies and Vitest starts its workers.
 Object.assign(process.env, { NODE_ENV: "test" });
@@ -94,21 +94,12 @@ export default defineConfig({
       },
     },
     {
-      name: "bundle-i18n-resources",
-      // Metro resolves literal requires lazily. Vite's TS transform leaves them
-      // to Node, which cannot resolve the resource modules. Bundle this boundary
-      // so unit and browser consumers exercise the same deferred module loading.
-      async transform(_source, id) {
-        if (path.resolve(id) !== path.resolve(__dirname, "src/i18n/i18next.ts")) return;
-        const result = await build({
-          entryPoints: [id],
-          bundle: true,
-          format: "esm",
-          platform: "neutral",
-          external: ["i18next", "react-i18next"],
-          write: false,
-        });
-        return { code: result.outputFiles[0].text, map: null };
+      name: "bundled-text-modules",
+      // Metro supplies these modules' text through metro-babel-transformer.cjs; match it here.
+      load(id) {
+        const source = textSourceFor(path.resolve(id.split("?")[0]));
+        if (!source) return;
+        return { code: textModuleSource(fs.readFileSync(source, "utf8")), map: null };
       },
     },
   ],
