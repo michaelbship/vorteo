@@ -2,6 +2,7 @@ import { SidebarFolderPatchError } from "@getpaseo/protocol/sidebar-folders";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
+import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
 import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
@@ -32,11 +33,23 @@ interface SetupReadiness {
   connected: ReadonlySet<string>;
 }
 
+interface SetupSubmission {
+  authorityId: string | null;
+}
+
+// The compact and desktop lists use the same sidebar and can remount while it is saving.
+const useSetupSubmission = create<SetupSubmission>(() => ({ authorityId: null }));
+
 /** A set-up is a structural edit and carries its own id; a fresh one per attempt is fine. */
 function newEditId(): string {
   return typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+export function isFolderSetupInFlight(): boolean {
+  const { serverId } = useSidebarSyncStatus.getState();
+  return serverId !== undefined && useSetupSubmission.getState().authorityId === serverId;
 }
 
 export function daemonsReadyForSetup(input: SetupReadiness): string[] {
@@ -59,16 +72,17 @@ export function commitFolderSetup(patch: TreePatch, commit: (patch: TreePatch) =
   }
 }
 
-export function useFolderSetup({ structure }: { structure: SidebarStructure }): void {
+export function useFolderSetup({ structure }: { structure: SidebarStructure }): boolean {
   const { t } = useTranslation();
   const toast = useToast();
   const runtime = getHostRuntimeStore();
   const hosts = useHosts();
-  const { authorityId, hostSnapshotApplied, retrying } = useSidebarSyncStatus(
+  const { authorityId, hostSnapshotApplied, retrying, status } = useSidebarSyncStatus(
     useShallow((state) => ({
       authorityId: state.serverId,
       hostSnapshotApplied: state.hostSnapshotApplied,
       retrying: state.retrying,
+      status: state.status,
     })),
   );
   const loaded = useSessionStore(useShallow(readLoadedDaemons));
@@ -92,9 +106,20 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
     readConnectionKey,
   );
   const demo = isDemoSession() || isIsolatedDemoPreview;
+  const submittedAuthority = useSetupSubmission((state) => state.authorityId);
+  const setupInFlight = submittedAuthority !== null && submittedAuthority === authorityId;
 
   useEffect(() => {
-    if (!authorityId || retrying) return;
+    if (submittedAuthority === null) return;
+    if (useSetupSubmission.getState().authorityId !== submittedAuthority) return;
+    const sync = useSidebarSyncStatus.getState();
+    const acknowledged = sync.hostSnapshotApplied && sync.status === "synced";
+    if (submittedAuthority === sync.serverId && !acknowledged) return;
+    useSetupSubmission.setState({ authorityId: null });
+  }, [authorityId, hostSnapshotApplied, status, submittedAuthority]);
+
+  useEffect(() => {
+    if (!authorityId || retrying || setupInFlight) return;
     const expectedAuthority = authorityId;
     const connections = readConnections();
     const connected = new Set(connections.keys());
@@ -124,6 +149,7 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
       if (
         cancelled ||
         !fresh ||
+        isFolderSetupInFlight() ||
         !isSetupAuthorityCurrent(expectedAuthority, useSidebarSyncStatus.getState())
       )
         return;
@@ -150,6 +176,7 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
       runSetupForDaemons({
         serverIds: ready,
         setup(serverId) {
+          if (isFolderSetupInFlight()) return;
           const {
             sidebarFolders,
             itemFolder,
@@ -174,8 +201,14 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
             },
             ...input,
           });
-          if (patch && !commitFolderSetup(patch, commitSidebarPatch)) {
-            toast.error(t("common.errors.unableToSave"));
+          if (!patch) return;
+          let committed = false;
+          useSetupSubmission.setState({ authorityId: expectedAuthority });
+          try {
+            committed = commitFolderSetup(patch, commitSidebarPatch);
+            if (!committed) toast.error(t("common.errors.unableToSave"));
+          } finally {
+            if (!committed) useSetupSubmission.setState({ authorityId: null });
           }
         },
         onError(serverId, error) {
@@ -202,10 +235,12 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
     readConnections,
     retrying,
     runtime,
+    setupInFlight,
     structure,
     t,
     toast,
   ]);
+  return setupInFlight;
 }
 
 function readLoadedDaemons(state: ReturnType<typeof useSessionStore.getState>) {

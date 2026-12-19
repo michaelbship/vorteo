@@ -24,6 +24,8 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { rollUpFolderStatus } from "./folder-status";
 import { toFolderSidebarThreads, type FolderSidebarThread } from "./folder-view-threads";
+import { holdFolderSidebarActions } from "./held-actions";
+import { isFolderSetupInFlight } from "./use-folder-setup";
 
 interface FolderSidebarPresentation {
   rows: FolderViewRow<FolderSidebarThread>[];
@@ -127,43 +129,41 @@ export function useFolderSidebar({
 
   const latest = useRef({ tree, threads });
   latest.current = { tree, threads };
-  const actions = useMemo(
-    () =>
-      createFolderSidebarActions({
-        tree: () => readTreeState(useSidebarFolderStore.getState()),
-        entries: (folderId) => folderTreeEntries(latest.current.tree, folderId),
-        folderOfThread: (ref) =>
-          latest.current.tree.folderOfThread.get(treeThreadEntry(ref.serverId, ref.threadId)) ??
-          null,
-        labelOfThread(ref) {
-          const agent = useSessionStore.getState().sessions[ref.serverId]?.agents.get(ref.threadId);
-          return getThreadFolderLabel(agent?.labels) ?? null;
-        },
-        commit: (patch) => commitSidebarPatch(patch),
-        fileThread(ref, folderId) {
-          const thread = latest.current.threads.find(
-            (candidate) => candidate.serverId === ref.serverId && candidate.id === ref.threadId,
-          );
-          if (!thread) return null;
-          return fileThreadInFolder({
-            thread: {
-              serverId: ref.serverId,
-              id: ref.threadId,
-              labels: thread.labels,
-              spaceId: thread.spaceId,
-              projectKey: thread.projectKey,
-            },
-            folderId,
-          });
-        },
-        newId: () =>
-          typeof globalThis.crypto?.randomUUID === "function"
-            ? globalThis.crypto.randomUUID()
-            : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
-        now: () => new Date().toISOString(),
-      }),
-    [],
-  );
+  const actions = useMemo(() => {
+    const editable = createFolderSidebarActions({
+      tree: () => readTreeState(useSidebarFolderStore.getState()),
+      entries: (folderId) => folderTreeEntries(latest.current.tree, folderId),
+      folderOfThread: (ref) =>
+        latest.current.tree.folderOfThread.get(treeThreadEntry(ref.serverId, ref.threadId)) ?? null,
+      labelOfThread(ref) {
+        const agent = useSessionStore.getState().sessions[ref.serverId]?.agents.get(ref.threadId);
+        return getThreadFolderLabel(agent?.labels) ?? null;
+      },
+      commit: (patch) => commitSidebarPatch(patch),
+      fileThread(ref, folderId) {
+        const thread = latest.current.threads.find(
+          (candidate) => candidate.serverId === ref.serverId && candidate.id === ref.threadId,
+        );
+        if (!thread) return null;
+        return fileThreadInFolder({
+          thread: {
+            serverId: ref.serverId,
+            id: ref.threadId,
+            labels: thread.labels,
+            spaceId: thread.spaceId,
+            projectKey: thread.projectKey,
+          },
+          folderId,
+        });
+      },
+      newId: () =>
+        typeof globalThis.crypto?.randomUUID === "function"
+          ? globalThis.crypto.randomUUID()
+          : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+      now: () => new Date().toISOString(),
+    });
+    return holdFolderSidebarActions(editable, isFolderSetupInFlight);
+  }, []);
 
   return { treeState, tree, ...presentation, actions };
 }

@@ -1,16 +1,16 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
 import {
+  readRememberedStructure,
   sidebarStructure,
-  type SidebarAuthorityAnswer,
   type SidebarStructure,
 } from "@/folders-view/model/structure";
 import { readExecutionInstallation } from "@/execution-installation/policy";
-import { useHostRegistryLoaded, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSessionStore } from "@/stores/session-store";
-import { resolveSidebarAuthorityId } from "./sidebar-authority";
+import { resolveSidebarAuthorityAnswer, resolveSidebarAuthorityId } from "./sidebar-authority";
 import { recordSidebarAuthorityAnswer, useSidebarStructureMemory } from "./structure-memory-store";
 
 export function useSidebarStructure(): SidebarStructure {
@@ -31,16 +31,32 @@ export function useSidebarStructure(): SidebarStructure {
   const serverInfo = useSessionStore((state) =>
     publishedHost ? state.sessions[publishedHost]?.serverInfo : undefined,
   );
-  const connection = useHostRuntimeSnapshot(serverId ?? "");
+  const runtime = getHostRuntimeStore();
+  const readConnection = useCallback(
+    () => (serverId ? runtime.getSnapshot(serverId) : null),
+    [runtime, serverId],
+  );
+  const connection = useSyncExternalStore(
+    (notify) => (serverId ? runtime.subscribe(serverId, notify) : () => undefined),
+    readConnection,
+    readConnection,
+  );
   const onlineEpoch =
     connection?.connectionStatus === "online"
       ? `${connection.clientGeneration}:${connection.connectionEpoch}`
       : null;
   const memory = useSidebarStructureMemory((state) => state.memory);
-  let authority: SidebarAuthorityAnswer;
-  if (!serverId && registryLoaded && hosts.length === 0) authority = { kind: "none" };
-  else if (!serverInfo) authority = { kind: "waiting" };
-  else authority = { kind: "answered", features: serverInfo.features };
+  const [failedHost, setFailedHost] = useState<string | null>(null);
+  const currentFailure =
+    connection?.connectionStatus === "offline" || connection?.connectionStatus === "error";
+  useEffect(() => {
+    if (serverId && currentFailure) setFailedHost(serverId);
+  }, [serverId, currentFailure]);
+  const authority = resolveSidebarAuthorityAnswer({
+    noHost: !serverId && registryLoaded && hosts.length === 0,
+    serverInfo,
+    connectionFailed: currentFailure || failedHost === serverId,
+  });
 
   const threadFolders = serverInfo?.features?.threadFolders;
   const authorityKind = authority.kind;
@@ -55,5 +71,6 @@ export function useSidebarStructure(): SidebarStructure {
     }
   }, [serverId, authorityKind, threadFolders, onlineEpoch]);
 
-  return sidebarStructure({ demo, authority, remembered: serverId ? memory[serverId] : undefined });
+  const remembered = serverId ? readRememberedStructure(memory, serverId) : undefined;
+  return sidebarStructure({ demo, authority, remembered });
 }

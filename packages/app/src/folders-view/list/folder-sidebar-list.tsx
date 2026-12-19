@@ -118,8 +118,8 @@ export function FolderSidebarList({
   renderFolderMenu,
   renderNewButton,
 }: FolderSidebarListProps) {
-  const sidebar = useFolderSidebar({ workspaceEntries });
   useFolderSetup({ structure: "folders" });
+  const sidebar = useFolderSidebar({ workspaceEntries });
   return (
     <FolderSidebarRows
       presentation={sidebar}
