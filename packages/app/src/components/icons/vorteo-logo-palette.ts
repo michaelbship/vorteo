@@ -28,15 +28,20 @@ export function logoPalette(theme: Theme): LogoPalette {
   if (theme.colorScheme === "light" && sameColor(accentText, accent)) {
     return palettes["starship-light"];
   }
-  return { mode: "gradient", start: foreground, end: accentText };
+  // The startup splash remembers the logo and accepts six-digit colours only.
+  return { mode: "gradient", start: sixDigit(foreground), end: sixDigit(accentText) };
+}
+
+/** The six-digit form of a hex colour; anything else comes back as it is. */
+function sixDigit(color: string): string {
+  try {
+    return opaqueHexColor(color).toLowerCase();
+  } catch {
+    return color;
+  }
 }
 
 /** Whether two hex colours are the same colour, whatever their case or digit count. */
 function sameColor(a: string, b: string): boolean {
-  if (a === b) return true;
-  try {
-    return opaqueHexColor(a).toLowerCase() === opaqueHexColor(b).toLowerCase();
-  } catch {
-    return false;
-  }
+  return a === b || sixDigit(a) === sixDigit(b);
 }

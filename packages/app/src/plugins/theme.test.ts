@@ -261,6 +261,15 @@ describe("plugin theme palettes", () => {
       start: ownLatte.colors.foreground,
       end: "#1e66f5",
     });
+    // The startup splash accepts six-digit colours only, so the logo stores that form.
+    for (const [accentText, end] of [
+      ["#ffe", "#ffffee"],
+      ["#1e66f5cc", "#1e66f5"],
+    ]) {
+      const short: PluginThemeContribution = { ...LATTE, colors: { ...LATTE.colors, accentText } };
+      const shortTheme = collectPluginThemes([installed("host-a", [short])], hosts)[0].theme;
+      expect(logoPalette(shortTheme).end).toBe(end);
+    }
   });
 
   it("keeps the floating frame and stock controls unless a theme asks for docked or hairline", () => {
@@ -319,6 +328,8 @@ describe("plugin theme palettes", () => {
     ];
     expect(levels).toEqual(Object.values(shades));
     expect(dark.colors.surfaceWorkspace).toBe(shades.workspace);
+    // The sidebar is the workspace level: row cutouts and fades match the box they sit in.
+    expect(dark.colors.surfaceSidebar).toBe(shades.workspace);
     expect(dark.depth.cardShadow.elevation).toBe(0);
 
     const light = collectPluginThemes(
@@ -435,6 +446,27 @@ describe("plugin theme palettes", () => {
     // A word this version does not know still fails the theme.
     expect(() => parsePluginThemeContribution({ ...MOCHA, chrome: "sunken" })).toThrow();
     expect(() => parsePluginThemeContribution({ ...MOCHA, affordance: "outlined" })).toThrow();
+    // Depth shades are surfaces text sits on, so they are opaque: a translucent one would be
+    // painted solid, and black text could land on a black card.
+    const opaqueDepth = {
+      install: "#000000",
+      workspace: "#111111",
+      thread: "#222222",
+      card: "#333333",
+      subagent: "#444444",
+    };
+    expect(() => parsePluginThemeContribution({ ...MOCHA, depth: opaqueDepth })).not.toThrow();
+    expect(() =>
+      parsePluginThemeContribution({ ...MOCHA, depth: { ...opaqueDepth, card: "#ffffffff" } }),
+    ).not.toThrow();
+    for (const translucent of ["#00000000", "#00000010"]) {
+      expect(() =>
+        parsePluginThemeContribution({
+          ...MOCHA,
+          depth: { ...opaqueDepth, workspace: translucent },
+        }),
+      ).toThrow();
+    }
     // Depth is all five shades or none.
     expect(() =>
       parsePluginThemeContribution({ ...MOCHA, depth: { install: "#000000", card: "#111111" } }),

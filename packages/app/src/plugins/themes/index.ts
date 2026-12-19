@@ -36,6 +36,15 @@ const hexColorSchema = z
   .string()
   .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
 
+// Depth shades are surfaces that text sits on, so they must be opaque: an eight-digit colour is
+// accepted only with a full `ff` alpha.
+const opaqueHexColorSchema = z
+  .string()
+  .regex(
+    /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{6}[fF]{2})$/,
+    "Must be an opaque hex color",
+  );
+
 // Shapes may only shrink the default chrome: heights stay between 24px, the smallest pointer
 // target, and the default; the header stays at least 28px, so the fixed 26px header controls fit,
 // and at least as tall as the sidebar controls, split buttons and tabs inside it.
@@ -120,11 +129,11 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
   // All five shades or none: a partial set would leave levels the theme never chose.
   depth: z
     .object({
-      install: hexColorSchema,
-      workspace: hexColorSchema,
-      thread: hexColorSchema,
-      card: hexColorSchema,
-      subagent: hexColorSchema,
+      install: opaqueHexColorSchema,
+      workspace: opaqueHexColorSchema,
+      thread: opaqueHexColorSchema,
+      card: opaqueHexColorSchema,
+      subagent: opaqueHexColorSchema,
     })
     .optional(),
 });

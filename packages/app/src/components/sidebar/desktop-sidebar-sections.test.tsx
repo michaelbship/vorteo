@@ -13,6 +13,7 @@ import { DesktopSidebarSections } from "./desktop-sidebar-sections";
 let root: Root;
 let container: HTMLElement;
 let setDraft: (value: string) => void = () => {};
+let setMenu: (open: boolean) => void = () => {};
 
 function Draft() {
   const [value, set] = useState("original");
@@ -20,11 +21,18 @@ function Draft() {
   return <span data-testid="draft">{value}</span>;
 }
 
+// Stands in for the toolbar's More menu, which a hovered theme preview must not close.
+function Menu() {
+  const [open, set] = useState(false);
+  setMenu = set;
+  return <span data-testid="menu">{open ? "open" : "closed"}</span>;
+}
+
 function render(twoPanel: boolean) {
   act(() => {
     root.render(
       <DesktopSidebarSections twoPanel={twoPanel}>
-        <span>toolbar</span>
+        <Menu />
         <Draft />
         <span>footer</span>
       </DesktopSidebarSections>,
@@ -51,5 +59,16 @@ it("keeps the sidebar's state when the frame switches between docked and floatin
   expect(container.querySelector("[data-testid=draft]")?.textContent).toBe("edited");
   render(false);
   expect(container.querySelector("[data-testid=draft]")?.textContent).toBe("edited");
-  expect(container.textContent).toBe("toolbareditedfooter");
+  expect(container.textContent).toBe("closededitedfooter");
+});
+
+// Previewing a floating theme from a docked one, from the toolbar's More menu, switches the frame
+// under the open menu; the menu must stay open for the click.
+it("keeps the toolbar's open menu when a preview switches the frame", () => {
+  render(true);
+  act(() => setMenu(true));
+  render(false);
+  expect(container.querySelector("[data-testid=menu]")?.textContent).toBe("open");
+  render(true);
+  expect(container.querySelector("[data-testid=menu]")?.textContent).toBe("open");
 });

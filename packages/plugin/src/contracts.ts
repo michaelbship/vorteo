@@ -125,7 +125,8 @@ export interface PluginThemeStatusColors {
 /**
  * Five surface shades, from the outside of the app to the innermost card: the window (`install`),
  * the sidebar and tab row (`workspace`), the conversation (`thread`), a card (`card`) and a card
- * inside a card, such as a helper's (`subagent`). All five are required together.
+ * inside a card, such as a helper's (`subagent`). All five are required together, and each must be
+ * opaque (an eight-digit colour only with an `ff` alpha), because text sits on them.
  */
 export interface PluginThemeDepthColors {
   install: string;

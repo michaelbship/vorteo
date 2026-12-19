@@ -1059,8 +1059,10 @@ export function finishTheme<T extends BaseTheme>(base: T, declaredDepth?: Declar
     colors: {
       ...colors,
       ...depthColors,
-      // A theme that declares depth paints its workspace surface in the workspace shade.
+      // A theme that declares depth paints its workspace surface and its sidebar in the workspace
+      // shade, so row cutouts and fades match the docked box they sit in.
       surfaceWorkspace: declaredDepth ? depthColors.depthWorkspace : colors.surfaceWorkspace,
+      surfaceSidebar: declaredDepth ? depthColors.depthWorkspace : colors.surfaceSidebar,
       ...affordanceColors(base),
       // Blockquote text: the foreground at 80%.
       markdownQuote: `${opaqueHexColor(colors.foreground)}cc`,
