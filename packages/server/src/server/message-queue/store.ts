@@ -92,6 +92,8 @@ interface RestartContinuationRelease {
 export interface QueueMutationOptions {
   /** Place an enqueued item ahead of ordinary queued messages while preserving in-flight and Send now items. */
   insertAtFront?: boolean;
+  /** Runs in the queue lane after a new mutation is saved and before delivery can read it. */
+  afterCommit?: () => void;
 }
 
 // The daemon is the single writer. Each task's read/modify/commit belongs in this
@@ -762,6 +764,7 @@ export class MessageQueueStore {
       // operation can become visible to delivery. Replays keep original evidence.
       await beforeCommit?.();
       await this.commit(record);
+      options?.afterCommit?.();
       return record.snapshot;
     });
   }

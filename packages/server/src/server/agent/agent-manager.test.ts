@@ -24696,6 +24696,72 @@ test("a held thread starts or steers a turn only for the owner's own app, whatev
   expect(turns).toBe(2);
 });
 
+// Rows C2-4 and C2-6: the owner's permission covers the one turn the owner's request starts.
+// Work that request spawns and that runs later (the queue pump, timers, the turn's stream loop,
+// a goal or usage-limit continuation) inherits its async context, and is still refused. A message
+// the owner's app queued is delivered once.
+test("a held thread's owner-started turn does not carry the owner's permission into later work", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-held-permit-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let turns = 0;
+  class CountingSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      turns += 1;
+      return await super.startTurn();
+    }
+  }
+  class CountingClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new CountingSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new CountingClient() },
+    registry: storage,
+    logger,
+  });
+  const agent = await manager.createAgent(
+    {
+      provider: "codex",
+      cwd: workdir,
+      modeId: "default",
+      importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+    },
+    "00000000-0000-4000-8000-000000000903",
+    { workspaceId: undefined },
+  );
+  let laterWork: Promise<unknown> = Promise.resolve();
+  await manager.runAsOwnerApp(agent.id, async () => {
+    await manager.runAgent(agent.id, "Owner prompt.");
+    // A goal continuation after the owner's turn (C2-6), and a daemon resume from a timer the
+    // owner's request started (C2-4): both run in the owner's async context.
+    await manager.runAgent(agent.id, "Keep going.", { intent: "goal" }).catch(() => undefined);
+    laterWork = new Promise((resolve) => setTimeout(resolve, 0)).then(() =>
+      manager.runAgent(agent.id, "Resume after the usage limit."),
+    );
+  });
+  await laterWork.catch(() => undefined);
+  expect(turns).toBe(1);
+
+  const queued = {
+    id: "q-once",
+    revision: 0,
+    createdAt: "2026-12-10T00:00:00.000Z",
+    delivery: { status: "queued" },
+    text: "Go on.",
+    attachments: [],
+  } as never;
+  manager.noteOwnerQueuedMessage(agent.id, "q-once");
+  await manager.runAgent(agent.id, "Go on.", { queuedMessage: queued });
+  // Delivered once; a second delivery, like one after a daemon restart, is refused with a reason.
+  const again = await manager.runAgent(agent.id, "Go on.", { queuedMessage: queued }).then(
+    () => "",
+    (error: Error) => error.message,
+  );
+  expect(again).toContain("Send it again from your app");
+  expect(turns).toBe(2);
+});
+
 test("a Rewind stopped while it prepares leaves the queue as it was", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-rewind-stop-queue-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

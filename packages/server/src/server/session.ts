@@ -53,6 +53,7 @@ import {
 } from "../services/provider-login/removal.js";
 import { QueueStoreError } from "./message-queue/store.js";
 import type { MessageQueueService } from "./message-queue/service.js";
+import type { QueueOperation } from "@getpaseo/protocol/message-queue";
 import { setAgentGoalWithContext } from "./agent/agent-goal.js";
 import {
   AccountCreationError,
@@ -8761,6 +8762,27 @@ export class Session {
     this.queueSubscriptions.set(owner.id, { agentId, owner, unsubscribe });
   }
 
+  private updateOwnerQueueMark(input: {
+    agentId: string;
+    operation: QueueOperation;
+    fromOwnerApp: boolean;
+  }): void {
+    const { agentId, operation, fromOwnerApp } = input;
+    const removed =
+      operation.kind === "delete" ||
+      (operation.kind === "resolve" && operation.action === "discard");
+    if (removed) this.agentManager.forgetOwnerQueuedMessage(agentId, operation.messageId);
+    // The owner's own Send now and Retry also start one turn; automatic delivery never marks.
+    const ownerAction =
+      operation.kind === "enqueue" ||
+      operation.kind === "edit" ||
+      operation.kind === "send_now" ||
+      (operation.kind === "resolve" && operation.action === "retry");
+    if (ownerAction && fromOwnerApp) {
+      this.agentManager.noteOwnerQueuedMessage(agentId, operation.messageId);
+    }
+  }
+
   private async handleMessageQueueRequest(
     msg: Extract<
       SessionInboundMessage,
@@ -8792,21 +8814,29 @@ export class Session {
       if (msg.type === "agent.queue.subscribe.request") {
         await this.updateQueueSubscription(msg.agentId, msg.subscribed);
       }
+      const fromOwnerApp = this.isOwnerApp(this.delivery.currentSource);
       const snapshot =
         msg.type === "agent.queue.mutate.request"
-          ? await this.messageQueue.mutate(msg.agentId, msg.operation, () =>
-              this.ownerEvidence.record({
-                taskId: msg.agentId,
-                principalId: this.principalId,
-                clientId: this.clientId,
-                messageId: `queue:${msg.operation.operationId}`,
-                text:
-                  msg.operation.kind === "enqueue" || msg.operation.kind === "edit"
-                    ? msg.operation.text
-                    : "",
-                queueOperation: msg.operation,
-              }),
-            )
+          ? await this.messageQueue.mutate(msg.agentId, msg.operation, {
+              beforeCommit: () =>
+                this.ownerEvidence.record({
+                  taskId: msg.agentId,
+                  principalId: this.principalId,
+                  clientId: this.clientId,
+                  messageId: `queue:${msg.operation.operationId}`,
+                  text:
+                    msg.operation.kind === "enqueue" || msg.operation.kind === "edit"
+                      ? msg.operation.text
+                      : "",
+                  queueOperation: msg.operation,
+                }),
+              afterCommit: () =>
+                this.updateOwnerQueueMark({
+                  agentId: msg.agentId,
+                  operation: msg.operation,
+                  fromOwnerApp,
+                }),
+            })
           : await this.messageQueue.read(msg.agentId);
       this.emit({
         type: responseType[msg.type],
@@ -9683,10 +9713,8 @@ export class Session {
       };
     }
     if (!fromAgent && this.isOwnerApp(source, claimedAgent)) {
-      // A message the owner's app queues for a held thread may later start its turn.
-      if (msg.type === "agent.queue.mutate.request" && "messageId" in msg.operation) {
-        this.agentManager.noteOwnerQueuedMessage(agentId, msg.operation.messageId);
-      }
+      // Queue delivery needs a permit for the specific message, not the mutation's async context.
+      if (msg.type === "agent.queue.mutate.request") return { refusal: null };
       return { refusal: null, ownerAppTarget: agentId };
     }
     return {

@@ -1710,6 +1710,12 @@ function assertProfileUpdateKeepsHold(
   if (next?.modeChanged) assertImportHoldMode(config, next.modeId ?? "");
 }
 
+/** The owner's own app's permission for one held turn, for the request that admitted it. */
+interface OwnerAppPermit {
+  agentId: string;
+  turnUsed: boolean;
+}
+
 /** The kind of caller a turn came from, for the log line of a refused held turn. Never text. */
 function turnOriginOf(options: AgentRunOptions | undefined): string {
   if (options?.queuedMessage) return "queued_message";
@@ -4996,37 +5002,72 @@ export class AgentManager {
    */
   // Only `runAsOwnerApp` enters this store, and only the session calls it, after its own owner
   // check, around the one request it admitted. A call that starts outside that request never sees
-  // the store, even while the owner's request is still running. Work the owner's request starts
-  // itself inherits it, so never start long-lived timers or shared loops inside it.
-  private readonly ownerAppTurn = new AsyncLocalStorage<string>();
-  private readonly ownerQueuedMessages = new Set<string>();
+  // the store. Work the owner's request spawns (the queue pump, timers, the turn's stream loop)
+  // inherits it, so the store is a permit for one turn: the first held turn uses it up, and every
+  // later turn or account move in the same async context is refused.
+  private readonly ownerAppTurn = new AsyncLocalStorage<OwnerAppPermit>();
+  private readonly ownerQueuedMessages = new Map<string, Set<string>>();
 
   /** Runs work the session admitted as the owner's own app acting on one thread. */
   runAsOwnerApp<T>(agentId: string, work: () => T): T {
-    return this.ownerAppTurn.run(agentId, work);
+    return this.ownerAppTurn.run({ agentId, turnUsed: false }, work);
+  }
+
+  /** The owner's permit for this thread in the current request, if it is still unused. */
+  private unusedOwnerPermit(agentId: string): OwnerAppPermit | null {
+    const permit = this.ownerAppTurn.getStore();
+    return permit?.agentId === agentId && !permit.turnUsed ? permit : null;
   }
 
   /** The owner's own app queued this message for a thread; a held thread may deliver it. */
   noteOwnerQueuedMessage(agentId: string, messageId: string): void {
-    this.ownerQueuedMessages.add(`${agentId}\0${messageId}`);
+    const stored = this.registry?.getLoadedRecord(agentId);
+    const config = this.agents.get(agentId)?.config ?? stored?.config;
+    if (stored?.archivedAt || !config?.importHold) return;
+    const messages = this.ownerQueuedMessages.get(agentId) ?? new Set<string>();
+    messages.add(messageId);
+    this.ownerQueuedMessages.set(agentId, messages);
+  }
+
+  forgetOwnerQueuedMessage(agentId: string, messageId: string): void {
+    const messages = this.ownerQueuedMessages.get(agentId);
+    if (!messages) return;
+    messages.delete(messageId);
+    if (messages.size === 0) this.ownerQueuedMessages.delete(agentId);
   }
 
   /**
    * The one rule every turn of a held thread meets, at the hand-off every prompt passes: only the
    * owner's own app may start or steer it. Every other origin is refused here with a fixed code.
    */
-  private assertHeldTurnAllowed(agentId: string, options: AgentRunOptions | undefined): void {
+  private assertHeldTurnAllowed(
+    agentId: string,
+    options: AgentRunOptions | undefined,
+    use: "check" | "use" = "use",
+  ): void {
     const agent = this.agents.get(agentId);
     if (!agent?.config.importHold) return;
-    if (this.ownerAppTurn.getStore() === agentId) return;
+    const permit = this.unusedOwnerPermit(agentId);
+    if (permit) {
+      if (use === "use") permit.turnUsed = true;
+      return;
+    }
     const queued = options?.queuedMessage?.id;
-    if (queued !== undefined && this.ownerQueuedMessages.has(`${agentId}\0${queued}`)) return;
+    if (queued !== undefined && this.ownerQueuedMessages.get(agentId)?.has(queued)) {
+      // Each message the owner's app queued is delivered once.
+      if (use === "use") this.forgetOwnerQueuedMessage(agentId, queued);
+      return;
+    }
     this.logger.warn(
       { agentId, code: "import_hold_turn_refused", origin: turnOriginOf(options) },
       "A held thread's turn was refused; only the owner's own app may start it",
     );
+    // A queued message whose owner admission is gone (a restart, or a second delivery) gets a
+    // reason the owner can act on.
     throw new ImportHoldError(
-      "This thread was brought in from outside Vorteo and is held; only your own app can start or steer its turns until you lift the hold.",
+      queued === undefined
+        ? "This thread was brought in from outside Vorteo and is held; only your own app can start or steer its turns until you lift the hold."
+        : "This thread is held, and this queued message can no longer be confirmed as sent from your own app (the daemon may have restarted). Send it again from your app.",
     );
   }
 
@@ -7468,7 +7509,7 @@ export class AgentManager {
     to: AgentSessionConfig,
   ): void {
     if (!from.importHold || to.provider === from.provider) return;
-    if (this.ownerAppTurn.getStore() === agentId) return;
+    if (this.unusedOwnerPermit(agentId)) return;
     throw new ProfileSwitchError(
       "This thread was brought in from outside Vorteo and is held. Only the owner's own app can move it to another account until the hold is lifted.",
     );
@@ -9413,6 +9454,7 @@ export class AgentManager {
   ): Promise<ArchivedStoredAgentRecord> {
     const archivedRecord = buildArchivedAgentRecord(record, options);
     await this.requireRegistry().upsert(archivedRecord);
+    this.ownerQueuedMessages.delete(record.id);
     if (!record.archivedAt && !record.internal) {
       this.pluginLifecycle?.emit("agent.archive.after", {
         agent: describeHookAgent(archivedRecord),
@@ -9564,6 +9606,7 @@ export class AgentManager {
       await this.persistSnapshot({ ...agent, config, updatedAt });
       agent.config.importHoldLifted = lifted;
       delete agent.config.importHold;
+      this.ownerQueuedMessages.delete(agentId);
       if (agent.updatedAt < updatedAt) agent.updatedAt = updatedAt;
       if (agent.session) agent.session.liftImportHold?.(lifted);
       this.emitState(agent, { persist: false });
@@ -11451,11 +11494,11 @@ export class AgentManager {
     question: import("@getpaseo/protocol/agent-questions").AgentQuestion,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const queue = this.messageQueueControl;
-    if (!queue?.queueQuestionAnswer)
+    const enqueueAnswer = queue?.queueQuestionAnswer?.bind(queue);
+    if (!queue || !enqueueAnswer)
       throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
     const messageId = answerMessageId(question.id);
-    // An answer the owner's own app gave may reach a held thread, now or from the queue later.
-    if (this.ownerAppTurn.getStore() === agentId) this.noteOwnerQueuedMessage(agentId, messageId);
+    const fromOwnerApp = this.ownerAppTurn.getStore()?.agentId === agentId;
     // An acceptance committed before a crash cut off its record needs only the record.
     if ((await queue.acceptedHistory(agentId)).some((entry) => entry.item.id === messageId))
       return this.recordAnswerReceived(agentId, question.id);
@@ -11465,7 +11508,11 @@ export class AgentManager {
     const expired = question.answeredBy === LEAD_LAUNCH_EXPIRY_ACTOR;
     let message = answerMessage(question);
     if (outcome) message = expired ? outcome : `${message}\n\n${outcome}`;
-    await queue.queueQuestionAnswer(agentId, question.id, message);
+    // Delivery must use the saved answer's mark instead of inheriting the owner's whole request.
+    const hooks = fromOwnerApp
+      ? { afterCommit: () => this.noteOwnerQueuedMessage(agentId, messageId) }
+      : undefined;
+    await this.ownerAppTurn.exit(() => enqueueAnswer(agentId, question.id, message, hooks));
     return structuredClone(this.requireAgent(agentId).questions ?? []);
   }
 
@@ -12246,8 +12293,8 @@ export class AgentManager {
     const { agent, agentId, pendingRun, prompt, options } = params;
     let handOff: OwnerCommandHandOff<AgentRunOptions> | undefined;
     try {
-      // A refused held turn does no preparation either; the hand-off checks again.
-      this.assertHeldTurnAllowed(agentId, options);
+      // A refused held turn does no preparation either; the hand-off checks again and uses the permit.
+      this.assertHeldTurnAllowed(agentId, options, "check");
       // Only a Factory thread waits here, so any other turn keeps its ordering.
       if (this.factoryAdmissionApplies(agentId))
         await this.admitFactoryTurn(agent, prompt, options);
@@ -13594,6 +13641,7 @@ export class AgentManager {
   }
 
   async deleteAgentState(agentId: string): Promise<void> {
+    this.ownerQueuedMessages.delete(agentId);
     this.discardRetainedAgentState(agentId);
     await this.deleteCommittedTimeline(agentId);
   }

@@ -65,6 +65,12 @@ import {
   type AgentConfigEditOptions,
   type AgentManagerEvent,
 } from "./agent/agent-manager.js";
+import { ImportHoldError } from "./agent/import-hold.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
+import type { QueueOperation } from "@getpaseo/protocol/message-queue";
+import { MessageQueueService } from "./message-queue/service.js";
+import { MessageQueueStore } from "./message-queue/store.js";
+import { QueueAttachmentStore } from "./message-queue/attachments.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
 import {
@@ -516,6 +522,7 @@ interface SessionForTestOptions {
   principalId?: SessionOptions["principalId"];
   permissions?: readonly DaemonPermission[];
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
+  messageQueue?: MessageQueueService;
   agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
   github?: Partial<ForgeService & GitHubService>;
   checkoutDiffManager?: { scheduleRefreshForCwd: ReturnType<typeof vi.fn> };
@@ -640,6 +647,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     webPush: options.webPush,
     paseoHome: options.paseoHome ?? "/tmp/paseo-home",
     ...(options.projectsFolder ? { projectsFolder: options.projectsFolder } : {}),
+    messageQueue: options.messageQueue,
     agentManager: asAgentManager({
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
@@ -9186,6 +9194,124 @@ test("a held thread takes messages, queued messages, goals, answers, schedules a
   await session.handleMessage(requests[0]!, ownerApp);
   expect(heldRefusal()).toBeUndefined();
 });
+
+test.each(["hold_edit", "failed edit", "delete", "successful edit", "send now"] as const)(
+  "held queue authorization follows a saved owner message: %s",
+  async (action) => {
+    const home = mkdtempSync(join(tmpdir(), "held-queue-owner-"));
+    const logger = pino({ level: "silent" });
+    const storage = new AgentStorage(join(home, "agents"), logger);
+    const manager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+    });
+    const messageQueue = new MessageQueueService(
+      new MessageQueueStore(join(home, "queue")),
+      new QueueAttachmentStore(home),
+    );
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      paseoHome: home,
+      messages,
+      principalId: "owner",
+      clientType: "browser",
+      agentManager: {
+        getAgent: manager.getAgent.bind(manager),
+        runAsOwnerApp: manager.runAsOwnerApp.bind(manager),
+        noteOwnerQueuedMessage: manager.noteOwnerQueuedMessage.bind(manager),
+        forgetOwnerQueuedMessage: manager.forgetOwnerQueuedMessage.bind(manager),
+      },
+      agentStorage: { get: storage.get.bind(storage), list: storage.list.bind(storage) },
+      messageQueue,
+    });
+    const ownerApp = {};
+    session.updateClientCapabilities(null, ownerApp);
+    session.setSourceCredential(ownerApp, "password");
+
+    try {
+      const agent = await manager.createAgent(
+        {
+          provider: "claude",
+          cwd: home,
+          modeId: "default",
+          importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+        },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const mutate = (operation: QueueOperation) =>
+        session.handleMessage(
+          {
+            type: "agent.queue.mutate.request",
+            requestId: operation.operationId,
+            agentId: agent.id,
+            operation,
+          },
+          ownerApp,
+        );
+      if (action === "delete") {
+        await mutate({
+          kind: "enqueue",
+          operationId: "owner-enqueue",
+          messageId: "owner-message",
+          text: "Owner text",
+          attachments: [],
+        });
+      } else {
+        await messageQueue.queueHostedSessionContinuation(agent.id, "test");
+      }
+      const [item] = (await messageQueue.read(agent.id)).items;
+      if (!item) throw new Error("Expected a queued message");
+
+      const target = {
+        operationId: "owner-action",
+        messageId: item.id,
+        expectedRevision: item.revision,
+      };
+      if (action === "hold_edit") {
+        await mutate({ kind: "hold_edit", ...target, holderId: "owner-editor" });
+      } else if (action === "failed edit" || action === "successful edit") {
+        const expectedRevision = action === "failed edit" ? item.revision + 1 : item.revision;
+        await mutate({
+          kind: "edit",
+          ...target,
+          expectedRevision,
+          text: "New text",
+          attachments: [],
+        });
+      } else if (action === "send now") {
+        await mutate({ kind: "send_now", ...target, expectedTurnId: null });
+      } else {
+        await mutate({ kind: "delete", ...target });
+        expect((await messageQueue.read(agent.id)).items).toEqual([]);
+      }
+      const response = messages.find(
+        (message) =>
+          message.type === "agent.queue.mutate.response" &&
+          message.payload.requestId === "owner-action",
+      );
+      expect(response?.payload).toMatchObject({
+        error: action === "failed edit" ? expect.any(Object) : null,
+      });
+      if (action === "successful edit" || action === "send now") {
+        const [edited] = (await messageQueue.read(agent.id)).items;
+        if (!edited) throw new Error("Expected the owner's message");
+        if (action === "successful edit") expect(edited.text).toBe("New text");
+        await manager.runAgent(agent.id, edited.text, { queuedMessage: edited });
+      } else {
+        await expect(
+          manager.runAgent(agent.id, item.text, { queuedMessage: item }),
+        ).rejects.toThrow(ImportHoldError);
+      }
+    } finally {
+      messageQueue.close();
+      await session.cleanup();
+      await manager.flush();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
 
 // Refuse by default: every request that can name a thread is classified
 // for the hold, so a request added later without a decision fails here instead of reaching a held
