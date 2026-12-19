@@ -1,5 +1,7 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-19): A macOS snapshot whose clone fails part-way reports the clone failure rather than the collision with its partial file.
+
 Maintenance review (2026-12-19): The status marks idle period is measured on the monotonic clock, so a system clock correction cannot stretch or shorten it.
 
 Maintenance review (2026-12-19): On web the host confirmation sheet stays in the startup bundle because it answers a waiting connection request; a language choice made while another language downloads supersedes it; and a Command Center whose code is still loading closes when Settings opens.

@@ -272,7 +272,9 @@ async function copyIntoSnapshot({ source, target, stat }: SnapshotFile): Promise
   const worthCloning = process.platform === "darwin" && stat.size >= CLONE_MIN_BYTES;
   // The exclusive copy below reports an existing target; a clone runs only where none exists, so
   // nothing depends on how `cp -n` exits when it skips one.
-  if (worthCloning && !(await targetExists(target)) && (await cloned(source, target))) {
+  const cloneFailure =
+    worthCloning && !(await targetExists(target)) ? await clone(source, target) : undefined;
+  if (cloneFailure === null) {
     await chmod(target, mode).catch(async (error: unknown) => {
       // A clone carries the source's file flags. Locked or append-only, it refuses its mode and
       // its snapshot could never be removed; a copy never carried them.
@@ -283,7 +285,16 @@ async function copyIntoSnapshot({ source, target, stat }: SnapshotFile): Promise
     });
     return;
   }
-  await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+  try {
+    await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+  } catch (error) {
+    // A clone that failed part-way (a full disk, for example) can leave its partial file behind,
+    // and the exclusive copy then reports only that the file exists. The clone's own failure is
+    // the diagnosis; the capture discards the staging tree either way.
+    const collided = error instanceof Error && "code" in error && error.code === "EEXIST";
+    if (collided && cloneFailure) throw cloneFailure;
+    throw error;
+  }
   await chmod(target, mode);
 }
 
@@ -298,13 +309,13 @@ async function targetExists(file: string): Promise<boolean> {
 }
 
 /**
- * Clones with `cp -c -n`, which never overwrites a target. False when `cp` fails: it reports only
- * an exit status, and the copy that follows fails with the real error, such as a vanished source.
+ * Clones with `cp -c -n`, which never overwrites a target. Null when it cloned; otherwise the
+ * failure, and the copy that follows usually reports the real cause, such as a vanished source.
  */
-function cloned(source: string, target: string): Promise<boolean> {
+function clone(source: string, target: string): Promise<Error | null> {
   return runFile("/bin/cp", ["-c", "-n", "--", source, target]).then(
-    () => true,
-    () => false,
+    () => null,
+    (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
   );
 }
 
