@@ -2,6 +2,7 @@ import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
 import { hasActiveUsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
+import { isBypassSafetyStop } from "@/open-questions/global-model";
 import { openQuestionCount } from "@/open-questions/model";
 import { showsReviewWait } from "@/task-checklist/review-wait";
 import {
@@ -97,6 +98,11 @@ export interface WorkspaceThreadRow {
 const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
 const NO_THREAD_ROWS: readonly WorkspaceThreadRow[] = [];
 
+/** Whether an agent has a pending bypass-mode safety-stop permission blocking it. */
+function hasPendingSafetyStop(agent: Agent): boolean {
+  return agent.pendingPermissions.some((request) => isBypassSafetyStop(request));
+}
+
 /** A sub-agent whose turn is live: it counts as work for the thread that started it. */
 function isSubagentWorking(agent: Agent): boolean {
   const bucket = deriveThreadStateBucket(agent);
@@ -123,9 +129,18 @@ function threadWorkedForBy(subagent: Agent, agents: ReadonlyMap<string, Agent>):
   return current !== subagent && isWorkspaceRootAgent(current, currentParent) ? current : null;
 }
 
-function threadRow(agent: Agent, hasWorkingSubagent: boolean): WorkspaceThreadRow {
+function threadRow(
+  agent: Agent,
+  hasWorkingSubagent: boolean,
+  hasSafetyStopSubagent: boolean,
+): WorkspaceThreadRow {
   const own = deriveThreadStateBucket(agent);
-  const bucket = hasWorkingSubagent && (own === "attention" || own === "done") ? "running" : own;
+  let bucket = own;
+  if (hasSafetyStopSubagent && own !== "needs_input") {
+    bucket = "needs_input";
+  } else if (hasWorkingSubagent && (own === "attention" || own === "done")) {
+    bucket = "running";
+  }
   const reviewSteps = (agent.tasks ?? []).filter(
     (task) => task.status === "review" && !task.completed,
   ).length;
@@ -173,6 +188,7 @@ function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsBy
   if (cached) return cached;
   const threads = new Map<string, Agent[]>();
   const workingSubagents: Agent[] = [];
+  const safetyStopSubagents: Agent[] = [];
   for (const agent of agents.values()) {
     if (agent.archivedAt || !agent.workspaceId) continue;
     const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
@@ -181,7 +197,10 @@ function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsBy
       if (workspaceThreads) workspaceThreads.push(agent);
       else threads.set(agent.workspaceId, [agent]);
     }
-    if (agent.parentAgentId && isSubagentWorking(agent)) workingSubagents.push(agent);
+    if (agent.parentAgentId) {
+      if (hasPendingSafetyStop(agent)) safetyStopSubagents.push(agent);
+      else if (isSubagentWorking(agent)) workingSubagents.push(agent);
+    }
   }
   const withWorkingSubagents = new Set<string>();
   for (const subagent of workingSubagents) {
@@ -189,12 +208,25 @@ function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsBy
     // Work counts for a thread of the sub-agent's own workspace only.
     if (thread && thread.workspaceId === subagent.workspaceId) withWorkingSubagents.add(thread.id);
   }
+  const withSafetyStopSubagents = new Set<string>();
+  for (const subagent of safetyStopSubagents) {
+    const thread = threadWorkedForBy(subagent, agents);
+    if (thread && thread.workspaceId === subagent.workspaceId) {
+      withSafetyStopSubagents.add(thread.id);
+    }
+  }
   const index = new Map<string, readonly WorkspaceThreadRow[]>();
   for (const [workspaceId, workspaceThreads] of threads) {
     index.set(
       workspaceId,
       workspaceThreads
-        .map((agent) => threadRow(agent, withWorkingSubagents.has(agent.id)))
+        .map((agent) =>
+          threadRow(
+            agent,
+            withWorkingSubagents.has(agent.id),
+            withSafetyStopSubagents.has(agent.id),
+          ),
+        )
         .sort(compareThreadRows),
     );
   }
@@ -246,35 +278,79 @@ export function sameWorkspaceThreadRows(
   });
 }
 
+interface WorkspaceActivityCandidate {
+  workspaceId: string;
+  activity: WorkspaceAgentActivity;
+}
+
+function workspaceActivityCandidate(
+  agent: Agent,
+  agents: ReadonlyMap<string, Agent>,
+  factoryIssues: ReadonlyMap<string, WorkspaceFactoryIssue | null>,
+): WorkspaceActivityCandidate | null {
+  if (agent.archivedAt || !agent.workspaceId) return null;
+  const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
+  const isRoot = isWorkspaceRootAgent(agent, parentAgent);
+  const hasSafetyStop = hasPendingSafetyStop(agent);
+  if (!isRoot && !hasSafetyStop) return null;
+
+  const enteredAt = agent.attentionTimestamp ?? agent.updatedAt;
+  const status = hasSafetyStop ? "needs_input" : deriveThreadStateBucket(agent);
+  const factoryIssue = factoryIssues.get(agent.workspaceId) ?? undefined;
+  return {
+    workspaceId: agent.workspaceId,
+    activity: {
+      agentId: agent.id,
+      status,
+      enteredAt,
+      ...(factoryIssue ? { factoryIssue } : {}),
+    },
+  };
+}
+
+function recordWorkspaceActivityCandidate(
+  candidate: WorkspaceActivityCandidate,
+  activityByWorkspaceId: Map<string, WorkspaceAgentActivity>,
+  latestActivityAtByWorkspaceId: Map<string, Date>,
+  needsInputAtByWorkspaceId: Map<string, Date>,
+): void {
+  const { workspaceId, activity } = candidate;
+  const enteredAt = activity.enteredAt;
+  if (!enteredAt) return;
+
+  if (activity.status === "needs_input") {
+    const latestNeedsInputAt = needsInputAtByWorkspaceId.get(workspaceId);
+    if (latestNeedsInputAt && enteredAt <= latestNeedsInputAt) return;
+    needsInputAtByWorkspaceId.set(workspaceId, enteredAt);
+    activityByWorkspaceId.set(workspaceId, activity);
+    return;
+  }
+
+  if (needsInputAtByWorkspaceId.has(workspaceId)) return;
+  const latestActivityAt = latestActivityAtByWorkspaceId.get(workspaceId);
+  if (latestActivityAt && enteredAt <= latestActivityAt) return;
+  latestActivityAtByWorkspaceId.set(workspaceId, enteredAt);
+  activityByWorkspaceId.set(workspaceId, activity);
+}
+
 export function buildWorkspaceAgentActivityIndex(
   agents: ReadonlyMap<string, Agent>,
   previous?: ReadonlyMap<string, WorkspaceAgentActivity>,
 ): Map<string, WorkspaceAgentActivity> {
   const activityByWorkspaceId = new Map<string, WorkspaceAgentActivity>();
   const latestActivityAtByWorkspaceId = new Map<string, Date>();
+  const needsInputAtByWorkspaceId = new Map<string, Date>();
   const factoryIssues = factoryIssuesByWorkspace(agents);
 
   for (const agent of agents.values()) {
-    const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
-    if (agent.archivedAt || !agent.workspaceId || !isWorkspaceRootAgent(agent, parentAgent)) {
-      continue;
-    }
-
-    const enteredAt = agent.attentionTimestamp ?? agent.updatedAt;
-    const latestActivityAt = latestActivityAtByWorkspaceId.get(agent.workspaceId);
-    if (latestActivityAt && enteredAt <= latestActivityAt) {
-      continue;
-    }
-    latestActivityAtByWorkspaceId.set(agent.workspaceId, enteredAt);
-
-    const status = deriveThreadStateBucket(agent);
-    const factoryIssue = factoryIssues.get(agent.workspaceId) ?? undefined;
-    activityByWorkspaceId.set(agent.workspaceId, {
-      agentId: agent.id,
-      status,
-      enteredAt,
-      ...(factoryIssue ? { factoryIssue } : {}),
-    });
+    const candidate = workspaceActivityCandidate(agent, agents, factoryIssues);
+    if (!candidate) continue;
+    recordWorkspaceActivityCandidate(
+      candidate,
+      activityByWorkspaceId,
+      latestActivityAtByWorkspaceId,
+      needsInputAtByWorkspaceId,
+    );
   }
 
   for (const [workspaceId, activity] of activityByWorkspaceId) {

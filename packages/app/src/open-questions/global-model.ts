@@ -297,6 +297,76 @@ export function approvalBelongsToOwner(
   return true;
 }
 
+const BYPASS_SAFETY_STOP_DESCRIPTION_PATTERN =
+  /safety check stopped this command|Bypass mode does not skip/i;
+// Claude Code's dangerous-removal safety-check reasons (mirrored from claude/agent.ts) so
+// ordinary Claude tool permission reasons and user ask-rule prompts never false-positive.
+const CLAUDE_REMOVAL_UNRESOLVED_DISPLAY_REASON =
+  /^(?:Dangerous (?:rm|rmdir) operation (?:on statically-unresolvable target: |not ruled out \u2014 )|This shell -c script runs rm and could not be checked$)/;
+const CLAUDE_REMOVAL_KNOWN_TARGET_DISPLAY_REASON =
+  /^Dangerous (?:rm|rmdir) operation on (?:critical path|working directory or its ancestor|possibly-empty variable path|drive root|mounted drive path|a Windows path this check cannot place)\b/;
+// oxlint-disable-next-line no-control-regex -- CLI reasons may carry ANSI SGR escape sequences
+const ANSI_ESCAPE_PATTERN = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/**
+ * Strip ANSI escape sequences and neutralize hidden/bidi/control characters before displaying
+ * agent-influenced permission metadata such as `decisionReason` or `deleteFinding`.
+ */
+export function sanitizePermissionText(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return visibleText(raw.replace(ANSI_ESCAPE_PATTERN, "")).trim();
+}
+
+/**
+ * Whether a pending tool approval is a bypass-mode safety stop (a safety check intercepted a
+ * command even when the thread runs in Bypass mode).
+ */
+export function isBypassSafetyStop(request: AgentPermissionRequest): boolean {
+  if (request.kind !== "tool") return false;
+  if (request.metadata?.matchedAskRule) return false;
+  if (
+    typeof request.metadata?.deleteFinding === "string" &&
+    request.metadata.deleteFinding.trim().length > 0
+  ) {
+    return true;
+  }
+  if (typeof request.metadata?.decisionReason === "string") {
+    const cleanReason = request.metadata.decisionReason.replace(ANSI_ESCAPE_PATTERN, "").trim();
+    if (
+      CLAUDE_REMOVAL_UNRESOLVED_DISPLAY_REASON.test(cleanReason) ||
+      CLAUDE_REMOVAL_KNOWN_TARGET_DISPLAY_REASON.test(cleanReason)
+    ) {
+      return true;
+    }
+  }
+  return (
+    typeof request.description === "string" &&
+    BYPASS_SAFETY_STOP_DESCRIPTION_PATTERN.test(request.description)
+  );
+}
+
+/**
+ * Extract sanitized warning reason and delete-finding details for a pending permission card.
+ * Empty/whitespace metadata values are omitted and control/bidi/ANSI escapes are neutralized.
+ */
+export function extractSafetyDetails(request: AgentPermissionRequest): {
+  isSafetyStop: boolean;
+  safetyReason: string;
+  deleteFinding: string | null;
+} {
+  const isSafetyStop = isBypassSafetyStop(request);
+  const description = sanitizePermissionText(request.description);
+  const reasonFallback = isSafetyStop
+    ? sanitizePermissionText(request.metadata?.decisionReason)
+    : "";
+  const trimmedDeleteFinding = sanitizePermissionText(request.metadata?.deleteFinding);
+  return {
+    isSafetyStop,
+    safetyReason: description || reasonFallback,
+    deleteFinding: trimmedDeleteFinding.length > 0 ? trimmedDeleteFinding : null,
+  };
+}
+
 /** An approval the daemon flagged as waiting too long for a supervising thread (#659). */
 function escalatedToOwner(request: AgentPermissionRequest): boolean {
   return request.metadata?.ownerEscalated === true;
@@ -320,7 +390,9 @@ export function collectThreadApprovals(hosts: readonly QuestionHostInput[]): Thr
       );
       if (blocking.length === 0) continue;
       const ownersThread = approvalBelongsToOwner(agent.id, byId);
-      const requests = ownersThread ? blocking : blocking.filter(escalatedToOwner);
+      const requests = ownersThread
+        ? blocking
+        : blocking.filter((request) => escalatedToOwner(request) || isBypassSafetyStop(request));
       if (requests.length === 0) continue;
       const workspace = agent.workspaceId ? host.workspaces.get(agent.workspaceId) : undefined;
       const modeLabel = agent.currentModeId
@@ -344,8 +416,13 @@ export function collectThreadApprovals(hosts: readonly QuestionHostInput[]): Thr
   return approvals;
 }
 
+/** Whether any host has an owner-visible pending bypass-mode safety stop. */
+export function hasOwnerVisibleSafetyStop(hosts: readonly QuestionHostInput[]): boolean {
+  return collectThreadApprovals(hosts).some((approval) => isBypassSafetyStop(approval.request));
+}
+
 /**
- * Above this many lines the card offers only Open thread: a fling can scroll a very long command
+ * Above this many lines the card offers only Go to thread: a fling can scroll a very long command
  * to its end without anyone reading it.
  */
 export const MAX_ACCEPT_LINES = 200;
