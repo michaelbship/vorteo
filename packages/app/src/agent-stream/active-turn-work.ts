@@ -13,10 +13,15 @@ import { isTurnBoundary, isTurnTrigger } from "./turn-membership";
 
 type GroupLookup = ToolCallDetailProjection["groupsByHostId"];
 
+/**
+ * A compaction ends the pinned segment like a trigger does. A long turn can compact many times;
+ * hoisting every divider above one merged work row stacks them with nothing in between and hides
+ * which work each one interrupted. Work before the latest compaction keeps its place in order.
+ */
 function findActiveSegmentBodyStart(items: readonly StreamItem[]): number {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
-    if (isTurnTrigger(item)) {
+    if (isTurnTrigger(item) || item.kind === "compaction") {
       return index + 1;
     }
     if (index > 0 && isTurnBoundary(items[index - 1] ?? null, item)) {

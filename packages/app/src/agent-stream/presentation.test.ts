@@ -1497,6 +1497,48 @@ describe("active-turn live work pinning", () => {
     ]);
   });
 
+  it("keeps work before a mid-turn compaction in place and pins only the work after it", () => {
+    const compaction = (id: string): StreamItem => ({
+      kind: "compaction",
+      id,
+      status: "completed",
+      trigger: "auto",
+      turnId: "turn-active",
+      timestamp: createTimestamp(10),
+    });
+    const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
+    const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
+    const t2 = { ...toolCall("two", "Read"), turnId: "turn-active" };
+    const t3 = { ...toolCall("three", "Edit"), turnId: "turn-active" };
+    const t4 = { ...toolCall("four", "Bash"), turnId: "turn-active" };
+    const t5 = { ...toolCall("five", "Read"), turnId: "turn-active" };
+    const note = { ...assistantMessage("note-1", 8), turnId: "turn-active", text: "Still going" };
+
+    const active = createStreamPresentation()({
+      ...presentationOptions,
+      display: "collapseTurns",
+      isTurnActive: true,
+      activeTurnId: "turn-active",
+      transform: undefined,
+      tail: [u1, t1, t2, compaction("c1"), t3, compaction("c2"), t4, t5, note],
+      head: [],
+    });
+
+    expect(rows(active).map((item) => item.id)).toEqual([
+      "u1",
+      "tool-one",
+      "c1",
+      "tool-three",
+      "c2",
+      "note-1",
+      "tool-four",
+    ]);
+    expect(active.groupsByHostId.get("tool-four")?.run.calls.map((call) => call.id)).toEqual([
+      "tool-four",
+      "tool-five",
+    ]);
+  });
+
   it("keeps expanded thoughts inline above when autoExpandReasoning is enabled while still pinning tool calls", () => {
     const u1 = { ...userMessage("u1", 1), turnId: "turn-active" };
     const t1 = { ...toolCall("one", "Bash"), turnId: "turn-active" };
