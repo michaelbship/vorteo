@@ -532,11 +532,15 @@ export class InstallationPanelModel {
       if (!this.state.unlocked) return;
       this.applyBootStatus(bootStatus, generation);
       if (!this.shouldLoadAdminDetails(scope, restartSummary, shouldQueryBootStatus, bootStatus)) {
+        // A light-only cycle leaves the loaded details behind, so the next open reloads them.
+        this.adminDetailsLoaded = false;
         return;
       }
       if (scope === "boot") {
         await Promise.all([this.refreshRecoveryAccess(), this.readServiceQueue(true)]);
       }
+      // This read answers every full refresh requested before it started; later ones still run.
+      this.pendingFullRefresh = false;
       await this.loadAdminDetails(generation, automationGeneration);
     } catch (error) {
       this.fail(error, generation);

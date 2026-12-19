@@ -1829,6 +1829,100 @@ test("deferred boot refresh skips heavy admin queries until Maintenance opens or
   expect(calls).toContain("listInstructionRequests");
 });
 
+function deferredPanelClient(
+  calls: string[],
+  bootStatus: () => Promise<{ hasAttention: boolean; liveDev: LiveDevStatus | null }>,
+) {
+  const record =
+    <T>(name: string, value: T) =>
+    async () => {
+      calls.push(name);
+      return value;
+    };
+  return {
+    restartSummary: record("restartSummary", { requested: 0, queued: 0, running: 0 }),
+    bootStatus: async () => {
+      calls.push("bootStatus");
+      return bootStatus();
+    },
+    restoreSession: async () => true,
+    lock: async () => {},
+    unlock: async () => {},
+    passwordFile: null,
+    sessionsSupported: true,
+    enrollmentStatus: record("enrollmentStatus", enrollmentStatusFixture),
+    recoveryAccess: record("recoveryAccess", null),
+    maintenanceServices: record("maintenanceServices", {
+      installationId: "00000000-0000-4000-8000-000000000001",
+      available: true,
+      jobs: [],
+    }),
+    listRestarts: record("listRestarts", []),
+    profileSharingStatus: record("profileSharingStatus", null),
+    resolveProfileConflict: async () => {},
+    listHelpers: record("listHelpers", []),
+    listMonitors: record("listMonitors", []),
+    listBrokers: record("listBrokers", []),
+    listBrokerDeployments: record("listBrokerDeployments", []),
+    daemonAutomation: record("daemonAutomation", null),
+    maintenanceDelegation: record("maintenanceDelegation", null),
+    devRepairStatus: record("devRepairStatus", { available: false, preparingIds: [] }),
+    maintenanceStatus: record("maintenanceStatus", null),
+    sessionHost: record("sessionHost", null),
+    listInstructionRequests: record("listInstructionRequests", null),
+    liveDev: record("liveDev", null),
+    customDomain: record("customDomain", null),
+    listHealthDismissals: record("listHealthDismissals", null),
+    decide: async () => {
+      throw new Error("Unexpected decision");
+    },
+    decideHelper: async () => {
+      throw new Error("Unexpected helper decision");
+    },
+  };
+}
+
+test("opening Maintenance during a light check loads the admin details once", async () => {
+  const calls: string[] = [];
+  let releaseBootStatus: (() => void) | undefined;
+  const model = new InstallationPanelModel(
+    deferredPanelClient(
+      calls,
+      () =>
+        new Promise((resolve) => {
+          releaseBootStatus = () => resolve({ hasAttention: false, liveDev: null });
+        }),
+    ),
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+  const initializing = model.initialize();
+  await expect.poll(() => releaseBootStatus).toBeDefined();
+  const release = model.retainAdminQueries();
+  releaseBootStatus?.();
+  await initializing;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await expect.poll(() => model.getState().busy).toBe(false);
+  expect(calls.filter((call) => call === "listRestarts")).toHaveLength(1);
+  release();
+});
+
+test("reopening Maintenance after light-only checks reloads the admin details once", async () => {
+  const calls: string[] = [];
+  const model = new InstallationPanelModel(
+    deferredPanelClient(calls, async () => ({ hasAttention: false, liveDev: null })),
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+  await model.initialize();
+  const first = model.retainAdminQueries();
+  await expect.poll(() => calls.filter((call) => call === "listRestarts")).toHaveLength(1);
+  first();
+  await model.pollRefresh();
+  expect(calls.filter((call) => call === "listRestarts")).toHaveLength(1);
+  const second = model.retainAdminQueries();
+  await expect.poll(() => calls.filter((call) => call === "listRestarts")).toHaveLength(2);
+  second();
+});
+
 test("deferred cold start surfaces failed restarts, pending instructions, active liveDev, and legacy 404 fallback with Maintenance closed", async () => {
   const baseDeferredClient = () => ({
     restartSummary: async () => ({ requested: 0, queued: 0, running: 0 }),

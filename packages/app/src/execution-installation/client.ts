@@ -1317,10 +1317,38 @@ export const HOLD_STOPS_AT = "HOLD_STOPS_AT_REPLY" in installationProtocol;
 // the gate once every published app includes the field.
 export const SERVICE_RECOVERY_LINK = "SERVICE_RECOVERY_LINK_REPLY" in installationProtocol;
 
+/**
+ * How long the startup owner reads may take, including their body. The bootstrap decides whether
+ * the controls unlock and the boot status gates the admin reads, so a request that never answers
+ * must not hold the owner controls: the bootstrap then fails closed and the boot status falls back
+ * to the full refresh.
+ */
+export const OWNER_BOOT_READ_TIMEOUT_MS = 15_000;
+const BOUNDED_OWNER_READS = new Set(["bootstrap", "boot-status/query"]);
+
 export async function requestInstallationOwner(
   path: string,
   password: string,
   body: unknown,
+): Promise<unknown> {
+  if (!BOUNDED_OWNER_READS.has(path)) return sendOwnerRequest(path, password, body);
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error("The installation coordinator did not answer in time")),
+    OWNER_BOOT_READ_TIMEOUT_MS,
+  );
+  try {
+    return await sendOwnerRequest(path, password, body, controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendOwnerRequest(
+  path: string,
+  password: string,
+  body: unknown,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const response = await fetch(`/api/installation/owner/${path}`, {
     method: "POST",
@@ -1332,6 +1360,7 @@ export async function requestInstallationOwner(
     body: JSON.stringify(body),
     redirect: "error",
     cache: "no-store",
+    ...(signal ? { signal } : {}),
   });
   // Older coordinators may serve their SPA fallback for an unknown owner query.
   // A client that already observed support still treats this as a lost capability.

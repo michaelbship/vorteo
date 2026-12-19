@@ -6,6 +6,7 @@ import type {
 import {
   InstallationRequestFailed,
   InstallationRouteUnavailable,
+  OWNER_BOOT_READ_TIMEOUT_MS,
   OwnerAccessExpired,
   requestInstallationOwner,
 } from "./client";
@@ -1236,6 +1237,33 @@ test("bootstrap reads a missing route only from a 404 or an older coordinator's 
   await expect(client.restoreSession()).rejects.toBeInstanceOf(InstallationRouteUnavailable);
   expect(routes).toEqual(["bootstrap", "bootstrap"]);
 });
+
+test.each(["bootstrap", "boot-status/query"])(
+  "a stalled %s read gives up after its deadline instead of holding the controls",
+  async (path) => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          }),
+      ),
+    );
+    try {
+      const outcome = requestInstallationOwner(path, "", {}).then(
+        () => "answered",
+        () => "gave up",
+      );
+      await vi.advanceTimersByTimeAsync(OWNER_BOOT_READ_TIMEOUT_MS);
+      expect(await Promise.race([outcome, Promise.resolve("still waiting")])).toBe("gave up");
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 test("bootStatus reads lightweight attention and liveDev status and falls back to null on 404", async () => {
   const routes: string[] = [];
