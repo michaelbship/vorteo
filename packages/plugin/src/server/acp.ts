@@ -91,7 +91,11 @@ export interface AcpOptions {
      */
     steerWithoutCancel?: boolean;
   };
-  /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
+  /**
+   * An unattended mode that approves ACP allow-once requests in the specified native mode. An
+   * agent that never reports a mode has nothing to switch, so the unattended mode applies as it
+   * is. Once an agent has reported a mode in any form, only the specified native mode counts.
+   */
   autoAcceptMode?: {
     mode: Omit<ProviderMode, "isUnattended">;
     nativeMode: string;
