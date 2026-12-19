@@ -60,7 +60,7 @@ const MAX_WORKER_OPTIONS = [
   { id: "uncapped", value: "uncapped", label: "No limit" },
 ];
 
-function TextField({
+export function TextField({
   label,
   value,
   onChange,
@@ -131,7 +131,7 @@ function ChoiceField({
     />
   );
 }
-function FeatureField({
+export function FeatureField({
   feature,
   model,
   disabled,
@@ -192,7 +192,7 @@ function FeatureField({
     </Field>
   );
 }
-function AvailabilityField({
+export function AvailabilityField({
   kind,
   state,
   model,
