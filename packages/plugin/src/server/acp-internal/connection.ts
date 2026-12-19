@@ -575,6 +575,10 @@ interface WirePrompt {
 
 const ACTIVE_PROMPT_TEXT_CAP = 4096;
 
+function appendPromptText(prefix: string, chunk: string): string {
+  return prefix + chunk.slice(0, ACTIVE_PROMPT_TEXT_CAP - prefix.length);
+}
+
 interface ActivePrompt {
   turnId: string;
   settled: Promise<void>;
@@ -591,6 +595,7 @@ interface ActivePrompt {
   assistantText: string;
   toolCallCount: number;
   lastPromptAssistantText: string;
+  lastAssistantMessage?: { id: string; text: string };
   lastPromptToolCallCount: number;
 }
 
@@ -1128,6 +1133,7 @@ class AcpRuntime {
     active.replyState = "idle";
     this.fallbackChunkIds.clear();
     active.lastPromptAssistantText = "";
+    active.lastAssistantMessage = undefined;
     active.lastPromptToolCallCount = 0;
     active.wirePromptsInFlight += 1;
     return { next: wakeup.prompt };
@@ -1744,24 +1750,22 @@ class AcpRuntime {
       );
       this.fallbackChunkIds.delete("user_message_chunk");
       if (update.content.type !== "text") return;
+      const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       if (
         update.sessionUpdate === "agent_message_chunk" &&
         this.activePrompt &&
         this.replayWindow === null
       ) {
-        const remaining = ACTIVE_PROMPT_TEXT_CAP - this.activePrompt.assistantText.length;
-        if (remaining > 0)
-          this.activePrompt.assistantText += update.content.text.slice(0, remaining);
-        const promptRemaining =
-          ACTIVE_PROMPT_TEXT_CAP - this.activePrompt.lastPromptAssistantText.length;
-        if (promptRemaining > 0) {
-          this.activePrompt.lastPromptAssistantText += update.content.text.slice(
-            0,
-            promptRemaining,
-          );
-        }
+        const active = this.activePrompt;
+        const last = active.lastAssistantMessage;
+        const chunk = update.content.text;
+        active.lastAssistantMessage = {
+          id,
+          text: appendPromptText(last?.id === id ? last.text : "", chunk),
+        };
+        active.assistantText = appendPromptText(active.assistantText, chunk);
+        active.lastPromptAssistantText = appendPromptText(active.lastPromptAssistantText, chunk);
       }
-      const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
       this.messages.set(id, text);
       this.emit({
@@ -1992,6 +1996,7 @@ class AcpRuntime {
       if (this.activePrompt && this.replayWindow === null) {
         this.activePrompt.toolCallCount += 1;
         this.activePrompt.lastPromptToolCallCount += 1;
+        this.activePrompt.lastAssistantMessage = undefined;
       }
     }
     const tool = this.toolCalls.get(update.toolCallId);
@@ -2051,6 +2056,7 @@ class AcpRuntime {
         if (this.activePrompt && this.replayWindow === null && update.item.status === "running") {
           this.activePrompt.toolCallCount += 1;
           this.activePrompt.lastPromptToolCallCount += 1;
+          this.activePrompt.lastAssistantMessage = undefined;
         }
         if (update.item.status === "running") this.vendorToolCalls.set(update.item.id, update.item);
         else this.vendorToolCalls.delete(update.item.id);
@@ -2131,6 +2137,7 @@ class AcpRuntime {
         assistantText: active.assistantText,
         toolCallCount: active.toolCallCount,
         lastPromptAssistantText: active.lastPromptAssistantText,
+        lastAssistantMessage: active.lastAssistantMessage?.text ?? "",
         lastPromptToolCallCount: active.lastPromptToolCallCount,
         error,
         now: Date.now,
@@ -2257,6 +2264,7 @@ class AcpRuntime {
         this.fallbackChunkIds.clear();
         active.lastPromptResponseWireSeq = null;
         active.lastPromptAssistantText = "";
+        active.lastAssistantMessage = undefined;
         active.lastPromptToolCallCount = 0;
         if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
         const response = await this.sendWirePrompt(active, prompt);
@@ -2488,9 +2496,11 @@ class AcpRuntime {
   ): void {
     const previousPrompt = active.wirePrompt;
     const previousText = active.lastPromptAssistantText;
+    const previousMessage = active.lastAssistantMessage;
     const previousToolCount = active.lastPromptToolCallCount;
     active.lastPromptResponseWireSeq = null;
     active.lastPromptAssistantText = "";
+    active.lastAssistantMessage = undefined;
     active.lastPromptToolCallCount = 0;
     active.crossedEndTurn = false;
     active.replyState = "idle";
@@ -2515,6 +2525,7 @@ class AcpRuntime {
       active.wirePrompt = previousPrompt;
       active.lastPromptResponseWireSeq = previousPrompt?.responseSequence ?? null;
       active.lastPromptAssistantText = previousText;
+      active.lastAssistantMessage = previousMessage;
       active.lastPromptToolCallCount = previousToolCount;
       active.inFlightReplyState = "settled";
       this.emit({

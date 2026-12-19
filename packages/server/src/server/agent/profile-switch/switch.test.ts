@@ -4669,7 +4669,7 @@ async function ownerSendFixture(options: OwnerSendFixtureOptions = {}) {
     (record) => accountOrderReservationHold(turns, storedView(record)),
   );
   manager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(turns), {
-    hasCandidate: (record) => hasAccountOrderCandidate(turns, record),
+    hasCandidate: (record, deferWait) => hasAccountOrderCandidate(turns, record, deferWait),
     load: async () => {},
   });
   if (options.studioPaidDuringFinalCheck) {

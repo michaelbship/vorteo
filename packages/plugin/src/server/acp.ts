@@ -192,6 +192,8 @@ export interface AcpTransformer {
     toolCallCount: number;
     /** Text emitted by the final prompt request in the turn (equals `assistantText` unless steered). */
     lastPromptAssistantText?: string;
+    /** Final assistant message in this prompt, empty if no text followed the last tool call. */
+    lastAssistantMessage?: string;
     /** Tool calls started during the final prompt request in the turn (equals `toolCallCount` unless steered). */
     lastPromptToolCallCount?: number;
     error?: ProviderError;

@@ -11,7 +11,7 @@ import { spawnProcess } from "../../../utils/spawn.js";
 import type { ProviderUsageFetcher, ProviderUsageFetchOptions } from "../provider.js";
 import { ApiNumberSchema, toneFromUsedPct, unavailableUsage, windowFromUsedPct } from "../usage.js";
 
-const ANTIGRAVITY_USAGE_TIMEOUT_MS = 15_000;
+export const ANTIGRAVITY_USAGE_TIMEOUT_MS = 15_000;
 const ANTIGRAVITY_USAGE_MAX_OUTPUT_BYTES = 1024 * 1024;
 export const ANTIGRAVITY_MIN_POLL_INTERVAL_MS = 5 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -153,7 +153,7 @@ export type AntigravityExecutableResolver = (
 
 export interface AntigravityCachedReading {
   providerId: string;
-  fetchedAtMs: number;
+  startedAtMs: number;
   usage: ProviderUsage;
 }
 
@@ -477,6 +477,7 @@ export class AntigravityQuotaProvider implements ProviderUsageFetcher {
   readonly providerId: string;
   readonly displayName: string;
   readonly minPollIntervalMs: number;
+  readonly cachesPollResults = true;
 
   private readonly logger: Logger;
   private readonly command: string;
@@ -515,7 +516,7 @@ export class AntigravityQuotaProvider implements ProviderUsageFetcher {
     const nowMs = this.now();
     if (!userRefresh) {
       const cached = this.cache.readings.get(this.cacheKey);
-      if (cached && nowMs - cached.fetchedAtMs < this.minPollIntervalMs) {
+      if (cached && nowMs - cached.startedAtMs < this.minPollIntervalMs) {
         return cached.usage;
       }
     }
@@ -523,7 +524,7 @@ export class AntigravityQuotaProvider implements ProviderUsageFetcher {
     const existing = this.cache.inFlight.get(this.cacheKey);
     if (existing) return existing;
 
-    const request = this.executeAndCacheFetch();
+    const request = this.executeAndCacheFetch(nowMs);
     this.cache.inFlight.set(this.cacheKey, request);
     try {
       return await request;
@@ -534,7 +535,7 @@ export class AntigravityQuotaProvider implements ProviderUsageFetcher {
     }
   }
 
-  private async executeAndCacheFetch(): Promise<ProviderUsage> {
+  private async executeAndCacheFetch(startedAtMs: number): Promise<ProviderUsage> {
     const usage = await this.executeFetch();
     const recordedAtMs = this.now();
     const stamped: ProviderUsage = {
@@ -543,7 +544,7 @@ export class AntigravityQuotaProvider implements ProviderUsageFetcher {
     };
     this.cache.readings.set(this.cacheKey, {
       providerId: this.providerId,
-      fetchedAtMs: recordedAtMs,
+      startedAtMs,
       usage: stamped,
     });
     return stamped;

@@ -168,7 +168,13 @@ import {
   USAGE_LIMIT_UNKNOWN_RESET_MS,
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
-import { claudeModelFamily, quotaModelForThread } from "./account-pool/model-windows.js";
+import {
+  claudeModelFamily,
+  quotaModelForThread,
+  isGoogleThirdPartyWindow,
+  launchLimitedUntil,
+  type LaunchUsageLimits,
+} from "./account-pool/model-windows.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { advertisedConversationSettings } from "./imported-conversation-settings.js";
@@ -371,7 +377,10 @@ const SAVED_TIMELINE_CONCURRENT_READS = 2;
 /** How the account order reaches threads that are not loaded. */
 export interface AccountOrderClosedThreads {
   /** Whether the saved record would move now; reads no provider. */
-  hasCandidate(record: StoredAgentRecord): Promise<boolean>;
+  hasCandidate(
+    record: StoredAgentRecord,
+    deferWait?: (note: () => Promise<void>) => void,
+  ): Promise<boolean>;
   /** Whether the order would let the saved thread's next turn go out (or move it) now. */
   admits?(record: StoredAgentRecord): Promise<boolean>;
   load(agentId: string): Promise<void>;
@@ -1688,10 +1697,13 @@ export class AgentManager {
   }
 
   /** Whether the owner's account order would move this thread now, from its saved record. */
-  async hasAccountOrderMove(agentId: string): Promise<boolean> {
+  async hasAccountOrderMove(
+    agentId: string,
+    deferWait?: (note: () => Promise<void>) => void,
+  ): Promise<boolean> {
     const closed = this.accountOrderClosedThreads;
     const record = await this.registry?.get(agentId);
-    return Boolean(closed && record && (await closed.hasCandidate(record)));
+    return Boolean(closed && record && (await closed.hasCandidate(record, deferWait)));
   }
 
   /**
@@ -2146,7 +2158,15 @@ export class AgentManager {
     const queue = this.messageQueueControl?.queueUsageLimitContinuation;
     if (!agent || !hold || hold.releasedAt || hold.optOut || hold.gaveUp) return false;
     if (!this.accountOrderTurnPreparer || !queue || this.hasInFlightRun(agentId)) return false;
-    if (!(await this.hasAccountOrderMove(agentId))) return false;
+    // The order reports a wait only once it has no move to offer.
+    let noteWait: (() => Promise<void>) | undefined;
+    const orderMove = await this.hasAccountOrderMove(agentId, (note) => {
+      noteWait = note;
+    });
+    if (!orderMove) {
+      await noteWait?.();
+      return false;
+    }
     const queued = await queue.call(
       this.messageQueueControl,
       agentId,
@@ -2290,7 +2310,7 @@ export class AgentManager {
     if (this.accountQuotaGate) {
       return this.accountQuotaGate.check(provider, model);
     }
-    const until = await this.usageLimitedUntil(provider);
+    const until = await this.usageLimitedUntil(provider, model);
     return until ? { allowed: false, source: "usage_hold", resetsAt: until } : { allowed: true };
   }
 
@@ -2392,17 +2412,24 @@ export class AgentManager {
   }
 
   /**
-   * The latest reset among this account's unreleased usage stops, or null when the account
-   * is not known to be limited. A stop without a reset time counts for an hour.
+   * The latest reset that applies to this launch. An unknown model checks every allowance.
+   * A stop without a reset time counts for an hour.
    */
-  async usageLimitedUntil(provider: AgentProvider): Promise<string | null> {
-    return (await this.usageLimitsByProvider(provider)).get(provider) ?? null;
+  async usageLimitedUntil(provider: AgentProvider, model?: string | null): Promise<string | null> {
+    const limits = (await this.usageLimitsByProvider(provider)).get(provider);
+    return launchLimitedUntil(limits, this.resolveProviderType(provider), model);
   }
 
   /** Read the registry once when a placement decision compares multiple accounts. */
-  async usageLimitsByProvider(onlyProvider?: AgentProvider): Promise<ReadonlyMap<string, string>> {
+  async usageLimitsByProvider(
+    onlyProvider?: AgentProvider,
+  ): Promise<ReadonlyMap<string, LaunchUsageLimits>> {
     const now = this.now();
-    const limits = new Map<string, string>();
+    const limits = new Map<string, LaunchUsageLimits>();
+    const recordHold = (provider: AgentProvider, hold?: UsageLimitHold) => {
+      if (hold)
+        recordProviderHoldEnd(limits, provider, this.resolveProviderType(provider), hold, now);
+    };
     const records = (await this.registry?.list()) ?? [];
     const seen = new Set<string>();
     for (const record of records) {
@@ -2410,13 +2437,15 @@ export class AgentManager {
         continue;
       seen.add(record.id);
       const live = this.agents.get(record.id);
-      const hold = live ? live.config.usageLimitHold : record.config?.usageLimitHold;
-      recordProviderHoldEnd(limits, record.provider, hold, now);
+      recordHold(
+        record.provider,
+        live ? live.config.usageLimitHold : record.config?.usageLimitHold,
+      );
     }
     for (const live of this.agents.values()) {
       if ((onlyProvider !== undefined && live.provider !== onlyProvider) || seen.has(live.id))
         continue;
-      recordProviderHoldEnd(limits, live.provider, live.config.usageLimitHold, now);
+      recordHold(live.provider, live.config.usageLimitHold);
     }
     return limits;
   }
@@ -2485,9 +2514,10 @@ export class AgentManager {
   private async assertWorkerAccountAvailable(
     parent: ManagedAgent | StoredAgentRecord | null | undefined,
     provider: AgentProvider,
+    model?: string | null,
   ): Promise<void> {
     if (!hasManagedWorkers(parent?.config?.profileLaunch) || !this.registry) return;
-    const limitedUntil = await this.usageLimitedUntil(provider);
+    const limitedUntil = await this.usageLimitedUntil(provider, model);
     if (limitedUntil)
       throw new WorkerLaunchRefusal(
         `Quota exhausted on this account until ${limitedUntil}. Start the worker on another account.`,
@@ -5641,7 +5671,7 @@ export class AgentManager {
     // Only team workers wait on the check; other creation must not yield here.
     const launch = parent?.config?.profileLaunch;
     if (parent && hasManagedWorkers(launch)) {
-      await this.assertWorkerAccountAvailable(parent, config.provider);
+      await this.assertWorkerAccountAvailable(parent, config.provider, config.model);
       const pending = this.pendingWorkerCreations.get(parent.id) ?? 0;
       const running = this.listAgents().filter(
         (agent) =>
@@ -14808,18 +14838,21 @@ function withReportedCost(usage: AgentUsage, previous: AgentUsage | undefined): 
 }
 
 function recordProviderHoldEnd(
-  limits: Map<string, string>,
+  limits: Map<string, LaunchUsageLimits>,
   provider: string,
-  hold: UsageLimitHold | undefined,
+  providerType: string,
+  hold: UsageLimitHold,
   now: number,
 ): void {
-  if (!hold || hold.releasedAt) return;
+  if (hold.releasedAt) return;
   const end =
     hold.resetsAt ??
     new Date(Date.parse(hold.stoppedAt) + USAGE_LIMIT_UNKNOWN_RESET_MS).toISOString();
-  const until = limits.get(provider);
+  const scope = isGoogleThirdPartyWindow(providerType, hold.window) ? "thirdParty" : "account";
+  const current = limits.get(provider);
+  const until = current?.[scope];
   if (Date.parse(end) > now && (!until || end > until)) {
-    limits.set(provider, end);
+    limits.set(provider, { ...current, [scope]: end });
   }
 }
 

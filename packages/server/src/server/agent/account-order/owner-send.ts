@@ -108,11 +108,20 @@ export function storedView(record: StoredAgentRecord): ThreadView {
 export async function hasAccountOrderCandidate(
   options: AccountOrderTurnOptions,
   record: StoredAgentRecord,
+  deferWait?: (note: () => Promise<void>) => void,
 ): Promise<boolean> {
   if (record.archivedAt) return false;
-  // A held thread checked in the background is told when it waits.
-  const evaluated = await evaluateMove(options, storedView(record), { noteWait: true });
-  return evaluated !== null;
+  const view = storedView(record);
+  const judged = await judgeMove(options, view);
+  if (!judged) return false;
+  const { decision } = judged;
+  // A held thread may still have a profile route. Announce a wait only after checking it.
+  if (decision.kind === "wait" && view.id && sourceStop(view, (options.now ?? Date.now)())) {
+    const note = () => noteEndOfOrder(options, judged, decision);
+    if (deferWait) deferWait(note);
+    else await note();
+  }
+  return decision.kind === "move";
 }
 
 export function accountLabel(settings: MutableDaemonConfig, provider: string): string {
@@ -349,28 +358,6 @@ function withKnownBilling(
   });
 }
 
-/** The saved order's move for this thread now, or null when it stays. */
-async function evaluateMove(
-  options: AccountOrderTurnOptions,
-  view: ThreadView,
-  { noteWait }: { noteWait: boolean },
-): Promise<Omit<OwnerMove, "agent"> | null> {
-  const judged = await judgeMove(options, view);
-  if (!judged) return null;
-  const { decision } = judged;
-  // Only a thread already stopped at its limit, checked in the background, waits.
-  const held = sourceStop(view, (options.now ?? Date.now)()) !== null;
-  if (decision.kind === "wait" && noteWait && view.id && held)
-    await noteEndOfOrder(options, judged, decision);
-  if (decision.kind !== "move") return null;
-  return {
-    source: judged.source,
-    settings: judged.settings,
-    revision: judged.order.revision,
-    decision,
-  };
-}
-
 /**
  * Whether the owner's order governs this thread now: an ordinary thread, moves on, a Claude
  * account with a direct web sign-in and an exact model, fast mode off. The judgement and the
@@ -558,8 +545,7 @@ async function applyOwnerMove(
         const eligible =
           live &&
           ordinaryIdleThread(live) &&
-          (live.runtimeInfo?.model ?? live.config.model) === decision.model &&
-          live.config.featureValues?.fast_mode !== true;
+          (live.runtimeInfo?.model ?? live.config.model) === decision.model;
         if (
           !expectedOrder ||
           !expectedSource ||

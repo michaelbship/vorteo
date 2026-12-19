@@ -14,7 +14,7 @@ import { ProviderUsageHistory } from "./usage-history.js";
  * Background readings log usage every minute whether or not any client is open. Logging is
  * daemon-owned; clients only choose how often they refresh what they display.
  */
-const HISTORY_SAMPLE_INTERVAL_MS = 60 * 1000;
+export const HISTORY_SAMPLE_INTERVAL_MS = 60 * 1000;
 /** A provider that rate-limits or fails waits twice as long each time, up to this. */
 const MAX_BACKOFF_MS = 10 * 60 * 1000;
 
@@ -281,7 +281,11 @@ export class ProviderUsageService {
             return { kind: "reuse" };
           }
         }
-        return { kind: "read", usage: await fetcher.fetchUsage({ userRefresh }) };
+        const usage = await fetcher.fetchUsage({ userRefresh });
+        // A fetcher with its own shared cache can return the very same stamped sample.
+        // Counting it again would extend the poll floor, backoff and history artificially.
+        if (fetcher.cachesPollResults && previous && previous === usage) return { kind: "reuse" };
+        return { kind: "read", usage };
       }),
     );
     // The last await before the check: history loads once, possibly from disk.
@@ -320,7 +324,11 @@ export class ProviderUsageService {
         });
       }
       this.lastReading.set(fetcher.providerId, usage);
-      this.lastFetchedAt.set(fetcher.providerId, nowMs);
+      if (fetcher.cachesPollResults && result.status === "fulfilled") {
+        this.lastFetchedAt.delete(fetcher.providerId);
+      } else {
+        this.lastFetchedAt.set(fetcher.providerId, nowMs);
+      }
       if (this.updateBackoff(fetcher.providerId, usage, nowMs)) fresh.push(usage);
       return [usage];
     });

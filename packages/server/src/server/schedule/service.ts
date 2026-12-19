@@ -1540,7 +1540,7 @@ export class ScheduleService {
     if (this.checkAccountQuota) {
       return this.checkAccountQuota({ provider, model });
     }
-    const limitedUntil = await this.agentManager.usageLimitedUntil?.(provider);
+    const limitedUntil = await this.agentManager.usageLimitedUntil?.(provider, model);
     return limitedUntil ? { allowed: false, resetsAt: limitedUntil } : { allowed: true };
   }
 

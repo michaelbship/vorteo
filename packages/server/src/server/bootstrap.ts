@@ -2057,7 +2057,8 @@ export async function createPaseoDaemon(
       ),
     );
   agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
-    hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
+    hasCandidate: (record, deferWait) =>
+      hasAccountOrderCandidate(accountOrderTurns, record, deferWait),
     admits: (record) => accountOrderTurnAdmits(accountOrderTurns, record),
     load: async (agentId) => {
       await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
@@ -2859,6 +2860,7 @@ export async function createPaseoDaemon(
     terminalManager,
     getDaemonTcpPort: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
     scheduleService,
+    accountUsage: providerUsageService,
     providerSnapshotManager,
     daemonConfigStore,
     github,
