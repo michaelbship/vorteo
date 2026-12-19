@@ -1166,6 +1166,8 @@ describe("ClaudeAgentSession features", () => {
     expect(options?.allowedTools).toBeUndefined();
     expect(options?.extraArgs).toBeUndefined();
     expect(options?.agents).toBeUndefined();
+    // claude.ai account connectors are MCP servers that mcpServers does not list.
+    expect(options?.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false");
     await expect(
       options?.canUseTool?.("Bash", { command: "ls" }, {
         signal: new AbortController().signal,

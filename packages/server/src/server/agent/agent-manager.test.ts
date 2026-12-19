@@ -6187,7 +6187,7 @@ test("createAgent injects paseo MCP server only into provider launch config", as
   });
 });
 
-test("a tool-less agent launches without tools, only on Claude, and stays tool-less after reload", async () => {
+test("a tool-less agent launches without tools, only on Claude or Codex, and stays tool-less after reload", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");
   onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
@@ -6254,10 +6254,10 @@ test("a tool-less agent launches without tools, only on Claude, and stays tool-l
   const storage = new AgentStorage(storagePath, logger);
   const manager = createManager(client, storage);
   await expect(
-    manager.createAgent({ provider: "codex", cwd: workdir, toolAccess: "none" }, undefined, {
+    manager.createAgent({ provider: "opencode", cwd: workdir, toolAccess: "none" }, undefined, {
       workspaceId: undefined,
     }),
-  ).rejects.toThrow("only run on a Claude account");
+  ).rejects.toThrow("only run on a Claude or Codex account");
 
   const agent = await manager.createAgent(
     {

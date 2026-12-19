@@ -734,8 +734,11 @@ type FactoryHostRunnerLookup = (
   projectId: string,
 ) => Promise<FactoryHostRunnerBinding | null>;
 
-/** Only the Claude provider disables every built-in tool, so tool-less agents run only there. */
-const TOOL_LESS_PROVIDER_FAMILY = "claude";
+/** Local Claude Factory runner family. */
+const CLAUDE_PROVIDER_FAMILY = "claude";
+
+/** Provider families that disable every built-in, shell and MCP tool for `toolAccess: "none"`. */
+const TOOL_LESS_PROVIDER_FAMILIES = new Set<AgentProvider>(["claude", "codex"]);
 
 /** Refusal to create, launch or reconfigure an agent against its tool access setting. */
 export class ToolAccessError extends Error {
@@ -745,11 +748,12 @@ export class ToolAccessError extends Error {
   }
 }
 
-/** A tool-less config keeps no MCP servers or tool preapprovals to launch with. */
+/** A tool-less config keeps no MCP servers, tool preapprovals or skill snapshot to launch with. */
 function withoutToolGrants(config: AgentSessionConfig): AgentSessionConfig {
   const next: AgentSessionConfig = { ...config, toolAccess: "none" };
   delete next.mcpServers;
   delete next.toolPolicy;
+  delete next.skillSnapshot;
   return next;
 }
 
@@ -4806,7 +4810,7 @@ export class AgentManager {
         });
       if (record.persistence?.sessionId) {
         await load();
-      } else if (this.resolveProviderFamily(record.provider) === TOOL_LESS_PROVIDER_FAMILY) {
+      } else if (this.resolveProviderFamily(record.provider) === CLAUDE_PROVIDER_FAMILY) {
         // Tool-less Claude is local and its pre-turn create only makes a wrapper. With a
         // saved registration and no admitted first turn, there is no native Claude query.
         await this.withFactoryDeliveryCreate(agentId, authorizeRestore, load, "claude");
@@ -5905,7 +5909,7 @@ export class AgentManager {
           saved.workspaceId !== workspaceId ||
           saved.factoryRunnerProjectId !== this.factoryProjects.get(agentId) ||
           this.resolveProviderFamily(config.provider) !==
-            (admission.restoreUnstarted === "claude" ? TOOL_LESS_PROVIDER_FAMILY : "codex")
+            (admission.restoreUnstarted === "claude" ? CLAUDE_PROVIDER_FAMILY : "codex")
         : saved
     )
       throw new ToolAccessError("Delivery creation does not match its saved registration.");
@@ -15025,15 +15029,16 @@ export class AgentManager {
     return null;
   }
 
-  /** Whether an agent on this provider can launch without tools; only Claude accounts can. */
+  /** Whether an agent on this provider can launch without tools: Claude and Codex accounts. */
   supportsToolLessLaunch(provider: AgentProvider): boolean {
-    return this.resolveProviderFamily(provider) === TOOL_LESS_PROVIDER_FAMILY;
+    const family = this.resolveProviderFamily(provider);
+    return family !== null && TOOL_LESS_PROVIDER_FAMILIES.has(family);
   }
 
   private assertToolLessProvider(provider: AgentProvider): void {
-    if (this.resolveProviderFamily(provider) !== TOOL_LESS_PROVIDER_FAMILY) {
+    if (!this.supportsToolLessLaunch(provider)) {
       throw new ToolAccessError(
-        `A thread without tools can only run on a Claude account. '${provider}' is not one.`,
+        `A thread without tools can only run on a Claude or Codex account. '${provider}' cannot turn off its built-in tools.`,
       );
     }
   }
@@ -15041,7 +15046,7 @@ export class AgentManager {
   /**
    * Effective tool access for an agent, for authorization decisions. Returns "none" only when
    * the agent's live or stored config records `toolAccess: "none"` and its provider resolves
-   * to the Claude family through the provider registry, the only provider that enforces it.
+   * to a family that enforces it (Claude or Codex) through the provider registry.
    * Every other agent, including an unknown one, reports "default".
    */
   async getToolAccess(agentId: string): Promise<AgentToolAccess> {
@@ -15057,7 +15062,7 @@ export class AgentManager {
     if (config?.toolAccess !== "none") return "default";
     const provider = live?.provider ?? saved?.provider;
     if (!provider) return "default";
-    return this.resolveProviderFamily(provider) === TOOL_LESS_PROVIDER_FAMILY ? "none" : "default";
+    return this.supportsToolLessLaunch(provider) ? "none" : "default";
   }
 
   private applyDaemonAppendSystemPrompt(config: AgentSessionConfig): AgentSessionConfig {
