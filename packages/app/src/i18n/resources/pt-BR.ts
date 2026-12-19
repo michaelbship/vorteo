@@ -3118,7 +3118,10 @@ export const ptBR: TranslationResources = {
     title: "Configurações",
     loading: "Carregando configurações...",
     groups: {
+      ai: "IA",
+      work: "Trabalho",
       thisDevice: "Este dispositivo",
+      system: "Sistema",
       vorteo: "Vorteo",
       app: "App",
       host: "Host",

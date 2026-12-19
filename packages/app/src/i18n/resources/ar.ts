@@ -3094,7 +3094,10 @@ export const ar: TranslationResources = {
     title: "إعدادات",
     loading: "جارٍ تحميل الإعدادات...",
     groups: {
+      ai: "الذكاء الاصطناعي",
+      work: "العمل",
       thisDevice: "هذا الجهاز",
+      system: "النظام",
       vorteo: "Vorteo",
       app: "برنامج",
       host: "Host",

@@ -461,7 +461,7 @@ test("an installed provider is added before sign-in and its own settings become 
     providerId: "grok",
     serverId: "demo-host",
     pane: "accounts.providers",
-    section: "providers",
+    section: "accounts",
     scope: "environment",
     context: [],
     label: "X search",

@@ -54,17 +54,17 @@ import {
 import { flashSettingRow } from "@/settings-catalog/row-highlight";
 const entry = {
   id: "row",
-  section: "general",
-  pane: "general.test",
+  section: "profiles",
+  pane: "accounts.test",
   label: "Test",
 } as ResolvedSettingsEntry;
 function props() {
-  const sections: SettingsPageSection[] = [{ id: "general", label: "General", panes: [] }];
+  const sections: SettingsPageSection[] = [{ id: "profiles", label: "Profiles", panes: [] }];
   return {
     sections,
     renderPane: () => null,
     request: {
-      section: "general" as const,
+      section: "profiles" as const,
       pane: null as string | null,
       entry: null as ResolvedSettingsEntry | null,
       animated: false,
@@ -103,8 +103,8 @@ it("jumps once and leaves later layout changes to native anchoring", () => {
   const scrollTo = vi.fn();
   const { page, section } = render(props());
   hooks.refs[0].current = { scrollTo };
-  section.props.onSectionLayout("general", { y: 200, height: 300 });
-  section.props.onSectionLayout("general", { y: 400, height: 500 });
+  section.props.onSectionLayout("profiles", { y: 200, height: 300 });
+  section.props.onSectionLayout("profiles", { y: 400, height: 500 });
   // A section jump lands on the section's top; its own padding is the inset.
   expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 200, animated: false });
   expect(page.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
@@ -118,7 +118,7 @@ it("lands on the revealed installation status on native after the row mounts", (
   const scrollTo = vi.fn();
   page.props.ref.current = { scrollTo };
   page.props.innerViewRef.current = {};
-  section.props.onSectionLayout("general", { y: 200, height: 1200 });
+  section.props.onSectionLayout("profiles", { y: 200, height: 1200 });
   section.props.onPaneLayout(entry.pane, { y: 100, height: 1000 });
   expect(scrollTo).not.toHaveBeenCalled();
   registerRow("maintenance.updates.status", {
@@ -136,8 +136,8 @@ it("preserves a search-result request submitted with a query clear until restore
   const scrollTo = vi.fn();
   const first = render(input);
   hooks.refs[0].current = { scrollTo };
-  first.section.props.onSectionLayout("general", { y: 800, height: 300 });
-  first.section.props.onPaneLayout("general.test", { y: 100, height: 100 });
+  first.section.props.onSectionLayout("profiles", { y: 800, height: 300 });
+  first.section.props.onPaneLayout("accounts.test", { y: 100, height: 100 });
   input.onSelectResult.mockImplementation(() => {
     input.query = "";
     input.request = { ...input.request, pane: entry.pane, entry, nonce: 2 };
@@ -145,9 +145,9 @@ it("preserves a search-result request submitted with a query clear until restore
   input.onSelectResult(entry);
   const restored = render(input);
   expect(scrollTo).not.toHaveBeenCalled();
-  restored.section.props.onSectionLayout("general", { y: 200, height: 300 });
+  restored.section.props.onSectionLayout("profiles", { y: 200, height: 300 });
   expect(scrollTo).not.toHaveBeenCalled();
-  restored.section.props.onPaneLayout("general.test", { y: 50, height: 100 });
+  restored.section.props.onPaneLayout("accounts.test", { y: 50, height: 100 });
   expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 234, animated: false });
   expect(first.page.props.contentContainerStyle.paddingBottom).toBe(64);
 });
@@ -170,7 +170,7 @@ it.each([false, true])(
     const { section } = render(input);
     const scrollTo = vi.fn();
     hooks.refs[0].current = { scrollTo, getScrollableNode: () => ({}) };
-    section.props.onSectionLayout("general", { y: 200, height: 300 });
+    section.props.onSectionLayout("profiles", { y: 200, height: 300 });
     section.props.onPaneLayout(entry.pane, { y: 0, height: 100 });
     expect(scrollTo).toHaveBeenCalledTimes(skeleton ? 0 : 1);
     if (!skeleton) expect(scrollTo).toHaveBeenLastCalledWith({ y: 184, animated: false });
@@ -191,12 +191,12 @@ it("does not revive a completed request when Escape clears search", () => {
   const scrollTo = vi.fn();
   const initial = render(input);
   hooks.refs[0].current = { scrollTo };
-  initial.section.props.onSectionLayout("general", { y: 200, height: 300 });
+  initial.section.props.onSectionLayout("profiles", { y: 200, height: 300 });
   input.query = "test";
   render(input);
   input.query = "";
   const restored = render(input);
-  restored.section.props.onSectionLayout("general", { y: 200, height: 300 });
+  restored.section.props.onSectionLayout("profiles", { y: 200, height: 300 });
   expect(scrollTo).toHaveBeenCalledTimes(1);
 });
 it.each([true, false])(
@@ -216,14 +216,14 @@ it.each([true, false])(
     const { page, section } = render(input);
     const scrollTo = vi.fn();
     hooks.refs[0].current = { scrollTo, getScrollableNode: () => ({}) };
-    section.props.onSectionLayout("providers", { y: 0, height: 100 });
-    section.props.onSectionLayout("general", { y: 200, height: 300 });
+    section.props.onSectionLayout("accounts", { y: 0, height: 100 });
+    section.props.onSectionLayout("profiles", { y: 200, height: 300 });
     page.props.onScroll({ nativeEvent: { contentOffset: { y: 184 } } });
     scrollTo.mockClear();
-    section.props.onSectionLayout("providers", { y: 0, height: 150 });
+    section.props.onSectionLayout("accounts", { y: 0, height: 150 });
     expect(scrollTo).toHaveBeenCalledTimes(supported ? 0 : 1);
     if (!supported) expect(scrollTo).toHaveBeenLastCalledWith({ y: 234, animated: false });
-    section.props.onSectionLayout("general", { y: 250, height: 350 });
+    section.props.onSectionLayout("profiles", { y: 250, height: 350 });
     expect(scrollTo).toHaveBeenCalledTimes(supported ? 0 : 1);
   },
 );
@@ -243,7 +243,7 @@ it.each([false, true])("bounds delayed row jumps and respects reader gestures (%
   const { page, section } = render(input);
   const scrollTo = vi.fn();
   hooks.refs[0].current = { scrollTo, getScrollableNode: () => ({}) };
-  section.props.onSectionLayout("general", { y: 200, height: 300 });
+  section.props.onSectionLayout("profiles", { y: 200, height: 300 });
   section.props.onPaneLayout(entry.pane, { y: 0, height: 100 });
   if (cancel) page.props.onScrollBeginDrag();
   vi.advanceTimersByTime(3000);
@@ -260,7 +260,7 @@ it("expires a row request even when its pane never reports layout", () => {
   const scrollTo = vi.fn();
   hooks.refs[0].current = { scrollTo };
   vi.advanceTimersByTime(3000);
-  section.props.onSectionLayout("general", { y: 200, height: 300 });
+  section.props.onSectionLayout("profiles", { y: 200, height: 300 });
   section.props.onPaneLayout(entry.pane, { y: 0, height: 100 });
   expect(scrollTo).not.toHaveBeenCalled();
 });
@@ -268,7 +268,7 @@ it("expires a row request even when its pane never reports layout", () => {
 it("excludes neighboring sections from browser anchoring after a jump", () => {
   hooks.web = true;
   vi.stubGlobal("CSS", { supports: () => true });
-  const general = {
+  const profiles = {
     offsetHeight: 100,
     y: 200,
     style: { overflowAnchor: "" },
@@ -281,13 +281,13 @@ it("excludes neighboring sections from browser anchoring after a jump", () => {
     querySelector: () => false,
   };
   vi.stubGlobal("document", {
-    getElementById: (id: string) => (id.endsWith("providers") ? accounts : general),
+    getElementById: (id: string) => (id.endsWith("accounts") ? accounts : profiles),
   });
   const input = props();
-  input.sections.push({ id: "providers", label: "Accounts", panes: [] });
+  input.sections.push({ id: "accounts", label: "Accounts", panes: [] });
   const { section } = render(input);
   hooks.refs[0].current = { scrollTo: vi.fn(), getScrollableNode: () => ({}) };
-  section.props.onSectionLayout("general", { y: 200, height: 100 });
-  expect(general.style.overflowAnchor).toBe("auto");
+  section.props.onSectionLayout("profiles", { y: 200, height: 100 });
+  expect(profiles.style.overflowAnchor).toBe("auto");
   expect(accounts.style.overflowAnchor).toBe("none");
 });

@@ -16,8 +16,8 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import type { RenamableWorkspace } from "./workspace-rename-modal";
 import { toErrorMessage } from "@/utils/error-messages";
 
-// The naming model lives in the Agents section on this layout.
-const NAMING_SETTING = settingsLink("agents", "agents.metadata.model");
+// The naming model lives in Tools & Skills.
+const NAMING_SETTING = settingsLink("tools", "agents.metadata.model");
 
 /** The Settings row that chooses which model writes names and other metadata. */
 

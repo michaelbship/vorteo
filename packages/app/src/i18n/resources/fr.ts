@@ -3114,7 +3114,10 @@ export const fr: TranslationResources = {
     title: "Paramètres",
     loading: "Chargement des paramètres…",
     groups: {
+      ai: "IA",
+      work: "Travail",
       thisDevice: "Cet appareil",
+      system: "Système",
       vorteo: "Vorteo",
       app: "Application",
       host: "Hôte",

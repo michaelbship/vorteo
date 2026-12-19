@@ -22,7 +22,7 @@ function ProfileRouteBody() {
   const view = useMemo<SettingsView>(
     () => ({
       kind: "section",
-      section: "providers",
+      section: "profiles",
       focus: family ? { kind: "provider", providerType: family } : undefined,
     }),
     [family],
@@ -33,7 +33,7 @@ function ProfileRouteBody() {
         pathname: "/settings/accounts/[providerType]",
         params: { providerType: family, serverId },
       });
-    else router.replace("/settings/providers");
+    else router.replace("/settings/profiles");
   }, [router, family, serverId]);
   let message = error instanceof Error ? error.message : "Loading profiles…";
   if (!serverId || !providerType || !profileId) message = "Profile address is incomplete";

@@ -4,14 +4,14 @@ import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-bo
 import SettingsScreen from "@/screens/settings-screen";
 import { normalizeProjectSettingsRouteId } from "@/utils/host-routes";
 
-/** A provider's address opens Accounts & profiles with that provider expanded. */
+/** A provider's address opens Accounts with that provider expanded. */
 export default function SettingsProviderDetailRoute() {
   const params = useLocalSearchParams<{ providerType?: string | string[] }>();
   const providerType = normalizeProjectSettingsRouteId(params.providerType);
   const view = useMemo(
     () => ({
       kind: "section" as const,
-      section: "providers" as const,
+      section: "accounts" as const,
       focus: { kind: "provider" as const, providerType },
     }),
     [providerType],

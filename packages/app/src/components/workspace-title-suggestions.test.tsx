@@ -319,6 +319,6 @@ test("the link beside suggested names closes Rename and opens the naming setting
   expect(link).not.toBeNull();
   act(() => link?.click());
   expect(close).toHaveBeenCalledOnce();
-  expect(state.push).toHaveBeenCalledWith("/settings/agents?setting=agents.metadata.model");
+  expect(state.push).toHaveBeenCalledWith("/settings/tools?setting=agents.metadata.model");
   expect(state.save).not.toHaveBeenCalled();
 });

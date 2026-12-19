@@ -15,13 +15,13 @@ import {
 
 const SECTIONS: SettingsPageSection[] = [
   {
-    id: "general",
-    label: "General",
-    panes: [{ id: "general.slow", section: "general", label: "Slow" }],
+    id: "profiles",
+    label: "Profiles",
+    panes: [{ id: "profiles.slow", section: "profiles", label: "Slow" }],
   },
   {
     id: "system",
-    label: "System",
+    label: "Host & Updates",
     panes: [{ id: "system.health", section: "system", label: "Health" }],
   },
 ];
@@ -44,7 +44,7 @@ function request(nonce: number, jump: boolean): SettingsScrollRequest {
         focus: true,
         nonce,
       }
-    : { section: "general", pane: null, entry: null, animated: false, nonce };
+    : { section: "profiles", pane: null, entry: null, animated: false, nonce };
 }
 
 /** Rows above the target grow by `growth` px this long after each jump starts. */
@@ -111,7 +111,7 @@ it.each([1280, 390])(
           .querySelector<HTMLElement>('[data-testid="health-heading"]')!
           .getBoundingClientRect();
         const previous = document
-          .getElementById("settings-section-title-general")
+          .getElementById("settings-section-title-profiles")
           ?.getBoundingClientRect();
         expect(heading.top, `click ${nonce}`).toBeGreaterThanOrEqual(0);
         expect(heading.bottom, `click ${nonce}`).toBeLessThanOrEqual(window.innerHeight / 4);
