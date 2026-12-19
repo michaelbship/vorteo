@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createPageAttention, installPageAttention } from "./page-attention";
+import { describe, expect, it, vi } from "vitest";
+import { createPageAttention, installPageAttention, pageAttentionClock } from "./page-attention";
 
 function fakeClock() {
   let now = 0;
@@ -206,5 +206,16 @@ describe("page attention", () => {
     page.target.dispatchEvent(new Event("pointermove"));
     clock.advance(1100);
     expect(attention.isAttended()).toBe(false);
+  });
+
+  it("measures idle time on the monotonic clock, not the wall clock", () => {
+    const before = pageAttentionClock.now();
+    // The system clock is corrected an hour back.
+    const wall = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 3_600_000);
+    try {
+      expect(pageAttentionClock.now()).toBeGreaterThanOrEqual(before);
+    } finally {
+      wall.mockRestore();
+    }
   });
 });

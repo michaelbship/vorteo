@@ -205,14 +205,20 @@ export function installPageAttention(
   return attention;
 }
 
+/**
+ * Elapsed time comes from the monotonic clock, so correcting the system clock never stretches or
+ * shortens the idle period.
+ */
+export const pageAttentionClock: AttentionClock = {
+  now: () => performance.now(),
+  setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
+  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
 const browserAttention =
   !PAGE_ATTENTION_IDLE_STOP || typeof window === "undefined" || typeof document === "undefined"
     ? null
-    : installPageAttention(window, {
-        now: () => Date.now(),
-        setTimeout: (callback, ms) => window.setTimeout(callback, ms),
-        clearTimeout: (handle) => window.clearTimeout(handle as number),
-      });
+    : installPageAttention(window, pageAttentionClock);
 
 function subscribeNever(): () => void {
   return () => {};

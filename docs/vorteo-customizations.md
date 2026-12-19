@@ -1,5 +1,7 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-19): The status marks idle period is measured on the monotonic clock, so a system clock correction cannot stretch or shorten it.
+
 Maintenance review (2026-12-19): On web the host confirmation sheet stays in the startup bundle because it answers a waiting connection request; a language choice made while another language downloads supersedes it; and a Command Center whose code is still loading closes when Settings opens.
 
 Maintenance review (2026-12-19): Installation controls bound the two startup owner reads (bootstrap and boot status) to 15 seconds, so a stalled request fails closed or falls back to the full refresh instead of holding the controls; a light check promoted by an open loads the admin details once, and reopening after light-only checks reloads them once.
