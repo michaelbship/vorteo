@@ -5617,16 +5617,47 @@ export class AgentManager {
       (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
     );
     for (const agent of ordered) {
-      // Read durable history directly so closed/archived sessions need not be resumed.
-      const rows = this.durableTimelineStore
-        ? await this.durableTimelineStore.getCommittedRows(agent.id)
-        : this.timelineStore.getRows(agent.id);
-      const first = rows.find((row) => row.item.type === "user_message" && row.item.text.trim());
-      if (first?.item.type === "user_message") {
-        return { sourceId: agent.id + ":" + first.seq, prompt: first.item.text.trim() };
-      }
+      const first = await this.getFirstAgentPrompt(agent.id);
+      if (first) return first;
     }
     return null;
+  }
+
+  /** The first non-empty message a person sent this agent, read from durable history. */
+  async getFirstAgentPrompt(agentId: string): Promise<{ sourceId: string; prompt: string } | null> {
+    if (this.isPrivateFactoryAcceptance(agentId)) return null;
+    // Read durable history directly so closed/archived sessions need not be resumed.
+    const rows = this.durableTimelineStore
+      ? await this.durableTimelineStore.getCommittedRows(agentId)
+      : this.timelineStore.getRows(agentId);
+    const first = rows.find((row) => row.item.type === "user_message" && row.item.text.trim());
+    if (first?.item.type !== "user_message") return null;
+    return { sourceId: agentId + ":" + first.seq, prompt: first.item.text.trim() };
+  }
+
+  /**
+   * Sets a thread's first title only while it has none, in the lane renames use, so a rename
+   * made at the same moment keeps its name.
+   */
+  async setTitleIfUnset(agentId: string, title: string): Promise<boolean> {
+    return this.runLifecycleMutation(agentId, async () => {
+      if ((await this.registry?.get(agentId))?.title || !title.trim()) return false;
+      await this.updateAgentMetadataUnlocked(agentId, { title });
+      return true;
+    });
+  }
+
+  /**
+   * Replaces an automatic title only while the stored title is still `expected`. It shares the
+   * lane that renames use, so a rename made while a name was being generated always wins.
+   */
+  async replaceTitleIfUnchanged(agentId: string, expected: string, next: string): Promise<boolean> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const current = (await this.registry?.get(agentId))?.title ?? null;
+      if (current !== expected || !next.trim()) return false;
+      await this.updateAgentMetadataUnlocked(agentId, { title: next });
+      return true;
+    });
   }
 
   getTimeline(id: string): AgentTimelineItem[] {
@@ -15946,7 +15977,7 @@ export class AgentManager {
       purpose: options.purpose,
       resolveDefaultModel: options.resolveDefaultModel,
     });
-    if (toolLess) {
+    if (toolLess || (storedConfig.internal && storedConfig.leanMetadata)) {
       if (options.purpose !== "history") this.assertToolLessProvider(storedConfig.provider);
       const launchConfig = this.applyDaemonAppendSystemPrompt(storedConfig);
       return { storedConfig, launchConfig, paseoToolPolicy: { enabled: false } };

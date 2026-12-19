@@ -14,6 +14,14 @@
 
 // Notifications & privacy folded into Interface and Environments into System; their old
 // addresses resolve through the panes' legacy slugs.
+/**
+ * Maintainer's call: Metadata generation decides who names every thread, so it shows open, last
+ * in Agents, with its description as text as well as in its (i). True puts it back in the
+ * collapsed Advanced group. Changing it also changes the "Open Settings → Agents" sentence in
+ * public-docs/metadata-generation.md, which would need "Show advanced".
+ */
+export const METADATA_SETTING_UNDER_ADVANCED = false;
+
 export const SETTINGS_SECTION_IDS = [
   "interface",
   "general",
@@ -844,7 +852,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "agents.metadata",
     label: "Model selection",
     labelKey: "settings.metadataGeneration.selection",
-    keywords: ["titles", "branch names", "commit messages", "pull request drafts"],
+    keywords: [
+      "thread names",
+      "tab names",
+      "rename suggestions",
+      "titles",
+      "branch names",
+      "commit messages",
+      "pull request drafts",
+    ],
     scope: installation,
   },
   {

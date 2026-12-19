@@ -2858,6 +2858,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         // Advertise RPC support independently of catalog freshness.
         workspaceTitleSuggestions: true,
+        // COMPAT(agentTitleSuggestions): added 2026-12-19, remove gate after 2027-06-19.
+        agentTitleSuggestions: true,
         ...(leanAvailable ? { factoryLean: true } : {}),
         ...(this.pluginRuntime?.supportsLeanFactorySetup?.() ? { factoryLeanSetup: true } : {}),
         // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.

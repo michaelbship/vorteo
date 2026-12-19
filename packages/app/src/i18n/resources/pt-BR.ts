@@ -2952,13 +2952,20 @@ export const ptBR: TranslationResources = {
       selection: "Seleção de modelo",
       automatic: "Automática",
       preferred: "Manual",
-      automaticHint: "O Vorteo escolhe um modelo rápido disponível",
-      preferredHint: "Escolha o modelo que o Vorteo usa",
+      automaticHint:
+        "O Haiku nomeia as threads do Claude com a conta da própria thread. As demais mantêm a primeira linha. O título do novo espaço de trabalho e o nome da branch usam a conta da primeira thread.",
+      preferredHint:
+        "Os modelos configurados geram nomes e metadados para threads de todas as contas. A nomeação automática de threads usa apenas modelos que podem funcionar sem ferramentas.",
       model: "Modelo",
       fallbackHint: "Se ele não estiver disponível, o Vorteo usa outro modelo disponível",
-      modelHint: "Somente este modelo é usado. Se ele falhar, o Vorteo não tenta outro modelo",
+      modelHint:
+        "O Vorteo tenta este modelo primeiro e depois os demais modelos configurados na ordem definida.",
       docs: "Documentação",
       saveError: "Não foi possível atualizar a geração de metadados",
+      writtenBy: "Escrito por {{model}} em {{account}}",
+      writtenByAccount: "Escrito por {{account}}",
+      namesSource: "Os nomes vêm do modelo definido em Geração de metadados",
+      change: "Alterar",
     },
     voice: {
       offline: "Conecte-se a este host para configurar a voz.",

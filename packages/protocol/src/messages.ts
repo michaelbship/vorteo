@@ -1549,12 +1549,40 @@ export const WorkspaceTitleSuggestRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// The account and model that wrote suggested names, shown beside them in Rename.
+// COMPAT(titleSuggestionWriter): added 2026-12-19; older daemons omit it.
+export const TitleSuggestionWriterSchema = z.object({
+  provider: z.string(),
+  model: z.string().nullable(),
+});
+
 export const WorkspaceTitleSuggestResponseSchema = z.object({
   type: z.literal("workspace.title.suggest.response"),
   payload: z.object({
     requestId: z.string(),
     workspaceId: z.string(),
     titles: z.array(z.string().min(1).max(80)).max(3),
+    writer: TitleSuggestionWriterSchema.nullable().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+// Names suggested for an agent's tab from its first message; the agent counterpart of
+// workspace.title.suggest. Gated by server_info.features.agentTitleSuggestions.
+export const AgentTitleSuggestRequestSchema = z.object({
+  type: z.literal("agent.title.suggest.request"),
+  agentId: z.string(),
+  regenerate: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentTitleSuggestResponseSchema = z.object({
+  type: z.literal("agent.title.suggest.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    titles: z.array(z.string().min(1).max(80)).max(3),
+    writer: TitleSuggestionWriterSchema.nullable().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -4643,6 +4671,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRemoveRequestSchema,
   WorkspaceTitleSuggestRequestSchema,
   WorkspaceMatchSuggestRequestSchema,
+  AgentTitleSuggestRequestSchema,
   WorkspaceTitleSetRequestSchema,
   WorkspaceProjectSetRequestSchema,
   ProjectSyncListRequestSchema,
@@ -5094,6 +5123,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceTitleSuggestions: z.boolean().optional(),
         // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
         workspaceMatchSuggestions: z.boolean().optional(),
+        // COMPAT(agentTitleSuggestions): added 2026-12-19, remove gate after 2027-06-19.
+        agentTitleSuggestions: z.boolean().optional(),
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
@@ -9522,6 +9553,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectRemoveResponseSchema,
   WorkspaceTitleSuggestResponseSchema,
   WorkspaceMatchSuggestResponseSchema,
+  AgentTitleSuggestResponseSchema,
   WorkspaceTitleSetResponseSchema,
   WorkspaceProjectSetResponseSchema,
   ProjectSyncListResponseSchema,

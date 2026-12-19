@@ -1,3 +1,4 @@
+import type { FirstThread } from "../workspace-auto-name.js";
 import { normalizeGitOptions } from "../worktree-session.js";
 import type { GitSetupOptions } from "../messages.js";
 import type { CreatePaseoWorktreeInput } from "../paseo-worktree-service.js";
@@ -69,6 +70,7 @@ export class CreateAgentLifecycleDispatch {
     git?: GitSetupOptions;
     worktreeName?: string;
     firstAgentContext: FirstAgentContext;
+    firstThread?: Promise<FirstThread>;
     background?: boolean;
     callerWorkspaceId?: string;
   }): Promise<CreatePaseoWorktreeWorkflowResult | null> {
@@ -92,6 +94,7 @@ export class CreateAgentLifecycleDispatch {
           worktreesRoot: this.dependencies.worktreesRoot,
         },
         {
+          firstThread: input.firstThread,
           resolveDefaultBranch: legacy.baseBranch
             ? async () => legacy.baseBranch!
             : (cwd) => this.dependencies.workspaceGitService.resolveDefaultBranch(cwd),
@@ -124,7 +127,7 @@ export class CreateAgentLifecycleDispatch {
         paseoHome: this.dependencies.paseoHome,
         worktreesRoot: this.dependencies.worktreesRoot,
       },
-      base ? { resolveDefaultBranch: async () => base } : undefined,
+      { firstThread: input.firstThread, resolveDefaultBranch: base ? async () => base : undefined },
     );
   }
 
