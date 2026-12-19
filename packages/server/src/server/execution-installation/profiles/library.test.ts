@@ -932,6 +932,20 @@ describe("fix round 1: N10: the server refuses lists the resolver or editor cann
     expect(error).toBeInstanceOf(ProfileLibraryInvalid);
     expect(error).toMatchObject({ profileId: "shared-profile/claude/planner" });
   });
+
+  test("a model that cannot run at the profile's permission level", async () => {
+    const error = await save((library) => {
+      library.profiles[0] = withProfileModels(
+        { ...library.profiles[0], permissionLevel: "read-only" },
+        [
+          { provider: "claude", model: "claude-opus-5-5", modeId: "plan" },
+          { provider: "omp", model: "local", modeId: "full" },
+        ],
+      );
+    });
+    expect(error).toBeInstanceOf(ProfileLibraryInvalid);
+    expect(error).toMatchObject({ profileId: "shared-profile/claude/planner" });
+  });
 });
 
 test("a profile with no model of its own stays inherit in the list while its group names a default model", async () => {

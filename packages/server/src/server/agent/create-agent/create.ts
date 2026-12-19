@@ -959,7 +959,10 @@ async function resolveSessionCreateAgent(
       Date.now(),
       profileSettings,
       undefined,
-      { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
+      {
+        installationProfilesAdmitted: dependencies.installationProfilesAdmitted,
+        deferLineCheck: input.routeProfile === true,
+      },
     ),
     settings: profileSettings,
     // Having a facts reader is not a reason to route; only the owner's opt-in is.

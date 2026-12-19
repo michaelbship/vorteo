@@ -1,4 +1,5 @@
 import { profileModels, type AgentProfile } from "@getpaseo/protocol/agent-profile";
+import { resolveProfileLineMode } from "@getpaseo/protocol/profile-permission-level";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { resolveProfileReference } from "@getpaseo/protocol/profile-library-migration";
 import type { AgentSessionConfig } from "../agent-sdk-types.js";
@@ -12,7 +13,7 @@ import { isGatewayAccount, localConfiguredProvider } from "../account-order/prof
 import { profileExcluded, type ReadProjectExclusions } from "./project-exclusions.js";
 import type { NotReadyCause } from "../account-order/profile-route.js";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
-import { ProfileLaunchError } from "./profile.js";
+import { ProfileLaunchError, profileLineLaunchMode } from "./profile.js";
 import { accountLabel } from "../account-order/owner-send.js";
 import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
 
@@ -83,9 +84,9 @@ export async function routeNewThreadProfile(input: {
   // The flag describes this launch only: it never reaches the agent, its record or a replay.
   const built = withoutLaunchFlags(input.built);
   const profile = routableProfile(config.profileId, settings);
-  if (!profile || !readFacts) return built;
+  if (!profile || !readFacts) return lineChecked(built, settings);
   const project = await projectStepsAside(input.readExclusions, config, built, profile);
-  if (project === null) return built;
+  if (project === null) return lineChecked(built, settings);
   const { excludedAccounts, routableAccounts } = project;
   const models = profileModelsForRoute(profile);
   if (!models) {
@@ -98,7 +99,7 @@ export async function routeNewThreadProfile(input: {
       excludedAccounts,
       routableAccounts,
     });
-    return built;
+    return lineChecked(built, settings);
   }
   const explicitAccount =
     config.accountChosenByOwner && config.provider
@@ -123,7 +124,7 @@ export async function routeNewThreadProfile(input: {
       excludedAccounts,
       routableAccounts,
     });
-    return built;
+    return lineChecked(built, settings);
   }
   const route = resolveSavedProfileRoute(profile, {
     ...facts,
@@ -143,7 +144,7 @@ export async function routeNewThreadProfile(input: {
       excludedAccounts,
       routableAccounts,
     });
-    return built;
+    return lineChecked(built, settings);
   }
   if (route.kind === "hold") {
     const text = describeHold(profile, route, {
@@ -161,6 +162,16 @@ export async function routeNewThreadProfile(input: {
 }
 
 type RouteFacts = Awaited<ReturnType<ReadProfileRouteFacts>>;
+
+/** A launch the route did not decide runs the line it was built with: check it now. */
+function lineChecked(
+  built: AgentSessionConfig,
+  settings: MutableDaemonConfig | undefined,
+): AgentSessionConfig {
+  const profile = built.profileLaunch?.profile;
+  if (profile?.permissionLevel !== undefined) profileLineLaunchMode(profile, settings);
+  return built;
+}
 
 /**
  * A profile with no model of its own is not routed. A pressed account is still judged first
@@ -487,15 +498,26 @@ function applyRoute(
       : {}),
   };
   // The chosen model's own permissions and speed; its provider's defaults when it names none.
+  // The route never chooses a line that cannot run at the profile's level.
+  const modeId = entry ? routedLineMode(profile, entry, route.providerType) : undefined;
   delete next.modeId;
   delete next.thinkingOptionId;
   delete next.featureValues;
   return {
     ...next,
-    ...(entry?.modeId ? { modeId: entry.modeId } : {}),
+    ...(modeId ? { modeId } : {}),
     ...(entry?.thinkingOptionId ? { thinkingOptionId: entry.thinkingOptionId } : {}),
     ...(entry?.featureValues ? { featureValues: entry.featureValues } : {}),
   };
+}
+
+function routedLineMode(
+  profile: Pick<AgentProfile, "permissionLevel">,
+  entry: ReturnType<typeof profileModels>[number],
+  providerType: string,
+): string | undefined {
+  const result = resolveProfileLineMode(profile, entry, providerType);
+  return result.kind === "mode" || result.kind === "provider-set" ? result.modeId : undefined;
 }
 
 /**
@@ -522,12 +544,13 @@ function launchRecordFor(
   delete profile.modeId;
   delete profile.thinkingOptionId;
   delete profile.featureValues;
+  const modeId = entry ? routedLineMode(launch.profile, entry, route.providerType) : undefined;
   return {
     ...launch,
     ...(launch.providerType === undefined ? {} : { providerType: route.providerType }),
     profile: {
       ...profile,
-      ...(entry?.modeId ? { modeId: entry.modeId } : {}),
+      ...(modeId ? { modeId } : {}),
       ...(entry?.thinkingOptionId ? { thinkingOptionId: entry.thinkingOptionId } : {}),
       ...(entry?.featureValues ? { featureValues: entry.featureValues } : {}),
     },

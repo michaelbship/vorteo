@@ -155,6 +155,12 @@ export const AgentProfileSchema = z
     excludedEnvironments: z.array(z.enum(["host", "container"])).optional(),
     /** Per-profile Execution Node access (`none` for chat-only, or `selected` nodes). */
     nodeAccess: ProfileNodeAccessSchema.optional(),
+    /**
+     * One permission level for every model line (`read-only`, `attended`, `unattended`); see
+     * profile-permission-level.ts. A string, not an enum, so a later word refuses only this
+     * profile on an older build. COMPAT(profilePermissionLevel): added 2026-12-19.
+     */
+    permissionLevel: z.string().optional(),
     nickname: z.string().optional(),
     quotaReservePolicy: QuotaReservePolicySchema.optional(),
     /** A key into the client's icon registry, not a glyph. Unknown keys draw the default. */

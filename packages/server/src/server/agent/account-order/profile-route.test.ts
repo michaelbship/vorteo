@@ -1,9 +1,11 @@
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
 import { describe, expect, test } from "vitest";
+import { withProfileModels } from "@getpaseo/protocol/agent-profile";
 import type { Capacity } from "./walk.js";
 import {
   accountVerdict,
   resolveProfileRoute,
+  resolveSavedProfileRoute,
   type VerdictInput,
   type OfferedModel,
   type ProfileAccountFacts,
@@ -669,5 +671,28 @@ describe("SEC-1: gateway pinning is scoped per choice, never across a multi-mode
       providerId: "codex-work",
       model: GPT,
     });
+  });
+});
+
+describe("a model line that cannot run at the profile's permission level ", () => {
+  test("is passed over like a model no account offers", () => {
+    const profile = withProfileModels(
+      { id: "role", name: "Reviewer", provider: "omp", permissionLevel: "read-only" },
+      [
+        { provider: "omp", model: OPUS, modeId: "full" },
+        { provider: "claude", model: SONNET, modeId: "bypassPermissions" },
+      ],
+    );
+    const route = resolveSavedProfileRoute(profile, {
+      order: order(["omp-account", "personal"]),
+      accounts: [
+        account("omp-account", [offer(OPUS, 80)], { providerId: "omp", providerType: "omp" }),
+        account("personal", [offer(SONNET, 60)]),
+      ],
+      explicitAccount: null,
+      currentProviderType: null,
+      nowMs: NOW,
+    });
+    expect(route).toMatchObject({ kind: "run", account: "personal", model: SONNET });
   });
 });

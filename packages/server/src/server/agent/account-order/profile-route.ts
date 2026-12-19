@@ -1,3 +1,4 @@
+import { resolveProfileLineMode } from "@getpaseo/protocol/profile-permission-level";
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
 import {
   profileModels,
@@ -482,12 +483,23 @@ function servesProvider(account: ProfileAccountFacts, provider: string | undefin
  * returns null so the caller supplies one (the account's current model) or holds with
  * `needs-model`. Entries of an ordered profile that name no model are left out.
  */
-export function profileModelsForRoute(profile: AgentProfile): ProfileModels | null {
+export function profileModelsForRoute(
+  profile: AgentProfile,
+  typeOf?: (provider: string) => string,
+): ProfileModels | null {
   const selection = profileModelSelection(profile);
   if (selection === "inherit") return null;
-  const models = profileModels(profile).flatMap(({ model, provider }) => {
-    const name = model?.trim();
-    return name ? [{ model: name, provider }] : [];
+  const models = profileModels(profile).flatMap((line) => {
+    const name = line.model?.trim();
+    // A line no mode of its provider fits at the profile's permission level cannot run; it is
+    // passed over like a model no account offers.
+    if (
+      typeOf &&
+      line.provider &&
+      resolveProfileLineMode(profile, line, typeOf(line.provider)).kind === "cannot-run"
+    )
+      return [];
+    return name ? [{ model: name, provider: line.provider }] : [];
   });
   return { kind: selection === "exact" ? "single" : "multi", models };
 }
@@ -497,7 +509,10 @@ export function resolveSavedProfileRoute(
   profile: AgentProfile,
   input: Omit<ProfileRouteInput, "profile">,
 ): ProfileRoute {
-  const models = profileModelsForRoute(profile);
+  const typeOf = (provider: string) =>
+    input.accounts.find((account) => account.providerId === provider || account.ref === provider)
+      ?.providerType ?? provider;
+  const models = profileModelsForRoute(profile, typeOf);
   if (models === null) return hold("needs-model", [], null);
   return resolveProfileRoute({ ...input, profile: models });
 }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { resolveProfileLaunch } from "./profile.js";
+import {
+  PROFILE_MODE_TIERS,
+  PROFILE_PERMISSION_LEVEL_MODES,
+} from "@getpaseo/protocol/profile-permission-level";
+import { PERMISSION_MODE_TABLE } from "../access-ceiling/levels.js";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { planProviderPreferencesMigration } from "../provider-preferences/migration.js";
 import { sharedWorkflowProfileId, sharedProfileId } from "@getpaseo/protocol/provider-preferences";
@@ -641,5 +646,31 @@ describe("profile Node selection at launch", () => {
     );
     expect(out.hostExcluded).toBe(true);
     expect(out.attachedNodeIds).toEqual(["node_a"]);
+  });
+});
+
+describe("one permission level for a whole profile", () => {
+  it("the protocol's mode tiers and vouched modes match the access table (drift guard)", () => {
+    for (const [provider, modes] of Object.entries(PROFILE_MODE_TIERS)) {
+      const rows = PERMISSION_MODE_TABLE.filter((row) => row.provider === provider);
+      expect(Object.fromEntries(rows.map((row) => [row.mode, row.tier])), provider).toEqual(modes);
+    }
+    for (const [provider, cells] of Object.entries(PROFILE_PERMISSION_LEVEL_MODES)) {
+      for (const [level, mode] of Object.entries(cells)) {
+        expect(PROFILE_MODE_TIERS[provider]?.[mode], `${provider}/${mode}`).toBe(level);
+      }
+    }
+  });
+
+  it("a launch takes the level's mode, keeps a provider-set line, and refuses what cannot run", () => {
+    const launch = (provider: string, modeId: string, permissionLevel = "read-only") =>
+      resolveProfileLaunch({ provider, cwd: "/work", profileId: "role" }, [
+        { id: "role", name: "Reviewer", provider, model: "m", modeId, permissionLevel },
+      ]).modeId;
+    expect(launch("claude", "bypassPermissions")).toBe("plan");
+    expect(launch("claude", "plan", "unattended")).toBe("plan");
+    expect(launch("opencode", "build")).toBe("build");
+    expect(() => launch("omp", "full")).toThrow("No permission mode of omp fits");
+    expect(() => launch("claude", "plan", "careful")).toThrow("This profile needs a newer Vorteo");
   });
 });

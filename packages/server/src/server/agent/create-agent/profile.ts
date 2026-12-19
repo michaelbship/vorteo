@@ -1,5 +1,6 @@
 import { managedWorkerLimit } from "../worker-limit.js";
 import { profileModels, type ProfileModelEntry } from "@getpaseo/protocol/agent-profile";
+import { resolveProfileLineMode } from "@getpaseo/protocol/profile-permission-level";
 import type {
   AgentProfile,
   MutableDaemonConfig,
@@ -460,7 +461,7 @@ function resolveProfileConfiguration(
     config.systemPrompt?.trim(),
     supervisionInstructions(profile, { worker, workers }, sharedConfig),
   ];
-  const presetMode = profile.modeId?.trim() || undefined;
+  const presetMode = profileLineLaunchMode(profile, sharedConfig, options?.deferLineCheck === true);
   const modeId = shared ? presetMode : (config.modeId ?? presetMode);
   const compatibilityWorker = workers?.[0] ?? worker;
   const { profileId: _, ...base } = config;
@@ -484,6 +485,36 @@ function resolveProfileConfiguration(
 interface ProfileLaunchOptions {
   /** The daemon fetched the profile from the authenticated installation admission endpoint. */
   installationProfilesAdmitted?: boolean;
+  /**
+   * The launch is routed next (routeNewThreadProfile), which passes over a model line that
+   * cannot run at the profile's permission level; the route checks the line it falls back to.
+   */
+  deferLineCheck?: boolean;
+}
+
+/**
+ * The mode the selected model line launches with under the profile's permission level
+ * (resolveProfileLineMode, rows P1 to P8). Refuses a level this build does not know, and a line
+ * no mode of its provider fits, unless the route decides the line.
+ */
+export function profileLineLaunchMode(
+  profile: AgentProfile,
+  sharedConfig: MutableDaemonConfig | undefined,
+  deferLineCheck = false,
+): string | undefined {
+  const type = resolveProviderType(profile.provider, sharedConfig?.providers ?? {});
+  const result = resolveProfileLineMode(profile, profile, type);
+  if (result.kind === "unknown-level")
+    throw new ProfileLaunchError(profile.id, "This profile needs a newer Vorteo.", "unknown-level");
+  if (result.kind === "cannot-run") {
+    if (deferLineCheck) return profile.modeId?.trim() || undefined;
+    throw new ProfileLaunchError(
+      profile.id,
+      `No permission mode of ${type} fits this profile's level. Change the profile's level or its model.`,
+      "level-cannot-run",
+    );
+  }
+  return result.modeId;
 }
 
 export function resolveProfileLaunch(

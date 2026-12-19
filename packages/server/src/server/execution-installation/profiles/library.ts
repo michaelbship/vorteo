@@ -14,6 +14,7 @@ import {
 } from "@getpaseo/protocol/profile-library-migration";
 import { canonicalProfileId } from "@getpaseo/protocol/provider-preferences";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import { linesThatCannotRun } from "@getpaseo/protocol/profile-permission-level";
 
 export class ProfileLibraryInvalid extends Error {
   constructor(
@@ -160,27 +161,45 @@ function assertLibrary(
     if (ids.has(profile.id))
       throw new ProfileLibraryInvalid(profile.id, "Profile ids must be unique.");
     ids.add(profile.id);
-    const entries = profileModels(profile);
-    if (entries.length === 0)
-      throw new ProfileLibraryInvalid(profile.id, "Add at least one model to this profile.");
-    const models = new Set<string>();
-    for (const entry of entries) {
-      if (!entry.provider?.trim())
-        throw new ProfileLibraryInvalid(
-          profile.id,
-          `${profile.name} has a model entry without a provider.`,
-        );
-      const key = `${entry.provider}\u0000${entry.model ?? ""}`;
-      if (models.has(key))
-        throw new ProfileLibraryInvalid(
-          profile.id,
-          `${profile.name} lists ${entry.model ?? "the same model"} twice. Keep each model once.`,
-        );
-      models.add(key);
-    }
+    assertProfileModels(profile);
   }
   if (library.defaultProfileId && !ids.has(library.defaultProfileId))
     throw new ProfileLibraryInvalid(library.defaultProfileId, "The default profile is missing.");
+}
+
+/** Refuses a profile's model list that the resolver cannot launch as saved. */
+function assertProfileModels(profile: AgentProfile): void {
+  const entries = profileModels(profile);
+  if (entries.length === 0)
+    throw new ProfileLibraryInvalid(profile.id, "Add at least one model to this profile.");
+  const models = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.provider?.trim())
+      throw new ProfileLibraryInvalid(
+        profile.id,
+        `${profile.name} has a model entry without a provider.`,
+      );
+    const key = `${entry.provider}\u0000${entry.model ?? ""}`;
+    if (models.has(key))
+      throw new ProfileLibraryInvalid(
+        profile.id,
+        `${profile.name} lists ${entry.model ?? "the same model"} twice. Keep each model once.`,
+      );
+    models.add(key);
+  }
+  // A line no mode fits at the level would keep its wider saved mode for a reader that
+  // ignores the level.
+  // KNOWN-LIMITATION(profile-save-account-lines-unchecked): a line naming an account id rather
+  // than a provider type is not checked here, because the list service holds no account
+  // ancestry at save time; accepted because the editor resolves accounts and refuses such a save,
+  // and the launch passes the line over; to close: give the service the environments' provider
+  // settings and map each line with resolveProviderType.
+  const [blocked] = linesThatCannotRun(profile, entries, (provider) => provider);
+  if (blocked)
+    throw new ProfileLibraryInvalid(
+      profile.id,
+      `${profile.name}: ${blocked.model ?? blocked.provider} cannot run at this permission level. Remove it or choose another level.`,
+    );
 }
 
 function legacyWorkflow(input: {
