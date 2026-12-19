@@ -1,0 +1,5 @@
+{
+  "id": "showcase",
+  "description": "Two themes, dark and light, with a docked frame, hairline controls and five depth shades",
+  "requirements": { "paseo": ">=0.8.0" }
+}

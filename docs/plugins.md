@@ -110,6 +110,11 @@ someone picks one. The plugin is client-only, but the runtime starts a
 built-in from its server bundle, so its `index.server.ts` contributes nothing, as Factory's does. A
 client that refuses the optional theme fields gets the same two themes in eight colors.
 
+The `showcase` built-in adds Showcase Dark and Showcase Light, the same way and client-only too:
+a docked frame (`chrome: "docked"`), hairline controls (`affordance: "hairline"`), five declared
+depth shades, compact desktop sizes and the four optional palette colours where the derived ones
+read poorly. Its themes take their names from one constant in `plugins/showcase/client/themes.ts`.
+
 Desktop packaging ships the entire built-in plugin directory as an external resource,
 including declarations. The external esbuild compiler cannot read Electron's `app.asar`
 filesystem, and packaging dependencies excludes `.d.ts` files needed for import validation.
@@ -919,5 +924,6 @@ Existing plugin authors should follow the standalone [v0.8 runtime-entry migrati
 
 See `plugin-examples/local-plugin` for a native surface, `plugin-examples/linear` for a complete
 attachment-source example, `plugin-examples/timeline-items` for timeline projection,
-`plugin-examples/catppuccin` for a theme, and `plugins/classic` for a theme that uses the optional
-fields.
+`plugin-examples/catppuccin` for a theme, `plugins/classic` for a theme that uses the optional
+fields, and `plugins/showcase` for one that also docks its frame, frames its controls and declares
+depth.
