@@ -43,3 +43,9 @@ it.each([
     vi.unstubAllEnvs();
   }
 });
+
+it("keeps the web host confirmation sheet eager, because it answers a waiting request", async () => {
+  const webHosts = await import("./hosts.web");
+  const sheet = await import("@/hosts/host-confirmation-sheet");
+  expect(webHosts.HostConfirmationSheet).toBe(sheet.HostConfirmationSheet);
+}, 60_000);

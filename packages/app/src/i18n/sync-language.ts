@@ -18,8 +18,11 @@ export function ensureI18nLanguageForRender(
   i18n: I18nLanguageController,
   reportError: I18nErrorReporter = reportI18nError,
 ): void {
-  // On web a language downloads first, and the provider renders again meanwhile.
-  if (i18n.language === locale || i18n.isLanguageChangingTo === locale) {
+  // On web a language downloads first, and the provider renders again meanwhile. While a change
+  // is still downloading, compare with that target: returning to the current language must
+  // supersede the pending one, or the late download would win over the latest choice.
+  const pending = i18n.isLanguageChangingTo;
+  if (pending ? pending === locale : i18n.language === locale) {
     return;
   }
 

@@ -1,3 +1,4 @@
+import { createInstance } from "i18next";
 import { describe, expect, it, vi } from "vitest";
 import { ensureI18nLanguageForRender } from "./sync-language";
 
@@ -40,5 +41,36 @@ describe("ensureI18nLanguageForRender", () => {
     });
 
     expect(changeLanguage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the latest choice when the user returns to a language before another one downloads", async () => {
+    const i18n = createInstance();
+    let finishFrench: ((error: null, resources: Record<string, string>) => void) | undefined;
+    await i18n
+      .use({
+        type: "backend",
+        init() {},
+        read(
+          language: string,
+          _namespace: string,
+          callback: (error: null, resources: Record<string, string>) => void,
+        ) {
+          if (language === "fr") finishFrench = callback;
+          else callback(null, { label: "English" });
+        },
+      })
+      .init({
+        lng: "en",
+        fallbackLng: "en",
+        partialBundledLanguages: true,
+        resources: { en: { translation: { label: "English" } } },
+      });
+
+    ensureI18nLanguageForRender("fr", i18n);
+    ensureI18nLanguageForRender("en", i18n);
+    finishFrench?.(null, { label: "Français" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(i18n.language).toBe("en");
   });
 });

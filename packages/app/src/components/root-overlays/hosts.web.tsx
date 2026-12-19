@@ -1,5 +1,5 @@
-import { useCallback } from "react";
-import { useHostConfirmation } from "@/runtime/host-runtime";
+import { usePathname } from "expo-router";
+import { useCloseCommandCenterOnSettingsNavigation } from "@/command-center/settings-navigation";
 import { DeferredOverlay } from "./deferred-overlay";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useAddProjectFlowStore } from "@/stores/add-project-flow-store";
@@ -21,6 +21,9 @@ function closeCommandCenter() {
 
 export function CommandCenter() {
   const open = useKeyboardShortcutsStore((state) => state.commandCenterOpen);
+  // This host is mounted from startup, so it sees a move into Settings that happens while the
+  // Command Center's code is still downloading; the loaded component then never opens over it.
+  useCloseCommandCenterOnSettingsNavigation(usePathname(), closeCommandCenter);
   return <DeferredOverlay open={open} load={loadCommandCenter} onClose={closeCommandCenter} />;
 }
 
@@ -60,18 +63,9 @@ export function ImportConversationsHost() {
   );
 }
 
-async function loadHostConfirmationSheet() {
-  const module = await import("@/hosts/host-confirmation-sheet");
-  return { default: module.HostConfirmationSheet };
-}
-
-export function HostConfirmationSheet() {
-  const { pending, answer } = useHostConfirmation();
-  const close = useCallback(() => answer(false), [answer]);
-  return (
-    <DeferredOverlay open={pending !== null} load={loadHostConfirmationSheet} onClose={close} />
-  );
-}
+// The host confirmation answers a connection request that is waiting for it, so it stays in the
+// startup bundle: a stalled download would leave that request with nothing to show or cancel.
+export { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
 
 async function loadProviderSettingsHost() {
   const module = await import("@/components/provider-settings-host");
