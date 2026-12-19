@@ -7693,6 +7693,7 @@ const OWNER_ONLY_SIDEBAR_WRITES = [
   ["treeArchived", { treeArchived: { f1: { at: SIDEBAR_AT, threads: [] } } }],
   ["treeSetup", { treeSetup: { srv: { at: SIDEBAR_AT } } }],
   ["createIfAbsent", { createIfAbsent: { srv: SIDEBAR_SETUP } }],
+  ["restoreFolders", { restoreFolders: ["f1"] }],
 ] as const;
 const ANYONES_SIDEBAR_WRITE = {
   projectOrder: ["a"],

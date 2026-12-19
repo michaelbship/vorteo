@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { normalizeSidebarFolders, validateSidebarFolderPatch } from "./sidebar-folders.js";
 import {
+  admitSidebarTreeWrites,
+  applySidebarTreeEdits,
   applySidebarTreeSetups,
   normalizeSidebarTree,
   validateSidebarTreePatch,
@@ -119,6 +121,12 @@ export const SidebarTreeSetupSchema = z.object({
   folderPlaces: z.record(FolderIdSchema, SidebarFolderPlaceSchema).optional(),
 });
 export type SidebarTreeSetup = z.infer<typeof SidebarTreeSetupSchema>;
+/** The fields of a tree folder one edit may set. A field left out keeps its stored value. */
+export const SidebarTreeFolderEditSchema = z.object({
+  name: z.string().min(1).max(200).optional(),
+  parentId: FolderIdSchema.nullable().optional(),
+});
+export type SidebarTreeFolderEdit = z.infer<typeof SidebarTreeFolderEditSchema>;
 /** In folder records a `null` value removes that key; other records merge by key. */
 export const SidebarStatePatchSchema = SidebarStateSchema.partial().extend({
   sidebarFolders: z.record(FolderIdSchema, SidebarFolderSchema.nullable()).optional(),
@@ -140,6 +148,16 @@ export const SidebarStatePatchSchema = SidebarStateSchema.partial().extend({
   // daemon's set-up only while `treeSetup` does not name that daemon, and then only adds what is
   // absent. Older Hosts strip it, so send it only when `features.threadFolders` is advertised.
   createIfAbsent: z.record(PlaceServerIdSchema, SidebarTreeSetupSchema).optional(),
+  // COMPAT(threadFolders): added 2026-12-19. The next three travel on a patch only and are never
+  // stored. Older Hosts strip them, so send them only when `features.threadFolders` is advertised.
+  // A whole-record `treeFolders` write for a folder that was removed is dropped unless the same
+  // patch names the id here, so a late write cannot bring a removed folder back by accident.
+  restoreFolders: z.array(FolderIdSchema).max(SIDEBAR_ORDER_LIMIT).optional(),
+  // Sets only the fields given, on folders that exist, so a late rename cannot undo a newer move.
+  treeFolderEdits: z.record(FolderIdSchema, SidebarTreeFolderEditSchema).optional(),
+  // Beside `treeFolders[id]: null`: what the sender believes the folder holds. The removal is
+  // dropped when the Host knows of a child folder or a thread entry the sender did not name.
+  removeExpecting: z.record(FolderIdSchema, z.object({ entries: KeysSchema })).optional(),
   // COMPAT(sidebarPlacement): added 2026-11-03. Older Hosts strip this field, so send it only
   // when `features.sidebarPlacement` is advertised.
   placeFirst: SidebarPlaceFirstSchema.optional(),
@@ -221,6 +239,29 @@ function mergeTreeRecords(
   if (right.treeSetup) result.treeSetup = { ...left.treeSetup, ...right.treeSetup };
   if (right.createIfAbsent)
     result.createIfAbsent = { ...left.createIfAbsent, ...right.createIfAbsent };
+  if (right.removeExpecting)
+    result.removeExpecting = { ...left.removeExpecting, ...right.removeExpecting };
+  if (right.restoreFolders)
+    result.restoreFolders = [...new Set([...(left.restoreFolders ?? []), ...right.restoreFolders])];
+  const edits = mergeTreeFolderEdits(left, right);
+  if (edits) result.treeFolderEdits = edits;
+}
+
+/**
+ * Per folder, field by field, the later field wins. A later whole-record write or removal
+ * decides every field of its folder, so an earlier edit of that folder must not run after it.
+ */
+function mergeTreeFolderEdits(
+  left: SidebarStatePatch,
+  right: SidebarStatePatch,
+): SidebarStatePatch["treeFolderEdits"] {
+  if (!left.treeFolderEdits) return right.treeFolderEdits;
+  const merged: NonNullable<SidebarStatePatch["treeFolderEdits"]> = {};
+  for (const [id, edit] of Object.entries(left.treeFolderEdits))
+    if (!right.treeFolders || !Object.hasOwn(right.treeFolders, id)) merged[id] = edit;
+  for (const [id, edit] of Object.entries(right.treeFolderEdits ?? {}))
+    merged[id] = { ...merged[id], ...edit };
+  return merged;
 }
 
 /**
@@ -351,6 +392,10 @@ function compactOptionalTrueFlags(
 /**
  * Applies a patch and then repairs the folder tree, so every device and the Host reach the same
  * structure even when concurrent edits conflict. Removing a folder moves its contents to its parent.
+ *
+ * A patch that carries a set-up is exactly the set-up applied alone, then the rest of the patch
+ * applied to the result. A folder the set-up makes and the same patch removes is therefore
+ * removed as an existing folder is: it leaves a forward and loses its place.
  */
 export function applySidebarStatePatch(
   state: SidebarState,
@@ -358,7 +403,22 @@ export function applySidebarStatePatch(
 ): SidebarState {
   validateSidebarFolderPatch(patch);
   validateSidebarTreePatch(patch);
-  const { placeFirst, createIfAbsent, ...replacements } = patch;
+  const { createIfAbsent, ...rest } = patch;
+  if (!createIfAbsent) return applyPatchStep(state, admitSidebarTreeWrites(state, rest));
+  const prepared = applyPatchStep(state, { createIfAbsent });
+  if (Object.keys(rest).length === 0) return prepared;
+  return applyPatchStep(prepared, admitSidebarTreeWrites(prepared, rest));
+}
+
+function applyPatchStep(state: SidebarState, patch: SidebarStatePatch): SidebarState {
+  const {
+    placeFirst,
+    createIfAbsent,
+    treeFolderEdits,
+    restoreFolders: _restoreFolders,
+    removeExpecting: _removeExpecting,
+    ...replacements
+  } = patch;
   const replaced = mergeSidebarStatePatch(state, replacements);
   // Placement runs after replacements, so a drag in the same patch keeps the keys it positioned.
   const merged = placeFirst ? applyPlaceFirst(replaced, placeFirst) : replaced;
@@ -381,11 +441,10 @@ export function applySidebarStatePatch(
       treeSetup: withoutRemovedKeys(merged.treeSetup),
     }),
   );
-  // A set-up runs after the patch's own edits and before repair, so repair sees what it made.
-  const prepared = createIfAbsent
-    ? applySidebarTreeSetups(next, createIfAbsent, patch.treeFolders)
-    : next;
-  const repaired = normalizeSidebarFolders({ previous: state, patch, next: prepared });
+  // Whole-record writes come first, then field edits, then repair, which sees all of them.
+  const prepared = createIfAbsent ? applySidebarTreeSetups(next, createIfAbsent) : next;
+  const edited = treeFolderEdits ? applySidebarTreeEdits(prepared, treeFolderEdits) : prepared;
+  const repaired = normalizeSidebarFolders({ previous: state, patch, next: edited });
   const settled = normalizeSidebarTree({ previous: state, patch, next: repaired });
   // The result is checked as a reader will check it, so nothing derived here can be saved and
   // then refused on the next load. Parsing also puts the keys in one order, so an edit that
