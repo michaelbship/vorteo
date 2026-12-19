@@ -1073,6 +1073,29 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test("a profile with delegation off also switches Claude's own helper agents off", async () => {
+    const launchOptions = async (workers: [] | undefined) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        providerOptions: { disallowedTools: ["Bash"] },
+        profileLaunch: { profile: { id: "solo", name: "Solo", provider: "claude" }, workers },
+      });
+      await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
+      await session.close();
+      return queryFactory.mock.calls[0]?.[0].options.disallowedTools;
+    };
+
+    expect(await launchOptions([])).toEqual(["Bash", "Agent", "Task", "Workflow"]);
+    expect(await launchOptions(undefined)).toEqual(["Bash"]);
+  });
+
   test("passes extra Claude Code CLI arguments to the SDK", async () => {
     const { queryFactory, launches } = createQueryMock();
     const client = new ClaudeAgentClient({

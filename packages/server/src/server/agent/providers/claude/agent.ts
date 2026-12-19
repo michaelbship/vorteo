@@ -113,6 +113,7 @@ import { parsePartialJsonObject } from "./partial-json.js";
 import { withClaudeReplayHistory, type ClaudeReplayHistory } from "./transcript-history.js";
 import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
 import { readClaudeSubagentHandback } from "./subagent-handback.js";
+import { claudeHelperDenials } from "../../program-helpers.js";
 import { ClaudeTaskState } from "./task-state.js";
 import {
   ClaudeTaskProtocolSource,
@@ -4927,11 +4928,13 @@ class ClaudeAgentSession implements AgentSession {
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
-    if (this.runtimeSettings?.disallowedTools?.length) {
-      base.disallowedTools = [
-        ...(base.disallowedTools ?? []),
-        ...this.runtimeSettings.disallowedTools,
-      ];
+    // A profile with delegation off also turns Claude Code's own helper tools off.
+    const denied = [
+      ...(this.runtimeSettings?.disallowedTools ?? []),
+      ...claudeHelperDenials(this.config),
+    ];
+    if (denied.length) {
+      base.disallowedTools = [...new Set([...(base.disallowedTools ?? []), ...denied])];
     }
     if (selectedSkills) base.skills = selectedSkills;
     const restricted = await this.restrictFactoryOptions(

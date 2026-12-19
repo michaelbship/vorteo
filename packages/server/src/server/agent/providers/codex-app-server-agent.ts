@@ -57,6 +57,7 @@ import {
 } from "./codex/refresh-rejection.js";
 import { SIGN_IN_REQUIRED_CODE } from "../sign-in/signed-out-accounts.js";
 import { CodexLoginSession } from "./codex/login.js";
+import { CODEX_HELPER_FEATURES, codexHelperArgs, delegationDisabled } from "../program-helpers.js";
 import {
   getAgentStreamEventTurnId,
   type AgentPermissionAction,
@@ -224,6 +225,21 @@ function assertChildWithPipes(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+function withCodexHelperSwitch(
+  config: Record<string, unknown>,
+  disabled: boolean,
+): Record<string, unknown> {
+  if (!disabled) return config;
+  const existing = isRecord(config.features) ? config.features : {};
+  return {
+    ...config,
+    features: {
+      ...existing,
+      ...Object.fromEntries(CODEX_HELPER_FEATURES.map((key) => [key, false])),
+    },
+  };
 }
 
 function isArchivedCodexThreadResumeError(error: unknown, threadId: string): boolean {
@@ -6607,7 +6623,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     const mcpServers = this.buildCodexMcpServers();
     if (mcpServers) innerConfig.mcp_servers = mcpServers;
-    const configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
+    const configured = withCodexHelperSwitch(
+      applyCodexToolPolicy(innerConfig, this.config.toolPolicy),
+      delegationDisabled(this.config),
+    );
     if (this.quotaGovernance?.processCustody) {
       // Worker candidates and provider overrides cannot add native tools or
       // weaken the startup boundary through per-thread configuration.
@@ -8826,6 +8845,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       processCustody?: QuotaGovernedSessionInput["processCustody"];
       factoryBoundary?: FactoryCodexBoundary;
       toolLess?: boolean;
+      helpersDisabled?: boolean;
     },
   ): void {
     if (options?.toolLess && !options?.factoryBoundary) {
@@ -8846,6 +8866,8 @@ export class CodexAppServerAgentClient implements AgentClient {
         "-c",
         'approvals_reviewer="user"',
       );
+    } else if (!options?.toolLess) {
+      args.push(...codexHelperArgs(options));
     }
     if (options?.processCustody) {
       for (const feature of QUOTA_WORKER_DISABLED_FEATURES) args.push("--disable", feature);
@@ -8875,6 +8897,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       factoryBoundary?: FactoryCodexBoundary;
       factoryOpening?: FactoryCodexOpening;
       toolLess?: boolean;
+      helpersDisabled?: boolean;
     },
   ): Promise<ChildProcessWithoutNullStreams> {
     const { launchPrefix, args } = await this.nativeStartCommand(
@@ -9026,6 +9049,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           factoryBoundary: boundary,
           factoryOpening,
           toolLess,
+          helpersDisabled: delegationDisabled(sessionConfig),
         }),
       this.openingSessionDeps(launchContext?.env, environment, factoryOpening),
       options?.persistSession === false,
@@ -9091,6 +9115,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           factoryBoundary: boundary,
           factoryOpening,
           toolLess: merged.toolAccess === "none",
+          helpersDisabled: delegationDisabled(merged),
         }),
       this.openingSessionDeps(launchContext?.env, environment, factoryOpening),
       false,

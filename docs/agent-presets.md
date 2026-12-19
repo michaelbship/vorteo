@@ -169,6 +169,10 @@ The third borderless composer control follows permissions and shows both thresho
 
 Acceptance includes threshold equality, multiple windows, stale data, manual stops, worker completion races, restart recovery, and duplicate wake prevention. Deploy through the [instance continuity workflow](instance-continuity.md); source and web publication alone cannot activate daemon enforcement.
 
+### Delegation off disables native helpers
+
+A profile with delegation turned off (`workers: []`) also turns off each provider's own built-in helper agents (Claude Code's `Agent`, `Task` and `Workflow` tools, Codex's `multi_agent` and `multi_agent_v2` features, OpenCode's `task` permission), so delegated work stays visible as Vorteo threads. Every non-internal launch also tells the agent to delegate through Vorteo threads with a saved profile rather than a provider's hidden helper.
+
 ### Explicit worker accounts
 
 A profile names no account for its helpers: a helper gets its account the way every thread does, from the owner's account order. The editor no longer shows **Worker account**, and launches ignore a saved `workerAccount` value (`COMPAT(workerAccountIgnored)`, added 2026-12-19); the value stays on disk so an older build still reads it. Likewise a profile's model line names one exact account only when naming it is the consent to spend: a model gateway, or an account the payer policy admits only when a profile names it. A line saved naming a subscription (a plan or a metered sign-in) is served by any account of that provider type, in the owner's account order. An older Host keeps honouring saved values until the profile is saved again. The rest of this section describes the field for older builds.
