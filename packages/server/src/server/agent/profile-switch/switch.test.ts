@@ -2256,6 +2256,8 @@ interface NonNativeSwitchFixtureOptions {
   question?: string;
   useDefault?: boolean;
   fixtureParent?: string;
+  /** The context window another thread on the target account last reported for the target model. */
+  reportedWindowTokens?: number;
 }
 
 /**
@@ -2268,6 +2270,7 @@ async function switchWithoutNativeCarry({
   question = "What does notes.txt say?",
   useDefault = false,
   fixtureParent,
+  reportedWindowTokens,
 }: NonNativeSwitchFixtureOptions = {}) {
   const context = await fixture(fixtureParent);
   const { workdir, storage, codex, second, manager } = context;
@@ -2276,6 +2279,20 @@ async function switchWithoutNativeCarry({
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
+  if (reportedWindowTokens !== undefined) {
+    // Another thread on the target account that has finished a turn on the target model.
+    await manager.flush();
+    const stored = await storage.get(agent.id);
+    await storage.upsert({
+      ...stored!,
+      id: randomUUID(),
+      provider: "codex-second",
+      config: { ...stored!.config, model: "model" },
+      persistence: null,
+      runtimeInfo: undefined,
+      lastUsage: { contextWindowMaxTokens: reportedWindowTokens },
+    });
+  }
   await manager.appendTimelineItem(agent.id, {
     type: "user_message",
     text: question,
@@ -2437,13 +2454,21 @@ test.each([
     catalog: [catalogModel({ id: "other", contextWindowMaxTokens: 1_000_000 }), catalogModel({})],
     budget: 50_000,
   },
+  {
+    // The account is served a smaller window than its catalog lists; only a session's usage says so.
+    reports: "1,000,000 tokens where a thread on the account reported 200,000",
+    catalog: [catalogModel({ contextWindowMaxTokens: 1_000_000 })],
+    reportedWindowTokens: 200_000,
+    budget: 80_000,
+  },
 ])(
   "a switch whose target catalog reports $reports hands over $budget characters",
-  async ({ catalog, budget, useDefault }) => {
+  async ({ catalog, budget, useDefault, reportedWindowTokens }) => {
     const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry({
       targetCatalog: catalog,
       question: "x".repeat(40_000),
       useDefault,
+      reportedWindowTokens,
     });
     try {
       const marker = (await manager.getTimelineRows(agent.id)).at(-1)?.item;

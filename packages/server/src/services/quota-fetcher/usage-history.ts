@@ -93,6 +93,8 @@ function thin(points: readonly [number, number][], max: number): [number, number
 export class ProviderUsageHistory {
   private series = new Map<string, [number, number][]>();
   private loaded: Promise<void> | null = null;
+  /** Samples recorded since the last save. Nothing else may reach the file. */
+  private unsaved = false;
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -106,13 +108,31 @@ export class ProviderUsageHistory {
   /** Loads saved samples once; a missing or unreadable file starts an empty history. */
   load(): Promise<void> {
     this.loaded ??= (async () => {
-      if (!this.options.file) return;
+      const file = this.options.file;
+      if (!file) return;
+      let text: string;
       try {
-        const parsed = FileSchema.safeParse(JSON.parse(await readFile(this.options.file, "utf8")));
-        if (parsed.success) this.series = new Map(Object.entries(parsed.data.series));
-      } catch {
-        // First run, or a damaged file: history rebuilds from the next readings.
+        text = await readFile(file, "utf8");
+      } catch (error) {
+        // No file is a first run. Anything else is worth a line: the next save replaces the file.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          this.options.logger.warn({ err: error }, "Could not read provider usage history");
+        }
+        return;
       }
+      try {
+        const parsed = FileSchema.safeParse(JSON.parse(text));
+        if (parsed.success) {
+          this.series = new Map(Object.entries(parsed.data.series));
+          return;
+        }
+      } catch {
+        // Not JSON; reported below with a file of the wrong shape.
+      }
+      this.options.logger.warn(
+        { file },
+        "Provider usage history is damaged; it rebuilds from the next readings",
+      );
     })();
     return this.loaded;
   }
@@ -143,7 +163,9 @@ export class ProviderUsageHistory {
         changed = true;
       }
     }
-    if (changed) this.scheduleWrite();
+    if (!changed) return;
+    this.unsaved = true;
+    this.scheduleWrite();
   }
 
   /**
@@ -192,16 +214,25 @@ export class ProviderUsageHistory {
     this.writeTimer.unref?.();
   }
 
-  /** Writes atomically so a crash never leaves a half-written file. */
+  /**
+   * Saves samples recorded since the last save, atomically so a crash never leaves a half-written
+   * file. Shutdown always calls this, including in a worker stopped before its first reading. That
+   * worker has not loaded the file, so its empty history must never replace it: a Host update
+   * starts and stops such a worker within seconds, and each one used to erase the history.
+   */
   async flush(): Promise<void> {
     const file = this.options.file;
-    if (!file) return;
+    if (!file || !this.loaded) return;
+    await this.loaded;
+    if (!this.unsaved) return;
+    this.unsaved = false;
     const body = JSON.stringify({ version: 1, series: Object.fromEntries(this.series) });
     try {
       await mkdir(dirname(file), { recursive: true });
       await writeFile(`${file}.tmp`, body, "utf8");
       await rename(`${file}.tmp`, file);
     } catch (error) {
+      this.unsaved = true;
       this.options.logger.warn({ err: error }, "Could not save provider usage history");
     }
   }
