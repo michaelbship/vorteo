@@ -74,7 +74,12 @@ function SupportingViewCard({
       workspaceId={normalizedWorkspaceId}
     >
       {(presentation) => (
-        <TaskCard testID={`supporting-card-${tab.kind}`} bodyVisible={expanded} panelHeight="fill">
+        <TaskCard
+          depth="workspace"
+          testID={`supporting-card-${tab.kind}`}
+          bodyVisible={expanded}
+          panelHeight="fill"
+        >
           <TaskCardHeader>
             <CardDisclosure
               title={presentation.label}
