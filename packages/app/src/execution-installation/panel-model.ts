@@ -25,6 +25,7 @@ import type {
 } from "@getpaseo/protocol/session-host-maintenance";
 import {
   sessionHostActionDisabledReason,
+  sessionHostFailureResolved,
   sessionHostRequestDisabledReason,
   type SessionHostAction,
   type SessionHostOverview,
@@ -38,9 +39,16 @@ import type {
   RestartDecision,
   RestartSummary,
 } from "@getpaseo/protocol/execution-installation";
-import { OwnerAccessExpired, type InstallationClient } from "./client";
+import { OwnerAccessExpired, type InstallationBootStatus, type InstallationClient } from "./client";
 import { toErrorMessage } from "@/utils/error-messages";
 import { restartOperationView } from "./restart-operations";
+import {
+  byTarget,
+  byTargetAndOperation,
+  instructionRequestIsStale,
+  recordsNeedingReview,
+  withDismissals,
+} from "./failure-review";
 
 interface InstallationPanelState {
   serviceQueue: MaintenanceServiceQueueStatus | null;
@@ -144,9 +152,12 @@ export class InstallationPanelModel {
   };
   private listeners = new Set<() => void>();
   private refreshing = false;
+  private pendingFullRefresh = false;
   private initialized = false;
   private accessGeneration = 0;
   private automationGeneration = 0;
+  private adminQueryRetainers = 0;
+  private adminDetailsLoaded = false;
 
   constructor(
     private readonly client: Pick<
@@ -177,6 +188,7 @@ export class InstallationPanelModel {
           | "maintenanceDelegation"
           | "changeMaintenanceDelegation"
           | "liveDev"
+          | "bootStatus"
           | "changeLiveDev"
           | "customDomain"
           | "changeCustomDomain"
@@ -200,11 +212,38 @@ export class InstallationPanelModel {
     private readonly options: {
       connectionsRegistered: boolean;
       openRequested?: boolean;
+      deferAdminQueries?: boolean;
     } = {
       connectionsRegistered: false,
     },
   ) {
     this.state.visible = Boolean(options.openRequested) || !options.connectionsRegistered;
+  }
+
+  /**
+   * Keeps full Maintenance / Installation Controls queries active while an admin surface is open.
+   * When the first retainer attaches to an unlocked deferred model, triggers a full refresh.
+   */
+  retainAdminQueries(): () => void {
+    this.adminQueryRetainers += 1;
+    if (this.adminQueryRetainers === 1 && this.state.unlocked && !this.adminDetailsLoaded) {
+      if (this.refreshing) this.pendingFullRefresh = true;
+      else void this.refresh();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.adminQueryRetainers = Math.max(0, this.adminQueryRetainers - 1);
+    };
+  }
+
+  private shouldRunBootOnlyRefresh(): boolean {
+    return (
+      this.options.deferAdminQueries === true &&
+      !this.options.openRequested &&
+      this.adminQueryRetainers === 0
+    );
   }
 
   async initialize(): Promise<void> {
@@ -222,7 +261,11 @@ export class InstallationPanelModel {
         sessionsSupported: this.client.sessionsSupported,
         ...(unlocked ? { visible: Boolean(this.options.openRequested) } : {}),
       });
-      await this.refresh();
+      if (this.shouldRunBootOnlyRefresh()) {
+        await this.refreshBootStatus();
+      } else {
+        await this.refresh();
+      }
     } catch (error) {
       this.fail(error, generation);
     } finally {
@@ -239,6 +282,8 @@ export class InstallationPanelModel {
       // An expiry, or an unlock after it, came first: do not lock that newer session.
       if (!this.isCurrent(generation)) return;
       generation = ++this.accessGeneration;
+      this.adminDetailsLoaded = false;
+      this.pendingFullRefresh = false;
       this.publish({
         unlocked: false,
         lastUpdatedAt: null,
@@ -291,6 +336,10 @@ export class InstallationPanelModel {
   };
   open(): void {
     this.publish({ visible: true });
+    if (this.state.unlocked && !this.adminDetailsLoaded) {
+      if (this.refreshing) this.pendingFullRefresh = true;
+      else void this.refresh();
+    }
   }
   close(): void {
     if (!this.state.busy) this.publish({ visible: false });
@@ -320,7 +369,14 @@ export class InstallationPanelModel {
     try {
       await this.client.unlock(this.state.password);
       this.accessGeneration++;
-      this.publish({ unlocked: true, password: "", visible: false });
+      // Unlock may have learned whether the coordinator keeps sessions.
+      this.publish({
+        unlocked: true,
+        password: "",
+        visible: false,
+        sessionsSupported: this.client.sessionsSupported,
+        passwordFile: this.client.passwordFile,
+      });
       await this.refresh();
     } catch (error) {
       this.fail(error);
@@ -362,124 +418,235 @@ export class InstallationPanelModel {
     this.publish({ unlocked: true, error: null, password: "" });
   }
 
+  /**
+   * Lightweight boot/background check that fetches only the summary and enrollment state needed
+   * by sidebar/header notices. Escalates to full admin queries automatically if the summary
+   * reports an active restart or service notice.
+   */
+  async refreshBootStatus(): Promise<void> {
+    await this.runRefresh("boot");
+  }
+
+  /** Periodic background refresh: lightweight while Maintenance is closed, full while open. */
+  async pollRefresh(): Promise<void> {
+    if (this.shouldRunBootOnlyRefresh()) {
+      await this.refreshBootStatus();
+      return;
+    }
+    await this.refresh();
+  }
+
   async refresh(): Promise<void> {
-    if (this.refreshing) return;
+    await this.runRefresh("full");
+  }
+
+  private async loadBootStatus(): Promise<InstallationBootStatus | null> {
+    if (!this.client.bootStatus) return null;
+    try {
+      return await this.client.bootStatus();
+    } catch (error) {
+      if (error instanceof OwnerAccessExpired) throw error;
+      return null;
+    }
+  }
+
+  private hasLoadedAdminAttention(): boolean {
+    const dismissals = this.state.healthDismissals;
+    const queueNeedsRefresh = <
+      T extends { id: string; status: string; stage?: string; target?: string; operation?: string },
+    >(
+      records: readonly T[],
+      queue: HealthDismissalQueue,
+      targetKey: (record: T) => string | null,
+    ): boolean =>
+      records.some((item) => item.status === "approved" || item.status === "running") ||
+      recordsNeedingReview(withDismissals(records, dismissals, queue), targetKey).length > 0;
+
+    const overview = this.state.instructionRequests;
+    const hasPendingInstruction =
+      overview?.requests.some(
+        (request) =>
+          request.status === "pending" && !instructionRequestIsStale(request, overview.revision),
+      ) ?? false;
+
+    const unresolvedSessionHostJobs = (this.state.sessionHost?.jobs ?? []).filter(
+      (job) => !sessionHostFailureResolved(job, this.state.sessionHost?.status),
+    );
+
+    return (
+      queueNeedsRefresh(this.state.jobs, "restart", byTarget) ||
+      queueNeedsRefresh(this.state.helperJobs, "native-helper", byTarget) ||
+      queueNeedsRefresh(this.state.brokerJobs, "preview-broker", byTarget) ||
+      queueNeedsRefresh(this.state.monitorJobs, "preview-monitor", byTarget) ||
+      queueNeedsRefresh(this.state.serviceQueue?.jobs ?? [], "maintenance-service", byTarget) ||
+      queueNeedsRefresh(unresolvedSessionHostJobs, "session-host", byTargetAndOperation) ||
+      hasPendingInstruction
+    );
+  }
+
+  private applyBootStatus(
+    bootStatus: InstallationBootStatus | null | undefined,
+    generation: number,
+  ): void {
+    if (!bootStatus || !this.isCurrent(generation)) return;
+    if (typeof bootStatus.liveDevError === "string" && bootStatus.liveDevError.length > 0) {
+      // Preserve the last known Lab status on read failure (matching loadLiveDev semantics).
+      this.publish({ liveDevError: bootStatus.liveDevError });
+    } else if (bootStatus.liveDev !== undefined) {
+      this.publish({ liveDev: bootStatus.liveDev, liveDevError: null });
+    }
+  }
+
+  private shouldLoadAdminDetails(
+    scope: "boot" | "full",
+    restartSummary: RestartSummary | null,
+    shouldQueryBootStatus: boolean,
+    bootStatus: InstallationBootStatus | null | undefined,
+  ): boolean {
+    if (scope === "full" || this.adminQueryRetainers > 0) return true;
+    if (restartSummaryHasActiveNotice(restartSummary) || this.hasLoadedAdminAttention()) {
+      return true;
+    }
+    return shouldQueryBootStatus && (bootStatus === null || bootStatus?.hasAttention === true);
+  }
+
+  private async runRefresh(scope: "boot" | "full"): Promise<void> {
+    if (this.refreshing) {
+      if (scope === "full") this.pendingFullRefresh = true;
+      return;
+    }
     this.refreshing = true;
     const generation = this.accessGeneration;
     const automationGeneration = this.automationGeneration;
     try {
       await this.observeRestoredSession(generation);
-      const [restartSummary] = await Promise.all([
+      const shouldQueryBootStatus =
+        scope === "boot" && this.state.unlocked && typeof this.client.bootStatus === "function";
+      const [restartSummary, , bootStatus] = await Promise.all([
         this.client.restartSummary(),
         this.refreshEnrollmentStatus(),
-        this.refreshRecoveryAccess(),
-        this.readServiceQueue(true),
+        shouldQueryBootStatus ? this.loadBootStatus() : Promise.resolve(undefined),
+        ...(scope === "full" ? [this.refreshRecoveryAccess(), this.readServiceQueue(true)] : []),
       ]);
       this.publish({ restartSummary });
       if (!this.state.unlocked) return;
-      const [
-        jobs,
-        profileSharing,
-        helperJobs,
-        monitorJobs,
-        brokerJobs,
-        daemonAutomation,
-        maintenanceDelegation,
-        devRepair,
-        maintenanceStatus,
-        sessionHost,
-        instructionRequests,
-        liveDev,
-        customDomain,
-      ] = await Promise.all([
-        this.client.listRestarts(),
-        this.client.profileSharingStatus(),
-        this.client.listHelpers(),
-        this.client.listMonitors?.() ?? Promise.resolve([]),
-        this.refreshBrokerJobs(),
-        this.client.daemonAutomation?.() ?? Promise.resolve(null),
-        (this.client.maintenanceDelegation?.() ?? Promise.resolve(null))
-          .then((delegation) => {
-            if (
-              generation === this.accessGeneration &&
-              automationGeneration === this.automationGeneration
-            )
-              this.publish({ maintenanceDelegationError: null });
-            return delegation;
-          })
-          .catch((error: unknown) => {
-            if (error instanceof OwnerAccessExpired) throw error;
-            if (
-              generation === this.accessGeneration &&
-              automationGeneration === this.automationGeneration
-            )
-              this.publish({
-                maintenanceDelegationError: failureMessage(
-                  error,
-                  "Maintenance delegation is unavailable",
-                ),
-              });
-            return this.state.maintenanceDelegation;
-          }),
-        this.client.devRepairStatus?.() ?? Promise.resolve({ available: false, preparingIds: [] }),
-        this.client.maintenanceStatus?.() ?? Promise.resolve(null),
-        // Neither of these cards blocks the rest of Installation controls: a coordinator that answers
-        // in a shape this interface cannot parse leaves the card's last state and an error.
-        (this.client.sessionHost?.() ?? Promise.resolve(null)).catch((error: unknown) => {
-          this.publish({
-            sessionHostError:
-              error instanceof Error ? error.message : "Session host status is unavailable",
-          });
-          return this.state.sessionHost;
-        }),
-        (this.client.listInstructionRequests?.() ?? Promise.resolve(null)).catch(
-          (error: unknown) => {
-            this.publish({
-              instructionError: failureMessage(error, "Instruction requests are unavailable"),
-            });
-            return this.state.instructionRequests;
-          },
-        ),
-        this.loadLiveDev(),
-        this.loadCustomDomain(),
-      ]);
-      if (generation !== this.accessGeneration) return;
-      const targets = new Set(
-        jobs
-          .filter((job) => job.status === "approved" || job.status === "running")
-          .map((job) => job.target),
-      );
-      const pending = jobs.toReversed().filter((job) => {
-        if (job.status !== "pending") return false;
-        if (job.update || job.sourceBatch || restartOperationView(job)) return true;
-        if (targets.has(job.target)) return false;
-        targets.add(job.target);
-        return true;
-      });
-      this.publish({
-        jobs,
-        devRepair,
-        helperJobs,
-        monitorJobs,
-        brokerJobs,
-        sessionHost,
-        instructionRequests,
-        liveDev,
-        customDomain,
-        pendingJobs: pending,
-        profileSharing,
-        ...(automationGeneration === this.automationGeneration
-          ? { daemonAutomation, maintenanceStatus, maintenanceDelegation }
-          : {}),
-        lastUpdatedAt: new Date().toISOString(),
-        error: null,
-      });
-      await this.refreshHealthDismissals();
+      this.applyBootStatus(bootStatus, generation);
+      if (!this.shouldLoadAdminDetails(scope, restartSummary, shouldQueryBootStatus, bootStatus)) {
+        return;
+      }
+      if (scope === "boot") {
+        await Promise.all([this.refreshRecoveryAccess(), this.readServiceQueue(true)]);
+      }
+      await this.loadAdminDetails(generation, automationGeneration);
     } catch (error) {
       this.fail(error, generation);
     } finally {
       this.refreshing = false;
+      if (this.pendingFullRefresh) {
+        this.pendingFullRefresh = false;
+        if (this.state.unlocked) void this.refresh();
+      }
     }
+  }
+
+  private async loadAdminDetails(generation: number, automationGeneration: number): Promise<void> {
+    const [
+      jobs,
+      profileSharing,
+      helperJobs,
+      monitorJobs,
+      brokerJobs,
+      daemonAutomation,
+      maintenanceDelegation,
+      devRepair,
+      maintenanceStatus,
+      sessionHost,
+      instructionRequests,
+      liveDev,
+      customDomain,
+    ] = await Promise.all([
+      this.client.listRestarts(),
+      this.client.profileSharingStatus(),
+      this.client.listHelpers(),
+      this.client.listMonitors?.() ?? Promise.resolve([]),
+      this.refreshBrokerJobs(),
+      this.client.daemonAutomation?.() ?? Promise.resolve(null),
+      (this.client.maintenanceDelegation?.() ?? Promise.resolve(null))
+        .then((delegation) => {
+          if (
+            generation === this.accessGeneration &&
+            automationGeneration === this.automationGeneration
+          )
+            this.publish({ maintenanceDelegationError: null });
+          return delegation;
+        })
+        .catch((error: unknown) => {
+          if (error instanceof OwnerAccessExpired) throw error;
+          if (
+            generation === this.accessGeneration &&
+            automationGeneration === this.automationGeneration
+          )
+            this.publish({
+              maintenanceDelegationError: failureMessage(
+                error,
+                "Maintenance delegation is unavailable",
+              ),
+            });
+          return this.state.maintenanceDelegation;
+        }),
+      this.client.devRepairStatus?.() ?? Promise.resolve({ available: false, preparingIds: [] }),
+      this.client.maintenanceStatus?.() ?? Promise.resolve(null),
+      // Neither of these cards blocks the rest of Installation controls: a coordinator that answers
+      // in a shape this interface cannot parse leaves the card's last state and an error.
+      (this.client.sessionHost?.() ?? Promise.resolve(null)).catch((error: unknown) => {
+        this.publish({
+          sessionHostError:
+            error instanceof Error ? error.message : "Session host status is unavailable",
+        });
+        return this.state.sessionHost;
+      }),
+      (this.client.listInstructionRequests?.() ?? Promise.resolve(null)).catch((error: unknown) => {
+        this.publish({
+          instructionError: failureMessage(error, "Instruction requests are unavailable"),
+        });
+        return this.state.instructionRequests;
+      }),
+      this.loadLiveDev(),
+      this.loadCustomDomain(),
+    ]);
+    if (generation !== this.accessGeneration) return;
+    const targets = new Set(
+      jobs
+        .filter((job) => job.status === "approved" || job.status === "running")
+        .map((job) => job.target),
+    );
+    const pending = jobs.toReversed().filter((job) => {
+      if (job.status !== "pending") return false;
+      if (job.update || job.sourceBatch || restartOperationView(job)) return true;
+      if (targets.has(job.target)) return false;
+      targets.add(job.target);
+      return true;
+    });
+    this.adminDetailsLoaded = true;
+    this.publish({
+      jobs,
+      devRepair,
+      helperJobs,
+      monitorJobs,
+      brokerJobs,
+      sessionHost,
+      instructionRequests,
+      liveDev,
+      customDomain,
+      pendingJobs: pending,
+      profileSharing,
+      ...(automationGeneration === this.automationGeneration
+        ? { daemonAutomation, maintenanceStatus, maintenanceDelegation }
+        : {}),
+      lastUpdatedAt: new Date().toISOString(),
+      error: null,
+    });
+    await this.refreshHealthDismissals();
   }
 
   /** Records a decision the owner made in this visit, before its result arrives. */
@@ -1121,6 +1288,8 @@ export class InstallationPanelModel {
     if (generation !== undefined && !this.isCurrent(generation)) return;
     if (error instanceof OwnerAccessExpired) {
       this.accessGeneration++;
+      this.adminDetailsLoaded = false;
+      this.pendingFullRefresh = false;
       this.publish({
         unlocked: false,
         visible: false,
@@ -1166,6 +1335,26 @@ export class InstallationPanelModel {
     this.state = { ...this.state, ...update };
     for (const listener of this.listeners) listener();
   }
+}
+
+export function restartSummaryHasActiveNotice(summary: RestartSummary | null): boolean {
+  if (!summary) return false;
+  if (summary.requested > 0 || summary.queued > 0 || summary.running > 0) return true;
+  const groups = [
+    summary.serviceMaintenance,
+    summary.previewBrokerDeployment,
+    summary.previewBroker,
+    summary.previewMonitor,
+    summary.nativeHelper,
+    summary.sessionHost,
+  ];
+  for (const group of groups) {
+    if (!group) continue;
+    for (const value of Object.values(group)) {
+      if (typeof value === "number" && value > 0) return true;
+    }
+  }
+  return false;
 }
 
 export function restartExplanation(reason: string): {

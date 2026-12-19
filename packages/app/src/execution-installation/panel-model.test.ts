@@ -18,6 +18,8 @@ import {
   passwordCopyCommand,
 } from "./panel-model";
 import type { RestartJob } from "@getpaseo/protocol/execution-installation";
+import type { LiveDevStatus } from "@getpaseo/protocol/live-dev";
+import type { InstructionRequestQuery } from "@getpaseo/protocol/instruction-requests";
 import { maintenanceProgress, messageHold } from "./maintenance-progress";
 
 function enrollmentStatusModel(
@@ -1660,4 +1662,450 @@ test("an old dismissal that settles after a new unlock does not publish its data
   });
   await dismiss;
   expect(model.getState().healthDismissals).toEqual(current);
+});
+
+test("deferred boot refresh skips heavy admin queries until Maintenance opens or a summary notice appears", async () => {
+  const calls: string[] = [];
+  let requestedRestarts = 0;
+  let bootHasAttention = false;
+  let bootLiveDev: LiveDevStatus | null = null;
+  const model = new InstallationPanelModel(
+    {
+      restartSummary: async () => {
+        calls.push("restartSummary");
+        return { requested: requestedRestarts, queued: 0, running: 0 };
+      },
+      bootStatus: async () => {
+        calls.push("bootStatus");
+        return { hasAttention: bootHasAttention, liveDev: bootLiveDev };
+      },
+      restoreSession: async () => true,
+      lock: async () => {},
+      unlock: async () => {},
+      passwordFile: null,
+      sessionsSupported: true,
+      enrollmentStatus: async () => {
+        calls.push("enrollmentStatus");
+        return enrollmentStatusFixture;
+      },
+      recoveryAccess: async () => {
+        calls.push("recoveryAccess");
+        return null;
+      },
+      maintenanceServices: async () => {
+        calls.push("maintenanceServices");
+        return {
+          installationId: "00000000-0000-4000-8000-000000000001",
+          available: true,
+          jobs: [],
+        };
+      },
+      listRestarts: async () => {
+        calls.push("listRestarts");
+        return [];
+      },
+      profileSharingStatus: async () => {
+        calls.push("profileSharingStatus");
+        return null;
+      },
+      resolveProfileConflict: async () => {},
+      listHelpers: async () => {
+        calls.push("listHelpers");
+        return [];
+      },
+      listMonitors: async () => {
+        calls.push("listMonitors");
+        return [];
+      },
+      listBrokers: async () => {
+        calls.push("listBrokers");
+        return [];
+      },
+      listBrokerDeployments: async () => {
+        calls.push("listBrokerDeployments");
+        return [];
+      },
+      daemonAutomation: async () => {
+        calls.push("daemonAutomation");
+        return null;
+      },
+      maintenanceDelegation: async () => {
+        calls.push("maintenanceDelegation");
+        return null;
+      },
+      devRepairStatus: async () => {
+        calls.push("devRepairStatus");
+        return { available: false, preparingIds: [] };
+      },
+      maintenanceStatus: async () => {
+        calls.push("maintenanceStatus");
+        return null;
+      },
+      sessionHost: async () => {
+        calls.push("sessionHost");
+        return null;
+      },
+      listInstructionRequests: async () => {
+        calls.push("listInstructionRequests");
+        return null;
+      },
+      liveDev: async () => {
+        calls.push("liveDev");
+        return bootLiveDev;
+      },
+      customDomain: async () => {
+        calls.push("customDomain");
+        return null;
+      },
+      listHealthDismissals: async () => {
+        calls.push("listHealthDismissals");
+        return null;
+      },
+      decide: async () => {
+        throw new Error("Unexpected decision");
+      },
+      decideHelper: async () => {
+        throw new Error("Unexpected helper decision");
+      },
+    },
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+
+  // Boot initialize runs only lightweight status checks when Maintenance is closed and summary is quiet.
+  await model.initialize();
+  expect(calls).toEqual(["restartSummary", "enrollmentStatus", "bootStatus"]);
+  expect(model.getState().unlocked).toBe(true);
+  expect(model.getState().enrollmentStatus).toEqual(enrollmentStatusFixture);
+
+  // Background poll stays lightweight while Maintenance remains closed, and still updates Lab liveDev status.
+  calls.length = 0;
+  bootLiveDev = {
+    available: true,
+    reason: null,
+    mode: "live",
+    revision: "rev-1",
+    changedAt: "2026-12-15T10:00:00.000Z",
+    server: { state: "ready", detail: null },
+    checkout: null,
+  };
+  await model.pollRefresh();
+  expect(calls).toEqual(["restartSummary", "enrollmentStatus", "bootStatus"]);
+  expect(model.getState().liveDev).toEqual(bootLiveDev);
+
+  // Opening Maintenance retains admin queries and loads all detailed admin panels.
+  calls.length = 0;
+  const release = model.retainAdminQueries();
+  await expect.poll(() => calls).toContain("listRestarts");
+  expect(calls).toContain("profileSharingStatus");
+  expect(calls).toContain("listHelpers");
+  expect(calls).toContain("listMonitors");
+  expect(calls).toContain("listBrokers");
+  expect(calls).toContain("listBrokerDeployments");
+  expect(calls).toContain("daemonAutomation");
+  expect(calls).toContain("maintenanceDelegation");
+  expect(calls).toContain("devRepairStatus");
+  expect(calls).toContain("maintenanceStatus");
+  expect(calls).toContain("sessionHost");
+  expect(calls).toContain("listInstructionRequests");
+  expect(calls).toContain("liveDev");
+  expect(calls).toContain("customDomain");
+  expect(calls).toContain("listHealthDismissals");
+  release();
+
+  // Even when Maintenance is closed again, an active notice in restartSummary escalates to load banners.
+  calls.length = 0;
+  requestedRestarts = 1;
+  await model.pollRefresh();
+  expect(calls).toContain("restartSummary");
+  expect(calls).toContain("listRestarts");
+
+  // Quiet summary + bootStatus.hasAttention true (e.g., failed restart or pending instruction) also escalates.
+  calls.length = 0;
+  requestedRestarts = 0;
+  bootHasAttention = true;
+  await model.pollRefresh();
+  expect(calls).toContain("bootStatus");
+  expect(calls).toContain("listRestarts");
+  expect(calls).toContain("listInstructionRequests");
+});
+
+test("deferred cold start surfaces failed restarts, pending instructions, active liveDev, and legacy 404 fallback with Maintenance closed", async () => {
+  const baseDeferredClient = () => ({
+    restartSummary: async () => ({ requested: 0, queued: 0, running: 0 }),
+    restoreSession: async () => true,
+    lock: async () => {},
+    unlock: async () => {},
+    passwordFile: null,
+    sessionsSupported: true,
+    profileSharingStatus: async () => null,
+    resolveProfileConflict: async () => {},
+    listRestarts: async () => [] as RestartJob[],
+    listHelpers: async () => [],
+    decide: async () => {
+      throw new Error("Unexpected decision");
+    },
+    decideHelper: async () => {
+      throw new Error("Unexpected helper decision");
+    },
+  });
+  const failedJob: RestartJob = {
+    id: "00000000-0000-4000-8000-000000000099",
+    target: "host",
+    reason: "Host restart failed",
+    status: "failed",
+    revision: "00000000-0000-4000-8000-000000000097",
+    requestedBy: "owner",
+    createdAt: "2026-12-15T10:00:00.000Z",
+    expiresAt: "2026-12-15T11:00:00.000Z",
+    detail: "Service failed to come up",
+  };
+  const sha = "a".repeat(64);
+  const instructionOverview: InstructionRequestQuery = {
+    revision: 3,
+    appendSystemPrompt: null,
+    requests: [
+      {
+        id: "00000000-0000-4000-8000-000000000098",
+        status: "pending",
+        environment: "host",
+        requester: "Host Builder",
+        reason: "Add workspace rule",
+        baseRevision: 3,
+        baseSha256: sha,
+        appendSystemPrompt: "Rule",
+        proposedSha256: sha,
+        createdAt: "2026-12-15T10:00:00.000Z",
+        decidedAt: null,
+        appliedRevision: null,
+        detail: null,
+        stale: false,
+      },
+    ],
+  };
+  const liveDevReady: LiveDevStatus = {
+    available: true,
+    reason: null,
+    mode: "live",
+    revision: "rev-4",
+    changedAt: "2026-12-15T10:00:00.000Z",
+    server: { state: "ready", detail: null },
+    checkout: null,
+  };
+
+  // 1. Cold start with ONLY a failed restart (restartSummary all zero) escalates via bootStatus.hasAttention.
+  const failedModel = new InstallationPanelModel(
+    {
+      ...baseDeferredClient(),
+      bootStatus: async () => ({ hasAttention: true, liveDev: null }),
+      listRestarts: async () => [failedJob],
+      listInstructionRequests: async () => ({
+        revision: 1,
+        appendSystemPrompt: null,
+        requests: [],
+      }),
+    },
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+  await failedModel.initialize();
+  expect(failedModel.getState().jobs).toEqual([failedJob]);
+
+  // 2. Cold start with ONLY a pending instruction request escalates via bootStatus.hasAttention.
+  const instructionModel = new InstallationPanelModel(
+    {
+      ...baseDeferredClient(),
+      bootStatus: async () => ({ hasAttention: true, liveDev: null }),
+      listInstructionRequests: async () => instructionOverview,
+    },
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+  await instructionModel.initialize();
+  expect(instructionModel.getState().instructionRequests).toEqual(instructionOverview);
+
+  // 3. Cold start with active Lab liveDev publishes liveDev without running heavy admin queries.
+  const liveDevCalls: string[] = [];
+  const liveDevModel = new InstallationPanelModel(
+    {
+      ...baseDeferredClient(),
+      bootStatus: async () => ({ hasAttention: false, liveDev: liveDevReady }),
+      listRestarts: async () => {
+        liveDevCalls.push("listRestarts");
+        return [];
+      },
+    },
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+  await liveDevModel.initialize();
+  expect(liveDevModel.getState().liveDev).toEqual(liveDevReady);
+  expect(liveDevCalls).toEqual([]);
+
+  // 4. Older coordinator without boot-status/query (returns null) falls back to full admin refresh.
+  const legacyModel = new InstallationPanelModel(
+    {
+      ...baseDeferredClient(),
+      bootStatus: async () => null,
+      listRestarts: async () => [failedJob],
+      liveDev: async () => liveDevReady,
+    },
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+  await legacyModel.initialize();
+  expect(legacyModel.getState().jobs).toEqual([failedJob]);
+  expect(legacyModel.getState().liveDev).toEqual(liveDevReady);
+
+  // 5. Terminal transition: running restart finishes as succeeded while Maintenance is closed -> clears once, then stays quiet.
+  let transitionStatus: RestartJob["status"] = "running";
+  let transitionHasAttention = true;
+  let transitionListCalls = 0;
+  const transitionModel = new InstallationPanelModel(
+    {
+      ...baseDeferredClient(),
+      restartSummary: async () => ({
+        requested: 0,
+        queued: 0,
+        running: transitionStatus === "running" ? 1 : 0,
+      }),
+      bootStatus: async () => ({ hasAttention: transitionHasAttention, liveDev: null }),
+      listRestarts: async () => {
+        transitionListCalls += 1;
+        return [{ ...failedJob, status: transitionStatus }];
+      },
+    },
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+  await transitionModel.initialize();
+  expect(transitionListCalls).toBe(1);
+  expect(transitionModel.getState().jobs[0]?.status).toBe("running");
+
+  transitionStatus = "succeeded";
+  transitionHasAttention = false;
+  await transitionModel.pollRefresh();
+  expect(transitionListCalls).toBe(2);
+  expect(transitionModel.getState().jobs[0]?.status).toBe("succeeded");
+
+  // Once cleared, subsequent background polls stay lightweight.
+  await transitionModel.pollRefresh();
+  expect(transitionListCalls).toBe(2);
+});
+
+test("deferred boot status retains prior Lab liveDev on read error and skips full polling for resolved session-host install failures", async () => {
+  const failedLiveDev: LiveDevStatus = {
+    available: true,
+    reason: null,
+    mode: "live",
+    revision: "rev-fail",
+    changedAt: "2026-12-15T10:00:00.000Z",
+    server: { state: "failed", detail: "Metro exited" },
+    checkout: null,
+  };
+  let bootAnswer: {
+    hasAttention: boolean;
+    liveDev?: LiveDevStatus | null;
+    liveDevError?: string | null;
+  } = { hasAttention: false, liveDev: failedLiveDev };
+  let fullAdminCalls = 0;
+
+  const sessionHostOverview = {
+    jobs: [
+      {
+        id: "00000000-0000-4000-8000-000000000101",
+        target: "session-host" as const,
+        operation: "session-host-install" as const,
+        status: "failed" as const,
+        stage: "failed" as const,
+        revision: "00000000-0000-4000-8000-000000000102",
+        reason: "Install session host",
+        requestedBy: "owner" as const,
+        createdAt: "2026-12-15T10:00:00.000Z",
+        detail: "Timed out waiting for launchd",
+        planSha256: "b".repeat(64),
+        plan: {
+          version: 1 as const,
+          operation: "session-host-install" as const,
+          installationId: "00000000-0000-4000-8000-000000000001",
+          label: "local.vorteo.test.session-host",
+          serviceDomain: "gui/501",
+          plistPath: "/Library/LaunchAgents/local.vorteo.test.session-host.plist",
+          plistSha256: "c".repeat(64),
+          node: "/usr/local/bin/node",
+          entrypoint: "/opt/vorteo/session-host.js",
+          paseoHome: "/opt/vorteo/home",
+          logPath: "/opt/vorteo/logs/session-host.log",
+          workingDirectory: "/opt/vorteo",
+          environment: { HOME: "/opt/vorteo/home", PATH: "/usr/bin:/bin" },
+        },
+      },
+    ],
+    status: {
+      supported: true,
+      installed: true,
+      detail: {
+        label: "local.vorteo.test.session-host",
+        observedAt: "2026-12-15T10:05:00.000Z",
+        plist: "matching" as const,
+        loaded: true,
+        pid: 9001,
+        lastExitStatus: 0,
+        runs: 1,
+        settingEnabled: false,
+        host: { pid: 9001, sessions: 0 },
+      },
+    },
+  };
+
+  const model = new InstallationPanelModel(
+    {
+      restartSummary: async () => ({ requested: 0, queued: 0, running: 0 }),
+      bootStatus: async () => bootAnswer,
+      restoreSession: async () => true,
+      lock: async () => {},
+      unlock: async () => {},
+      passwordFile: null,
+      sessionsSupported: true,
+      profileSharingStatus: async () => null,
+      resolveProfileConflict: async () => {},
+      listRestarts: async () => {
+        fullAdminCalls += 1;
+        return [];
+      },
+      listHelpers: async () => [],
+      sessionHost: async () => sessionHostOverview,
+      liveDev: async () => failedLiveDev,
+      decide: async () => {
+        throw new Error("Unexpected decision");
+      },
+      decideHelper: async () => {
+        throw new Error("Unexpected helper decision");
+      },
+    },
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+
+  // 1. Cold start records the failed Lab status.
+  await model.initialize();
+  expect(model.getState().liveDev).toEqual(failedLiveDev);
+  expect(model.getState().liveDevError).toBeNull();
+  expect(fullAdminCalls).toBe(0);
+
+  // 2. A failed liveDev read on the next poll retains the prior Lab status and records liveDevError.
+  bootAnswer = { hasAttention: false, liveDevError: "Live development status is unavailable" };
+  await model.pollRefresh();
+  expect(model.getState().liveDev).toEqual(failedLiveDev);
+  expect(model.getState().liveDevError).toBe("Live development status is unavailable");
+  expect(fullAdminCalls).toBe(0);
+
+  // 3. Authoritative liveDev: null clears both liveDev and liveDevError.
+  bootAnswer = { hasAttention: false, liveDev: null };
+  await model.pollRefresh();
+  expect(model.getState().liveDev).toBeNull();
+  expect(model.getState().liveDevError).toBeNull();
+
+  // 4. Opening Maintenance loads the already-resolved failed session-host install; closing it must
+  //    not keep full admin polling active on subsequent background polls.
+  const release = model.retainAdminQueries();
+  await expect.poll(() => fullAdminCalls).toBe(1);
+  expect(model.getState().sessionHost).toEqual(sessionHostOverview);
+  release();
+
+  await model.pollRefresh();
+  expect(fullAdminCalls).toBe(1);
 });

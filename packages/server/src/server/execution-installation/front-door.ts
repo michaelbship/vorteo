@@ -92,6 +92,7 @@ export const OWNER_ROUTE_FRONT_DOORS: Readonly<Record<string, FrontDoor>> = {
     excluded: "snapshot-restore",
     why: "Restoring a pre-install snapshot is the owner's decision under the Builds charter.",
   },
+  "/api/installation/owner/bootstrap": CREDENTIALS,
   "/api/installation/owner/connections": CREDENTIALS,
   // Tests a model gateway's address with the key the owner typed; agents never handle a key.
   "/api/installation/owner/gateway/test": CREDENTIALS,

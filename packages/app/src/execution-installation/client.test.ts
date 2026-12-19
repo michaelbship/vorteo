@@ -3,7 +3,12 @@ import type {
   InstallationEnrollmentStatus,
   InstallationRecoveryAccessStatus,
 } from "@getpaseo/protocol/installation-enrollment";
-import { InstallationRouteUnavailable, OwnerAccessExpired } from "./client";
+import {
+  InstallationRequestFailed,
+  InstallationRouteUnavailable,
+  OwnerAccessExpired,
+  requestInstallationOwner,
+} from "./client";
 import { expect, test, vi } from "vitest";
 import {
   HOLD_STOPS_AT,
@@ -155,6 +160,7 @@ test("session-capable clients discard the password and restore verified connecti
     const client = new InstallationClient(installation, {
       request: async (route, password) => {
         calls.push([route, password]);
+        if (route === "bootstrap") throw new InstallationRouteUnavailable("unavailable");
         if (route === "session") return { authenticated, expiresAt: null };
         if (route === "unlock") {
           authenticated = true;
@@ -983,3 +989,318 @@ test.each(["migrate-data", "retry"] as const)(
     expect(onProgress.mock.calls).toEqual([[progress], [null]]);
   },
 );
+
+test("restoreSession collapses owner-access, session, and connections into one bootstrap POST when supported", async () => {
+  const fetchSpy = vi.fn(async () => new Response(null, { status: 500 }));
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    const routes: string[] = [];
+    const registered: InstallationUnlock["connections"][] = [];
+    const client = new InstallationClient(installation, {
+      request: async (route) => {
+        routes.push(route);
+        if (route === "bootstrap") {
+          return {
+            sessions: true,
+            passwordFile: "/installation/owner-password",
+            authenticated: true,
+            expiresAt: "2027-01-01T00:00:00.000Z",
+            installationId: installation.installationId,
+            connections: installation.environments.map((environment) => ({
+              ...environment,
+              password: `${environment.kind}-password`,
+            })),
+          };
+        }
+        throw new Error(`Unexpected route: ${route}`);
+      },
+      register: {
+        installExecutionEnvironments: async (connections) => {
+          registered.push(connections);
+        },
+      },
+    });
+    expect(await client.restoreSession()).toBe(true);
+    expect(routes).toEqual(["bootstrap"]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(client.sessionsSupported).toBe(true);
+    expect(client.passwordFile).toBe("/installation/owner-password");
+    expect(registered).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("restoreSession handles unauthenticated bootstrap 401 cleanly and reads owner-access metadata", async () => {
+  const fetchSpy = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify({ sessions: true, passwordFile: "/installation/owner-password" }),
+      ),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    const routes: string[] = [];
+    const client = new InstallationClient(installation, {
+      request: async (route) => {
+        routes.push(route);
+        if (route === "bootstrap") throw new OwnerAccessExpired("Unauthorized");
+        throw new Error(`Unexpected route: ${route}`);
+      },
+      register: { installExecutionEnvironments: async () => {} },
+    });
+    expect(await client.restoreSession()).toBe(false);
+    expect(routes).toEqual(["bootstrap"]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(client.sessionsSupported).toBe(true);
+    expect(client.passwordFile).toBe("/installation/owner-password");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("restoreSession falls back to the 3 legacy endpoints when an older coordinator returns 404 for bootstrap", async () => {
+  const fetchSpy = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify({ sessions: true, passwordFile: "/installation/owner-password" }),
+      ),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    const routes: string[] = [];
+    const connections = {
+      installationId: installation.installationId,
+      connections: installation.environments.map((environment) => ({
+        ...environment,
+        password: `${environment.kind}-password`,
+      })),
+    };
+    const client = new InstallationClient(installation, {
+      request: async (route) => {
+        routes.push(route);
+        if (route === "bootstrap") throw new InstallationRouteUnavailable("Not found");
+        if (route === "session") return { authenticated: true, expiresAt: null };
+        if (route === "connections") return connections;
+        throw new Error(`Unexpected route: ${route}`);
+      },
+      register: { installExecutionEnvironments: async () => {} },
+    });
+    expect(await client.restoreSession()).toBe(true);
+    expect(routes).toEqual(["bootstrap", "session", "connections"]);
+    // Subsequent calls skip bootstrap once 404 was observed.
+    routes.length = 0;
+    expect(await client.restoreSession()).toBe(true);
+    expect(routes).toEqual(["session", "connections"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+function bootstrapConnections() {
+  return {
+    installationId: installation.installationId,
+    connections: installation.environments.map((environment) => ({
+      ...environment,
+      password: `${environment.kind}-password`,
+    })),
+  };
+}
+
+test("a failed first bootstrap leaves session support unknown, so unlock checks it and lock revokes the cookie", async () => {
+  const fetchSpy = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify({ sessions: true, passwordFile: "/installation/owner-password" }),
+      ),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    const sent: { route: string; password: string }[] = [];
+    const client = new InstallationClient(installation, {
+      request: async (route, password) => {
+        sent.push({ route, password });
+        if (route === "bootstrap") throw new InstallationRequestFailed("Server error", 500);
+        if (route === "unlock") return bootstrapConnections();
+        if (route === "lock") return { locked: true };
+        throw new Error(`Unexpected route: ${route}`);
+      },
+      register: { installExecutionEnvironments: async () => {} },
+    });
+    await expect(client.restoreSession()).rejects.toThrow("Server error");
+    await client.unlock("owner-secret");
+    // Unlock first learned that the coordinator keeps sessions, so no bearer is kept.
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(client.sessionsSupported).toBe(true);
+    await client.lock();
+    expect(sent.map((entry) => entry.route)).toEqual(["bootstrap", "unlock", "lock"]);
+    expect(sent[2].password).toBe("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("unlock refuses while session support cannot be determined", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      throw new TypeError("network down");
+    }),
+  );
+  try {
+    const sent: string[] = [];
+    const client = new InstallationClient(installation, {
+      request: async (route) => {
+        sent.push(route);
+        if (route === "bootstrap") throw new TypeError("network down");
+        if (route === "unlock") return bootstrapConnections();
+        throw new Error(`Unexpected route: ${route}`);
+      },
+      register: { installExecutionEnvironments: async () => {} },
+    });
+    await expect(client.restoreSession()).rejects.toThrow("network down");
+    await expect(client.unlock("owner-secret")).rejects.toThrow();
+    expect(sent).toEqual(["bootstrap"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("lock asks the coordinator to revoke when session support is unknown and accepts a legacy 404", async () => {
+  const sent: string[] = [];
+  const client = new InstallationClient(installation, {
+    request: async (route) => {
+      sent.push(route);
+      if (route === "lock") throw new InstallationRouteUnavailable("Not found");
+      throw new Error(`Unexpected route: ${route}`);
+    },
+    register: { installExecutionEnvironments: async () => {} },
+  });
+  await client.lock();
+  expect(sent).toEqual(["lock"]);
+});
+
+test("bootstrap reads a missing route only from a 404 or an older coordinator's HTML page, before any success", async () => {
+  // Coordinators from before late November answer an unknown POST with the web page itself.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response("<!doctype html><title>Vorteo</title>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+    ),
+  );
+  try {
+    await expect(requestInstallationOwner("bootstrap", "", {})).rejects.toBeInstanceOf(
+      InstallationRouteUnavailable,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  // Any other answer that is not JSON is an error, never a missing route.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 204 })),
+  );
+  try {
+    await expect(requestInstallationOwner("bootstrap", "", {})).rejects.not.toBeInstanceOf(
+      InstallationRouteUnavailable,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  const routes: string[] = [];
+  let missing = false;
+  const client = new InstallationClient(installation, {
+    request: async (route) => {
+      routes.push(route);
+      if (route === "bootstrap") {
+        if (missing) throw new InstallationRouteUnavailable("Not found");
+        return {
+          sessions: true,
+          passwordFile: null,
+          authenticated: true,
+          expiresAt: null,
+          ...bootstrapConnections(),
+        };
+      }
+      throw new Error(`Unexpected route: ${route}`);
+    },
+    register: { installExecutionEnvironments: async () => {} },
+  });
+  expect(await client.restoreSession()).toBe(true);
+  missing = true;
+  // Support was confirmed, so a later 404 is a lost capability, not an older coordinator.
+  await expect(client.restoreSession()).rejects.toBeInstanceOf(InstallationRouteUnavailable);
+  expect(routes).toEqual(["bootstrap", "bootstrap"]);
+});
+
+test("bootStatus reads lightweight attention and liveDev status and falls back to null on 404", async () => {
+  const routes: string[] = [];
+  const connections = {
+    installationId: installation.installationId,
+    connections: installation.environments.map((environment) => ({
+      ...environment,
+      password: `${environment.kind}-password`,
+    })),
+  };
+  const liveDev = {
+    available: true,
+    reason: null,
+    mode: "live" as const,
+    revision: "rev-2",
+    changedAt: "2026-12-15T10:00:00.000Z",
+    server: { state: "ready" as const, detail: null },
+    checkout: null,
+  };
+  const client = new InstallationClient(installation, {
+    request: async (route) => {
+      routes.push(route);
+      if (route === "unlock" || route === "connections") return connections;
+      if (route === "boot-status/query") {
+        return { hasAttention: false, liveDev, futureExtraField: true };
+      }
+      throw new Error(`Unexpected route: ${route}`);
+    },
+    register: { installExecutionEnvironments: async () => {} },
+  });
+  await client.unlock("owner-secret");
+  routes.length = 0;
+
+  expect(await client.bootStatus()).toMatchObject({ hasAttention: false, liveDev });
+  expect(routes).toEqual(["boot-status/query"]);
+
+  const degradedClient = new InstallationClient(installation, {
+    request: async (route) => {
+      if (route === "unlock" || route === "connections") return connections;
+      if (route === "boot-status/query") {
+        return { hasAttention: false, liveDevError: "Live dev status timed out" };
+      }
+      throw new Error(`Unexpected route: ${route}`);
+    },
+    register: { installExecutionEnvironments: async () => {} },
+  });
+  await degradedClient.unlock("owner-secret");
+  expect(await degradedClient.bootStatus()).toEqual({
+    hasAttention: false,
+    liveDevError: "Live dev status timed out",
+  });
+
+  const legacyRoutes: string[] = [];
+  const legacyClient = new InstallationClient(installation, {
+    request: async (route) => {
+      legacyRoutes.push(route);
+      if (route === "unlock" || route === "connections") return connections;
+      if (route === "boot-status/query") throw new InstallationRouteUnavailable("Not found");
+      throw new Error(`Unexpected route: ${route}`);
+    },
+    register: { installExecutionEnvironments: async () => {} },
+  });
+  await legacyClient.unlock("owner-secret");
+  legacyRoutes.length = 0;
+  expect(await legacyClient.bootStatus()).toBeNull();
+  expect(await legacyClient.bootStatus()).toBeNull();
+  expect(legacyRoutes).toEqual(["boot-status/query"]);
+});
