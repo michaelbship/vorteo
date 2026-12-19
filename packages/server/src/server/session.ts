@@ -58,6 +58,7 @@ import {
   createClaudeAccount,
   createGatewayAccount,
   createGenericAccount,
+  applyClaudeUpgradeEffects,
   upgradeClaudeAccount,
 } from "../services/provider-login/create-account.js";
 import {
@@ -4221,17 +4222,28 @@ export class Session {
           store: this.daemonConfigStore,
           creationId: msg.creationId,
           name: msg.name,
-        }).then((account) => {
-          // Usage and status now read the account's full sign-in instead of its setup token.
-          this.providerUsageService.invalidate(account.providerId);
-          void this.providerSnapshotManager
-            .refreshSettingsSnapshot({ providers: [account.providerId] })
-            .catch((error) => {
-              this.sessionLogger.warn(
-                { error, providerId: account.providerId },
-                "Could not refresh the provider catalog after a Claude sign-in upgrade",
-              );
-            });
+        }).then(({ changed, ...account }) => {
+          applyClaudeUpgradeEffects(
+            { providerId: account.providerId, changed },
+            {
+              clearUsage: (providerId) => this.providerUsageService.invalidate(providerId),
+              refreshCatalog: (providerId) => {
+                void this.providerSnapshotManager
+                  .refreshSettingsSnapshot({ providers: [providerId] })
+                  .catch((error) => {
+                    this.sessionLogger.warn(
+                      { error, providerId },
+                      "Could not refresh the provider catalog after a Claude sign-in upgrade",
+                    );
+                  });
+              },
+              catalogFailed: (providerId) =>
+                this.providerSnapshotManager
+                  .getCachedGlobalSnapshot?.()
+                  ?.records.find((record) => record.entry.provider === providerId)?.entry.status ===
+                "error",
+            },
+          );
           return this.emit({
             type: "provider.claude.upgrade_account.response",
             payload: { requestId: msg.requestId, ...account },
