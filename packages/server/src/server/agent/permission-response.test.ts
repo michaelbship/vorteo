@@ -9,6 +9,7 @@ import type {
 } from "./agent-sdk-types.js";
 import type { AgentStreamEvent } from "../messages.js";
 import { respondToAgentPermission } from "./permission-response.js";
+import { admitOwnerHistoryAnswer } from "./history/owner-answer.js";
 
 class FakePermissionAgentManager {
   permissionResult: AgentPermissionResult | void;
@@ -27,6 +28,7 @@ class FakePermissionAgentManager {
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
+    _answeredBy: { ownerAdmitted: boolean },
   ): Promise<AgentPermissionResult | void> {
     this.permissionResponses.push({ agentId, requestId, response });
     return this.permissionResult;
@@ -79,6 +81,7 @@ describe("respondToAgentPermission", () => {
       agentId: "agent-1",
       requestId: "permission-1",
       response: { behavior: "allow" },
+      ownerAdmitted: true,
       logger,
     });
 
@@ -106,6 +109,7 @@ describe("respondToAgentPermission", () => {
       agentId: "agent-1",
       requestId: "permission-1",
       response: { behavior: "deny", message: "not now" },
+      ownerAdmitted: true,
       logger,
     });
 
@@ -130,6 +134,7 @@ describe("respondToAgentPermission", () => {
       agentId: "agent-1",
       requestId: "permission-1",
       response: { behavior: "allow" },
+      ownerAdmitted: true,
       logger,
     });
 
@@ -141,4 +146,40 @@ describe("respondToAgentPermission", () => {
       },
     ]);
   });
+});
+
+// A held thread takes permission answers, and lifts its hold, only from the owner's own app.
+test.each([
+  {
+    name: "the owner's app, password, direct",
+    caller: { principalId: "owner", credential: "password", routed: false },
+    owner: true,
+  },
+  {
+    name: "the command-line tool on the local credential",
+    caller: { principalId: "owner", credential: "local", routed: false },
+    owner: false,
+  },
+  {
+    name: "a connection through a host link",
+    caller: { principalId: "owner", credential: "password", routed: true },
+    owner: false,
+  },
+  {
+    name: "an agent's shell",
+    caller: {
+      principalId: "owner",
+      credential: "password",
+      routed: false,
+      callerAgentId: "agent-1",
+    },
+    owner: false,
+  },
+  {
+    name: "a service principal",
+    caller: { principalId: "service:hub", credential: "service", routed: false },
+    owner: false,
+  },
+] as const)("counts $name as the owner: $owner", ({ caller, owner }) => {
+  expect(admitOwnerHistoryAnswer({ callerAgentId: undefined, ...caller })).toBe(owner);
 });

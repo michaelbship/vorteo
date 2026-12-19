@@ -84,6 +84,10 @@ export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSe
     mcpServers: config.mcpServers ?? undefined,
     ...(config.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
     ...storedNodeBinding(record),
+    ...(config.importHold
+      ? { importHold: config.importHold, modeId: config.importHold.modeId }
+      : {}),
+    ...(config.importHoldLifted ? { importHoldLifted: config.importHoldLifted } : {}),
   });
 }
 
@@ -143,6 +147,8 @@ export function buildSessionConfig(
     mcpServers: overrides.mcpServers,
     ...(overrides.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
     ...storedNodeBinding(record),
+    ...(overrides.importHold ? { importHold: overrides.importHold } : {}),
+    ...(overrides.importHoldLifted ? { importHoldLifted: overrides.importHoldLifted } : {}),
   });
 }
 

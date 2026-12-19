@@ -10,6 +10,7 @@ export interface PermissionResponseAgentManager extends AgentRunController {
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
+    answeredBy: { ownerAdmitted: boolean },
   ): Promise<AgentPermissionResult | void>;
 }
 
@@ -18,19 +19,23 @@ export interface RespondToAgentPermissionParams {
   agentId: string;
   requestId: string;
   response: AgentPermissionResponse;
+  /** Whether the answer comes from the owner's own app; a held thread accepts no other. */
+  ownerAdmitted: boolean;
   logger: Logger;
 }
 
 export async function respondToAgentPermission(
   params: RespondToAgentPermissionParams,
 ): Promise<void> {
-  const { agentManager, agentId, requestId, response, logger } = params;
+  const { agentManager, agentId, requestId, response, ownerAdmitted, logger } = params;
   logger.debug(
     { agentId, requestId },
     `Handling permission response for agent ${agentId}, request ${requestId}`,
   );
 
-  const result = await agentManager.respondToPermission(agentId, requestId, response);
+  const result = await agentManager.respondToPermission(agentId, requestId, response, {
+    ownerAdmitted,
+  });
   logger.debug({ agentId }, `Permission response forwarded to agent ${agentId}`);
 
   if (result?.followUpPrompt) {

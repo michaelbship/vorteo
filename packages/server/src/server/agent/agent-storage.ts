@@ -74,6 +74,13 @@ import {
 import { UsageLimitHoldSchema } from "@getpaseo/protocol/usage-limit";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
 
+/** Where a thread brought in from a folder came from (folder import). */
+const IMPORT_ORIGIN_SCHEMA = z.object({
+  source: z.string().max(255),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  runId: z.string().max(64),
+});
+
 const SERIALIZABLE_CONFIG_SCHEMA = z
   .object({
     controllerExecutionId: z.string().uuid().optional(),
@@ -102,6 +109,12 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     mcpServers: z.record(z.string(), z.any()).nullable().optional(),
     toolAccess: z.literal("none").optional(),
     factoryCodexBoundary: z.enum(["checkout-write", "no-tool-effects"]).optional(),
+    importHold: z
+      .object({ since: z.string(), modeId: z.string(), origin: IMPORT_ORIGIN_SCHEMA.optional() })
+      .optional(),
+    importHoldLifted: z
+      .object({ since: z.string(), at: z.string(), origin: IMPORT_ORIGIN_SCHEMA.optional() })
+      .optional(),
     factoryReviewHead: z
       .string()
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
@@ -255,6 +268,8 @@ export type SerializableAgentConfig = Pick<
   | "attachedNodeFingerprints"
   | "primaryNodeId"
   | "hostExcluded"
+  | "importHold"
+  | "importHoldLifted"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;
@@ -1696,6 +1711,19 @@ function preserveManagedChecklist(
   record.tasks = mergeProviderChecklist(record.tasks ?? [], existing.tasks ?? []);
 }
 
+function preserveSavedImportLift(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+): void {
+  // A snapshot queued while the lift was saving can project the still-held live config.
+  const savedLift = existing?.config?.importHoldLifted;
+  const projectsLiftedHold = savedLift && record.config?.importHold?.since === savedLift.since;
+  if (projectsLiftedHold) {
+    record.config = { ...record.config, importHoldLifted: savedLift };
+    delete record.config.importHold;
+  }
+}
+
 /** The record a snapshot save of the agent writes over the existing one, before owned fields. */
 function snapshotRecord(
   agent: ManagedAgent,
@@ -1718,6 +1746,7 @@ function snapshotRecord(
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;
   }
+  preserveSavedImportLift(record, existing);
   record.resumeOnStartup =
     existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
   return record;

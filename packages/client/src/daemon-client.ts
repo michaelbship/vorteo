@@ -1034,6 +1034,23 @@ export interface ImportConversationsOptions {
    */
   stopSignal?: AbortSignal;
 }
+export type HostSourceFound = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.host_source.find_conversations.response" }
+>["payload"];
+export type HostSourceImportInput = Omit<
+  Extract<SessionInboundMessage, { type: "agent.import.host_source.import_conversations.request" }>,
+  "type" | "requestId"
+>;
+export type HostSourceImportResult = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.host_source.import_conversations.response" }
+>["payload"];
+export type HostSourceImportItem = HostSourceImportResult["items"][number];
+export type ImportLiftHoldResult = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.lift_hold.response" }
+>["payload"];
 type FetchWorkspacesPayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_workspaces_response" }
@@ -3556,6 +3573,127 @@ export class DaemonClient {
       if (quietTimer) clearTimeout(quietTimer);
       stopSignal?.removeEventListener("abort", stop);
     }
+  }
+
+  supportsHostConversationSources(): boolean {
+    return this.lastServerInfoMessage?.features?.hostConversationSources === true;
+  }
+
+  supportsImportHold(): boolean {
+    return this.lastServerInfoMessage?.features?.agentImportHold === true;
+  }
+
+  /**
+   * Lists the Claude Code conversations in a folder the owner named on the host. Owner only; a
+   * refusal comes back as `code` with no listing.
+   */
+  async findHostSourceConversations(folder: string): Promise<HostSourceFound> {
+    if (!this.supportsHostConversationSources()) {
+      throw new Error("Update the host to bring in conversations from a folder.");
+    }
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.import.host_source.find_conversations.request",
+        requestId,
+        folder,
+      }),
+      timeout: FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.import.host_source.find_conversations.response" &&
+        msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+  }
+
+  /**
+   * Plans (`dryRun`) or runs a folder import. A real run reports each conversation as it ends and
+   * gives up only after the host has been quiet for a while.
+   */
+  async importHostSourceConversations(
+    input: HostSourceImportInput,
+    options: {
+      onItem?: (item: HostSourceImportItem, completed: number, total: number) => void;
+    } = {},
+  ): Promise<HostSourceImportResult> {
+    if (!this.supportsHostConversationSources()) {
+      throw new Error("Update the host to bring in conversations from a folder.");
+    }
+    const requestId = this.createRequestId();
+    const realRun = input.dryRun !== true;
+    const quiet = new AbortController();
+    let quietTimer: ReturnType<typeof setTimeout> | null = null;
+    const heardFromHost = () => {
+      if (!realRun) return;
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = setTimeout(
+        () =>
+          quiet.abort(
+            new DaemonConnectionError(
+              `The host sent nothing for ${IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS / 60_000} minutes`,
+              "DAEMON_REQUEST_TIMEOUT",
+            ),
+          ),
+        IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS,
+      );
+    };
+    let active = true;
+    const unsubscribe = this.subscribeRawMessages((message) => {
+      if (!active || message.type !== "agent.import.host_source.import_conversations.update")
+        return;
+      if (message.payload.requestId !== requestId) return;
+      heardFromHost();
+      options.onItem?.(message.payload.item, message.payload.completed, message.payload.total);
+    });
+    heardFromHost();
+    try {
+      return await this.sendRequest({
+        requestId,
+        message: SessionInboundMessageSchema.parse({
+          type: "agent.import.host_source.import_conversations.request",
+          requestId,
+          ...input,
+        }),
+        timeout: realRun ? 0 : FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS,
+        abortSignal: realRun ? quiet.signal : undefined,
+        options: { skipQueue: true },
+        select: (msg) =>
+          msg.type === "agent.import.host_source.import_conversations.response" &&
+          msg.payload.requestId === requestId
+            ? msg.payload
+            : null,
+      });
+    } finally {
+      active = false;
+      unsubscribe();
+      if (quietTimer) clearTimeout(quietTimer);
+    }
+  }
+
+  /**
+   * The owner lifts the hold on a thread brought in from a folder, having acknowledged that its
+   * earlier messages were not written in Vorteo.
+   */
+  async liftImportHold(agentId: string): Promise<ImportLiftHoldResult> {
+    if (!this.supportsImportHold()) throw new Error("Update the host to lift this hold.");
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.import.lift_hold.request",
+        requestId,
+        agentId,
+        acknowledged: true,
+      }),
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.import.lift_hold.response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
   }
 
   /** Asks a running batch to stop before its next conversation. False if the host has no such run. */

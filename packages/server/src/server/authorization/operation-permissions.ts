@@ -34,6 +34,12 @@ const INBOUND_PERMISSION = {
   "agent.import.find_conversations.request": "workspace.read",
   "agent.import.import_conversations.request": "workspace.write",
   "agent.import.cancel_conversations.request": "workspace.write",
+  // Only the owner lifts the trust hold on a thread brought in from a folder.
+  "agent.import.lift_hold.request": "daemon.manage",
+  // Only the owner names a folder outside Vorteo's accounts, or brings it in; the handler checks
+  // that the connection is his own app before anything else.
+  "agent.import.host_source.find_conversations.request": "daemon.manage",
+  "agent.import.host_source.import_conversations.request": "daemon.manage",
   "agent.provider_subagents.list.request": "workspace.read",
   "agent.provider_subagents.timeline.get.request": "workspace.read",
   "agent.rewind.request": "workspace.write",
@@ -387,6 +393,10 @@ const OUTBOUND_PERMISSION = {
   "agent.profile.switch.response": ["workspace.write", "hub.execute"],
   "agent.profile.apply_updates.response": ["workspace.write", "hub.execute"],
   "agent.fork_context.response": "workspace.read",
+  "agent.import.lift_hold.response": "daemon.manage",
+  "agent.import.host_source.find_conversations.response": "daemon.manage",
+  "agent.import.host_source.import_conversations.update": "daemon.manage",
+  "agent.import.host_source.import_conversations.response": "daemon.manage",
   "agent.provider_subagents.list.response": "workspace.read",
   "agent.provider_subagents.timeline.get.response": "workspace.read",
   "agent.provider_subagents.update": "workspace.read",

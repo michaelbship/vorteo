@@ -127,6 +127,7 @@ import {
   waitForAgentRunStartWithTimeout,
 } from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
+import { ImportHoldError } from "../import-hold.js";
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
@@ -868,6 +869,56 @@ function toolSwitchRefusal(
   return result;
 }
 
+/** Tools a held thread may not use: each makes or drives another thread, terminal or schedule. */
+const HELD_CALLER_REFUSED_TOOLS: ReadonlySet<string> = new Set([
+  "send_agent_prompt",
+  "update_agent",
+  "set_agent_mode",
+  "respond_to_permission",
+  "switch_agent_profile",
+  "reopen_worker_after_usage_limit",
+  "create_agent",
+  "move_agent",
+  "cancel_agent",
+  "kill_agent",
+  "archive_agent",
+  "request_lead_launch",
+  "create_schedule",
+  "update_schedule",
+  "run_schedule_once",
+  "resume_schedule",
+  "pause_schedule",
+  "delete_schedule",
+  "create_heartbeat",
+  "delete_heartbeat",
+  "create_terminal",
+  "send_terminal_keys",
+  "kill_terminal",
+  "start_workspace_script",
+  "stop_workspace_script",
+  "create_workspace",
+  "rename_workspace",
+  "archive_workspace",
+  "factory_lean_call",
+]);
+
+/** Tools that change or run a schedule; refused when the schedule prompts a held thread. */
+const HELD_SCHEDULE_TOOLS: ReadonlySet<string> = new Set([
+  "update_schedule",
+  "run_schedule_once",
+  "resume_schedule",
+]);
+
+/** Tools that would prompt, steer or answer the thread they name; a held thread refuses them. */
+const HELD_TARGET_REFUSED_TOOLS: ReadonlySet<string> = new Set([
+  "send_agent_prompt",
+  "update_agent",
+  "set_agent_mode",
+  "respond_to_permission",
+  "switch_agent_profile",
+  "reopen_worker_after_usage_limit",
+]);
+
 function createToolCatalog(
   options: PaseoToolHostDependencies,
   scope: "agent" | "top-level",
@@ -907,6 +958,55 @@ function createToolCatalog(
         operation,
       ),
     );
+
+  /**
+   * The trust hold on a thread brought in from a folder, as agent tools see it. While a thread is held, no tool caller may prompt, steer or answer it, and
+   * the held thread itself may use no tool that makes or drives another thread, a terminal, a
+   * schedule or a workspace. Only the owner's own app reaches a held thread, never through tools.
+   */
+  const importHoldOf = async (agentId: string) =>
+    (agentManager.getAgent(agentId)?.config ?? (await agentStorage.get(agentId))?.config)
+      ?.importHold;
+  const assertImportHoldAllows = async (name: string, input: unknown): Promise<void> => {
+    if (
+      callerAgentId &&
+      HELD_CALLER_REFUSED_TOOLS.has(name) &&
+      (await importHoldOf(callerAgentId))
+    ) {
+      throw new ImportHoldError(
+        `This thread was brought in from outside Vorteo and is held; it cannot use ${name} until the owner lifts the hold.`,
+      );
+    }
+    const target =
+      typeof input === "object" && input !== null && "agentId" in input
+        ? (input as { agentId?: unknown }).agentId
+        : undefined;
+    if (HELD_SCHEDULE_TOOLS.has(name)) {
+      const scheduleId =
+        typeof input === "object" && input !== null && "id" in input
+          ? (input as { id?: unknown }).id
+          : undefined;
+      const scheduled =
+        typeof scheduleId === "string" && options.scheduleService
+          ? await options.scheduleService
+              .inspect(scheduleId)
+              .then((schedule) => schedule.target)
+              .catch(() => null)
+          : null;
+      if (scheduled?.type === "agent" && (await importHoldOf(scheduled.agentId))) {
+        throw new ImportHoldError(
+          "That schedule prompts a thread brought in from outside Vorteo that is held; only the owner's own app can change or run it until the owner lifts the hold.",
+        );
+      }
+    }
+    if (typeof target === "string" && HELD_TARGET_REFUSED_TOOLS.has(name)) {
+      if (await importHoldOf(target)) {
+        throw new ImportHoldError(
+          "That thread was brought in from outside Vorteo and is held; only the owner's own app can send it messages or change it until the owner lifts the hold.",
+        );
+      }
+    }
+  };
 
   // Preset fence (#360): the presetFence setting decides report or enforce; see lead-launch/fence.ts.
   const presetFence = (path: PresetFencePath, request: PresetFenceRequest) =>
@@ -1155,6 +1255,7 @@ function createToolCatalog(
       if (callerAgentId && (await agentManager.getToolAccess(callerAgentId)) === "none") {
         throw new PaseoToolInputError("Daemon tools are unavailable for this agent.");
       }
+      await assertImportHoldAllows(name, input);
       const tool = tools.get(name);
       if (!tool) {
         throw new PaseoToolInputError(`Vorteo tool not found: ${name}`);
@@ -4534,6 +4635,8 @@ function createToolCatalog(
         agentId,
         requestId,
         response: validatedResponse,
+        // An agent is never the owner's app, so a held thread refuses its answers.
+        ownerAdmitted: false,
         logger: childLogger,
       });
       // Who answered whose prompt is the fact the ceiling depends on.

@@ -781,6 +781,167 @@ export const fr: TranslationResources = {
     },
   },
   importSession: {
+    folder: {
+      title: "Importer depuis un dossier · étape {{step}} sur 4",
+      actions: {
+        look: "Examiner le dossier",
+        lookAgain: "Examiner à nouveau",
+        check: "Vérifier",
+        bringIn: "Importer ({{count}})",
+        done: "Terminé",
+      },
+      name: {
+        title: "Indiquez le dossier",
+        lead: "Placez une copie du dossier projects de Claude Code dans le dossier personnel de l’hôte. Vorteo lit uniquement cette copie.",
+        folder: "Dossier sur l’hôte",
+        copyOnlyProjects:
+          "Copiez uniquement projects depuis ~/.claude sur l’autre ordinateur. Laissez de côté file-history et les fichiers de connexion, de paramètres ou d’historique.",
+      },
+      where: {
+        title: "Destination de l’importation",
+        lead: "Choisissez un dossier sur cet hôte et un compte Claude pour chaque projet à importer.",
+        signInFiles:
+          "La copie contient des fichiers de connexion ou de paramètres d’un autre ordinateur. Vorteo ne les a pas ouverts. Retirez-les de la copie.",
+        useRecorded: "Utiliser le modèle enregistré dans chaque fil",
+        recordedHint:
+          "Utilise le modèle et le niveau d’effort enregistrés si le compte les propose. La vitesse et le mode sont exclus de la copie.",
+        defaultHint: "Chaque fil utilise le modèle et le niveau d’effort par défaut du compte.",
+        noModel: "Modèle non enregistré",
+        noLevel: "Effort non enregistré",
+        modelCount: "{{model}} · {{count}}",
+        threads: "Fils · {{count}}",
+        folder: "Dossier sur cet hôte",
+        emptyFolder: "Laissez vide pour ignorer ce projet",
+        useFolder: "Utiliser {{path}}",
+        account: "Compte Claude",
+        chooseAccount: "Choisissez un compte",
+        noAccount: "Aucun compte Claude sur cet hôte",
+      },
+      check: {
+        lead: "Aucun changement pour le moment.",
+        receiver:
+          "Fils qui reprendront avec {{account}} · {{count}}. Si vous reprenez un fil, son texte intégral est envoyé au service utilisé par ce compte, par exemple Anthropic ou la passerelle configurée.",
+        recorded:
+          "Chaque fil utilise le modèle et le niveau d’effort enregistrés si le compte les propose.",
+        contents:
+          "La copie conserve vos messages, les réponses, les appels d’outils et leurs résultats. Elle exclut les instructions enregistrées, les paramètres, le raisonnement, les images, le dossier annexe et les points de retour.",
+        omissions: "Contenu exclu des copies",
+        hold: "Chaque fil arrive en attente en mode Toujours demander. Le texte des anciens messages est conservé. Ce mode autorise les actions déjà permises par le compte ou le projet et la lecture dans le dossier choisi.",
+        unknownVersion: "Version inconnue",
+        untested:
+          "Fils de versions de Claude Code non testées · {{count}} ({{versions}}). Ils arrivent aussi en attente.",
+        tooLarge: "Trop volumineux pour être importés",
+        notShown: "Fils anciens non lus · {{count}}. La liste affiche jusqu’aux 500 plus récents.",
+      },
+      labelValue: "{{label}} · {{value}}",
+      leftOut: "Écartés",
+      run: {
+        title: "Importation des fils",
+        progress: "{{completed}} sur {{total}}",
+        starting: "Démarrage",
+      },
+      done: {
+        title: "Importés · {{count}}",
+        lead: "L’hôte a confirmé les fils comptabilisés ci-dessus.",
+        unconfirmed: "Impossible de confirmer {{thread}} · {{reasons}}",
+      },
+      hold: {
+        lift: "Lever la mise en attente",
+        liftAll: "Lever la mise en attente de tous les fils ({{count}})",
+        liftAllTitle: "Lever la mise en attente de ces fils ({{count}}) ?",
+        liftAllWarning:
+          "Leurs anciens messages proviennent de l’extérieur de Vorteo. Toute personne ayant accès en écriture à la copie a pu les modifier. Autoriser ces fils à agir sans demander ?",
+        lifted: "Mises en attente levées · {{count}}",
+        stays:
+          "Les fils restent en mode Toujours demander jusqu’à ce que vous leviez la mise en attente ici ou dans le fil.",
+        reconnect: "Reconnectez-vous à l’hôte et réessayez.",
+        liftFailed: "Impossible de lever la mise en attente.",
+        liftTitle: "Lever la mise en attente ?",
+        liftWarning:
+          "Les anciens messages de ce fil proviennent de l’extérieur de Vorteo. Toute personne ayant accès en écriture à la copie a pu les modifier. Autoriser ce fil à agir sans demander ?",
+        imported: "Importé le {{day}}.",
+        importedFrom: "Importé depuis {{source}} le {{day}}.",
+        notice:
+          "Les anciens messages proviennent de l’extérieur de Vorteo. Tant que ce fil est en attente, vous seul pouvez répondre à ses demandes d’autorisation.",
+      },
+      refusal: {
+        owner_only: "Seule l’application du propriétaire peut importer des fils depuis un dossier.",
+        not_absolute: "Saisissez le chemin complet du dossier, en commençant par /.",
+        not_found: "Vorteo n’a pas pu trouver ou lire le dossier.",
+        protected_folder:
+          "Ce dossier est utilisé par Vorteo, un compte ou Projects. Placez la copie ailleurs dans le dossier personnel de l’hôte.",
+        outside_home: "Placez la copie dans le dossier personnel du compte qui exécute Vorteo.",
+        link: "Le dossier projects est un lien. Copiez le dossier lui-même.",
+        no_projects_folder: "La copie ne contient pas de dossier projects.",
+        not_owned: "La copie appartient à un autre utilisateur de cet hôte.",
+        writable_by_others:
+          "D’autres utilisateurs peuvent modifier la copie. Rendez-la privée et réessayez.",
+        dev_container_present:
+          "L’importation depuis un dossier est indisponible sur un hôte avec un conteneur Dev.",
+        installation_unknown:
+          "Vorteo n’a pas pu vérifier que cet hôte prend en charge l’importation depuis un dossier.",
+        listing_expired:
+          "La liste du dossier a expiré. Examinez-le à nouveau pour actualiser la liste.",
+        too_many: "Cette demande contient trop de fils.",
+        failed:
+          "L’hôte n’a pas pu terminer l’importation. Examinez le dossier à nouveau pour voir ce qu’il reste.",
+        searchFailed: "Impossible de lire le dossier.",
+        checkFailed:
+          "L’hôte n’a pas pu vérifier ces choix. Examinez le dossier à nouveau pour actualiser la liste.",
+        hostChanged:
+          "La connexion à l’hôte a changé. Examinez le dossier à nouveau avant d’importer les fils.",
+        interrupted:
+          "L’hôte n’a pas confirmé le résultat final. Certains fils ont pu être importés. Examinez le dossier à nouveau pour voir ce qu’il reste.",
+      },
+      reason: {
+        in_vorteo: "Déjà dans Vorteo",
+        archived_in_vorteo: "Archivé dans Vorteo",
+        other_service: "Créé avec un autre service",
+        unknown_service: "Aucune réponse n’identifie de modèle",
+        bad_folder_text: "Impossible de lire le chemin du projet",
+        folder_missing: "Dossier du projet introuvable",
+        cannot_check: "L’hôte n’a pas pu vérifier le dossier du projet",
+        still_open: "Encore ouvert ailleurs",
+        no_destination: "Aucun dossier ou compte choisi pour ce projet",
+        not_importable: "L’hôte n’a pas pu lire un enregistrement en toute sécurité",
+        copy_without_thread: "Une copie existe déjà dans un dossier de compte sans fil associé",
+        destination_refused: "L’hôte a refusé le dossier choisi",
+        account_refused: "L’hôte a refusé le compte choisi",
+        too_large: "Trop volumineux",
+        not_found: "Ne figure plus dans la liste du dossier",
+        changed: "Le fichier source a changé",
+        long_line: "Un enregistrement est trop volumineux",
+        broken_chain: "L’historique des messages est endommagé",
+        no_conversation: "Aucun message n’a pu être importé",
+        no_space: "L’hôte manque d’espace disque",
+        already_there: "Une copie existe déjà à la destination",
+        not_identical: "L’hôte n’a pas pu vérifier la copie",
+        time: "La copie a dépassé le délai imparti",
+        import_failed: "L’hôte n’a pas pu importer ce fil",
+        not_verified: "L’hôte n’a pas pu confirmer le fil importé",
+        unknown: "L’hôte n’a pas fourni de raison que l’application puisse afficher",
+      },
+      omission: {
+        otherBranch: "Messages hors du fil final des réponses",
+        thinking: "Raisonnement du modèle",
+        images: "Images",
+        attachments: "Pièces jointes",
+        hiddenMessages: "Messages masqués ou illisibles",
+        toolDetails: "Détails d’outils masqués",
+        settings: "Enregistrements de paramètres",
+        checkpoints: "Points de retour",
+        other: "Autres enregistrements",
+      },
+      verify: {
+        thread_exists: "Fil indisponible",
+        same_conversation: "Le fil source ne correspond pas",
+        chosen_account: "Le compte ne correspond pas",
+        chosen_folder: "Le dossier ne correspond pas",
+        held: "Mise en attente non confirmée",
+        history: "Aucun historique trouvé",
+        unknown: "La vérification par l’hôte a échoué",
+      },
+    },
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "Importer une session",
     searchPlaceholder: "Rechercher des sessions…",

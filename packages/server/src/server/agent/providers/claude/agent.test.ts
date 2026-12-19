@@ -1,4 +1,5 @@
 import { isPrivateAcceptanceNativeSession } from "../../private-acceptance-workspace.js";
+import { ImportHoldError } from "../../import-hold.js";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -1152,6 +1153,41 @@ describe("ClaudeAgentSession features", () => {
     });
     await session.close();
     await fs.rm(settingsDir, { recursive: true, force: true });
+  });
+
+  test("keeps a thread brought in from a folder asking before it acts, with no file rewind", async () => {
+    const { queryFactory, queryMock } = createQueryMock();
+    const setPermissionMode = vi.fn(async () => undefined);
+    Object.assign(queryMock, { setPermissionMode });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "bypassPermissions",
+      importHold: { since: "2026-12-08T00:00:00.000Z", modeId: "default" },
+    });
+
+    await session.startTurn("hello");
+
+    // It launches in Always Ask whatever mode is stored, and refuses any other, including the
+    // switch the provider makes itself when a plan is approved.
+    expect(queryFactory.mock.calls[0]?.[0].options).toMatchObject({ permissionMode: "default" });
+    await expect(session.setMode("acceptEdits")).rejects.toThrow(ImportHoldError);
+    await expect(session.revertFiles?.({ messageId: "message-1" })).rejects.toThrow(
+      ImportHoldError,
+    );
+    // Lifting the hold reaches the live session without a reload; files stay unrewindable.
+    session.liftImportHold?.({ since: "2026-12-08T00:00:00.000Z", at: "2026-12-09T00:00:00.000Z" });
+    await session.setMode("acceptEdits");
+    expect(setPermissionMode).toHaveBeenCalledWith("acceptEdits");
+    await expect(session.revertFiles?.({ messageId: "message-1" })).rejects.toThrow(
+      ImportHoldError,
+    );
+    await session.close();
   });
 
   test("launches a tool-less thread with no route to any tool", async () => {

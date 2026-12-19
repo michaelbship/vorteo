@@ -179,6 +179,24 @@ describe("translation resources", () => {
     expect(canonicalKeys(zhCN)).toEqual(englishKeys);
   });
 
+  it("covers the folder import recovery and omission labels in every locale", () => {
+    for (const resources of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      const folderKeys = flattenKeys(resources.importSession.folder);
+      expect(folderKeys).toEqual(
+        expect.arrayContaining([
+          "actions.lookAgain",
+          "refusal.listing_expired",
+          "refusal.interrupted",
+          "reason.changed",
+          "omission.otherBranch",
+          "omission.thinking",
+          "omission.other",
+          "hold.notice",
+        ]),
+      );
+    }
+  });
+
   it("includes every Arabic form for provider-usage durations", () => {
     const arabicStrings = flattenStrings(ar);
     for (const key of arabicProviderUsagePluralKeys) {

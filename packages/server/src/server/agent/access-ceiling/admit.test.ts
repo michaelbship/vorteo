@@ -650,6 +650,111 @@ describe("access ceiling report-only logging", () => {
       });
   });
 
+  it("a held thread brought in from a folder reaches no other thread with its agent tools", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: {
+          since: "2026-12-10T00:00:00.000Z",
+          modeId: "default",
+          origin: { source: "invented-copy", sha256: "a".repeat(64), runId: "run-1" },
+        },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    const tools = fixture.catalog(held.id);
+    for (const operation of operations) {
+      // Some tools report a refusal as an error result, others reject; either way nothing ran.
+      const outcome = await tools
+        .executeTool(operation.name, operation.args(fixture.child.id))
+        .then(
+          (result) => (result.isError ? JSON.stringify(result.content) : "ran"),
+          (error: Error) => error.message,
+        );
+      expect({
+        name: operation.name,
+        refused: outcome.includes("brought in from outside Vorteo"),
+      }).toEqual({ name: operation.name, refused: true });
+    }
+    expect(fixture.manager.getAgent(fixture.child.id)?.currentModeId).toBe("default");
+  });
+
+  it("no tool caller prompts, steers or answers a held thread, and a held thread makes and drives nothing", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: {
+          since: "2026-12-10T00:00:00.000Z",
+          modeId: "default",
+          origin: { source: "invented-copy", sha256: "b".repeat(64), runId: "run-2" },
+        },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    const refused = async (
+      tools: ReturnType<typeof fixture.catalog>,
+      name: string,
+      args: Record<string, unknown>,
+    ) =>
+      tools.executeTool(name, args).then(
+        (result) => (result.isError ? JSON.stringify(result.content) : "ran"),
+        (error: Error) => error.message,
+      );
+    // A thread that is not held, and a session with no calling agent, both meet the hold.
+    for (const tools of [fixture.catalog(fixture.supervisor.id), fixture.catalog()]) {
+      for (const operation of operations) {
+        const outcome = await refused(tools, operation.name, operation.args(held.id));
+        expect({ name: operation.name, refused: outcome !== "ran" }).toEqual({
+          name: operation.name,
+          refused: true,
+        });
+      }
+    }
+    // The held thread makes no other thread, terminal, schedule or heartbeat.
+    const heldTools = fixture.catalog(held.id);
+    for (const name of ["create_agent", "create_terminal", "create_schedule", "create_heartbeat"]) {
+      const outcome = await refused(heldTools, name, {});
+      expect({ name, refused: outcome.includes("brought in from outside Vorteo") }).toEqual({
+        name,
+        refused: true,
+      });
+    }
+    expect(fixture.createOrReplace).not.toHaveBeenCalled();
+    // A schedule that already prompts the held thread cannot be changed or run through tools.
+    fixture.scheduleService.inspect.mockResolvedValue(
+      storedSchedule({
+        prompt: "Go on.",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "agent", agentId: held.id },
+      } as CreateScheduleInput),
+    );
+    for (const tools of [fixture.catalog(fixture.supervisor.id), fixture.catalog()]) {
+      for (const name of ["update_schedule", "run_schedule_once", "resume_schedule"]) {
+        const outcome = await refused(tools, name, { id: "schedule-1", prompt: "Go on." });
+        expect({ name, refused: outcome.includes("held") }).toEqual({ name, refused: true });
+      }
+    }
+    expect(fixture.manager.getAgent(held.id)?.currentModeId).toBe("default");
+    // No tool moves it to another account.
+    const moved = await refused(fixture.catalog(fixture.supervisor.id), "switch_agent_profile", {
+      agentId: held.id,
+      provider: "codex",
+      reason: "Move it",
+    });
+    expect({
+      refused: moved !== "ran",
+      provider: fixture.manager.getAgent(held.id)?.provider,
+    }).toEqual({ refused: true, provider: "claude" });
+  });
+
   it("logs nothing for a prompt sent without sessionMode", async () => {
     const fixture = await setup();
     const result = await fixture.catalog(fixture.supervisor.id).executeTool("send_agent_prompt", {

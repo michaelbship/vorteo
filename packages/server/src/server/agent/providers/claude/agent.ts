@@ -23,6 +23,8 @@ import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import { linkDaemonSkillsIntoClaudeAccount } from "../../../orchestration-skills/internal/account-links.js";
 import { ClaudeSetupTokenLoginSession } from "./setup-token-login.js";
 import { ClaudeLoginSession } from "./login.js";
+import { assertImportHoldMode, ImportHoldError, importedFromFolder } from "../../import-hold.js";
+import { isFolderImportFirstLine } from "../../host-source/claude-transcript-rebuild.js";
 import { CLAUDE_SIGN_IN_ENV, claudeSignInMode } from "./sign-in-mode.js";
 import {
   claudeGatewayEnvironment,
@@ -217,6 +219,7 @@ import {
   type ImportableProviderSession,
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
+  type ImportHoldLifted,
   type ListImportableSessionsOptions,
   type NativeSessionLocation,
   type McpServerConfig,
@@ -1021,6 +1024,22 @@ function splitClaudeToolResultImages(content: unknown): {
     return block;
   });
   return { images, text };
+}
+
+/** Whether a transcript's first line is a folder import's mark. A missing file is not. */
+async function startsAsFolderImportCopy(transcript: string): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof promises.open>> | null = null;
+  try {
+    handle = await promises.open(transcript, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    const buffer = Buffer.alloc(4096);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const first = buffer.subarray(0, bytesRead).toString("utf8").split("\n", 1)[0] ?? "";
+    return isFolderImportFirstLine(first);
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
 }
 
 function normalizeClaudeTranscriptText(value: unknown): string | null {
@@ -2237,6 +2256,19 @@ export class ClaudeAgentClient implements AgentClient {
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
     const configDir = claudeConfigDir(this.buildProviderEnv(context.launchContext?.env));
     await this.assertPublicHistory(input, context.launchContext?.env);
+    // A copy a folder import wrote comes in only held, even when a run stopped before it did.
+    if (!context.storedConfig.importHold) {
+      const transcript = await claudeTranscriptPath({
+        cwd: input.cwd,
+        sessionId: input.providerHandleId,
+        configDir,
+      });
+      if (await startsAsFolderImportCopy(transcript)) {
+        throw new Error(
+          "This conversation was copied in by a folder import; bring it in again from that folder, where it comes in held.",
+        );
+      }
+    }
     // Carry a /rename onto the imported agent without leaking the import preview.
     const renamedTitle = await readClaudeRenamedSessionTitle({
       cwd: input.cwd,
@@ -3272,12 +3304,21 @@ class ClaudeAgentSession implements AgentSession {
     this.currentMode = isPermissionMode(config.modeId) ? config.modeId : "default";
     if (config.factoryReviewHead && this.currentMode !== "plan")
       throw new Error("The Factory Reviewer must start in Claude plan mode.");
+    // A held thread always starts in the mode it was brought in with, whatever is stored or passed.
+    if (config.importHold && isPermissionMode(config.importHold.modeId)) {
+      this.currentMode = config.importHold.modeId;
+    }
     if (config.toolAccess === "none" && !TOOL_LESS_PERMISSION_MODES.has(this.currentMode)) {
       this.currentMode = "default";
     }
     if (this.currentMode !== "plan") {
       this.planResumeMode = this.currentMode;
     }
+  }
+
+  liftImportHold(lifted: ImportHoldLifted): void {
+    delete this.config.importHold;
+    this.config.importHoldLifted = lifted;
   }
 
   get id(): string | null {
@@ -3588,6 +3629,8 @@ class ClaudeAgentSession implements AgentSession {
     const normalized = isPermissionMode(modeId) ? modeId : "default";
     if (this.config.factoryReviewHead && normalized !== "plan")
       throw new Error("The Factory Reviewer cannot leave Claude plan mode.");
+    // Covers the provider's own mode changes too, such as approving a plan switching modes.
+    assertImportHoldMode(this.config, normalized);
     if (this.config.toolAccess === "none" && !TOOL_LESS_PERMISSION_MODES.has(normalized)) {
       throw new Error(`A thread without tools cannot use the '${modeId}' mode.`);
     }
@@ -4143,6 +4186,10 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
+    // Rewind checkpoints are never brought in, and a transcript names the paths a rewind writes.
+    if (importedFromFolder(this.config)) {
+      throw new ImportHoldError("Files cannot be rewound in a thread brought in from a folder.");
+    }
     await this.ensureHistoryReady();
     const messageId = await this.resolveClaudeMessageId(input.messageId);
     await revertClaudeFiles({
@@ -4280,6 +4327,10 @@ class ClaudeAgentSession implements AgentSession {
     deletions?: number;
   }> {
     if (this.config.factoryReviewHead) throw new Error("The Factory Reviewer cannot rewind files.");
+    // Rewind checkpoints are never brought in, and a transcript names the paths a rewind writes.
+    if (importedFromFolder(this.config)) {
+      throw new ImportHoldError("Files cannot be rewound in a thread brought in from a folder.");
+    }
     try {
       const activeQuery = await this.ensureFreshQuery();
       return await activeQuery.rewindFiles(messageId, { dryRun: false });

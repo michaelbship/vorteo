@@ -560,6 +560,7 @@ interface SessionForTestOptions {
   executionNodes?: SessionOptions["executionNodes"];
   daemonConfigStore?: Parameters<typeof asDaemonConfigStore>[0];
   providerLoginService?: SessionOptions["providerLoginService"];
+  scheduleService?: Parameters<typeof asScheduleService>[0];
 }
 
 function responseErrorCode(message: SessionOutboundMessage): unknown {
@@ -663,7 +664,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     coordinatorBootstrap: options.coordinatorBootstrap,
     executionNodes: options.executionNodes,
     workspaceLabelService: options.workspaceLabelService,
-    scheduleService: asScheduleService(),
+    scheduleService: asScheduleService(options.scheduleService),
     checkoutDiffManager: asCheckoutDiffManager(checkoutDiffManager),
     github: asGitHubService(github),
     workspaceGitService: asWorkspaceGitService(workspaceGitService),
@@ -8838,4 +8839,265 @@ test("resume_agent_request and refresh_agent_request refuse to unarchive a threa
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/** A managed installation's layout, with a coordinator record naming its environments. */
+function managedInstallation(environments: Array<{ kind: string }> | null): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-folder-import-")));
+  const paseoHome = join(root, "state", "host");
+  mkdirSync(paseoHome, { recursive: true });
+  if (environments) {
+    writeFileSync(join(root, "coordinator.json"), JSON.stringify({ public: { environments } }));
+  }
+  return paseoHome;
+}
+
+test("only the owner's own app may name a folder from outside Vorteo, bring it in, or lift a hold", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const paseoHome = managedInstallation([{ kind: "host" }]);
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    paseoHome,
+  });
+  const ownerApp = {};
+  const commandLine = {};
+  for (const source of [ownerApp, commandLine]) session.updateClientCapabilities(null, source);
+  session.setSourceCredential(ownerApp, "password");
+  session.setSourceCredential(commandLine, "local");
+  const codeOf = (type: string) => {
+    const reply = messages.find((message) => message.type === type);
+    return reply && "payload" in reply ? (reply.payload as { code?: unknown }).code : undefined;
+  };
+  const send = async (source: object, msg: SessionInboundMessage) => {
+    messages.length = 0;
+    await session.handleMessage(msg, source);
+  };
+  const find = {
+    type: "agent.import.host_source.find_conversations.request",
+    requestId: "find",
+    folder: "not/absolute",
+  } as const;
+  const bringIn = {
+    type: "agent.import.host_source.import_conversations.request",
+    requestId: "import",
+    listingId: "unknown-listing",
+    dryRun: true,
+    conversationIds: [],
+    destinations: [],
+  } as const;
+  const lift = {
+    type: "agent.import.lift_hold.request",
+    requestId: "lift",
+    agentId: "agent-1",
+    acknowledged: true,
+  } as const;
+
+  await send(commandLine, find);
+  expect(codeOf("agent.import.host_source.find_conversations.response")).toBe("owner_only");
+  await send(commandLine, bringIn);
+  expect(codeOf("agent.import.host_source.import_conversations.response")).toBe("owner_only");
+  await send(commandLine, lift);
+  expect(codeOf("agent.import.lift_hold.response")).toBe("owner_only");
+
+  // The owner's app gets past the check, to the folder's own rules and the listing's.
+  await send(ownerApp, find);
+  expect(codeOf("agent.import.host_source.find_conversations.response")).toBe("not_absolute");
+  await send(ownerApp, bringIn);
+  expect(codeOf("agent.import.host_source.import_conversations.response")).toBe("listing_expired");
+
+  // The command-line tool is not the owner's app, even holding the daemon password.
+  const cliMessages: SessionOutboundMessage[] = [];
+  const cli = createSessionForTest({
+    messages: cliMessages,
+    principalId: "owner",
+    clientType: "cli",
+    paseoHome,
+  });
+  const cliWithPassword = {};
+  cli.updateClientCapabilities(null, cliWithPassword);
+  cli.setSourceCredential(cliWithPassword, "password");
+  await cli.handleMessage(find, cliWithPassword);
+  const cliReply = cliMessages.find(
+    (message) => message.type === "agent.import.host_source.find_conversations.response",
+  );
+  expect(cliReply && "payload" in cliReply ? cliReply.payload.code : undefined).toBe("owner_only");
+
+  // Nor is a routed connection, even the owner's browser on the password.
+  const routedApp = {};
+  session.updateClientCapabilities(null, routedApp);
+  session.setSourceCredential(routedApp, "password");
+  session.setSourceRouted(routedApp, true);
+  await send(routedApp, find);
+  expect(codeOf("agent.import.host_source.find_conversations.response")).toBe("owner_only");
+});
+
+test("folder import refuses an installation it cannot read, or one with a Dev container", async () => {
+  const rows = [
+    {
+      name: "a Dev container",
+      paseoHome: managedInstallation([{ kind: "host" }, { kind: "container" }]),
+      code: "dev_container_present",
+    },
+    {
+      name: "no coordinator record",
+      paseoHome: managedInstallation(null),
+      code: "installation_unknown",
+    },
+    {
+      name: "state outside a managed layout",
+      paseoHome: "/tmp/paseo-home",
+      code: "installation_unknown",
+    },
+  ];
+  for (const row of rows) {
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: "owner",
+      clientType: "browser",
+      paseoHome: row.paseoHome,
+    });
+    const ownerApp = {};
+    session.updateClientCapabilities(null, ownerApp);
+    session.setSourceCredential(ownerApp, "password");
+    await session.handleMessage(
+      {
+        type: "agent.import.host_source.find_conversations.request",
+        requestId: "find",
+        folder: "/anywhere",
+      },
+      ownerApp,
+    );
+    const reply = messages.find(
+      (message) => message.type === "agent.import.host_source.find_conversations.response",
+    );
+    expect({
+      name: row.name,
+      code: reply && "payload" in reply ? (reply.payload as { code?: unknown }).code : null,
+    }).toEqual({
+      name: row.name,
+      code: row.code,
+    });
+  }
+});
+
+test("a held thread takes messages, queued messages, goals, answers, schedules and account switches only from the owner's own app", async () => {
+  const held = {
+    id: "agent-held",
+    provider: "claude",
+    cwd: "/tmp",
+    internal: false,
+    labels: {},
+    config: {
+      modeId: "default",
+      importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+    },
+  };
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    agentManager: {
+      getAgent: vi.fn(() => undefined),
+      getRetiredInternalAgent: vi.fn(() => undefined),
+      runAsOwnerApp: vi.fn((_agentId: string, work: () => unknown) => work()),
+      noteOwnerQueuedMessage: vi.fn(),
+    },
+    agentStorage: { get: vi.fn().mockResolvedValue(held), list: vi.fn().mockResolvedValue([held]) },
+    // A schedule that already prompts the held thread.
+    scheduleService: {
+      inspect: vi.fn().mockResolvedValue({ target: { type: "agent", agentId: "agent-held" } }),
+    },
+  });
+  const ownerApp = {};
+  const commandLine = {};
+  for (const source of [ownerApp, commandLine]) session.updateClientCapabilities(null, source);
+  session.setSourceCredential(ownerApp, "password");
+  session.setSourceCredential(commandLine, "local");
+  const heldRefusal = () =>
+    messages.find(
+      (message) =>
+        message.type === "rpc_error" &&
+        (message.payload as { code?: unknown }).code === "import_held",
+    );
+  const requests = [
+    {
+      type: "send_agent_message_request",
+      requestId: "send",
+      agentId: "agent-held",
+      text: "Go on.",
+    },
+    {
+      type: "send_agent_message_request",
+      requestId: "send-agent",
+      agentId: "agent-held",
+      text: "Go on.",
+      origin: "agent",
+      sourceAgentId: "agent-other",
+    },
+    {
+      type: "agent.goal.set.request",
+      requestId: "goal",
+      agentId: "agent-held",
+      objective: "Do more.",
+    },
+    {
+      type: "agent.questions.answer.request",
+      requestId: "answer",
+      agentId: "agent-held",
+      questionId: "00000000-0000-4000-8000-000000000001",
+      answer: "Yes, go ahead.",
+    },
+    {
+      type: "schedule/create",
+      requestId: "schedule",
+      prompt: "Go on.",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "self", agentId: "agent-held" },
+    },
+    { type: "schedule/update", requestId: "schedule-edit", scheduleId: "s-1", prompt: "Go on." },
+    { type: "schedule/run-once", requestId: "schedule-run", scheduleId: "s-1" },
+    { type: "schedule/resume", requestId: "schedule-resume", scheduleId: "s-1" },
+    // Moving it to another account would send the owner's next message to a service he did not pick.
+    {
+      type: "agent.profile.switch.request",
+      requestId: "switch",
+      agentId: "agent-held",
+      provider: "claude-gateway",
+      reason: "manual",
+    },
+    // Neither starts a turn, but each changes the held conversation, so only the owner may.
+    {
+      type: "agent.rewind.request",
+      requestId: "rewind",
+      agentId: "agent-held",
+      messageId: "message-1",
+      mode: "conversation",
+    },
+    {
+      type: "agent.native_session.continue_in_copy.request",
+      requestId: "copy",
+      agentId: "agent-held",
+      expectedSessionId: "session-1",
+    },
+  ] as unknown as SessionInboundMessage[];
+  for (const request of requests) {
+    messages.length = 0;
+    await session.handleMessage(request, commandLine);
+    expect({ request: request.type, refused: Boolean(heldRefusal()) }).toEqual({
+      request: request.type,
+      refused: true,
+    });
+  }
+  // An agent's message stays refused on the owner's own connection too.
+  messages.length = 0;
+  await session.handleMessage(requests[1]!, ownerApp);
+  expect(Boolean(heldRefusal())).toBe(true);
+  // The owner's own app is not refused by the hold.
+  messages.length = 0;
+  await session.handleMessage(requests[0]!, ownerApp);
+  expect(heldRefusal()).toBeUndefined();
 });

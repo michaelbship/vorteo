@@ -53,6 +53,11 @@ function historyLookupField(agent: Pick<Agent, "historyLookup">) {
   return agent.historyLookup ? { historyLookup: agent.historyLookup } : {};
 }
 
+/** Brought in from a folder outside Vorteo, when the host reports it. */
+function importHoldField(agent: { importHold?: Agent["importHold"] }) {
+  return agent.importHold ? { importHold: agent.importHold } : {};
+}
+
 /** The daemon-recorded creator, when the host reports one. */
 function creatorField(agent: {
   createdByAgentId?: string | null;
@@ -152,6 +157,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...(agent.profile ? { profile: agent.profile } : {}),
     ...(agent.quotaPausedAt ? { quotaPausedAt: agent.quotaPausedAt } : {}),
     ...(agent.usageLimitHold ? { usageLimitHold: agent.usageLimitHold } : {}),
+    ...importHoldField(agent),
     ...(agent.hosted ? { hosted: true } : {}),
     ...projectAgentNodeFields(agent),
     ...creatorField(agent),
@@ -220,6 +226,7 @@ export function normalizeAgentSnapshot(
     profile: snapshot.profile,
     quotaPausedAt: snapshot.quotaPausedAt,
     usageLimitHold: snapshot.usageLimitHold,
+    importHold: snapshot.importHold,
     failedCarrySwitchId: snapshot.failedCarrySwitchId,
     historyLookup: snapshot.historyLookup,
     hosted: snapshot.hosted,

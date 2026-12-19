@@ -154,6 +154,7 @@ import {
   getAgentStreamEventTurnId,
   type AgentCapabilityFlags,
   type AgentClient,
+  type ImportHold,
   type CapturedQuotaExecutionClient,
   type AgentCreateSessionOptions,
   type AgentResumePurpose,
@@ -184,6 +185,7 @@ import {
   type AgentRuntimeInfo,
   type ImportedTimelineEntry,
   type ImportableProviderSession,
+  type ImportHoldLifted,
   type ListImportableSessionsOptions,
   type ConversationSettings,
   type ConversationSettingsReading,
@@ -220,6 +222,12 @@ import {
   restoreStoredUsage,
   toStoredAgentRecord,
 } from "./agent-projections.js";
+import {
+  assertImportHoldMode,
+  carryImportHold,
+  heldPermissionAnswer,
+  ImportHoldError,
+} from "./import-hold.js";
 import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import {
   replaceSessionSkillSnapshot,
@@ -533,6 +541,7 @@ export class AgentManagerShuttingDownError extends Error {
 }
 
 export { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
+export { ImportHoldError } from "./import-hold.js";
 
 export interface RestartCheckpointDeadline {
   requestId: string;
@@ -671,6 +680,8 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   config.factoryReviewHead = record.config.factoryReviewHead;
   config.defaultModelId = record.config.defaultModelId;
   restoreNodeBinding(config, record.config);
+  config.importHold = record.config.importHold;
+  config.importHoldLifted = record.config.importHoldLifted;
   return stripInternalPaseoMcpServer(config);
 }
 
@@ -1666,6 +1677,30 @@ interface OwnerCommandHandOff<Options> {
 
 /** Clear finished's archive answer: archived (or already archived), or why it was left alone. */
 export type GuardedWorkerArchiveResult = { archivedAt: string } | { refused: ArchiveWorkerRefusal };
+/**
+ * A saved profile's update reaches a thread without a turn, from whoever applies the profile, so
+ * it may not move a held thread off the asking mode its hold keeps. Refused before anything is
+ * applied, so a preview shows it too.
+ */
+function assertProfileUpdateKeepsHold(
+  config: Pick<AgentSessionConfig, "importHold">,
+  evaluated: Awaited<ReturnType<typeof evaluateThreadProfileUpdate>>,
+): void {
+  const next = evaluated.nextEffortAndPermissions;
+  // A profile that clears the mode would leave the thread on the provider's default, so it is
+  // refused like any other mode the hold does not keep.
+  if (next?.modeChanged) assertImportHoldMode(config, next.modeId ?? "");
+}
+
+/** The kind of caller a turn came from, for the log line of a refused held turn. Never text. */
+function turnOriginOf(options: AgentRunOptions | undefined): string {
+  if (options?.queuedMessage) return "queued_message";
+  if (options?.automaticRecoveryPermit) return "automatic_recovery";
+  if (options?.ownerCommandDelivery) return "owner_command_delivery";
+  if (options?.intent === "goal") return "goal";
+  if (options?.origin === "agent") return "agent";
+  return "daemon";
+}
 
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
@@ -1906,6 +1941,27 @@ export class AgentManager {
 
   resolveProviderType(provider: AgentProvider): string {
     return this.resolveProviderFamily(provider) ?? provider;
+  }
+
+  /**
+   * The enabled accounts of one provider family, each with its own home for native sessions as
+   * an account switch names it. Nothing is opened, resumed or changed.
+   */
+  async listProviderHomes(
+    family: string,
+  ): Promise<Array<{ provider: AgentProvider; home: string }>> {
+    const homes: Array<{ provider: AgentProvider; home: string }> = [];
+    for (const provider of this.getConfiguredProviderIds()) {
+      if (this.providerEnabled.get(provider) === false) continue;
+      if (this.resolveProviderType(provider) !== family) continue;
+      const client = this.clients.get(provider);
+      if (!client?.locateNativeSession) continue;
+      const location = await client
+        .locateNativeSession({ provider, sessionId: "home", nativeHandle: "home" })
+        .catch(() => null);
+      if (location?.home) homes.push({ provider, home: location.home });
+    }
+    return homes;
   }
 
   wakeMessageQueue(agentId: string): void {
@@ -3522,6 +3578,8 @@ export class AgentManager {
   private blockedWorkRecordEligible(record: StoredAgentRecord): boolean {
     return !(
       record.archivedAt ||
+      // A held thread is never woken by the daemon; only the owner's own app starts its turns.
+      record.config?.importHold ||
       record.internal ||
       record.owner ||
       record.config?.controllerExecutionId ||
@@ -3544,6 +3602,7 @@ export class AgentManager {
       this.collectingRuntimes.has(agentId) ||
       this.automaticCloses.has(agentId) ||
       agent.config.quotaPausedAt ||
+      agent.config.importHold ||
       agent.owner ||
       this.controllerSessions.has(agentId) ||
       agent.config.controllerExecutionId ||
@@ -3794,6 +3853,7 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options: Options | undefined,
   ): OwnerCommandHandOff<Options> {
+    this.assertHeldTurnAllowed(agentId, options);
     const { ownerCommandDelivery: permit, ...rest } = options ?? ({} as Options);
     const delivered = new Set<string>();
     const checked = quoteUnissuedOwnerCommandRecords(
@@ -4904,6 +4964,47 @@ export class AgentManager {
     restoreUnstarted?: "claude" | "hosted",
   ): Promise<T> {
     return this.deliveryCreate.run({ agentId, authorize, restoreUnstarted }, create);
+  }
+
+  /**
+   * The thread a request from the owner's own app is about, for as long as that request runs. A
+   * held thread starts or steers a turn only inside this context for itself, or for a queued
+   * message the owner's app put there.
+   */
+  // Only `runAsOwnerApp` enters this store, and only the session calls it, after its own owner
+  // check, around the one request it admitted. A call that starts outside that request never sees
+  // the store, even while the owner's request is still running. Work the owner's request starts
+  // itself inherits it, so never start long-lived timers or shared loops inside it.
+  private readonly ownerAppTurn = new AsyncLocalStorage<string>();
+  private readonly ownerQueuedMessages = new Set<string>();
+
+  /** Runs work the session admitted as the owner's own app acting on one thread. */
+  runAsOwnerApp<T>(agentId: string, work: () => T): T {
+    return this.ownerAppTurn.run(agentId, work);
+  }
+
+  /** The owner's own app queued this message for a thread; a held thread may deliver it. */
+  noteOwnerQueuedMessage(agentId: string, messageId: string): void {
+    this.ownerQueuedMessages.add(`${agentId}\0${messageId}`);
+  }
+
+  /**
+   * The one rule every turn of a held thread meets, at the hand-off every prompt passes: only the
+   * owner's own app may start or steer it. Every other origin is refused here with a fixed code.
+   */
+  private assertHeldTurnAllowed(agentId: string, options: AgentRunOptions | undefined): void {
+    const agent = this.agents.get(agentId);
+    if (!agent?.config.importHold) return;
+    if (this.ownerAppTurn.getStore() === agentId) return;
+    const queued = options?.queuedMessage?.id;
+    if (queued !== undefined && this.ownerQueuedMessages.has(`${agentId}\0${queued}`)) return;
+    this.logger.warn(
+      { agentId, code: "import_hold_turn_refused", origin: turnOriginOf(options) },
+      "A held thread's turn was refused; only the owner's own app may start it",
+    );
+    throw new ImportHoldError(
+      "This thread was brought in from outside Vorteo and is held; only your own app can start or steer its turns until you lift the hold.",
+    );
   }
 
   private readonly deliveryTurn = new AsyncLocalStorage<{
@@ -6762,6 +6863,10 @@ export class AgentManager {
     cwd: string;
     workspaceId: string;
     labels?: Record<string, string>;
+    /** A thread brought in from a folder starts held, in the hold's asking mode. */
+    importHold?: ImportHold;
+    /** False to continue on the account's default model and level, not the recorded ones. */
+    useRecordedSettings?: boolean;
   }): Promise<ManagedAgent> {
     return this.trackAgentRegistrationOperation(this.importProviderSessionInternal(input));
   }
@@ -6772,6 +6877,8 @@ export class AgentManager {
     cwd: string;
     workspaceId: string;
     labels?: Record<string, string>;
+    importHold?: ImportHold;
+    useRecordedSettings?: boolean;
   }): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     await this.assertWorkspaceActive(input.workspaceId);
@@ -6799,11 +6906,17 @@ export class AgentManager {
 
     const models = await this.readWorkspaceModelCatalog(client, input.cwd);
     const fallbackModelId = (models.find((model) => model.isDefault) ?? models[0])?.id;
+    // A held thread is held from its first moment: the provider launches it in the hold's mode,
+    // and the stored config carries the hold before anything can prompt it.
+    const hold = input.importHold
+      ? { importHold: { ...input.importHold }, modeId: input.importHold.modeId }
+      : {};
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       {
         provider: input.provider,
         cwd: input.cwd,
         model: fallbackModelId,
+        ...hold,
       },
       resolvedAgentId,
       { resolveDefaultModel: false },
@@ -6833,18 +6946,25 @@ export class AgentManager {
         storedConfig,
         launchContext,
         // The provider reads the conversation's own model and level after its private-session
-        // check; only what the catalog advertises is applied.
-        resolveConversationSettings: (reading) =>
-          this.resolveImportedConversationSettings(client, input.cwd, reading, models),
+        // check; only what the catalog advertises is applied. Without this, none are read.
+        ...(input.useRecordedSettings === false
+          ? {}
+          : {
+              resolveConversationSettings: (reading: ConversationSettingsReading) =>
+                this.resolveImportedConversationSettings(client, input.cwd, reading, models),
+            }),
       },
     );
     await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;
     try {
-      const importedConfig = await this.normalizeConfig(
-        stripInternalPaseoMcpServer(imported.config),
-        { resolveDefaultModel: imported.conversationSettings === undefined },
-      );
+      const importedConfig = {
+        ...(await this.normalizeConfig(stripInternalPaseoMcpServer(imported.config), {
+          resolveDefaultModel: imported.conversationSettings === undefined,
+        })),
+        // Whatever the provider or its recorded settings say, a held thread keeps the hold's mode.
+        ...hold,
+      };
       const timelineRows = buildImportedTimelineRows(imported.timeline);
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
 
@@ -7247,9 +7367,12 @@ export class AgentManager {
         currentModeId: existing?.currentModeId,
         features: existing?.features,
       });
-    this.requireEnabledProvider(input.config.provider);
-    const client = await this.requireAvailableClient({ provider: input.config.provider });
-    const targetConfig = { ...input.config };
+    const config = carryImportHold(input.config, source.config);
+    this.assertHeldSwitchAllowed(agentId, source.config, config);
+    this.requireEnabledProvider(config.provider);
+    const client = await this.requireAvailableClient({ provider: config.provider });
+    if (config.importHold) await this.assertHeldSwitchTarget(client, config);
+    const targetConfig: AgentSessionConfig = { ...config };
     if (targetConfig.provider !== source.config.provider) delete targetConfig.defaultModelId;
     this.applyInteractiveMigratedDevMode(targetConfig, "interactive", source.labels);
     const prepared = await this.prepareSessionConfig(targetConfig, agentId);
@@ -7272,6 +7395,39 @@ export class AgentManager {
     await this.checkProfileSwitchScope(input, expectedSource);
     await this.recheckProfileSwitchSource(agentId, input, expectedSource, existing);
     return { existing, source, client, expectedSource, ...prepared };
+  }
+
+  /**
+   * A held thread moves to another account only for the owner's own app, so its text goes to no
+   * service he did not pick. Every switch passes here: the socket, agent tools, the command-line
+   * tool, the account order and usage-limit moves. Starting a fresh session on the same account
+   * (a lost conversation) is not a move.
+   */
+  private assertHeldSwitchAllowed(
+    agentId: string,
+    from: AgentSessionConfig,
+    to: AgentSessionConfig,
+  ): void {
+    if (!from.importHold || to.provider === from.provider) return;
+    if (this.ownerAppTurn.getStore() === agentId) return;
+    throw new ProfileSwitchError(
+      "This thread was brought in from outside Vorteo and is held. Only the owner's own app can move it to another account until the hold is lifted.",
+    );
+  }
+
+  /** A held thread switches only to an account that can keep asking before it acts. */
+  private async assertHeldSwitchTarget(client: AgentClient, target: AgentSessionConfig) {
+    const catalog = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: target.cwd,
+      force: false,
+    });
+    if (!catalog.modes.some((mode) => mode.id === target.importHold?.modeId)) {
+      throw new ProfileSwitchError(
+        "Incompatible target: this thread was brought in from outside Vorteo and must keep asking before it acts.",
+        "incompatible-target",
+      );
+    }
   }
 
   private async assertProfileSwitchSourceCurrent(
@@ -9300,6 +9456,9 @@ export class AgentManager {
   ): Promise<AgentProviderNotice | null> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
+        // Every caller reaches the mode through here: requests, config applies, prompts carrying
+        // a mode, agent tools, connected hosts, schedules and queued messages.
+        assertImportHoldMode(agent.config, modeId);
         const factoryRunner = this.factoryProjects.has(agentId)
           ? await this.factoryHostRunner(agentId, agent.workspaceId)
           : null;
@@ -9319,6 +9478,36 @@ export class AgentManager {
         return notice;
       }),
     );
+  }
+
+  /**
+   * The owner lifts the trust hold on a thread brought in from a folder. His acknowledgement is
+   * recorded on the thread before the hold is cleared, and stays, with when it was brought in.
+   */
+  async liftImportHold(agentId: string, input: { acknowledged: boolean }): Promise<void> {
+    if (input.acknowledged !== true) {
+      throw new ImportHoldError("Lifting the hold needs your acknowledgement.");
+    }
+    return this.runLifecycleMutation(agentId, async () => {
+      const agent = this.requireAgent(agentId);
+      const hold = agent.config.importHold;
+      if (!hold) return;
+      const lifted: ImportHoldLifted = {
+        since: hold.since,
+        at: new Date().toISOString(),
+        ...(hold.origin ? { origin: hold.origin } : {}),
+      };
+      // Turn admission can read the live config while this write is in flight.
+      const config = { ...agent.config, importHoldLifted: lifted };
+      delete config.importHold;
+      const updatedAt = this.nextAgentUpdatedAt(agent.updatedAt);
+      await this.persistSnapshot({ ...agent, config, updatedAt });
+      agent.config.importHoldLifted = lifted;
+      delete agent.config.importHold;
+      if (agent.updatedAt < updatedAt) agent.updatedAt = updatedAt;
+      if (agent.session) agent.session.liftImportHold?.(lifted);
+      this.emitState(agent, { persist: false });
+    });
   }
 
   /** Null when the agent's provider does not report a context breakdown. */
@@ -11205,6 +11394,8 @@ export class AgentManager {
     if (!queue?.queueQuestionAnswer)
       throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
     const messageId = answerMessageId(question.id);
+    // An answer the owner's own app gave may reach a held thread, now or from the queue later.
+    if (this.ownerAppTurn.getStore() === agentId) this.noteOwnerQueuedMessage(agentId, messageId);
     // An acceptance committed before a crash cut off its record needs only the record.
     if ((await queue.acceptedHistory(agentId)).some((entry) => entry.item.id === messageId))
       return this.recordAnswerReceived(agentId, question.id);
@@ -11583,6 +11774,7 @@ export class AgentManager {
       applyQuotaReserve: input.applyQuotaReserve,
       applyEffortAndPermissions: input.applyEffortAndPermissions,
     });
+    assertProfileUpdateKeepsHold(live.config, evaluated);
     await this.assertProfileUpdateWithinCreatorAccess(
       ceilingCreator(live),
       snapshotRecord(live),
@@ -11940,6 +12132,7 @@ export class AgentManager {
         applyQuotaReserve: input.applyQuotaReserve,
         applyEffortAndPermissions: input.applyEffortAndPermissions,
       });
+      assertProfileUpdateKeepsHold(storedConfig, evaluated);
       const storedForJudging = { ...storedConfig, provider: record.provider };
       await this.assertProfileUpdateWithinCreatorAccess(
         ceilingCreator(record),
@@ -11999,6 +12192,8 @@ export class AgentManager {
         await this.admitFactoryTurn(agent, prompt, options);
       // Only a due refresh waits, so a turn with nothing to refresh keeps its ordering.
       if (this.skillRefreshDue(agent)) await this.refreshSkillsBeforeTurn(agent);
+      // A refused held turn does no preparation either; the hand-off checks again.
+      this.assertHeldTurnAllowed(agentId, options);
       const result = await this.startTurnWithOwedContext(agent, handOff.prompt, handOff.options);
       handOff.accepted();
       if (pendingRun.settled) {
@@ -12732,9 +12927,12 @@ export class AgentManager {
   async respondToPermission(
     agentId: string,
     requestId: string,
-    response: AgentPermissionResponse,
+    answer: AgentPermissionResponse,
+    // Fails closed: an answer not known to be the owner's never reaches a held thread.
+    answeredBy: { ownerAdmitted: boolean } = { ownerAdmitted: false },
   ): Promise<AgentPermissionResult | void> {
     const agent = this.requireAgent(agentId);
+    const response = heldPermissionAnswer(agent.config, answer, answeredBy);
     if (response.behavior === "allow" && this.factoryProjects.has(agentId))
       throw new ToolAccessError("Factory Host runners cannot receive tool approval overrides.");
     if (agent.inFlightPermissionResponses.has(requestId)) {

@@ -46,6 +46,7 @@ import {
 } from "node:fs";
 
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { tmpdir } from "node:os";
 
@@ -60,6 +61,7 @@ import {
   commandMayHaveChangedExternalState,
   type AgentManagerEvent,
   type ManagedAgent,
+  ImportHoldError,
 } from "./agent-manager.js";
 
 import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
@@ -121,6 +123,7 @@ import type {
   AgentSlashCommand,
   AgentStreamEvent,
   AgentTimelineItem,
+  AgentPermissionResponse,
   ImportProviderSessionInput,
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
@@ -8646,6 +8649,204 @@ test("import cache refreshes only a fallback when reopening an archived import",
     expect(restored.config.thinkingOptionId).toBeUndefined();
   }
   expect(client.settingsReads - readsBefore).toBe(3);
+});
+
+test("a thread brought in from a folder stays in its asking mode and takes permission answers only from the owner until he lifts the hold", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-hold-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const answers: AgentPermissionResponse[] = [];
+  let mode = "default";
+
+  class HeldSession extends TestAgentSession {
+    override async getCurrentMode() {
+      return mode;
+    }
+    override async setMode(next: string): Promise<void> {
+      mode = next;
+    }
+    override async respondToPermission(_requestId: string, response: AgentPermissionResponse) {
+      answers.push(response);
+    }
+  }
+  class HeldClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new HeldSession(config);
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new HeldClient() },
+    registry: storage,
+    logger,
+  });
+  const agent = await manager.createAgent(
+    {
+      provider: "codex",
+      cwd: workdir,
+      modeId: "default",
+      importHold: { since: "2026-12-08T00:00:00.000Z", modeId: "default" },
+    },
+    "00000000-0000-4000-8000-000000000901",
+    { workspaceId: undefined },
+  );
+  const allow = (): AgentPermissionResponse => ({
+    behavior: "allow",
+    updatedPermissions: [
+      {
+        type: "addRules",
+        rules: [{ toolName: "Bash" }],
+        behavior: "allow",
+        destination: "projectSettings",
+      },
+    ],
+  });
+  // Each row is one way to leave the asking mode or approve a step, tried while held and after.
+  const rows = [
+    {
+      name: "a mode change from any caller",
+      attempt: () => manager.setAgentMode(agent.id, "full-access"),
+    },
+    {
+      name: "an answer from an agent",
+      attempt: (i: number) =>
+        manager.respondToPermission(agent.id, `agent-${i}`, allow(), { ownerAdmitted: false }),
+    },
+  ];
+
+  for (const [i, row] of rows.entries()) {
+    await expect(row.attempt(i), row.name).rejects.toThrow(ImportHoldError);
+  }
+  expect(mode).toBe("default");
+  expect(answers).toEqual([]);
+  // The owner's own answer goes through, without its rule changes.
+  await manager.respondToPermission(agent.id, "owner-1", allow(), { ownerAdmitted: true });
+  expect(answers).toEqual([{ behavior: "allow" }]);
+  // The hold is stored with the thread, so a restart keeps it.
+  await manager.flush();
+  await storage.flush();
+  expect((await storage.get(agent.id))?.config?.importHold).toEqual({
+    since: "2026-12-08T00:00:00.000Z",
+    modeId: "default",
+  });
+  // Only the owner's acknowledgement lifts it; then every row is allowed again.
+  await expect(manager.liftImportHold(agent.id, { acknowledged: false })).rejects.toThrow(
+    ImportHoldError,
+  );
+  await manager.liftImportHold(agent.id, { acknowledged: true });
+  for (const [i, row] of rows.entries()) await row.attempt(i + rows.length);
+  expect(mode).toBe("full-access");
+  expect(manager.getAgent(agent.id)?.config.importHold).toBeUndefined();
+  // When it was brought in is stored for good, for its marker and the rule against file rewind.
+  await manager.flush();
+  await storage.flush();
+  expect((await storage.get(agent.id))?.config?.importHoldLifted).toEqual({
+    since: "2026-12-08T00:00:00.000Z",
+    at: expect.any(String),
+  });
+});
+
+test("a held thread refuses another sender's turn before Factory admission or skills refresh", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-held-order-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new SkillRefreshTestClient() },
+    registry: storage,
+    logger,
+  });
+  const refresh = vi.fn(async () => ({ refresh: null, complete: true }));
+  manager.setSkillRefresher({ generation: () => 1, refresh });
+  const agent = await manager.createAgent(
+    {
+      provider: "codex",
+      cwd: workdir,
+      modeId: "default",
+      skillSnapshot: { capturedAt: "launch", provider: "codex", skills: [] },
+      importHold: { since: "2026-12-08T00:00:00.000Z", modeId: "default" },
+    },
+    "00000000-0000-4000-8000-000000000903",
+    { workspaceId: undefined },
+  );
+  // Make it a Factory thread, so a turn would first ask Factory for its runner.
+  manager["factoryProjects"].set(agent.id, null);
+  const factoryRunner = vi.spyOn(
+    manager as unknown as { factoryHostRunner: () => unknown },
+    "factoryHostRunner",
+  );
+
+  await expect(manager.runAgent(agent.id, "from another thread")).rejects.toThrow(ImportHoldError);
+  expect(factoryRunner).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+test("lifting a hold is saved before it counts, and reaches the live session", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-lift-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const lifts: unknown[] = [];
+
+  class HeldSession extends TestAgentSession {
+    liftImportHold(lifted: unknown): void {
+      lifts.push(lifted);
+    }
+  }
+  class HeldClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new HeldSession(config);
+    }
+  }
+
+  const manager = new AgentManager({
+    clients: { codex: new HeldClient() },
+    registry: storage,
+    logger,
+  });
+  const agent = await manager.createAgent(
+    {
+      provider: "codex",
+      cwd: workdir,
+      modeId: "default",
+      importHold: { since: "2026-12-08T00:00:00.000Z", modeId: "default" },
+    },
+    "00000000-0000-4000-8000-000000000902",
+    { workspaceId: undefined },
+  );
+  await manager.flush();
+
+  // A save that fails leaves the thread held, so the owner can try again.
+  const saveStarted = deferred<void>();
+  const finishSave = deferred<void>();
+  const save = vi.spyOn(storage, "applySnapshot").mockImplementationOnce(async () => {
+    saveStarted.resolve();
+    await finishSave.promise;
+    throw new Error("disk full");
+  });
+  const lift = manager
+    .liftImportHold(agent.id, { acknowledged: true })
+    .catch((error: unknown) => error);
+  await saveStarted.promise;
+  try {
+    await expect(manager.runAgent(agent.id, "From another sender")).rejects.toThrow(
+      ImportHoldError,
+    );
+  } finally {
+    finishSave.resolve();
+    await lift;
+  }
+  expect(await lift).toEqual(new Error("disk full"));
+  expect(manager.getAgent(agent.id)?.config.importHold).toBeDefined();
+  expect(manager.getAgent(agent.id)?.config.importHoldLifted).toBeUndefined();
+  expect(lifts).toEqual([]);
+  await expect(manager.setAgentMode(agent.id, "full-access")).rejects.toThrow(ImportHoldError);
+
+  // A save that succeeds is on disk when the lift returns, and the live session is told.
+  save.mockRestore();
+  const queuedSnapshot = { ...agent, config: { ...agent.config } };
+  await manager.liftImportHold(agent.id, { acknowledged: true });
+  await storage.applySnapshot(queuedSnapshot);
+  expect((await storage.get(agent.id))?.config?.importHold).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.importHoldLifted).toMatchObject({
+    since: "2026-12-08T00:00:00.000Z",
+  });
+  expect(lifts).toEqual([expect.objectContaining({ since: "2026-12-08T00:00:00.000Z" })]);
 });
 
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {
@@ -23456,34 +23657,137 @@ test("a worker needs a fresh usage reading after its stored supervisor's profile
   }
 });
 
-// A held thread that keeps its asking mode needs an import hold, which this change does not add.
-test("a mode change reaches a stored thread that is not loaded", async () => {
+test("a profile update never changes the asking mode of a thread brought in from a folder", async () => {
   const fixture = profileUpdateFixture();
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-stored-mode-"));
-  const { registry, manager } = storedProfileUpdateManager(workdir);
-  try {
-    const agent = await manager.createAgent(fixture.config(workdir), undefined, {
-      workspaceId: randomUUID(),
+  const hold = { since: "2026-12-10T00:00:00.000Z", modeId: "default" };
+  const frozenEntry = fixture.frozen.models[0];
+  const withEntry = (entry: Record<string, unknown>) => ({
+    ...fixture.frozen,
+    models: [entry],
+  });
+  const { modeId: _frozenMode, ...entryWithoutMode } = frozenEntry;
+  const rows = [
+    { field: "mode", saved: withEntry({ ...frozenEntry, modeId: "auto" }), refused: true },
+    { field: "mode cleared", saved: withEntry(entryWithoutMode), refused: true },
+    {
+      field: "effort",
+      saved: withEntry({ ...frozenEntry, thinkingOptionId: "high" }),
+      refused: false,
+    },
+    {
+      field: "featureValues",
+      saved: withEntry({ ...frozenEntry, featureValues: { fast: true } }),
+      refused: false,
+    },
+    {
+      field: "skills",
+      saved: { ...fixture.frozen, skillPolicy: { mode: "none" } },
+      refused: false,
+    },
+    {
+      field: "instructions",
+      saved: { ...fixture.frozen, instructions: "Check cabinet clearances first." },
+      refused: false,
+    },
+  ];
+  for (const row of rows) {
+    const settings = {
+      ...fixture.settings,
+      profileLibrary: { ...fixture.settings.profileLibrary!, profiles: [row.saved] },
+    } as typeof fixture.settings;
+    const session = new ModeRecordingSession({ provider: "codex", cwd: process.cwd() });
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-held-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const manager = new AgentManager({
+      clients: {
+        codex: new (class extends TestAgentClient {
+          override async createSession(): Promise<AgentSession> {
+            return session;
+          }
+        })(),
+      },
+      registry: storage,
+      logger,
     });
-    await manager.closeAgent(agent.id);
-    // A stored record keeps the provider beside its config, not inside it.
-    expect((await registry.get(agent.id))?.config.provider).toBeUndefined();
+    try {
+      const running = await manager.createAgent(
+        { ...fixture.config(workdir), importHold: hold },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const storedId = randomUUID();
+      await storage.upsert({
+        id: storedId,
+        provider: "codex",
+        cwd: workdir,
+        createdAt: new Date(0).toISOString(),
+        updatedAt: new Date(0).toISOString(),
+        lastStatus: "idle",
+        labels: {},
+        config: { ...fixture.config(workdir), importHold: hold } as StoredAgentRecord["config"],
+      });
 
-    const [item] = await manager.applyProfileUpdates({
-      profileId: fixture.frozen.id,
-      agentIds: [agent.id],
-      settings: fixture.settings,
-    });
+      const [runningItem] = await manager.applyProfileUpdates({
+        agentIds: [running.id, storedId],
+        settings,
+      });
 
-    const stored = await registry.get(agent.id);
-    expect({ outcome: item?.outcome, mode: stored?.config.modeId }).toEqual({
-      outcome: "updated",
-      mode: "auto",
-    });
-    expect(stored?.config.provider).toBeUndefined();
-  } finally {
-    await manager.flush();
-    rmSync(workdir, { recursive: true, force: true });
+      // The asking mode stays, running and stored, whichever field the profile changed.
+      expect({
+        field: row.field,
+        runningMode: manager.getAgent(running.id)?.config.modeId,
+        providerModeCalls: session.modeCalls,
+        storedMode: (await storage.get(storedId))?.config?.modeId,
+      }).toEqual({
+        field: row.field,
+        runningMode: "default",
+        providerModeCalls: [],
+        storedMode: "default",
+      });
+      expect({ field: row.field, outcome: runningItem?.outcome }).toEqual({
+        field: row.field,
+        outcome: row.refused ? "error" : "updated",
+      });
+    } finally {
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a mode change reaches a stored thread that is not loaded, and a held thread keeps its asking mode", async () => {
+  const fixture = profileUpdateFixture();
+  const hold = { since: "2026-12-10T00:00:00.000Z", modeId: "default" };
+  for (const held of [false, true]) {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-stored-mode-"));
+    const { registry, manager } = storedProfileUpdateManager(workdir);
+    try {
+      const agent = await manager.createAgent(
+        { ...fixture.config(workdir), ...(held ? { importHold: hold } : {}) },
+        undefined,
+        { workspaceId: randomUUID() },
+      );
+      await manager.closeAgent(agent.id);
+      // A stored record keeps the provider beside its config, not inside it.
+      expect((await registry.get(agent.id))?.config.provider).toBeUndefined();
+
+      const [item] = await manager.applyProfileUpdates({
+        profileId: fixture.frozen.id,
+        agentIds: [agent.id],
+        settings: fixture.settings,
+      });
+
+      const stored = await registry.get(agent.id);
+      expect({ held, outcome: item?.outcome, mode: stored?.config.modeId }).toEqual({
+        held,
+        outcome: held ? "error" : "updated",
+        mode: held ? "default" : "auto",
+      });
+      expect(stored?.config.provider).toBeUndefined();
+    } finally {
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -23936,4 +24240,171 @@ test("a mode the provider does not confirm is not reported as running; it applie
   } finally {
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+test("a held thread starts or steers a turn only for the owner's own app, whatever else asks", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-held-turns-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let turns = 0;
+  class CountingSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      turns += 1;
+      return await super.startTurn();
+    }
+  }
+  class CountingClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new CountingSession(config);
+    }
+  }
+  const warnings: Array<Record<string, unknown>> = [];
+  const heldLogger = createTestLogger();
+  vi.spyOn(heldLogger, "warn").mockImplementation(((fields: Record<string, unknown>) => {
+    warnings.push(fields);
+  }) as never);
+  const manager = new AgentManager({
+    clients: { codex: new CountingClient() },
+    registry: storage,
+    logger: heldLogger,
+  });
+  const agent = await manager.createAgent(
+    {
+      provider: "codex",
+      cwd: workdir,
+      modeId: "default",
+      importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+    },
+    "00000000-0000-4000-8000-000000000902",
+    { workspaceId: undefined },
+  );
+  const queued = (id: string) =>
+    ({
+      id,
+      revision: 0,
+      createdAt: "2026-12-10T00:00:00.000Z",
+      delivery: { status: "queued" },
+      text: "Go on.",
+      attachments: [],
+    }) as never;
+  // Every origin a turn can come from, as the code base passes it to the manager. Rows that
+  // reach the hand-off are logged there with the fixed code; the review stops before it.
+  const refused = [
+    { origin: "daemon", logged: true, attempt: () => manager.runAgent(agent.id, "Go on.") },
+    {
+      origin: "agent",
+      logged: true,
+      attempt: () => manager.runAgent(agent.id, "Go on.", { origin: "agent" }),
+    },
+    {
+      origin: "goal",
+      logged: false,
+      attempt: () => manager.runAgent(agent.id, "Go on.", { intent: "goal" }),
+    },
+    {
+      origin: "queued_message",
+      logged: true,
+      attempt: () => manager.runAgent(agent.id, "Go on.", { queuedMessage: queued("q-unknown") }),
+    },
+    {
+      origin: "daemon",
+      logged: true,
+      attempt: () =>
+        manager.runAsOwnerApp("another-thread", () => manager.runAgent(agent.id, "Go on.")),
+    },
+    {
+      // The owner context belongs to the owner's call alone: a call made while it is still in
+      // flight, from outside it, does not see it.
+      origin: "daemon",
+      logged: true,
+      attempt: async () => {
+        let release = () => {};
+        const ownerCallWaiting = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const ownerCall = manager.runAsOwnerApp(agent.id, () => ownerCallWaiting);
+        try {
+          await manager.runAgent(agent.id, "Go on.");
+        } finally {
+          release();
+          await ownerCall;
+        }
+      },
+    },
+    {
+      origin: "checklist review",
+      logged: false,
+      attempt: async () => {
+        const stream = await manager.startBlockedTaskReview(agent.id, () => true);
+        if (stream) for await (const _event of stream) break;
+      },
+    },
+  ];
+  for (const row of refused) {
+    const turnsBefore = turns;
+    const warningsBefore = warnings.length;
+    await row.attempt().catch(() => undefined);
+    expect({ origin: row.origin, started: turns > turnsBefore }).toEqual({
+      origin: row.origin,
+      started: false,
+    });
+    if (row.logged) {
+      expect(warnings.slice(warningsBefore)).toContainEqual(
+        expect.objectContaining({ code: "import_hold_turn_refused", origin: row.origin }),
+      );
+    }
+  }
+
+  // The owner's own app, for this thread, and a message it queued, do start turns.
+  await manager.runAsOwnerApp(agent.id, () => manager.runAgent(agent.id, "Go on."));
+  manager.noteOwnerQueuedMessage(agent.id, "q-owner");
+  await manager.runAgent(agent.id, "Go on.", { queuedMessage: queued("q-owner") });
+  expect(turns).toBe(2);
+});
+
+/**
+ * Every call site that starts or steers a turn, with what it means for a held thread. All of
+ * them pass the manager's hand-off, which lets a held thread's turn through only inside the
+ * owner's own app context for that thread. A new call site fails here until someone decides.
+ */
+const TURN_CALL_SITE_DECISIONS: Record<string, string> = {
+  "agent/agent-manager.ts streamAgent": "manager internals and the queue; refused when held",
+  "agent/agent-manager.ts steerAgentRun":
+    "restart warnings and queued answers; refused when held, unless the owner's app answered",
+  "agent/agent-manager.ts runAgent": "Factory delivery; refused when held",
+  "agent/agent-prompt.ts streamAgent":
+    "session and agent messages; the owner's app only, in its context",
+  "agent/agent-prompt.ts steerOrReplaceActiveTurn":
+    "session and agent messages; the owner's app only, in its context",
+  "agent/agent-prompt.ts replaceAgentRun":
+    "session and agent messages; the owner's app only, in its context",
+  "agent/agent-response-loop.ts runAgent": "agent response loop; refused when held",
+  "agent/task-checklist/review-service.ts startBlockedTaskReview":
+    "checklist review; a held thread is never eligible, and refused when held",
+  "agent/task-checklist/wake-service.ts startChecklistConditionWake":
+    "checklist wake; a held thread is never eligible, and refused when held",
+  "schedule/service.ts runAgent":
+    "schedules and heartbeats; refused when held, except the owner's own run-once",
+};
+
+test("every way to start or steer a turn has a decision for a held thread", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+  const pattern =
+    /\.(runAgent|streamAgent|replaceAgentRun|steerAgentRun|steerOrReplaceActiveTurn|startBlockedTaskReview|startChecklistConditionWake)\(/g;
+  const found = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules") walk(file);
+      } else if (entry.name.endsWith(".ts") && !/\.(test|e2e)\./.test(entry.name)) {
+        const text = readFileSync(file, "utf8");
+        for (const match of text.matchAll(pattern)) {
+          found.add(`${file.slice(root.length + 1)} ${match[1]}`);
+        }
+      }
+    }
+  };
+  walk(root);
+  const undecided = [...found].filter((site) => !(site in TURN_CALL_SITE_DECISIONS)).sort();
+  expect(undecided).toEqual([]);
 });

@@ -83,6 +83,8 @@ export interface Agent {
   profile?: { id: string; name: string };
   quotaPausedAt?: string;
   usageLimitHold?: import("@getpaseo/protocol/usage-limit").UsageLimitHold;
+  /** Brought in from a folder outside Vorteo; held in Always Ask while `liftedAt` is absent. */
+  importHold?: { since: string; liftedAt?: string; source?: string };
   /** The carried switch whose session had a turn fail before any turn completed on it. */
   failedCarrySwitchId?: string;
   /** What the session started by the latest switch may look up: all, this-provider or off. */

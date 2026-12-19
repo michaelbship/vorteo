@@ -241,6 +241,7 @@ export function toAgentPayload(
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.config.model ?? null,
     ...defaultModelField(agent.config),
+    ...importHoldField(agent.config),
     thinkingOptionId,
     effectiveThinkingOptionId,
     ...(runtimeInfo ? { runtimeInfo } : {}),
@@ -367,6 +368,7 @@ export function buildStoredAgentPayload(
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
     model: record.config?.model ?? null,
     ...defaultModelField(record.config),
+    ...importHoldField(record.config),
     thinkingOptionId: record.config?.thinkingOptionId ?? null,
     effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
       runtimeInfo,
@@ -582,6 +584,8 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
     serializable.systemPrompt = config.systemPrompt;
   }
   copyLaunchState(config, serializable);
+  if (config.importHold) serializable.importHold = { ...config.importHold };
+  if (config.importHoldLifted) serializable.importHoldLifted = { ...config.importHoldLifted };
   if (config.mcpServers) {
     serializable.mcpServers = config.mcpServers;
   }
@@ -591,6 +595,24 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
 /** The default an imported thread was given, sent only when there is one. */
 function defaultModelField(config: { defaultModelId?: string } | null | undefined) {
   return config?.defaultModelId ? { defaultModelId: config.defaultModelId } : {};
+}
+
+/**
+ * Sent for a thread brought in from a folder: when, for its marker, and once the owner lifts the
+ * hold, when he did. Held while `liftedAt` is absent.
+ */
+function importHoldField(
+  config: Pick<AgentSessionConfig, "importHold" | "importHoldLifted"> | null | undefined,
+) {
+  const source = (origin: { source: string } | undefined) =>
+    origin ? { source: origin.source } : {};
+  if (config?.importHold) {
+    return { importHold: { since: config.importHold.since, ...source(config.importHold.origin) } };
+  }
+  const lifted = config?.importHoldLifted;
+  return lifted
+    ? { importHold: { since: lifted.since, liftedAt: lifted.at, ...source(lifted.origin) } }
+    : {};
 }
 
 /** Launch and quota state set by the daemon rather than by the agent's provider settings. */

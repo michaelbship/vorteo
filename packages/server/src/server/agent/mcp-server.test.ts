@@ -6807,7 +6807,9 @@ describe("update_agent MCP tool", () => {
       }),
     ).rejects.toThrow("unsupported feature");
 
-    expect(spies.agentStorage.get).not.toHaveBeenCalled();
+    // The trust-hold check reads the target's record; nothing is written.
+    expect(spies.agentStorage.upsert).not.toHaveBeenCalled();
+    expect(spies.agentStorage.setTitle).not.toHaveBeenCalled();
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 });
@@ -10180,10 +10182,16 @@ describe("thread checklist MCP tools", () => {
           interrupt: true,
         },
       });
-      expect(respondSpy).toHaveBeenLastCalledWith(agent.id, "req-allow", {
-        behavior: "allow",
-        updatedInput: { ok: true },
-      });
+      expect(respondSpy).toHaveBeenLastCalledWith(
+        agent.id,
+        "req-allow",
+        {
+          behavior: "allow",
+          updatedInput: { ok: true },
+        },
+        // An agent's answer is never the owner's: a held thread would refuse it.
+        { ownerAdmitted: false },
+      );
 
       await catalog.executeTool("respond_to_permission", {
         agentId: agent.id,
@@ -10195,11 +10203,17 @@ describe("thread checklist MCP tools", () => {
           updatedInput: { stripped: true },
         },
       });
-      expect(respondSpy).toHaveBeenLastCalledWith(agent.id, "req-deny", {
-        behavior: "deny",
-        message: "No",
-        interrupt: false,
-      });
+      expect(respondSpy).toHaveBeenLastCalledWith(
+        agent.id,
+        "req-deny",
+        {
+          behavior: "deny",
+          message: "No",
+          interrupt: false,
+        },
+        // An agent's answer is never the owner's: a held thread would refuse it.
+        { ownerAdmitted: false },
+      );
     } finally {
       respondSpy.mockRestore();
       await client.close();

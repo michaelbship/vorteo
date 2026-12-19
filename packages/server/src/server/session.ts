@@ -94,7 +94,7 @@ import type {
   ProviderUsage,
   WorkspaceRecoveryGuard,
 } from "@getpaseo/protocol/messages";
-import { relative } from "node:path";
+import { dirname, relative } from "node:path";
 import { isAbsolute } from "node:path";
 import { CreationService, type CreatedAgent } from "./creation/index.js";
 import type { CreationSnapshot, AgentCreateRequest } from "@getpaseo/protocol/messages";
@@ -103,9 +103,9 @@ import equal from "fast-deep-equal";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
 import { v4 as uuidv4 } from "uuid";
-import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "path";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
 import { formatPluginSourceReference } from "@getpaseo/protocol/plugin-source-reference";
 import {
@@ -129,6 +129,7 @@ import {
   type ProjectPlacementPayload,
   type WorkspaceSetupSnapshot,
   type WorkspaceDescriptorPayload,
+  type AgentImportHostSourceResult,
 } from "./messages.js";
 import type {
   TerminalManager,
@@ -178,6 +179,13 @@ import {
   resolveFirstAgentPromptTitle,
 } from "./agent/create-agent-title.js";
 import { respondToAgentPermission } from "./agent/permission-response.js";
+import {
+  FOLDER_LISTING_MAX_AGE_MS,
+  findFolderConversations,
+  importFolderConversations,
+  type FolderImportDeps,
+  type FolderListing,
+} from "./agent/folder-import.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
@@ -1044,6 +1052,23 @@ function allowsPaidMoves(value: { nextModel?: boolean; gateways?: string } | und
 const PRIVATE_SKILLS_REPO_OWNER_ONLY =
   "Only a direct, password-authenticated owner app session can connect a private skills repository or propose a change to it.";
 
+/** Requests that would make a thread act; a held thread takes them only from the owner's app. */
+const HELD_PROMPT_REQUESTS: ReadonlySet<string> = new Set([
+  "send_agent_message_request",
+  "agent.queue.mutate.request",
+  "agent.goal.set.request",
+  "agent.questions.answer.request",
+  "schedule/create",
+  "schedule/update",
+  "schedule/run-once",
+  "schedule/resume",
+  // Moving a held thread to another account would send the owner's next message elsewhere.
+  "agent.profile.switch.request",
+  // Neither starts a turn, but each changes the held conversation, so only the owner may.
+  "agent.rewind.request",
+  "agent.native_session.continue_in_copy.request",
+]);
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly executionNodes?: ExecutionNodeRegistry;
@@ -1470,6 +1495,15 @@ export class Session {
       scheduleService,
       logger: this.sessionLogger,
     });
+    this.scheduleTargetOf = async (scheduleId) => {
+      try {
+        const { target } = await scheduleService.inspect(scheduleId);
+        return target.type === "agent" ? target.agentId : null;
+      } catch {
+        // No such schedule: its own handler reports that.
+        return null;
+      }
+    };
     this.assertProviderCanBeRemoved = (providerId) => {
       if (providerSnapshotManager.isProviderRefreshing(providerId)) {
         throw new ProviderRemovalError(
@@ -2605,10 +2639,14 @@ export class Session {
           isVoicePermissionAllowed(event.event.request)
         ) {
           const requestId = event.event.request.id;
+          // An automatic answer is not the owner's, so a held thread keeps asking him instead.
           void this.agentManager
-            .respondToPermission(event.agentId, requestId, {
-              behavior: "allow",
-            })
+            .respondToPermission(
+              event.agentId,
+              requestId,
+              { behavior: "allow" },
+              { ownerAdmitted: false },
+            )
             .catch((error) => {
               this.sessionLogger.warn(
                 {
@@ -2929,7 +2967,28 @@ export class Session {
         return;
       }
       try {
-        await this.dispatchInboundMessage(msg, source);
+        const decision = HELD_PROMPT_REQUESTS.has(msg.type)
+          ? await this.importHoldDecision(msg, source)
+          : null;
+        const held = decision?.refusal ?? null;
+        if (held) {
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId: held.requestId,
+              requestType: msg.type,
+              error: held.error,
+              code: "import_held",
+            },
+          });
+          return;
+        }
+        const ownerTarget = decision?.ownerAppTarget;
+        await (ownerTarget
+          ? this.agentManager.runAsOwnerApp(ownerTarget, () =>
+              this.dispatchInboundMessage(msg, source),
+            )
+          : this.dispatchInboundMessage(msg, source));
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         this.sessionLogger.error({ err }, "Error handling message");
@@ -4233,6 +4292,12 @@ export class Session {
       }
       case "agent.fork_context.request":
         return this.handleAgentForkContextRequest(msg);
+      case "agent.import.lift_hold.request":
+        return this.handleImportLiftHoldRequest(msg);
+      case "agent.import.host_source.find_conversations.request":
+        return this.handleHostSourceFindRequest(msg);
+      case "agent.import.host_source.import_conversations.request":
+        return this.handleHostSourceImportRequest(msg);
       default:
         return undefined;
     }
@@ -9314,6 +9379,354 @@ export class Session {
     }
   }
 
+  /** A named thread's config, loaded or stored; null when no such thread can be found. */
+  private async storedConfigOf(identifier: string) {
+    try {
+      const resolved = await this.resolveAgentIdentifier(identifier);
+      if (!resolved.ok) return null;
+      return (
+        this.agentManager.getAgent(resolved.agentId)?.config ??
+        (await this.agentStorage.get(resolved.agentId))?.config ??
+        null
+      );
+    } catch {
+      // A thread that cannot be found cannot be prompted; the request's own handler says so.
+      return null;
+    }
+  }
+
+  /** The thread a schedule prompts, when it targets an existing thread; null otherwise. */
+  private readonly scheduleTargetOf: (scheduleId: string) => Promise<string | null>;
+
+  /** The thread a request would make act, for the trust hold; null when it names none. */
+  private async heldRequestTarget(msg: SessionInboundMessage): Promise<string | null> {
+    if (msg.type === "schedule/create") {
+      const target = msg.target as { type: string; agentId?: string };
+      return (target.type === "self" || target.type === "agent") && target.agentId
+        ? target.agentId
+        : null;
+    }
+    if (
+      msg.type === "schedule/update" ||
+      msg.type === "schedule/run-once" ||
+      msg.type === "schedule/resume"
+    ) {
+      return this.scheduleTargetOf(msg.scheduleId);
+    }
+    return "agentId" in msg && typeof msg.agentId === "string" ? msg.agentId : null;
+  }
+
+  /** Listings of named folders, by id, for this client; each is used for at most 15 minutes. */
+  private readonly folderListings = new Map<string, FolderListing>();
+
+  private folderImportDeps(): FolderImportDeps {
+    const stateParent = dirname(this.paseoHome);
+    return {
+      ...this.conversationImportDeps(),
+      agentManager: this.agentManager,
+      // The daemon user's home from the user database, never the HOME variable.
+      home: userInfo().homedir,
+      protectedFolders: async () => [
+        this.paseoHome,
+        // A managed installation keeps its state at <root>/state/<role>; the whole root is Vorteo's.
+        ...(basename(stateParent) === "state" ? [dirname(stateParent)] : []),
+      ],
+      projectsFolders: async () =>
+        this.projectsFolder
+          ? [this.projectsFolder.config.root, ...this.projectsFolder.config.aliases]
+          : [],
+      claudeAccounts: async () =>
+        (await this.agentManager.listProviderHomes("claude")).map(({ provider, home }) => ({
+          providerId: provider,
+          label: this.providerSnapshotManager.getProviderLabel(provider),
+          home,
+        })),
+    };
+  }
+
+  /**
+   * Until exclusions by the installer's mount record exist, an installation with a Dev container
+   * refuses folder import: a Dev agent must never place a conversation that becomes a Host thread.
+   * A missing, unreadable or unfamiliar record, or a state folder outside a managed layout, refuses too.
+   */
+  private async installationRefusal(): Promise<
+    "installation_unknown" | "dev_container_present" | null
+  > {
+    const stateParent = dirname(this.paseoHome);
+    // Only a managed installation, whose state sits at <root>/state/<role>, says what it holds.
+    if (basename(stateParent) !== "state") return "installation_unknown";
+    const file = join(dirname(stateParent), "coordinator.json");
+    let text: string;
+    try {
+      text = await readFile(file, "utf8");
+    } catch {
+      return "installation_unknown";
+    }
+    try {
+      const record = JSON.parse(text) as {
+        public?: { environments?: Array<{ kind?: unknown }> };
+      };
+      const environments = record.public?.environments;
+      if (!Array.isArray(environments) || environments.length === 0) return "installation_unknown";
+      return environments.some((environment) => environment.kind !== "host")
+        ? "dev_container_present"
+        : null;
+    } catch {
+      return "installation_unknown";
+    }
+  }
+
+  private forgetOldFolderListings(): void {
+    const now = Date.now();
+    for (const [id, listing] of this.folderListings) {
+      if (now - listing.createdAt > FOLDER_LISTING_MAX_AGE_MS) this.folderListings.delete(id);
+    }
+  }
+
+  /**
+   * Lists a folder the owner named on the Host. Only his own app may ask, checked before any file
+   * is touched; the reply goes only to the asking connection, and the log gets a code, not a path.
+   */
+  private async handleHostSourceFindRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "agent.import.host_source.find_conversations.request" }
+    >,
+  ): Promise<void> {
+    const reply = (
+      payload: Partial<
+        Extract<
+          SessionOutboundMessage,
+          { type: "agent.import.host_source.find_conversations.response" }
+        >["payload"]
+      >,
+    ): void => {
+      this.delivery.reply({
+        type: "agent.import.host_source.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          listingId: null,
+          conversations: [],
+          projects: [],
+          accounts: [],
+          skipped: {},
+          notShown: 0,
+          stopped: null,
+          signInFiles: false,
+          code: null,
+          error: null,
+          ...payload,
+        },
+      });
+    };
+    if (!this.isOwnerApp(this.delivery.currentSource)) {
+      reply({ code: "owner_only", error: "Only your own app can name a folder to bring in." });
+      return;
+    }
+    try {
+      const refusal = await this.installationRefusal();
+      if (refusal) {
+        reply({
+          code: refusal,
+          error:
+            refusal === "dev_container_present"
+              ? "Not available with a Dev container yet."
+              : "Not available on this installation: its record could not be read.",
+        });
+        return;
+      }
+      const found = await findFolderConversations(this.folderImportDeps(), {
+        folder: msg.folder,
+      });
+      if ("refused" in found) {
+        this.sessionLogger.info({ code: found.refused }, "Folder import: folder refused");
+        reply({ code: found.refused, error: null });
+        return;
+      }
+      this.forgetOldFolderListings();
+      this.folderListings.set(found.listingId, found);
+      this.sessionLogger.info(
+        { conversations: found.conversations.length, projects: found.projects.length },
+        "Folder import: folder listed",
+      );
+      reply({
+        listingId: found.listingId,
+        conversations: found.conversations,
+        projects: found.projects,
+        accounts: found.accounts,
+        skipped: found.skipped,
+        notShown: found.notShown,
+        stopped: found.stopped,
+        signInFiles: found.signInFiles,
+      });
+    } catch (error) {
+      this.sessionLogger.warn(
+        { errorName: error instanceof Error ? error.name : "unknown" },
+        "Folder import: listing failed",
+      );
+      reply({ code: "failed", error: "The folder could not be read." });
+    }
+  }
+
+  /** Plans or runs a folder import. Owner only; a dry run changes nothing. */
+  private async handleHostSourceImportRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "agent.import.host_source.import_conversations.request" }
+    >,
+  ): Promise<void> {
+    const dryRun = msg.dryRun === true;
+    const reply = (items: AgentImportHostSourceResult[], code: string | null) => {
+      this.delivery.reply({
+        type: "agent.import.host_source.import_conversations.response",
+        payload: { requestId: msg.requestId, dryRun, items, code, error: null },
+      });
+    };
+    if (!this.isOwnerApp(this.delivery.currentSource)) {
+      reply([], "owner_only");
+      return;
+    }
+    const listing = this.folderListings.get(msg.listingId);
+    if (!listing) {
+      reply([], "listing_expired");
+      return;
+    }
+    try {
+      const result = await importFolderConversations(
+        this.folderImportDeps(),
+        listing,
+        {
+          dryRun,
+          conversationIds: msg.conversationIds,
+          destinations: msg.destinations,
+          settings: msg.settings === "own" ? "own" : "account_default",
+        },
+        {
+          onItem: (item, completed, total) => {
+            this.delivery.reply({
+              type: "agent.import.host_source.import_conversations.update",
+              payload: { requestId: msg.requestId, item, completed, total },
+            });
+          },
+        },
+      );
+      this.sessionLogger.info(
+        {
+          dryRun,
+          planned: result.items.filter((item) => item.outcome === "will_import").length,
+          imported: result.items.filter((item) => item.outcome === "imported").length,
+          failed: result.items.filter((item) => item.outcome === "failed").length,
+          code: result.code,
+        },
+        "Folder import: run finished",
+      );
+      reply(result.items, result.code);
+    } catch (error) {
+      this.sessionLogger.warn(
+        { errorName: error instanceof Error ? error.name : "unknown" },
+        "Folder import: run failed",
+      );
+      reply([], "failed");
+    }
+  }
+
+  /**
+   * While a thread brought in from a folder is held, only the owner's own app may prompt it, queue
+   * a message for it or give it a goal. An agent, the command-line tool on the local credential,
+   * a service or a routed connection is refused, whatever it says about itself.
+   */
+  private async importHoldDecision(
+    msg: SessionInboundMessage,
+    source: object | undefined,
+  ): Promise<{
+    refusal: { requestId: string; error: string } | null;
+    /** The thread an owner-app request acts on, run in the manager's owner context. */
+    ownerAppTarget?: string;
+  }> {
+    const targetId = await this.heldRequestTarget(msg);
+    if (!targetId) return { refusal: null };
+    const resolved = await this.resolveAgentIdentifier(targetId).catch(() => null);
+    const agentId = resolved?.ok ? resolved.agentId : targetId;
+    const requestId = "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : "";
+    const claimedAgent =
+      ("sourceAgentId" in msg && typeof msg.sourceAgentId === "string"
+        ? msg.sourceAgentId
+        : undefined) ??
+      ("callerAgentId" in msg && typeof msg.callerAgentId === "string"
+        ? msg.callerAgentId
+        : undefined);
+    const fromAgent = "origin" in msg && msg.origin === "agent";
+    const config = await this.storedConfigOf(targetId);
+    if (!config?.importHold) return { refusal: null };
+    if (!fromAgent && this.isOwnerApp(source, claimedAgent)) {
+      // A message the owner's app queues for a held thread may later start its turn.
+      if (msg.type === "agent.queue.mutate.request" && "messageId" in msg.operation) {
+        this.agentManager.noteOwnerQueuedMessage(agentId, msg.operation.messageId);
+      }
+      return { refusal: null, ownerAppTarget: agentId };
+    }
+    return {
+      refusal: {
+        requestId,
+        error:
+          "This thread was brought in from outside Vorteo and is held. Only your own app can send it messages, answer its questions, schedule it or move it to another account until you lift the hold.",
+      },
+    };
+  }
+
+  /**
+   * Whether this request comes from the owner's own app, by the rule owner commands and the
+   * switch's history-lookup answer use. Requests that touch a folder outside Vorteo's accounts, and
+   * answers to a held thread, accept nothing else.
+   */
+  private isOwnerApp(source: object | undefined, callerAgentId?: string): boolean {
+    // The same rule as changing a thread's execution nodes or signing in to a provider: a direct,
+    // password-authenticated browser or mobile app, neither routed nor a host link. The
+    // command-line tool never counts, even with the daemon password.
+    if (!this.canMutateExecutionNodes(source)) return false;
+    return admitOwnerHistoryAnswer({
+      principalId: this.principalId,
+      credential: this.credentialFor(source),
+      routed: this.hostLinkFor(source) !== null,
+      callerAgentId,
+    });
+  }
+
+  /**
+   * The owner lifts the trust hold on a thread brought in from a folder. Only his own app may: the
+   * check runs before anything else, and the reply goes only to the connection that asked.
+   */
+  private async handleImportLiftHoldRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.lift_hold.request" }>,
+  ): Promise<void> {
+    const source = this.delivery.currentSource;
+    const reply = (lifted: boolean, code: string | null, error: string | null): void => {
+      this.delivery.reply({
+        type: "agent.import.lift_hold.response",
+        payload: { requestId: msg.requestId, agentId: msg.agentId, lifted, code, error },
+      });
+    };
+    if (!this.isOwnerApp(source)) {
+      reply(false, "owner_only", "Only your own app can lift this hold.");
+      return;
+    }
+    if (msg.acknowledged !== true) {
+      reply(false, "needs_acknowledgement", "Update the app to lift this hold.");
+      return;
+    }
+    try {
+      await ensureAgentLoaded(msg.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      await this.agentManager.liftImportHold(msg.agentId, { acknowledged: true });
+      reply(true, null, null);
+    } catch (error) {
+      reply(false, "failed", getErrorMessage(error));
+    }
+  }
+
   /**
    * Handle agent permission response from user
    */
@@ -9323,11 +9736,13 @@ export class Session {
     response: AgentPermissionResponse,
   ): Promise<void> {
     try {
+      const source = this.delivery.currentSource;
       await respondToAgentPermission({
         agentManager: this.agentManager,
         agentId,
         requestId,
         response,
+        ownerAdmitted: this.isOwnerApp(source),
         logger: this.sessionLogger,
       });
       // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09.
@@ -13135,6 +13550,12 @@ export class Session {
         agentStorage: this.agentStorage,
         logger: this.sessionLogger,
       });
+      // Its history was not written in Vorteo; a fork would carry it into a thread nobody holds.
+      if (snapshot.config.importHold) {
+        throw new Error(
+          "This thread was brought in from outside Vorteo; lift the hold before forking it.",
+        );
+      }
       const agentPayload = await this.buildAgentPayload(snapshot);
       const timeline = this.agentManager.fetchTimeline(msg.agentId, {
         direction: "tail",
