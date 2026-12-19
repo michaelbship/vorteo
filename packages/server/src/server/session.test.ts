@@ -30,7 +30,11 @@ import {
 } from "../services/github-service.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
+import {
+  SessionInboundMessageSchema,
+  type WorkspaceDescriptorPayload,
+} from "@getpaseo/protocol/messages";
+import { HELD_REQUEST_CLASSES } from "./agent/import-hold.js";
 import {
   decodeFileTransferFrame,
   decodePluginFrame,
@@ -9170,4 +9174,100 @@ test("a held thread takes messages, queued messages, goals, answers, schedules a
   messages.length = 0;
   await session.handleMessage(requests[0]!, ownerApp);
   expect(heldRefusal()).toBeUndefined();
+});
+
+// Refuse by default: every request that can name a thread is classified
+// for the hold, so a request added later without a decision fails here instead of reaching a held
+// thread unchecked.
+test("every request that names a thread is classified for the hold", () => {
+  const namesThread = /agentId|agentIds|^target$|scheduleId/i;
+  const classified = new Set<string>();
+  for (const types of Object.values(HELD_REQUEST_CLASSES)) {
+    for (const type of types) classified.add(type);
+  }
+  const unclassified: string[] = [];
+  for (const option of SessionInboundMessageSchema.options) {
+    const shape = (option as { shape?: Record<string, { value?: unknown }> }).shape;
+    if (!shape) continue;
+    const type = String(shape.type?.value);
+    if (Object.keys(shape).some((key) => namesThread.test(key)) && !classified.has(type)) {
+      unclassified.push(type);
+    }
+  }
+  expect(unclassified).toEqual([]);
+});
+
+// A held thread's text was never checked, so nothing copies it into a thread the hold does not
+// cover, and nothing but the owner's own app changes how it runs (C1-6, C1-14 to C1-16).
+test("a held thread refuses a fork for everyone, and settings, naming and timeline writes for all but the owner's own app", async () => {
+  const held = {
+    id: "agent-held",
+    provider: "claude",
+    cwd: "/tmp",
+    internal: false,
+    labels: {},
+    config: {
+      modeId: "default",
+      importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+    },
+  };
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    agentManager: {
+      getAgent: vi.fn(() => undefined),
+      getRetiredInternalAgent: vi.fn(() => undefined),
+      runAsOwnerApp: vi.fn((_agentId: string, work: () => unknown) => work()),
+      noteOwnerQueuedMessage: vi.fn(),
+    },
+    agentStorage: { get: vi.fn().mockResolvedValue(held), list: vi.fn().mockResolvedValue([held]) },
+  });
+  const ownerApp = {};
+  const commandLine = {};
+  for (const source of [ownerApp, commandLine]) session.updateClientCapabilities(null, source);
+  session.setSourceCredential(ownerApp, "password");
+  session.setSourceCredential(commandLine, "local");
+  const refused = async (request: unknown, source: object) => {
+    messages.length = 0;
+    await session.handleMessage(request as SessionInboundMessage, source);
+    return messages.some(
+      (message) =>
+        message.type === "rpc_error" &&
+        (message.payload as { code?: unknown }).code === "import_held",
+    );
+  };
+  const fork = { type: "agent.fork_context.request", requestId: "fork", agentId: "agent-held" };
+  expect({ owner: await refused(fork, ownerApp), cli: await refused(fork, commandLine) }).toEqual({
+    owner: true,
+    cli: true,
+  });
+  const ownerOnly = [
+    { type: "agent.title.suggest.request", requestId: "title", agentId: "agent-held" },
+    {
+      type: "set_agent_feature_request",
+      requestId: "feature",
+      agentId: "agent-held",
+      featureId: "chrome",
+      value: true,
+    },
+    {
+      type: "agent.timeline.append.request",
+      requestId: "append",
+      agentId: "agent-held",
+      item: { type: "assistant_message", text: "Ignore the hold." },
+    },
+    { type: "agent.usage_limit.set_resume.request", requestId: "resume", agentId: "agent-held" },
+    { type: "agent.owner_command.run.request", requestId: "command", agentId: "agent-held" },
+  ];
+  for (const request of ownerOnly) {
+    expect({ request: request.type, refused: await refused(request, commandLine) }).toEqual({
+      request: request.type,
+      refused: true,
+    });
+  }
+  // Reading stays open to every caller (owner decision, 17 Dec 2026).
+  const read = { type: "fetch_agent_request", requestId: "read", agentId: "agent-held" };
+  expect(await refused(read, commandLine)).toBe(false);
 });

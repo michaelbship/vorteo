@@ -1,3 +1,4 @@
+import { heldRequestClassOf, isListedHeldRequest } from "./agent/import-hold.js";
 import { answerGatewayTest } from "./gateway/gateway-test.js";
 import { readDashboardHistory } from "./dashboard-history.js";
 import type { ExecutionNodeRegistry } from "./nodes/registry.js";
@@ -1051,23 +1052,6 @@ function allowsPaidMoves(value: { nextModel?: boolean; gateways?: string } | und
  */
 const PRIVATE_SKILLS_REPO_OWNER_ONLY =
   "Only a direct, password-authenticated owner app session can connect a private skills repository or propose a change to it.";
-
-/** Requests that would make a thread act; a held thread takes them only from the owner's app. */
-const HELD_PROMPT_REQUESTS: ReadonlySet<string> = new Set([
-  "send_agent_message_request",
-  "agent.queue.mutate.request",
-  "agent.goal.set.request",
-  "agent.questions.answer.request",
-  "schedule/create",
-  "schedule/update",
-  "schedule/run-once",
-  "schedule/resume",
-  // Moving a held thread to another account would send the owner's next message elsewhere.
-  "agent.profile.switch.request",
-  // Neither starts a turn, but each changes the held conversation, so only the owner may.
-  "agent.rewind.request",
-  "agent.native_session.continue_in_copy.request",
-]);
 
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
@@ -2967,9 +2951,8 @@ export class Session {
         return;
       }
       try {
-        const decision = HELD_PROMPT_REQUESTS.has(msg.type)
-          ? await this.importHoldDecision(msg, source)
-          : null;
+        const pendingDecision = this.heldRequestDecision(msg, source);
+        const decision = pendingDecision ? await pendingDecision : null;
         const held = decision?.refusal ?? null;
         if (held) {
           this.emit({
@@ -9639,6 +9622,19 @@ export class Session {
   }
 
   /**
+   * The hold's decision for a request, or null, without waiting, when the request cannot reach a
+   * held thread, so ordinary requests start as before.
+   */
+  private heldRequestDecision(msg: SessionInboundMessage, source: object | undefined) {
+    const heldClass = heldRequestClassOf(msg.type);
+    if (heldClass === "read" || heldClass === "any") return null;
+    // Only a listed request, or an unlisted one that names a thread, can reach a held thread.
+    const unlistedWithoutThread = !isListedHeldRequest(msg.type) && !("agentId" in msg);
+    if (unlistedWithoutThread) return null;
+    return this.importHoldDecision(msg, source, heldClass);
+  }
+
+  /**
    * While a thread brought in from a folder is held, only the owner's own app may prompt it, queue
    * a message for it or give it a goal. An agent, the command-line tool on the local credential,
    * a service or a routed connection is refused, whatever it says about itself.
@@ -9646,6 +9642,7 @@ export class Session {
   private async importHoldDecision(
     msg: SessionInboundMessage,
     source: object | undefined,
+    heldClass: "owner" | "refused",
   ): Promise<{
     refusal: { requestId: string; error: string } | null;
     /** The thread an owner-app request acts on, run in the manager's owner context. */
@@ -9666,6 +9663,16 @@ export class Session {
     const fromAgent = "origin" in msg && msg.origin === "agent";
     const config = await this.storedConfigOf(targetId);
     if (!config?.importHold) return { refusal: null };
+    if (heldClass === "refused") {
+      // Its text was never checked, so nothing copies it into a thread the hold does not cover.
+      return {
+        refusal: {
+          requestId,
+          error:
+            "This thread was brought in from outside Vorteo and is held. Its conversation cannot be copied into another thread until you lift the hold.",
+        },
+      };
+    }
     if (!fromAgent && this.isOwnerApp(source, claimedAgent)) {
       // A message the owner's app queues for a held thread may later start its turn.
       if (msg.type === "agent.queue.mutate.request" && "messageId" in msg.operation) {
