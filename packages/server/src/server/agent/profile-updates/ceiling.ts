@@ -55,6 +55,8 @@ export async function profileUpdateCeilingRefusal(input: {
   onlyOwnerAnswers?: boolean;
   /** The settings' provider accounts, to name each side by provider type before the lookup. */
   providers?: Readonly<Record<string, ProviderAncestry>>;
+  /** What changes the thread, for the refusal's wording. */
+  action?: "update" | "switch";
 }): Promise<string | null> {
   const providers = input.providers ?? {};
   const supervisor = input.supervisor ? withProviderType(input.supervisor, providers) : null;
@@ -79,7 +81,9 @@ export async function profileUpdateCeilingRefusal(input: {
   // A clear narrowing needs no supervisor: it cannot give the thread anything it did not have.
   if (isClearNarrowing(before.child, after.child)) return null;
   if (!supervisor) {
-    return "This thread was started by another agent that is not running, so the access this update gives it cannot be checked against that agent. Send the update again with applyEffortAndPermissions set to false to apply its instruction and skill changes.";
+    return input.action === "switch"
+      ? "This thread was started by another agent that is not running, so the access this switch gives it cannot be checked against that agent. Switch it without a profile to keep its own settings."
+      : "This thread was started by another agent that is not running, so the access this update gives it cannot be checked against that agent. Send the update again with applyEffortAndPermissions set to false to apply its instruction and skill changes.";
   }
   const [supervised, supervisedAfter] = await Promise.all([
     buildComparison(dependencies, supervisor, child),
@@ -101,6 +105,9 @@ export async function profileUpdateCeilingRefusal(input: {
   );
   if (nowDecided.kind === "allowed") return null;
   const reasons = refusalReasons(supervised, supervisedAfter, wasRefused, nowDecided);
+  if (input.action === "switch") {
+    return `This switch would raise the thread's access above the agent it is judged against, or cannot be checked against it (${reasons.join(", ")}).`;
+  }
   return `This thread was started by another agent, and this update would raise its access above that agent's, or cannot be checked against it (${reasons.join(", ")}). You can still set its mode on the thread itself.`;
 }
 

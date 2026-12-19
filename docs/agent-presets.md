@@ -133,7 +133,7 @@ Results distinguish applied, already redeemed, no credit, and nothing to reset. 
 
 ## Switching to a named profile in the same provider family
 
-Coordinator switches to a named `profileId` within the same provider family preserve the source thread's permission mode and keep security-bearing features (`chrome`, `auto_accept`) fail-closed, while applying the target profile's effort and dropping neutral features the target model does not advertise (such as `service_tier` when switching to a model that lacks it). Plain same-family account moves without a `profileId` continue to preserve mode, effort, and features strictly.
+A thread put on a named `profileId` within the same provider family runs with that profile's permission mode, effort and features. Where the profile leaves one unset, the thread keeps its own value when the target supports it. When the target advertises features, the switch uses the advertised definitions to check support. When the target advertises none, the switch carries only the features explicitly saved on the selected profile. The result must stay within the access of the thread's creator and the agent requesting the switch. Moves without a `profileId` (usage rollover, account order, worker recovery, a frozen worker) keep the thread's mode, effort and features, and switches across provider families keep their existing mapping.
 
 ## Review boundaries
 

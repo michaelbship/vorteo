@@ -293,9 +293,8 @@ interface ResolvedCreateAgent {
 }
 
 /**
- * Keeps the source thread's settings on a profile switch. Within one provider family they carry
- * over unchanged. Across families (a coordinator rescuing a thread held at a usage limit or on an
- * unavailable account) they are mapped fail-closed by `profile-switch/cross-provider.ts`.
+ * Carries source settings across an account move and fills omitted settings on a named profile.
+ * Cross-family rescue maps the source settings through `profile-switch/cross-provider.ts`.
  */
 async function applyProfileSwitchPreservation(input: {
   dependencies: CreateAgentCommandDependencies;
@@ -328,19 +327,19 @@ async function applyProfileSwitchPreservation(input: {
     preservation.sourceProvider === resolved.provider ||
     Boolean(sourceFamily && sourceFamily === targetFamily);
   if (isSameFamily) {
+    const namedProfile = Boolean(config.profileId && !preservation.frozenWorker);
     // Account moves continue the selected execution model, even when it was previously unset.
-    // Keep this precedence local: ordinary creation and app switches retain profile defaults.
-    resolved.model = config.model ?? resolved.model ?? preservation.sourceModel ?? undefined;
+    // A named profile's resolved model wins over the model the request carried.
+    const requestedModel = namedProfile ? undefined : config.model;
+    resolved.model = requestedModel ?? resolved.model ?? preservation.sourceModel ?? undefined;
     if (!resolved.model) {
       throw new ProfileSwitchError(
         "Cannot establish the source model. Load the source thread to record its runtime model, or select an explicit model or a profile with a model before switching accounts.",
         "incompatible-target",
       );
     }
-    if (config.profileId && !preservation.frozenWorker) {
-      // Named-profile switches preserve the source permission mode (never widening) while
-      // applying the chosen profile's effort and filtering features to what the target model offers.
-      resolved.modeId = preservation.settings.modeId;
+    if (namedProfile) {
+      Object.assign(resolved, namedProfileSwitchSettings(preservation.settings, resolved));
       resolved.featureValues =
         await dependencies.agentManager.resolveSameFamilyProfileSwitchFeatures(
           resolved,
@@ -352,6 +351,7 @@ async function applyProfileSwitchPreservation(input: {
           modeId: resolved.modeId,
           thinkingOptionId: resolved.thinkingOptionId,
           featureValues: resolved.featureValues,
+          fromNamedProfile: true,
         },
         resolved,
         undefined,
@@ -455,6 +455,23 @@ export async function resolveProfileSwitchConfig(
   await captureLaunchPolicy(dependencies, sessionConfig, { requestedProfileId: config.profileId });
   bindings.assertCurrent();
   return sessionConfig;
+}
+
+/**
+ * A thread put on a named saved profile of its own provider family runs with that profile's
+ * settings: its permission mode and effort (features: resolveSameFamilyProfileSwitchFeatures).
+ * Where the profile leaves one unset, the thread keeps its own. So such a switch may widen or
+ * narrow; the access ceiling still judges the result (profile-switch/command.ts). The only copy
+ * of this rule: the switch command reads the settings this produces.
+ */
+export function namedProfileSwitchSettings(
+  thread: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId">,
+  profile: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId">,
+): Pick<AgentSessionConfig, "modeId" | "thinkingOptionId"> {
+  return {
+    modeId: profile.modeId ?? thread.modeId,
+    thinkingOptionId: profile.thinkingOptionId ?? thread.thinkingOptionId,
+  };
 }
 
 async function validateSharedLaunch(

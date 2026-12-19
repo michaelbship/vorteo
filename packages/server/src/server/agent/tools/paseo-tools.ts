@@ -2256,6 +2256,7 @@ function createToolCatalog(
               {
                 includeResult: true,
                 actor: { kind: "agent", id: caller.id },
+                serverId: options.serverId,
                 validateScope: async (source) => {
                   if (
                     source.cwd !== record.cwd ||

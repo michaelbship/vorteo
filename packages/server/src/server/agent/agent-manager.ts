@@ -439,6 +439,14 @@ interface ProfileSwitchPlan {
   record: ProfileSwitchRecord;
 }
 
+interface ProfileSwitchSettings extends Pick<
+  AgentSessionConfig,
+  "modeId" | "thinkingOptionId" | "featureValues"
+> {
+  /** The switch resolved a named profile in the same provider family. */
+  fromNamedProfile?: true;
+}
+
 export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
   config: AgentSessionConfig;
@@ -446,8 +454,8 @@ export interface AgentProfileSwitchInput {
   /** Server-local cooldown for automatic moves. */
   accountOrderReturnAfter?: string | null;
   carriedContextChars: number;
-  /** Effective source settings captured before profile resolution. */
-  preservedSettings?: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+  /** Effective settings the target must retain through session preparation. */
+  preservedSettings?: ProfileSwitchSettings;
   /** Stored source metadata used to admit fail-closed cross-provider quota/unavailable rescues. */
   crossProviderRescue?: CrossProviderRescueContext;
   /** Live settings captured by the command before any asynchronous target resolution. */
@@ -7191,15 +7199,21 @@ export class AgentManager {
         "incompatible-target",
       );
     }
-    await this.validateProfileSwitchFeatures(target, client);
+    await this.validateProfileSwitchFeatures(target, client, preserved.fromNamedProfile === true);
   }
 
   private async validateProfileSwitchFeatures(
     target: AgentSessionConfig,
     client: AgentClient,
+    fromNamedProfile: boolean,
   ): Promise<void> {
     const entries = Object.entries(target.featureValues ?? {});
     const features = (await client.listFeatures?.(target)) ?? [];
+    if (fromNamedProfile && features.length === 0) {
+      const explicit = this.explicitProfileSwitchFeatures(target);
+      if (entries.every(([id, value]) => Object.hasOwn(explicit, id) && explicit[id] === value))
+        return;
+    }
     if (features.some((feature) => !Object.hasOwn(target.featureValues ?? {}, feature.id))) {
       throw new ProfileSwitchError(
         "Incompatible target: effective source feature values are unknown.",
@@ -7234,10 +7248,11 @@ export class AgentManager {
   }
 
   /**
-   * Resolves effective feature values when switching to a named profile in the same provider
-   * family. Keeps security-bearing features fail-closed (never enabling chrome or auto_accept
-   * unless the source already had them), applies supported neutral profile features, and drops
-   * source features the target model does not advertise (such as service_tier on older models).
+   * Feature values for a thread put on a named profile of its own provider family: the profile's
+   * value where it sets a supported one, otherwise the thread's. If the target advertises no
+   * features, use only settings explicitly saved on the profile. Where neither sets a value, an
+   * access feature (owner-only or unattended) stays off and a feature outside the access table
+   * refuses the switch, as before. The access ceiling judges the result.
    */
   async resolveSameFamilyProfileSwitchFeatures(
     target: AgentSessionConfig,
@@ -7246,39 +7261,46 @@ export class AgentManager {
   ): Promise<Record<string, boolean | string>> {
     client ??= await this.requireAvailableClient({ provider: target.provider });
     const supportedFeatures = (await client.listFeatures?.(target)) ?? [];
+    if (supportedFeatures.length === 0) return this.explicitProfileSwitchFeatures(target);
     const resolved: Record<string, boolean | string> = {};
     for (const feature of supportedFeatures) {
-      const rule = FEATURE_TABLE[feature.id];
-      if (rule === "owner-only-when-true" || rule === "unattended-when-true") {
-        resolved[feature.id] = preservedFeatures?.[feature.id] === true;
-        continue;
-      }
-      if (rule === undefined) {
-        const fromSource = preservedFeatures?.[feature.id];
-        if (!this.isSupportedFeatureValue(feature, fromSource)) {
-          throw new ProfileSwitchError(
-            "Incompatible target: effective source feature values are unknown.",
-            "unknown-setting",
-          );
-        }
-        resolved[feature.id] = fromSource;
-        continue;
-      }
-      const fromProfile = target.featureValues?.[feature.id];
-      if (this.isSupportedFeatureValue(feature, fromProfile)) {
-        resolved[feature.id] = fromProfile;
-        continue;
-      }
-      const fromSource = preservedFeatures?.[feature.id];
-      if (this.isSupportedFeatureValue(feature, fromSource)) {
-        resolved[feature.id] = fromSource;
-        continue;
-      }
-      if (this.isSupportedFeatureValue(feature, feature.value)) {
-        resolved[feature.id] = feature.value;
-      }
+      const value = this.namedProfileFeatureValue(
+        feature,
+        target.featureValues?.[feature.id],
+        preservedFeatures?.[feature.id],
+      );
+      if (value !== undefined) resolved[feature.id] = value;
     }
     return resolved;
+  }
+
+  private explicitProfileSwitchFeatures(
+    target: AgentSessionConfig,
+  ): Record<string, boolean | string> {
+    const entries = Object.entries(target.profileLaunch?.profile.featureValues ?? {});
+    const settings = entries.filter((entry): entry is [string, boolean | string] => {
+      const [, value] = entry;
+      return typeof value === "boolean" || typeof value === "string";
+    });
+    return Object.fromEntries(settings);
+  }
+
+  private namedProfileFeatureValue(
+    feature: AgentFeature,
+    fromProfile: unknown,
+    fromThread: unknown,
+  ): boolean | string | undefined {
+    if (this.isSupportedFeatureValue(feature, fromProfile)) return fromProfile;
+    if (this.isSupportedFeatureValue(feature, fromThread)) return fromThread;
+    const rule = FEATURE_TABLE[feature.id];
+    if (rule === "owner-only-when-true" || rule === "unattended-when-true") return false;
+    if (rule === undefined) {
+      throw new ProfileSwitchError(
+        "Incompatible target: effective source feature values are unknown.",
+        "unknown-setting",
+      );
+    }
+    return this.isSupportedFeatureValue(feature, feature.value) ? feature.value : undefined;
   }
 
   private async switchAgentProfileInternal(
@@ -11119,6 +11141,54 @@ export class AgentManager {
       providers: input.settings.providers ?? {},
     });
     if (refusal) throw new Error(refusal);
+  }
+
+  /**
+   * The access ceiling for a thread put on a named saved profile: the settings it switches to may
+   * not raise it above the agent that started it, nor above the agent that asked for the switch.
+   * An owner-made thread switched by the owner has neither. Returns the refusal, or null.
+   */
+  async profileSwitchCeilingRefusal(input: {
+    agentId: string;
+    callerAgentId?: string;
+    next: { modeId?: string | null; featureValues?: Record<string, unknown> };
+    serverId?: string;
+    providers?: MutableDaemonConfig["providers"];
+  }): Promise<string | null> {
+    const live = this.agents.get(input.agentId);
+    const record = live ? null : await this.registry?.get(input.agentId);
+    if (!live && !record) return null;
+    const child = live
+      ? snapshotRecord(live)
+      : storedRecordForCeiling(record!, {
+          ...(structuredClone(record!.config) as AgentSessionConfig),
+          provider: record!.provider,
+        });
+    const judges = new Set(
+      [ceilingCreator(live ?? record!), input.callerAgentId].filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      ),
+    );
+    for (const judgeId of judges) {
+      // A thread that asks to switch itself is judged against itself as it is now.
+      const judge = judgeId === input.agentId ? null : this.agents.get(judgeId);
+      const self = judgeId === input.agentId ? child : null;
+      const refusal = await profileUpdateCeilingRefusal({
+        supervisor: judge ? snapshotRecord(judge) : self,
+        child,
+        change: {
+          ...(input.next.modeId !== undefined ? { modeId: input.next.modeId } : {}),
+          ...(input.next.featureValues !== undefined
+            ? { featureValues: input.next.featureValues }
+            : {}),
+        },
+        serverId: input.serverId,
+        providers: input.providers ?? {},
+        action: "switch",
+      });
+      if (refusal) return refusal;
+    }
+    return null;
   }
 
   private async assertProfileUpdateModeAllowed(

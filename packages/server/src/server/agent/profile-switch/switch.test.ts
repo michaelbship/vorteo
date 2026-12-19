@@ -710,10 +710,10 @@ test("an unloaded stored-unset mode preserves the known effective permission mod
         logger: createTestLogger(),
         getAgentProfiles: () => [
           {
+            // No permission setting of its own, so the thread keeps its known effective mode.
             id: "target",
             name: "Target",
             provider: "codex-second",
-            modeId: "bypassPermissions",
             thinkingOptionId: "high",
           },
         ],
@@ -925,8 +925,8 @@ test("coordinator switching keeps ordinary unset thinking and the current permis
           name: "Target",
           provider: "codex-second",
           model: "model",
-          modeId: "bypassPermissions",
-          // A switch never applies the target profile's Node selection (B-spec N14).
+          // No permission setting of its own, so the thread keeps its current mode. A switch
+          // never applies the target profile's Node selection.
           nodeAccess: { mode: "selected", nodeIds: ["node-other"] },
         },
       ],
@@ -1111,7 +1111,7 @@ test("switch preparation preserves effective settings over target profile defaul
   }
 });
 
-test("coordinator switch to a named profile applies profile thinking, drops unsupported features, and keeps mode and owner-only features fail-closed", async () => {
+test("a switch takes the named profile's model and settings even when the request names another model", async () => {
   const { workdir, storage, codex, second, manager, cleanup } = await fixture();
   try {
     codex.features = [
@@ -1150,7 +1150,10 @@ test("coordinator switch to a named profile applies profile thinking, drops unsu
           ],
         },
       ],
-      modes: [{ id: "bypassPermissions", label: "Bypass" }],
+      modes: [
+        { id: "bypassPermissions", label: "Bypass" },
+        { id: "default", label: "Default" },
+      ],
     };
     const agent = await manager.createAgent(
       {
@@ -1176,7 +1179,6 @@ test("coordinator switch to a named profile applies profile thinking, drops unsu
           model: "gpt-5.3-codex",
           modeId: "default",
           thinkingOptionId: "low",
-          // Attempts to turn on owner-only chrome — must remain false when source lacked it.
           featureValues: { chrome: true },
         },
       ],
@@ -1202,22 +1204,257 @@ test("coordinator switch to a named profile applies profile thinking, drops unsu
       }),
     ).rejects.toMatchObject({ code: "incompatible-target" });
 
-    // Named-profile switch applies the profile's thinking ("low"), drops unsupported service_tier,
-    // keeps the source permission mode ("bypassPermissions"), and keeps owner-only chrome off.
+    // A thread on a profile runs with that profile's settings: its thinking ("low"), its mode
+    // ("default") and its chrome; service_tier, which the target model lacks, is dropped.
     await switchAgentProfileCommand(dependencies, {
       agentId: agent.id,
       provider: "codex-second",
       profileId: "openai-max-planner",
+      model: "gpt-5.4",
       explanation: "Switch to planner profile",
     });
     expect(second.created[0]).toMatchObject({
       model: "gpt-5.3-codex",
-      modeId: "bypassPermissions",
+      modeId: "default",
       thinkingOptionId: "low",
-      featureValues: { chrome: false },
+      featureValues: { chrome: true },
     });
     expect(second.created[0]?.featureValues).not.toHaveProperty("service_tier");
     await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
+
+const NAMED_SWITCH_ROWS: Array<{
+  name: string;
+  threadMode: string;
+  profileMode: string | undefined;
+  profileId: string | undefined;
+  profileFeatureValues?: Record<string, boolean>;
+  agentAsks: boolean;
+  /** A feature outside the access table that only the target model offers. */
+  unknownTargetFeature?: boolean;
+  /** The thread was started by an agent in this mode; the owner asks for the switch. */
+  creatorMode?: string;
+  /** The request comes from a separate agent in this mode. */
+  callerMode?: string;
+  ordinary?: boolean;
+  preservesOmittedSettings?: boolean;
+  expected: string | "refused";
+}> = [
+  {
+    name: "a profile that asks first narrows a thread with full access",
+    threadMode: "full-access",
+    profileMode: "auto",
+    profileId: "planner",
+    agentAsks: false,
+    expected: "auto",
+  },
+  {
+    name: "an ordinary owner switch can widen a thread without a creator or caller",
+    threadMode: "auto",
+    profileMode: "full-access",
+    profileId: "planner",
+    agentAsks: false,
+    ordinary: true,
+    expected: "full-access",
+  },
+  {
+    name: "an ordinary owner switch retains settings omitted by the profile",
+    threadMode: "auto",
+    profileMode: undefined,
+    profileId: "planner",
+    agentAsks: false,
+    ordinary: true,
+    preservesOmittedSettings: true,
+    expected: "auto",
+  },
+  {
+    name: "an automatic move with no profile keeps everything",
+    threadMode: "full-access",
+    profileMode: "auto",
+    profileId: undefined,
+    agentAsks: false,
+    expected: "full-access",
+  },
+  {
+    name: "a target feature outside the access table that neither side sets refuses",
+    threadMode: "auto",
+    profileMode: "auto",
+    profileId: "planner",
+    agentAsks: false,
+    unknownTargetFeature: true,
+    expected: "refused",
+  },
+  {
+    name: "an ordinary owner switch cannot exceed the creator's access",
+    threadMode: "auto",
+    profileMode: "full-access",
+    profileId: "planner",
+    agentAsks: false,
+    creatorMode: "auto",
+    ordinary: true,
+    expected: "refused",
+  },
+  {
+    name: "an ordinary owner switch cannot exceed the requesting agent's access",
+    threadMode: "auto",
+    profileMode: "full-access",
+    profileId: "planner",
+    agentAsks: false,
+    callerMode: "auto",
+    ordinary: true,
+    expected: "refused",
+  },
+  {
+    name: "the creator ceiling checks a saved feature when the target lists none",
+    threadMode: "auto",
+    profileMode: "auto",
+    profileId: "planner",
+    profileFeatureValues: { chrome: true },
+    agentAsks: false,
+    creatorMode: "auto",
+    ordinary: true,
+    expected: "refused",
+  },
+  {
+    name: "a thread may not widen itself through a switch",
+    threadMode: "auto",
+    profileMode: "full-access",
+    profileId: "planner",
+    agentAsks: true,
+    expected: "refused",
+  },
+];
+
+async function expectedNamedSwitchRefusal(input: {
+  row: (typeof NAMED_SWITCH_ROWS)[number];
+  manager: AgentManager;
+  agentId: string;
+  callerAgentId: string | undefined;
+  serverId: string;
+}) {
+  const { row, manager, agentId, callerAgentId, serverId } = input;
+  if (row.expected !== "refused") return null;
+  if (row.unknownTargetFeature) return { code: "unknown-setting" };
+  const message = await manager.profileSwitchCeilingRefusal({
+    agentId,
+    callerAgentId: row.agentAsks ? agentId : callerAgentId,
+    next: { modeId: row.profileMode ?? null, featureValues: row.profileFeatureValues ?? {} },
+    serverId,
+  });
+  expect(message).toEqual(expect.any(String));
+  return { code: "incompatible-target", message };
+}
+
+test.each(NAMED_SWITCH_ROWS)("named-profile switch: $name", async (row) => {
+  const { workdir, storage, codex, second, manager, cleanup } = await fixture();
+  try {
+    const modes = [
+      { id: "auto", label: "Auto" },
+      { id: "full-access", label: "Full access" },
+    ];
+    second.catalog = { ...second.catalog, modes };
+    if (row.preservesOmittedSettings) {
+      second.catalog.models = [
+        {
+          provider: second.provider,
+          id: "model",
+          label: "Model",
+          thinkingOptions: [{ id: "high", label: "High" }],
+        },
+      ];
+      codex.features = [{ type: "toggle", id: "chrome", label: "Chrome", value: false }];
+      second.features = [{ type: "toggle", id: "chrome", label: "Chrome", value: true }];
+    }
+    if (row.unknownTargetFeature)
+      second.features = [{ type: "toggle", id: "made_up_feature", label: "Made up", value: true }];
+    const supervisorMode = row.creatorMode ?? row.callerMode;
+    const supervisor = supervisorMode
+      ? await manager.createAgent(
+          { provider: "codex", cwd: workdir, model: "model", modeId: supervisorMode },
+          undefined,
+          { workspaceId: undefined },
+        )
+      : null;
+    const agent = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        model: "model",
+        modeId: row.threadMode,
+        ...(row.preservesOmittedSettings
+          ? { thinkingOptionId: "high", featureValues: { chrome: false } }
+          : {}),
+      },
+      undefined,
+      { workspaceId: undefined, createdByAgentId: row.creatorMode ? supervisor?.id : undefined },
+    );
+    const dependencies = {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+      getAgentProfiles: () => [
+        {
+          id: "planner",
+          name: "Planner",
+          provider: "codex-second",
+          model: "model",
+          featureValues: row.profileFeatureValues,
+          ...(row.profileMode ? { modeId: row.profileMode } : {}),
+        },
+      ],
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(
+          input: Parameters<ProviderSnapshotManager["resolveCreateConfig"]>[0],
+        ) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    };
+    const serverId = "server-under-test";
+    const callerAgentId = row.callerMode ? supervisor?.id : undefined;
+    const refusal = await expectedNamedSwitchRefusal({
+      row,
+      manager,
+      agentId: agent.id,
+      callerAgentId,
+      serverId,
+    });
+    const switching = switchAgentProfileCommand(
+      dependencies,
+      {
+        agentId: agent.id,
+        provider: "codex-second",
+        ...(row.profileId ? { profileId: row.profileId } : {}),
+        ...(row.ordinary ? {} : { explanation: row.name }),
+      },
+      {
+        serverId,
+        ...(row.agentAsks ? { actor: { kind: "agent" as const, id: agent.id } } : {}),
+        ...(row.ordinary ? { actor: { kind: "principal" as const, id: "owner" } } : {}),
+        callerAgentId,
+      },
+    );
+    if (refusal) {
+      await expect(switching).rejects.toMatchObject(refusal);
+      expect(second.created).toHaveLength(0);
+    } else {
+      await switching;
+      expect(second.created[0]?.modeId).toBe(row.expected);
+      if (row.preservesOmittedSettings) {
+        expect(second.created[0]).toMatchObject({
+          thinkingOptionId: "high",
+          featureValues: { chrome: false },
+        });
+      }
+    }
+    await manager.closeAgent(agent.id).catch(() => undefined);
   } finally {
     cleanup();
   }
@@ -3888,10 +4125,10 @@ test.each([
 
 test.each([
   {
-    scenario: "explicit beats profile",
+    scenario: "named profile beats an explicit model",
     explicit: SOURCE_MODEL,
     profile: TARGET_DEFAULT,
-    expected: SOURCE_MODEL,
+    expected: TARGET_DEFAULT,
   },
   {
     scenario: "profile beats source",

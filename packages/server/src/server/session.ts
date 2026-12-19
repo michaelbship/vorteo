@@ -7210,6 +7210,8 @@ export class Session {
           {
             includeResult: true,
             actor: { kind: "principal", id: actorId, label: actorLabel },
+            ...(msg.callerAgentId ? { callerAgentId: msg.callerAgentId } : {}),
+            serverId: this.serverId,
             ...(ownerHistoryLookups !== undefined ? { ownerHistoryLookups } : {}),
             // Only requests that carry a source precondition check scope.
             validateScope: sourceScope
