@@ -4,6 +4,9 @@ import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { expect, test } from "vitest";
 import {
   MAX_ACCEPT_LINES,
+  SHORT_COMMAND_MAX_CHARS,
+  SHORT_COMMAND_MAX_LINES,
+  classifyApprovalCommand,
   collectGlobalOpenQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
@@ -717,6 +720,71 @@ test("supervised subagent bypass safety stops surface immediately while ordinary
   // Pending-archive threads do not trigger the safety dot.
   const archivedHosts = [{ ...hosts[0], pendingArchive: new Set(["worker"]) }];
   expect(hasOwnerVisibleSafetyStop(archivedHosts)).toBe(false);
+});
+
+function classifyTool(command: string) {
+  return classifyApprovalCommand(command, "tool", { command });
+}
+
+test("classifyApprovalCommand enforces short-command security boundaries", () => {
+  expect(SHORT_COMMAND_MAX_LINES).toBe(4);
+  expect(SHORT_COMMAND_MAX_CHARS).toBe(220);
+
+  // Clean short commands (1-4 lines, <= 220 chars) show in full immediately.
+  const fourLines = "line 1\nline 2\nline 3\nline 4";
+  expect(classifyTool(fourLines)).toMatchObject({
+    escaped: false,
+    tooLong: false,
+    answerableHere: true,
+    isShortCommand: true,
+    showFullImmediately: true,
+  });
+  expect(classifyTool("x".repeat(220)).showFullImmediately).toBe(true);
+
+  // 5 lines or 221 chars require expanding and reading to the end.
+  expect(classifyTool(`${fourLines}\nline 5`)).toMatchObject({
+    isShortCommand: false,
+    showFullImmediately: false,
+  });
+  expect(classifyTool("x".repeat(221))).toMatchObject({
+    isShortCommand: false,
+    showFullImmediately: false,
+  });
+
+  // Hidden/control/bidi characters never allow immediate Accept.
+  for (const sneaky of ["ls\rrm -rf /", "echo \u202Eevil", "r\u200Bm -rf /", "ls\r\npwd"]) {
+    expect(classifyTool(sneaky)).toMatchObject({
+      escaped: true,
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+  }
+  // Tabs and unusual spaces can keep a long run from wrapping, hiding its end.
+  for (const unbroken of ["echo a\u00A0b", "ls\t-la", "echo\u3000x"]) {
+    expect(classifyTool(unbroken)).toMatchObject({
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+  }
+
+  // A blank command, or a command beside other input the card does not show, is not short.
+  for (const blank of ["", "   ", "\n"])
+    expect(classifyTool(blank)).toMatchObject({ isShortCommand: false });
+  for (const input of [undefined, {}, { command: "ls", cwd: "/" }, { file_path: "a.txt" }])
+    expect(classifyApprovalCommand("ls", "tool", input)).toMatchObject({
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+
+  // >200 lines stays tooLong and non-tool approvals stay non-answerable here.
+  expect(classifyTool(Array.from({ length: 201 }, () => "echo hi").join("\n"))).toMatchObject({
+    tooLong: true,
+    showFullImmediately: false,
+  });
+  expect(classifyApprovalCommand("rm -rf tmp", "plan", { command: "rm -rf tmp" })).toMatchObject({
+    answerableHere: false,
+    showFullImmediately: false,
+  });
 });
 
 test("extractSafetyDetails trims deleteFinding and sanitizes raw ANSI/bidi decisionReason fallback", () => {
