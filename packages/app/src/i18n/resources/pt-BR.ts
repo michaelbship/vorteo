@@ -2658,6 +2658,12 @@ export const ptBR: TranslationResources = {
   sidebarCallout: {
     dismiss: "Dispensar",
   },
+  staleInterface: {
+    title: "Esta aba está desatualizada",
+    description:
+      "O Vorteo mudou desde que esta aba foi carregada, então alguns botões podem não funcionar. Recarregue quando quiser.",
+    reload: "Recarregar",
+  },
   buildQueue: {
     counts: "{{running}} em execução · {{waiting}} aguardando",
     holdsUp: "segura {{n}} conversas",

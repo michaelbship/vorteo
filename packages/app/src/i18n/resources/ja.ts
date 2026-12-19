@@ -2614,6 +2614,12 @@ export const ja: TranslationResources = {
   sidebarCallout: {
     dismiss: "閉じる",
   },
+  staleInterface: {
+    title: "このタブは最新ではありません",
+    description:
+      "このタブを読み込んだ後に Vorteo が更新されたため、一部のボタンが動作しない場合があります。準備ができたら再読み込みしてください。",
+    reload: "再読み込み",
+  },
   buildQueue: {
     counts: "実行中 {{running}} · 待機中 {{waiting}}",
     holdsUp: "{{n}} スレッドを待たせています",

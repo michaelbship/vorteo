@@ -48,6 +48,8 @@ import { OwnerCommandLedger } from "../../owner-command/owner-command-ledger.js"
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { claudeProjectDirSync } from "../providers/claude/project-dir.js";
 import {
+  explainOutdatedAppRefusal,
+  OUTDATED_APP_SWITCH_ERROR,
   selectProfileSwitchCandidates,
   switchAgentProfileCommand,
   type ProfileSwitchTarget,
@@ -2685,6 +2687,16 @@ test.each(["permission", "running"])("a switch refuses while busy (%s)", async (
     await manager.flush();
     cleanup();
   }
+});
+
+test("only an out-of-date app is told to reload when a busy thread refuses its switch", () => {
+  const busy = { agentId: "a", outcome: "refused", error: "Wait", refusalCode: "busy" } as const;
+  const outdated = { ownerApp: true, stopsTurn: false };
+  expect(explainOutdatedAppRefusal(busy, outdated).error).toBe(OUTDATED_APP_SWITCH_ERROR);
+  expect(explainOutdatedAppRefusal(busy, { ownerApp: true, stopsTurn: true })).toBe(busy);
+  expect(explainOutdatedAppRefusal(busy, { ownerApp: false, stopsTurn: false })).toBe(busy);
+  const other = { ...busy, refusalCode: "target-unavailable" };
+  expect(explainOutdatedAppRefusal(other, outdated)).toBe(other);
 });
 
 test("a thread whose retained history is missing still loads with its switch marker", async () => {

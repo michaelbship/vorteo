@@ -2645,6 +2645,11 @@ export const zhCN: TranslationResources = {
   sidebarCallout: {
     dismiss: "关闭",
   },
+  staleInterface: {
+    title: "此标签页已过期",
+    description: "自此标签页加载以来 Vorteo 已有更新，部分按钮可能无法使用。准备好后请重新加载。",
+    reload: "重新加载",
+  },
   buildQueue: {
     counts: "{{running}} 个运行中 · {{waiting}} 个等待中",
     holdsUp: "阻塞 {{n}} 个线程",

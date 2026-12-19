@@ -188,6 +188,24 @@ export function profileSwitchRefusalCode(error: unknown): string {
   return error instanceof ProfileSwitchError ? error.code : "error";
 }
 
+/** Shown instead of the busy refusal when the requesting app predates stop-turn switching. */
+export const OUTDATED_APP_SWITCH_ERROR =
+  "This Vorteo tab or app is out of date. Reload or update it, then try again.";
+
+/**
+ * An app from before stop-turn switching cancels the turn and then sends a plain switch. When the
+ * thread is still busy, "wait for the turn" is advice its dialog cannot act on: the button keeps
+ * failing until the page is reloaded. Say so. Current apps and non-app callers keep the refusal.
+ */
+export function explainOutdatedAppRefusal(
+  result: AgentProfileSwitchResult,
+  client: { ownerApp: boolean; stopsTurn: boolean },
+): AgentProfileSwitchResult {
+  if (result.outcome !== "refused" || result.refusalCode !== "busy") return result;
+  if (!client.ownerApp || client.stopsTurn) return result;
+  return { ...result, error: OUTDATED_APP_SWITCH_ERROR };
+}
+
 /**
  * Coordinator requests, from the agent tool or CLI, always carry an explanation for the journal.
  * Ordinary app switches keep their existing behaviour, including switching provider families.

@@ -7,6 +7,7 @@ import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { InstallationRestartBanner } from "@/execution-installation/panel";
+import { StaleInterfaceNotice } from "@/execution-installation/stale-interface-notice";
 import { SidebarCalloutViewport } from "@/contexts/sidebar-callout-context";
 import { usePathname } from "expo-router";
 import { FloatingCalloutPresentation } from "./sidebar-callout";
@@ -54,6 +55,7 @@ function OperationalNotices() {
         <View>
           <FloatingCalloutPresentation>
             <InstallationRestartBanner placement="floating" />
+            <StaleInterfaceNotice />
             <SidebarCalloutViewport />
             {__DEV__ && isWeb && typeof document !== "undefined" ? (
               <DevelopmentConsoleErrorNotice />

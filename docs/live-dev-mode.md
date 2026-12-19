@@ -53,6 +53,15 @@ A broken live edit must never lock the owner out of the interface they use to fi
 - **Version.** After `commit`, `promote`, `sync` and `prepare`, the command writes the gitignored `packages/app/src/utils/live-revision.local.json`: the app version and how many commits the live branch carries past the commit that set it. The sidebar footer reads it through Metro's `require.context` and shows `v<version>+N`, updating through Fast Refresh. `live-dev revision` rewrites it on demand. Uncommitted edits do not count. Static exports never have the file, so Reliable mode shows the plain version.
 - **Delivery.** `live/main` reaches GitHub `main` through the build role's usual pull request, the same day. The build role merges `origin/main` back with `live-dev sync` afterwards.
 
+## Out-of-date tabs
+
+A tab keeps running the interface it loaded. After a publication, a release or a promotion it can lack buttons and requests the installation now expects, so the web app checks once a minute while the tab is visible, and again when the tab becomes visible, whether the installation still serves what the tab loaded. It fetches the app page from its own origin and compares:
+
+- **Published interface.** The page's content-named entry scripts under `/_expo/static/js/web/`. The tab is current while it holds every entry the page names; lazily loaded chunks share that path, so extra scripts in the tab mean nothing.
+- **Live interface.** The live checkout's commit. The coordinator reads `head` from `live-revision.local.json` and stamps it into the proxied page as `<meta name="vorteo-live-revision">`; the tab reads the same record through Metro, which Fast Refresh keeps current while the tab is connected. A tab that missed updates, for example after sleeping through a dev server restart, falls behind.
+
+A difference must be seen twice, twenty seconds apart, before the sidebar shows **This tab is out of date** with a **Reload** button, so a tab that Fast Refresh is about to catch up stays quiet. The notice can be dismissed until the served interface changes again, and the app never reloads by itself. A failed fetch, a sign-in page, or a tab and page of different kinds (a published tab opened with `?interface=safe` on a Lab, or a live tab while the static fallback is served) shows nothing. Uncommitted edits in the live checkout do not change its commit, so they do not count. Native apps do not check. See [the comparison](../packages/app/src/execution-installation/stale-interface.ts) and [the notice](../packages/app/src/execution-installation/stale-interface-notice.web.tsx).
+
 ## Live console errors and self-healing
 
 Every Lab installation captures browser runtime errors without requiring browser automation. While the owner's tab holds `/hot` open — across desktop browsers, Safari/WebKit, mobile PWAs, `.ts.net` addresses and custom domains — `packages/app/src/development/console-errors.ts` captures `console.error`, uncaught `window` errors and `unhandledrejection` events and forwards them through Metro into `<stateDir>/live-dev/metro.log`.

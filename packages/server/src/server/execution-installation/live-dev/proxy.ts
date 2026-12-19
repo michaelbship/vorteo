@@ -86,6 +86,18 @@ export function injectLiveDevMarker(html: string): string {
   return injectBeforeBodyEnd(html, liveDevIndicatorHtml("live"));
 }
 
+/**
+ * Stamps the live checkout's commit into the page. A tab compares it with the revision its own
+ * bundle carries, which Fast Refresh keeps current, and offers a reload when it has fallen
+ * behind. The indicator element stays as it is: tabs already open match its exact text.
+ */
+export function injectLiveRevision(html: string, head: string | null): string {
+  if (!head || !/^[0-9a-f]{7,64}$/.test(head)) return html;
+  const end = html.indexOf("</head>");
+  if (end < 0) return html;
+  return `${html.slice(0, end)}<meta name="vorteo-live-revision" content="${head}">${html.slice(end)}`;
+}
+
 /** Which indicator a static page shows while the installation is in Live dev mode. */
 function staticIndicatorState(
   req: Request,
@@ -118,6 +130,8 @@ export interface LiveDevProxyOptions {
    * presents itself as the canonical one on this loopback hop. Absent forwards the request's own.
    */
   upstreamHost?: string;
+  /** The live checkout's commit as last recorded for the app, or null when unknown. */
+  liveRevision?: () => Promise<string | null>;
 }
 
 function fetchPage(port: number, req: Request, upstreamHost?: string): Promise<string | null> {
@@ -290,8 +304,9 @@ async function servePage(
       return;
     }
     delete res.locals[INJECTED_BODY_HTML];
+    const revision = (await options.liveRevision?.().catch(() => null)) ?? null;
     const result = await prepareWebUiHtml({
-      html: injectLiveDevMarker(html),
+      html: injectLiveDevMarker(injectLiveRevision(html, revision)),
       req,
       label: options.label,
       installation: options.installation(),

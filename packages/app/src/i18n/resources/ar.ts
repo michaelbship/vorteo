@@ -2604,6 +2604,12 @@ export const ar: TranslationResources = {
   sidebarCallout: {
     dismiss: "رفض",
   },
+  staleInterface: {
+    title: "هذا التبويب قديم",
+    description:
+      "تغيّر Vorteo منذ تحميل هذا التبويب، لذا قد لا تعمل بعض الأزرار. أعد التحميل عندما تكون جاهزًا.",
+    reload: "إعادة التحميل",
+  },
   buildQueue: {
     counts: "قيد التشغيل: {{running}} · بانتظار الدور: {{waiting}}",
     holdsUp: "يؤخر محادثات: {{n}}",

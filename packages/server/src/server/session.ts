@@ -11,7 +11,7 @@ import { normalizeGitOptions } from "./worktree-session.js";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { SidebarStateStore } from "./sidebar-state/store.js";
-import type { HeldRestart } from "@getpaseo/protocol/messages";
+import type { AgentProfileSwitchResult, HeldRestart } from "@getpaseo/protocol/messages";
 import { previewAutomaticPrimary } from "./system-project/launch-selection.js";
 import type { MaintenanceRestartBridge } from "./maintenance-restart-channel.js";
 import {
@@ -255,7 +255,10 @@ import {
   type PresetFencePath,
   type PresetFenceRequest,
 } from "./agent/lead-launch/fence.js";
-import { switchAgentProfileCommand } from "./agent/profile-switch/command.js";
+import {
+  explainOutdatedAppRefusal,
+  switchAgentProfileCommand,
+} from "./agent/profile-switch/command.js";
 import { admitOwnerHistoryAnswer } from "./agent/history/owner-answer.js";
 import {
   FACTORY_OWNER_ONLY_CODE,
@@ -6774,6 +6777,22 @@ export class Session {
     });
   }
 
+  /** A plain switch; an out-of-date app learns why a busy thread keeps refusing it. */
+  private async switchProfileForApp(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    switchProfile: () => Promise<AgentProfileSwitchResult>,
+    socket?: object,
+  ): Promise<AgentProfileSwitchResult> {
+    const result = await switchProfile();
+    if (msg.dryRun || msg.callerAgentId !== undefined) return result;
+    return explainOutdatedAppRefusal(result, {
+      ownerApp: this.isOwnerAccountOrderSend(),
+      stopsTurn: socket
+        ? this.supportsForSource(CLIENT_CAPS.profileSwitchStopTurn, socket)
+        : this.supports(CLIENT_CAPS.profileSwitchStopTurn),
+    });
+  }
+
   private async handleAgentProfileSwitchRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
     socket?: object,
@@ -6846,7 +6865,7 @@ export class Session {
       }
       const result = msg.stopTurn
         ? await this.stopAndSwitchProfile(msg, switchProfile)
-        : await switchProfile();
+        : await this.switchProfileForApp(msg, switchProfile, socket);
       this.emit({
         type: "agent.profile.switch.response",
         payload: {
