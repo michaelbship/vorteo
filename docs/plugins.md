@@ -847,7 +847,7 @@ infers (among them `selection`, which tints the selected sidebar row and the act
 `surfaceSidebarSelected` and `surfaceSelectedTab`, `panel`, the cards' `surfacePanel`, and
 `accentHover`, the primary button's hover fill, which otherwise follows `accentBright`;
 `accentText`, `sidebarHover`, `selectedTab` and `destructiveForeground`, for accent-coloured text,
-the hovered sidebar row, the active tab apart from `selection` and the label on destructive
+the hovered sidebar row, the active tab apart from `selection` (a docked frame's active tab takes the thread shade, joining the thread below it) and the label on destructive
 buttons, where the derived value reads poorly; a plugin theme's logo is a gradient from its text
 colour to its accent text, in a light theme only once it sets `accentText`),
 `status` replaces the status family (badge tints derive from it), `signalMarks: "colored"`

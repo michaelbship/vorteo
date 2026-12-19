@@ -54,12 +54,14 @@ const testTheme = {
     declared: false,
     cardShadow: {
       shadowColor: "transparent",
+      shadowOpacity: 0,
       shadowOffset: { width: 0, height: 0 },
       shadowRadius: 0,
       elevation: 0,
     },
     subagentShadow: {
       shadowColor: "transparent",
+      shadowOpacity: 0,
       shadowOffset: { width: 0, height: 0 },
       shadowRadius: 0,
       elevation: 0,

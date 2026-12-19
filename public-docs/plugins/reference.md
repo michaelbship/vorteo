@@ -1310,25 +1310,25 @@ diff, syntax, terminal, and shadow derivation.
 
 These optional colors refine tones the palette otherwise derives. Omit any you do not need.
 
-| Color                   | Becomes                                                                             | Default                       |
-| ----------------------- | ----------------------------------------------------------------------------------- | ----------------------------- |
-| `sidebar`               | Navigation, the composer and, unless `panel` is set, the cards                      | `background`; light `control` |
-| `fill`                  | Secondary buttons, selected segments, status pills, meter tracks                    | `border`                      |
-| `strongFill`            | Secondary button hover and the light sidebar's selected row                         | `ring`                        |
-| `strongBorder`          | Outline button borders                                                              | `border`                      |
-| `accentBright`          | Primary button hover and, in dark themes, links and accent text                     | `accent`                      |
-| `accentHover`           | Primary button hover only, under `accentForeground`                                 | `accentBright`                |
-| `accentForeground`      | Text and icons on accent fills                                                      | `background`                  |
-| `faintForeground`       | The quietest text and passive chrome                                                | `ring`                        |
-| `destructive`           | Destructive buttons and text                                                        | The built-in red              |
-| `terminalBlack`         | Terminal ANSI black                                                                 | `control`; light `foreground` |
-| `terminalBrightBlack`   | Terminal ANSI bright black, which shells use for dim text                           | `ring`                        |
-| `selection`             | The selected sidebar row and the active workspace tab                               | The theme's selected grey     |
-| `panel`                 | Cards in the card column                                                            | `sidebar`                     |
-| `accentText`            | Accent-colored text, and the end of the logo gradient (light themes: only when set) | `accent`; dark `accentBright` |
-| `sidebarHover`          | A hovered sidebar row                                                               | The theme's hover grey        |
-| `selectedTab`           | The active workspace tab, apart from `selection`                                    | `selection`                   |
-| `destructiveForeground` | Text and icons on destructive buttons                                               | The built-in value            |
+| Color                   | Becomes                                                                                                      | Default                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| `sidebar`               | Navigation, the composer and, unless `panel` is set, the cards                                               | `background`; light `control` |
+| `fill`                  | Secondary buttons, selected segments, status pills, meter tracks                                             | `border`                      |
+| `strongFill`            | Secondary button hover and the light sidebar's selected row                                                  | `ring`                        |
+| `strongBorder`          | Outline button borders                                                                                       | `border`                      |
+| `accentBright`          | Primary button hover and, in dark themes, links and accent text                                              | `accent`                      |
+| `accentHover`           | Primary button hover only, under `accentForeground`                                                          | `accentBright`                |
+| `accentForeground`      | Text and icons on accent fills                                                                               | `background`                  |
+| `faintForeground`       | The quietest text and passive chrome                                                                         | `ring`                        |
+| `destructive`           | Destructive buttons and text                                                                                 | The built-in red              |
+| `terminalBlack`         | Terminal ANSI black                                                                                          | `control`; light `foreground` |
+| `terminalBrightBlack`   | Terminal ANSI bright black, which shells use for dim text                                                    | `ring`                        |
+| `selection`             | The selected sidebar row and the active workspace tab                                                        | The theme's selected grey     |
+| `panel`                 | Cards in the card column                                                                                     | `sidebar`                     |
+| `accentText`            | Accent-colored text, and the end of the logo gradient (light themes: only when set)                          | `accent`; dark `accentBright` |
+| `sidebarHover`          | A hovered sidebar row                                                                                        | The theme's hover grey        |
+| `selectedTab`           | The active workspace tab, apart from `selection`; a docked frame's active tab takes the thread shade instead | `selection`                   |
+| `destructiveForeground` | Text and icons on destructive buttons                                                                        | The built-in value            |
 
 Further optional fields change more than color:
 

@@ -25,6 +25,8 @@ export type DepthBackdropToken =
 
 export interface DepthShadow {
   readonly shadowColor: string;
+  /** The colour carries the alpha; iOS still needs an opacity, which defaults to zero there. */
+  readonly shadowOpacity: number;
   readonly shadowOffset: { readonly width: number; readonly height: number };
   readonly shadowRadius: number;
   readonly elevation: number;
@@ -42,6 +44,7 @@ export interface ThemeDepth {
 
 const FLAT_SHADOW: DepthShadow = {
   shadowColor: "transparent",
+  shadowOpacity: 0,
   shadowOffset: { width: 0, height: 0 },
   shadowRadius: 0,
   elevation: 0,
@@ -62,12 +65,14 @@ const LIGHT_DEPTH: ThemeDepth = {
   declared: true,
   cardShadow: {
     shadowColor: "rgba(0, 0, 0, 0.04)",
+    shadowOpacity: 1,
     shadowOffset: { width: 0, height: 1 },
     shadowRadius: 2,
     elevation: 1,
   },
   subagentShadow: {
     shadowColor: "rgba(0, 0, 0, 0.05)",
+    shadowOpacity: 1,
     shadowOffset: { width: 0, height: 1 },
     shadowRadius: 4,
     elevation: 2,
@@ -82,6 +87,7 @@ const LIGHT_PAPER_DEPTH: ThemeDepth = {
   ...LIGHT_DEPTH,
   subagentShadow: {
     shadowColor: "rgba(0, 0, 0, 0.07)",
+    shadowOpacity: 1,
     shadowOffset: { width: 0, height: 2 },
     shadowRadius: 6,
     elevation: 3,

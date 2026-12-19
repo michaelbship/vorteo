@@ -1068,12 +1068,12 @@ function dockedTabsHeaderHeight(baseHeaderHeight: number, docked: boolean, host:
   return docked && host !== "explorer" ? baseHeaderHeight - 1 : baseHeaderHeight;
 }
 
-/** A docked main tab row sits in the sidebar tone, so its scroll shades fade into that. */
+/** A docked main tab row sits in the workspace shade, so its scroll shades fade into that. */
 function dockedScrollShadeBackdrop(
   rail: WorkspaceTabRailSurface,
   docked: boolean,
-): WorkspaceTabRailSurface {
-  return docked && rail === "surface" ? "sidebar" : rail;
+): WorkspaceTabRailSurface | "workspace" {
+  return docked && rail === "surface" ? "workspace" : rail;
 }
 
 function ResolvedWorkspaceDesktopTabsRow({

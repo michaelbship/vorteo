@@ -244,6 +244,13 @@ describe("plugin theme palettes", () => {
     expect(logoPalette(own).end).toBe("#f5c2e7");
     const latte = collectPluginThemes([installed("host-a", [LATTE])], hosts)[0].theme;
     expect(logoPalette(latte).mode).toBe("rainbow");
+    // Spelling the accent differently is not a different accent text.
+    const sameText: PluginThemeContribution = {
+      ...LATTE,
+      colors: { ...LATTE.colors, accentText: LATTE.colors.accent?.toUpperCase() },
+    };
+    const sameLatte = collectPluginThemes([installed("host-a", [sameText])], hosts)[0].theme;
+    expect(logoPalette(sameLatte).mode).toBe("rainbow");
     const latteText: PluginThemeContribution = {
       ...LATTE,
       colors: { ...LATTE.colors, accentText: "#1e66f5" },

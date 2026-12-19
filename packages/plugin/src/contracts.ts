@@ -99,7 +99,11 @@ export interface PluginThemeColors {
   accentText?: string;
   /** A hovered sidebar row, when the derived hover is too close to `sidebar`. */
   sidebarHover?: string;
-  /** The active workspace tab, when it differs from the selected sidebar row. Defaults to `selection`. */
+  /**
+   * The active workspace tab, when it differs from the selected sidebar row. Defaults to
+   * `selection`. With `chrome: "docked"` the active tab takes the thread's shade instead, so it
+   * joins the thread below it.
+   */
   selectedTab?: string;
   /** Text and icons on destructive buttons. Defaults to the built-in value for the appearance. */
   destructiveForeground?: string;
