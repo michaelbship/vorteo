@@ -26,6 +26,8 @@ async function listen(handler: http.RequestListener): Promise<number> {
   return (server.address() as { port: number }).port;
 }
 
+const LIVE_REVISION = "0123456789abcdef0123456789abcdef01234567";
+
 /** A stand-in Metro that records every path it is asked for. */
 async function fakeMetro(seen: string[]): Promise<number> {
   return listen((req, res) => {
@@ -53,6 +55,7 @@ async function app(metroPort: number, owner: boolean, upstreamHost?: string): Pr
       secureCookies: false,
       liveMode: () => true,
       serverStatus: () => ({ state: "ready", detail: null }),
+      liveRevision: async () => LIVE_REVISION,
     }),
   );
   // Stands in for the static page server, which places the requested indicator in the page.
@@ -92,6 +95,8 @@ test("only the owner gets live code, and only through allowlisted Metro paths", 
   const live = await get(owner, "/settings/general", page);
   expect(live.body).toContain("live page");
   expect(live.body).toContain('data-state="live"');
+  // A tab compares this with its own bundle's revision to learn that it has fallen behind.
+  expect(live.body).toContain(`<meta name="vorteo-live-revision" content="${LIVE_REVISION}">`);
   expect((await get(owner, "/node_modules/entry.bundle?platform=web")).body).toBe("live bundle");
   // The live page registers the checkout's push worker, which the static interface lacks.
   const worker = "/push-worker-0123456789abcdef.js";

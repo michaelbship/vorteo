@@ -159,6 +159,8 @@ The app, CLI, and plugins inherit those defaults; they supply only host resource
 automation, or explicit overrides. A schema accepting a message does not establish support for
 its delivery semantics.
 
+`COMPAT(profileSwitchStopTurn)`, added 2026-12-18: clients that offer **Stop turn and switch** advertise `profile_switch_stop_turn`. The capability changes no message. When an owner app without it sends a plain profile switch to a thread with a running turn, the daemon keeps the `busy` refusal code and replaces only the error text with a request to reload or update the app, because that app shows the retired two-step dialog and cannot stop the turn itself. Dry runs, requests made for an agent, the CLI and service clients keep the plain refusal. Apps released between the stop-turn request and this capability get the reload text only when a thread becomes busy between opening the dialog and confirming, and reloading gives them the capability. Remove the rule after 2027-06-18, once the supported client floor advertises it.
+
 On capable daemons, connecting creates no timeline or event demand. Client subscriptions own their network membership,
 release it on unsubscribe, and restore it after reconnect. Raw message observers inspect traffic
 without requesting streams. Application caches and which agents are visible remain caller-owned.

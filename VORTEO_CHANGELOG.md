@@ -1,5 +1,17 @@
 # Vorteo changelog
 
+## 26.12.1801 - 2026-12-18
+
+- Find out when a tab is running an older interface and choose when to reload.
+
+### Features
+
+- See a Reload prompt in the sidebar when Vorteo has changed since a browser tab loaded. The tab never reloads by itself.
+
+### Fixes
+
+- Tell an out-of-date tab or app to reload when it tries to switch a working thread's account, where it used to say only to wait for the turn.
+
 ## 26.12.1800 - 2026-12-18
 
 - Keep working in the same conversation when you switch accounts after extensive tool use.

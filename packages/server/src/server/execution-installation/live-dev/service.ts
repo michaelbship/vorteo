@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import type { Duplex } from "node:stream";
@@ -53,6 +53,25 @@ interface LiveDevTarget {
   sourceDirectory: string;
   /** The link the Host service runs through; its release names the installed commit. */
   hostReleaseLink: string;
+}
+
+/**
+ * The commit `scripts/live-dev.mjs` last recorded for the app, from the same file the live
+ * bundle reads. Reading git instead would disagree with a tab until the record is rewritten.
+ */
+async function recordedLiveRevision(checkout: string): Promise<string | null> {
+  try {
+    const record: unknown = JSON.parse(
+      await readFile(
+        path.join(checkout, "packages", "app", "src", "utils", "live-revision.local.json"),
+        "utf8",
+      ),
+    );
+    const head = (record as { head?: unknown } | null)?.head;
+    return typeof head === "string" ? head : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Why this installation cannot run live dev mode, or its paths when it can. */
@@ -335,6 +354,9 @@ export function createLiveDev(options: LiveDevServiceOptions) {
       secureCookies: options.secureCookies,
       liveMode: () => record?.mode === "live",
       serverStatus,
+      ...(typeof target !== "string"
+        ? { liveRevision: () => recordedLiveRevision(target.paths.checkout) }
+        : {}),
     });
   }
 

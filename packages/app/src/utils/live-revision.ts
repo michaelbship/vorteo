@@ -12,6 +12,8 @@ export interface LiveRevision {
   version: string;
   /** Commits on the live branch after that release commit. */
   ahead: number;
+  /** The live checkout's commit when this record was written; older records lack it. */
+  head?: string;
 }
 
 function readRecord(): unknown {
@@ -26,7 +28,11 @@ export function resolveLiveRevision(): LiveRevision | null {
     const record = readRecord() as Partial<LiveRevision> | null;
     if (typeof record?.version !== "string") return null;
     if (typeof record.ahead !== "number" || !Number.isInteger(record.ahead)) return null;
-    return { version: record.version, ahead: record.ahead };
+    return {
+      version: record.version,
+      ahead: record.ahead,
+      ...(typeof record.head === "string" && record.head ? { head: record.head } : {}),
+    };
   } catch {
     return null;
   }

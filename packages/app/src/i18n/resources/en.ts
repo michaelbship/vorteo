@@ -3192,6 +3192,12 @@ export const en = {
   sidebarCallout: {
     dismiss: "Dismiss",
   },
+  staleInterface: {
+    title: "This tab is out of date",
+    description:
+      "Vorteo has changed since this tab loaded, so some buttons may not work. Reload when you're ready.",
+    reload: "Reload",
+  },
   buildQueue: {
     counts: "{{running}} running · {{waiting}} waiting",
     holdsUp: "holds up {{n}} threads",
