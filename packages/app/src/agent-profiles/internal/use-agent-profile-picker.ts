@@ -38,6 +38,7 @@ import { mergeCreateAgentSelectionPreferences } from "@/create-agent-preferences
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
+import { useShallow } from "zustand/react/shallow";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
@@ -262,10 +263,18 @@ export function useAgentProfilePicker(
       session?.agents.get(target.agentId)?.turn ?? session?.agentDetails.get(target.agentId)?.turn;
     return turn?.phase === "open" ? (turn.turnId ?? undefined) : undefined;
   });
-  const switchSourceProvider = useSessionStore((state) =>
-    target.kind === "agent"
-      ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.provider ?? null)
-      : null,
+  const { switchSourceProvider, sourceUnavailable } = useSessionStore(
+    useShallow((state) => {
+      if (target.kind !== "agent") return { switchSourceProvider: null, sourceUnavailable: false };
+      const session = state.sessions[serverId ?? ""];
+      const source =
+        session?.agents.get(target.agentId) ?? session?.agentDetails.get(target.agentId);
+      return {
+        switchSourceProvider: source?.provider ?? null,
+        // A thread opened for recovery, or whose account is off, continues from its record.
+        sourceUnavailable: Boolean(recovery) || source?.providerUnavailable === true,
+      };
+    }),
   );
   const historyQuestion = useHistoryLookupQuestion(serverId, target, pendingSwitch, daemonConfig);
   const closeSwitch = useCallback(() => setPendingSwitch(null), []);
@@ -334,6 +343,7 @@ export function useAgentProfilePicker(
         pendingSwitch.provider,
         daemonConfig ? (daemonConfig.providers ?? {}) : null,
         hostCarriesSession,
+        sourceUnavailable,
       ),
       fullerRecord: hostFullerRecord,
       historyQuestion,

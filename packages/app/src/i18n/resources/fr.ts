@@ -332,6 +332,7 @@ export const fr: TranslationResources = {
       updating: "Mise à jour des messages…",
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       timelineSyncFailed: "Impossible d’actualiser l’historique de l’agent.",
       timelineSyncRetrying: "Nouvelle tentative…",

@@ -288,11 +288,13 @@ import type { StructuredGenerationDaemonConfig } from "./agent/structured-genera
 import {
   getAgentStreamEventTurnId,
   type AgentPersistenceHandle,
+  type AgentProvider,
   type AgentPermissionResponse,
   type AgentRunOptions,
   type AgentSessionConfig,
 } from "./agent/agent-sdk-types.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
+import type { StoredAgentAvailabilityBatch } from "./agent/stored-agent-availability.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import {
   ImportSessionsRequestError,
@@ -1616,7 +1618,8 @@ export class Session {
         this.agentDirectory.includes(agent, includeBackground),
       emit: (message) => this.emit(message),
       enrichAgentPayload: (payload) => this.enrichAgentPayload(payload),
-      buildStoredAgentPayload: (record) => this.buildStoredAgentPayload(record),
+      buildStoredAgentPayload: (record, validProviders) =>
+        this.buildStoredAgentPayload(record, validProviders),
       refreshPayloadCounts: (payload) => this.attachBadgeCounts(payload),
       isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
       buildProjectPlacementForWorkspaceId: (workspaceId) =>
@@ -1902,6 +1905,48 @@ export class Session {
       this.clientSources.get(source)?.capabilities.has(capability) ??
       this.clientCapabilities.has(capability)
     );
+  }
+
+  /**
+   * Re-sends stored threads whose provider was turned on or off, so each one's
+   * providerUnavailable and persistence match the batch's turned-on providers. One thread's
+   * failure does not stop the rest; resolves to the providers whose threads failed to send.
+   */
+  async emitStoredAgentAvailability(
+    batch: StoredAgentAvailabilityBatch,
+  ): Promise<ReadonlySet<AgentProvider>> {
+    const failed = new Set<AgentProvider>();
+    if (!this.agentUpdates.hasSubscription()) return failed;
+    for (const listed of batch.records) {
+      if (batch.signal.aborted) break;
+      const delivered = await this.agentUpdates.emitStoredAvailability({
+        agentId: listed.id,
+        validProviders: batch.enabledProviders,
+        signal: batch.signal,
+        current: () => this.currentStoredThreadForAvailability(listed),
+        currentWorkspace: (workspaceId) => this.currentActiveWorkspace(workspaceId),
+      });
+      if (!delivered) failed.add(listed.provider);
+    }
+    return failed;
+  }
+
+  /**
+   * The workspace as loaded now, while it is active. A registry that cannot answer without
+   * yielding gives null, so no thread is sent as active on a workspace that may be archived.
+   */
+  private currentActiveWorkspace(workspaceId: string): PersistedWorkspaceRecord | null {
+    const workspace = this.workspaceRegistry.getLoadedRecord?.(workspaceId) ?? null;
+    return workspace && !workspace.archivedAt ? workspace : null;
+  }
+
+  /** The stored thread as it is now, while it is still a closed, active thread on its provider. */
+  private currentStoredThreadForAvailability(listed: StoredAgentRecord): StoredAgentRecord | null {
+    if (this.agentManager.getAgent(listed.id)) return null;
+    const record = this.agentStorage.getLoadedRecord(listed.id);
+    if (!record || record.internal || record.archivedAt || record.provider !== listed.provider)
+      return null;
+    return record;
   }
 
   emitProjectUpdate(update: ProjectUpdate): Promise<void> {
@@ -2733,7 +2778,7 @@ export class Session {
 
   private buildStoredAgentPayload(
     record: StoredAgentRecord,
-    registeredProviderIds = new Set(
+    registeredProviderIds: ReadonlySet<AgentProvider> = new Set(
       this.providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
     ),
   ): AgentSnapshotPayload {

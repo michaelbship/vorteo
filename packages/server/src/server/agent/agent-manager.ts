@@ -7477,7 +7477,8 @@ export class AgentManager {
    * The source's native session, when the target can carry it: the same account under another
    * profile, or another account of the same provider family, where both clients support the
    * carry. Null starts a new session, as does a session id another thread already holds on the
-   * target account.
+   * target account, or a source account that is turned off: its client is not loaded, so the
+   * switch always continues with recorded context.
    */
   private async locateNativeSwitchSession(input: {
     agentId: string;
@@ -7489,6 +7490,7 @@ export class AgentManager {
     const { agentId, sourceProvider, target, persistence } = input;
     if (!persistence || !target.carryNativeSession || this.isPrivateFactoryAcceptance(agentId))
       return null;
+    if (this.providerEnabled.get(sourceProvider) === false) return null;
     const family = this.resolveProviderFamily(sourceProvider);
     if (sourceProvider !== target.provider) {
       if (!family || family !== this.resolveProviderFamily(target.provider)) return null;

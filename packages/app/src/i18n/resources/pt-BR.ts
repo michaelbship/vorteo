@@ -354,6 +354,7 @@ export const ptBR: TranslationResources = {
     states: {
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       notFound: "Agente não encontrado",
       failedToLoad: "Falha ao carregar agente",

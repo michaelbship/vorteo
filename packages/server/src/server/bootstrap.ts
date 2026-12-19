@@ -1539,6 +1539,9 @@ export async function createPaseoDaemon(
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
     );
     daemonConfigStore.registerProviderDefaults(providerSnapshotManager.listRegisteredProviderIds());
+    // Plugin providers can register after clients loaded their threads; a plugin thread fetched
+    // before then still says its provider is unavailable.
+    void wsServer?.refreshStoredAgentAvailability();
   };
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);

@@ -3182,9 +3182,11 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
 
+      // A stored thread whose account is turned off reports providerUnavailable, as it does in
+      // the app.
       const structuredSnapshot = buildStoredAgentPayload(
         record,
-        new Set(providerSnapshotManager.listRegisteredProviderIds()),
+        new Set(providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true })),
       );
       return {
         content: [],
@@ -3239,9 +3241,11 @@ function createToolCatalog(
         projectStored: (record) =>
           buildStoredAgentPayload(
             record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds()),
+            new Set(providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true })),
           ),
         isProviderVisible: () => true,
+        // Every registered provider, enabled or not: a thread on a turned-off account stays
+        // listed and carries providerUnavailable instead of disappearing.
         isStoredProviderAvailable: (record) =>
           isStoredAgentProviderAvailable(
             record,

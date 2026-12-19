@@ -95,6 +95,11 @@ import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
 import type { AgentProvider } from "./agent/agent-sdk-types.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import {
+  createStoredAgentAvailability,
+  type StoredAgentAvailability,
+  type StoredAgentAvailabilityBatch,
+} from "./agent/stored-agent-availability.js";
 import { attachMutableProviderConfigOwner } from "./agent/mutable-provider-config-owner.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
@@ -748,6 +753,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
+  private readonly storedAgentAvailability: StoredAgentAvailability;
   /** Related-workspace suggestions, shared by every connection so its cache is daemon-wide. */
   private workspaceMatchSuggestionsInstance: WorkspaceMatchSuggestions | null = null;
   private onLifecycleIntent!: ((intent: SessionLifecycleIntent) => void) | null;
@@ -1053,6 +1059,14 @@ export class VoiceAssistantWebSocketServer {
       throw new Error("providerSnapshotManager is required");
     }
     this.providerSnapshotManager = providerSnapshotManager;
+    this.storedAgentAvailability = createStoredAgentAvailability({
+      listEnabledProviderIds: () =>
+        this.providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
+      listStoredRecords: () => this.agentStorage.list(),
+      isLive: (agentId) => this.agentManager.getAgent(agentId) !== null,
+      publish: (batch) => this.publishStoredAgentAvailability(batch),
+      logger: this.logger,
+    });
     this.serverCapabilities = buildServerCapabilities({
       readiness: this.speech?.getReadiness() ?? null,
     });
@@ -1065,8 +1079,11 @@ export class VoiceAssistantWebSocketServer {
       providerSnapshotManager: this.providerSnapshotManager,
       updateProviderRegistry: (state) => this.agentManager.updateProviderRegistry(state),
     });
+    // Registered after the provider config owner, whose change listener commits the new
+    // providers first, so the refresh reads the providers that are turned on now.
     const unsubscribeChange = this.daemonConfigStore.onChange((config) => {
       this.broadcastDaemonConfigChanged(config);
+      void this.storedAgentAvailability.refresh();
     });
     this.unsubscribeDaemonConfigChange = () => {
       unsubscribeProviderConfig();
@@ -1378,6 +1395,32 @@ export class VoiceAssistantWebSocketServer {
     this.sendMessageToSockets(this.sessions.keys(), message);
   }
 
+  /**
+   * Re-sends stored threads whose provider was turned on or off since the last check, such as
+   * plugin providers that finished registering after clients loaded their threads.
+   */
+  public refreshStoredAgentAvailability(): Promise<void> {
+    return this.storedAgentAvailability.refresh();
+  }
+
+  private async publishStoredAgentAvailability(
+    batch: StoredAgentAvailabilityBatch,
+  ): Promise<ReadonlySet<AgentProvider>> {
+    const failed = new Set<AgentProvider>();
+    await Promise.all(
+      this.listSessions().map(async (session) => {
+        try {
+          for (const provider of await session.emitStoredAgentAvailability(batch))
+            failed.add(provider);
+        } catch (error) {
+          this.logger.warn({ err: error }, "Failed to refresh stored thread availability");
+          for (const record of batch.records) failed.add(record.provider);
+        }
+      }),
+    );
+    return failed;
+  }
+
   public listSessions(): Session[] {
     return Array.from(
       new Set(
@@ -1619,6 +1662,8 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public async close(): Promise<void> {
+    // Before anything else closes: no stored-thread refresh reads storage or sends from here on.
+    this.storedAgentAvailability.close();
     this.prepareForShutdown();
     await this.closeAgentDeliveries();
     await this.connectedHosts.close();

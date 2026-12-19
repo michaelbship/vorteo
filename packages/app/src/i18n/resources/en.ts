@@ -767,9 +767,44 @@ export const en = {
     states: {
       notFound: "Agent not found",
       failedToLoad: "Failed to load agent",
-      providerUnavailable: "This thread's provider is unavailable",
+      providerUnavailable: "This thread's account is unavailable",
       providerRecovery:
-        "Choose a profile to continue this thread. Its saved conversation, tasks and journal stay here.",
+        "Choose a profile to continue this thread. Your conversation history, tasks, and journal stay intact in this thread.",
+      recovery: {
+        account: "this account",
+        loading: {
+          headline: "Checking this thread's account…",
+          body: "Your conversation history, tasks, and journal stay intact in this thread.",
+        },
+        disabled: {
+          status: "Account turned off",
+          headline: "“{{account}}” is turned off",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context — or turn {{account}} back on in Account settings to resume as-is.",
+        },
+        not_ready: {
+          status: "Account isn't ready",
+          headline: "“{{account}}” isn't ready right now",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context, or check {{account}} in Account settings.",
+        },
+        unconfigured: {
+          status: "Account not on this host",
+          headline: "This thread's previous account isn't on this host",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context.",
+        },
+        noAccounts: {
+          status: "No accounts ready",
+          headline: "No accounts are ready on this host",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Turn on or reconnect an account in Account settings to continue.",
+        },
+        previous: "Previously used {{summary}}",
+        checkingAccounts: "Checking available accounts…",
+        loadingProfiles: "Loading profiles…",
+        openSettings: "Open Account settings",
+        quickSwitch: "Continue with {{profile}} on {{account}}",
+        chooseAnotherProfile: "Choose another profile",
+        chooseProfile: "Choose profile",
+        settings: "Account settings",
+      },
       loadingProviders: "Loading available providers...",
       reconnecting: "Reconnecting to host",
       updating: "Updating messages",

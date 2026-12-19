@@ -1,3 +1,5 @@
+import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
+import { storeFetchedAgentDetail } from "@/utils/fetched-agent-detail";
 import {
   EXECUTION_ENVIRONMENT_LABELS,
   type InstallationUnlock,
@@ -720,24 +722,35 @@ function createDefaultDeps(
     getClientId: () => getOrCreateClientId(),
     mountClientHandlers: ({ client, host }) => {
       const unmountMessageQueue = mountMessageQueueClient(host.serverId, client);
+      let openAgents = new Set<string>();
+      const unobserveOpenAgents = observeOpenWorkspaceAgentIds(host.serverId, (agentIds) => {
+        openAgents = new Set(agentIds);
+      });
       const unmountServerData = mountServerDataPushRouter({
         client,
         queryClient,
         serverId: host.serverId,
+        storedAgentRefresh: {
+          getSession: () => useSessionStore.getState().sessions[host.serverId],
+          isOpen: (agentId) => openAgents.has(agentId),
+          fetchAgent: (agentId) => client.fetchAgent(agentId),
+          accept: (result) =>
+            storeFetchedAgentDetail({
+              serverId: host.serverId,
+              result,
+              acceptAgent: (agent) =>
+                getHostRuntimeStore().acceptAgentSnapshot(host.serverId, agent),
+            }),
+        },
       });
-      if (!browserAutomationCapabilities) {
-        return () => {
-          unmountMessageQueue();
-          unmountServerData();
-        };
-      }
-      const unmountBrowserAutomation = mountBrowserAutomationDaemonClientHandler(client, {
-        serverId: host.serverId,
-      });
+      const unmountBrowserAutomation = browserAutomationCapabilities
+        ? mountBrowserAutomationDaemonClientHandler(client, { serverId: host.serverId })
+        : null;
       return () => {
         unmountMessageQueue();
-        unmountBrowserAutomation();
+        unmountBrowserAutomation?.();
         unmountServerData();
+        unobserveOpenAgents();
       };
     },
   };

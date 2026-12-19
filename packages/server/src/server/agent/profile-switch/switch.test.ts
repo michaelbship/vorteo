@@ -1404,7 +1404,8 @@ type CarryOutcome =
   | "same account"
   | "declined"
   | "resume failed"
-  | "held by another thread";
+  | "held by another thread"
+  | "source turned off";
 // Before recorded context carried a boundary token, both the introduction and the payload
 // were stored as plain text. Keep this fixture in that format to exercise saved threads.
 function legacySwitchInstructions(from: string, to: string, context: string): string {
@@ -1480,6 +1481,16 @@ async function switchWithinFamily(
     if (!held) throw new Error("Missing the other thread");
     await storage.upsert({ ...held, persistence: { provider: "codex-second", sessionId } });
   }
+  if (outcome === "source turned off") {
+    // The source client stays loaded, so only the turned-off account stops the carry.
+    manager.updateProviderRegistry({
+      providerDefinitions: {
+        codex: { enabled: false },
+        "codex-second": { enabled: true, derivedFromProviderId: "codex" },
+      },
+      clients: { codex, claude: context.claude, "codex-second": second },
+    });
+  }
   const createdBefore = second.created.length;
   const switched = await manager.switchAgentProfile(agent.id, {
     config: { provider: second.provider, cwd: workdir, ...options?.targetConfig },
@@ -1513,6 +1524,9 @@ test.each([
   { outcome: "declined", offers: 1, resumes: 0, creates: 1, segments: 1 },
   { outcome: "resume failed", offers: 1, resumes: 0, creates: 1, segments: 1 },
   { outcome: "held by another thread", offers: 0, resumes: 0, creates: 1, segments: 1 },
+  // A turned-off account's session is never carried: the switch uses recorded context, as the
+  // confirmation sheet says.
+  { outcome: "source turned off", offers: 0, resumes: 0, creates: 1, segments: 1 },
 ] as const)(
   "a same-family switch resumes the carried native session or falls back ($outcome)",
   async ({ outcome, offers, resumes, creates, segments }) => {
