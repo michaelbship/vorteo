@@ -59,6 +59,8 @@ interface RefreshOptions {
   home?: string;
   /** The CODEX_HOME the session runs with, as at capture. */
   codexHome?: string;
+  /** The HOME an Antigravity session runs with, as at capture. */
+  antigravityHome?: string;
 }
 
 const INHERITED_SKILLS: SkillPolicy = { mode: "inherit", include: [], exclude: [] };
@@ -175,10 +177,12 @@ async function observedSkills(
   options: RefreshOptions,
 ): Promise<SkillInstallation[] | null> {
   const codexHome = provider === "codex" ? options.codexHome : undefined;
+  const antigravityHome = provider === "antigravity" ? options.antigravityHome : undefined;
   const inventory = await inventorySkills({
     home: options.home,
     cwd,
     ...(codexHome ? { codexHome } : {}),
+    ...(antigravityHome ? { antigravityHome } : {}),
   });
   // A root that could not be read may hide a clashing package.
   if (inventory.roots.some((root) => root.status === "error")) return null;

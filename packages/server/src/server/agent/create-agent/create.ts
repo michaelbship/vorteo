@@ -1820,6 +1820,7 @@ async function captureLaunchPolicy(
   await captureSkillPolicy(config, provider, {
     installation,
     codexHome: launchCodexHome(provider, settings, config.provider),
+    antigravityHome: launchAntigravityHome(provider, settings, config.provider),
     nativeDefaults: async () => (await readCatalog()).skills,
     providerBuiltins: async () => (await readCatalog()).builtinSkills,
   });
@@ -1857,10 +1858,33 @@ export function createSkillRefresher(
       const trusted = { shipped: await shippedSkillHashes(), shared: null };
       const refresh = await refreshSkillSnapshot(config, trusted, {
         codexHome: launchCodexHome(provider, settings, config.provider),
+        antigravityHome: launchAntigravityHome(provider, settings, config.provider),
       });
       return { refresh, complete: true };
     },
   };
+}
+
+/**
+ * The HOME an Antigravity account session runs with (from the nearest provider override setting
+ * `env.HOME`), or undefined when running under the daemon user's own home.
+ */
+export function launchAntigravityHome(
+  provider: string,
+  settings: Pick<MutableDaemonConfig, "providers"> | undefined,
+  providerId: string,
+): string | undefined {
+  if (provider !== "antigravity") return undefined;
+  const visited = new Set<string>();
+  for (let current: string | undefined = providerId; current && !visited.has(current); ) {
+    visited.add(current);
+    const parsed = ProviderOverrideSchema.safeParse(settings?.providers?.[current]);
+    if (!parsed.success) break;
+    const home = parsed.data.env?.HOME;
+    if (home !== undefined) return home || undefined;
+    current = parsed.data.extends;
+  }
+  return undefined;
 }
 
 /**

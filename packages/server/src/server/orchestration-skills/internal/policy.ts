@@ -36,6 +36,8 @@ interface SkillCaptureOptions {
   home?: string;
   /** The CODEX_HOME a Codex session will launch with; defaults to ~/.codex under `home`. */
   codexHome?: string;
+  /** The HOME an Antigravity session will launch with; defaults to `home`. */
+  antigravityHome?: string;
   nativeDefaults?: string[] | (() => Promise<string[]>);
   /** Skills the provider labels as bundled with its own binary; read only for inherited restrictions. */
   providerBuiltins?: () => Promise<string[]>;
