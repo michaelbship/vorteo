@@ -102,6 +102,8 @@ vi.mock("@/subagents/workspace-count", () => ({
 vi.mock("@/components/sidebar/workspace-thread-rows", () => ({
   MIN_FOLDABLE_THREADS: 2,
   useWorkspaceThreadCount: () => state.threadCount,
+  // The hover card's status reads the thread rows too; these cases have none.
+  useWorkspaceThreadRows: () => [],
 }));
 vi.mock("@/task-checklist/workspace-progress", () => ({
   useWorkspaceChecklistProgress: () => state.checklistProgress,

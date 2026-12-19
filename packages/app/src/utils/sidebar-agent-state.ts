@@ -176,3 +176,51 @@ export function aggregateSidebarStateBuckets(
   }
   return STATUS_BUCKET_PRIORITY[bestRank] ?? "done";
 }
+
+// Most urgent first, for folding thread and workspace states that include Waiting into one mark.
+// Waiting asks nothing of the owner, so it sits just above Idle: it never hides Ready to review,
+// and a set that only waits never reads as Ready.
+const STATUS_KEY_ROLLUP_PRIORITY: readonly SidebarStatusKeyState[] = [
+  "needs_input",
+  "failed",
+  "running",
+  "attention",
+  "waiting",
+  "quota_held",
+  "done",
+];
+
+/** Collapses many states into the single most urgent one, Waiting included. */
+export function aggregateSidebarStatusKeyStates(
+  states: Iterable<SidebarStatusKeyState>,
+): SidebarStatusKeyState {
+  let bestRank = STATUS_KEY_ROLLUP_PRIORITY.length - 1;
+  for (const state of states) {
+    const rank = STATUS_KEY_ROLLUP_PRIORITY.indexOf(state);
+    if (rank !== -1 && rank < bestRank) bestRank = rank;
+  }
+  return STATUS_KEY_ROLLUP_PRIORITY[bestRank] ?? "done";
+}
+
+/**
+ * The state a workspace is shown in: its row, its hover card and its place in a folded project.
+ * Working, Needs input and Failed come from the workspace's own status. An idle status (Ready to
+ * review or Idle) follows the workspace's threads: a thread that needs input, failed or is working
+ * shows through, then Ready to review when any thread is ready, otherwise Waiting when a thread or
+ * a review item waits on someone else. One rule for every surface, so a folded project never shows
+ * Ready over workspaces that only wait, nor Idle over work that is running or failed.
+ */
+export function resolveWorkspaceStatusState(input: {
+  bucket: SidebarStateBucket;
+  threadStates: Iterable<SidebarStatusKeyState>;
+  reviewTaskCount: number;
+}): SidebarStatusKeyState {
+  const { bucket } = input;
+  if (bucket !== "attention" && bucket !== "done") return bucket;
+  const threads = aggregateSidebarStatusKeyStates(input.threadStates);
+  if (threads === "needs_input" || threads === "failed" || threads === "running") return threads;
+  if (threads === "attention") return "attention";
+  if (threads === "waiting" || input.reviewTaskCount > 0) return "waiting";
+  if (threads === "quota_held") return "quota_held";
+  return bucket;
+}

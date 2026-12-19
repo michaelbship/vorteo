@@ -17,8 +17,8 @@ import {
   useWorkspaceChecklistProgress,
 } from "@/task-checklist/workspace-progress";
 import { ReviewWaitIndicator } from "@/task-checklist/review-wait-indicator";
-import { useWorkspaceReviewTasks } from "@/task-checklist/use-workspace-review-tasks";
-import { showsReviewWait } from "@/task-checklist/review-wait";
+import { useWorkspaceStatusState } from "@/workspace-status/use-workspace-status-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { WorkspaceQueueCount } from "@/message-queue/workspace-queue-count";
 import { WorkspaceOpenQuestionCount } from "@/open-questions/workspace-count";
 import { WorkspaceSubagentCount } from "@/subagents/workspace-count";
@@ -85,11 +85,7 @@ export {
 } from "./workspace-menu-reveal";
 
 /** Rows stay at full strength only when they want the owner's eye. */
-const ATTENTION_BUCKETS = new Set<SidebarWorkspaceEntry["statusBucket"]>([
-  "needs_input",
-  "attention",
-  "failed",
-]);
+const ATTENTION_BUCKETS = new Set<SidebarStatusKeyState>(["needs_input", "attention", "failed"]);
 
 /**
  * The sidebar's calm look: a row that is not open, not hovered and not asking for anything
@@ -100,7 +96,7 @@ const ATTENTION_BUCKETS = new Set<SidebarWorkspaceEntry["statusBucket"]>([
 export function isSidebarRowCalm(input: {
   selected?: boolean;
   hovered: boolean;
-  bucket?: SidebarWorkspaceEntry["statusBucket"] | null;
+  bucket?: SidebarStatusKeyState | null;
 }): boolean {
   if (input.selected || input.hovered) return false;
   return !(input.bucket && ATTENTION_BUCKETS.has(input.bucket));
@@ -393,7 +389,7 @@ function WorkspaceRowStatus({
 export function WorkspaceStatusIndicator({
   serverId,
   workspaceId,
-  bucket,
+  bucket: statusBucket,
   surface = "surfaceSidebar",
   loading = false,
   reserveIdleSpace = true,
@@ -416,7 +412,13 @@ export function WorkspaceStatusIndicator({
   focusPassiveMarks?: boolean;
 }) {
   const litStyle = lit ? styles.litIcon : undefined;
-  const reviewTasks = useWorkspaceReviewTasks(serverId, workspaceId);
+  const { state, reviewTasks } = useWorkspaceStatusState({
+    serverId,
+    workspaceId,
+    bucket: statusBucket,
+  });
+  // Waiting draws the review hourglass below; every other state draws its own mark.
+  const bucket = state === "waiting" ? statusBucket : state;
   const { t } = useTranslation();
   // The review-wait hourglass explains itself; every other mark gets its status's name.
   const named = (mark: ReactElement) =>
@@ -461,7 +463,7 @@ export function WorkspaceStatusIndicator({
   if (bucket === "needs_input") return named(mark);
 
   // An idle thread waiting on a Review item, such as a Builds delivery, is not ready yet.
-  if (showsReviewWait(bucket, reviewTasks.length)) {
+  if (state === "waiting") {
     // On web the calm hourglass paints `currentColor`, which this wrapper sets (see row-tone).
     return (
       <View style={[litStyle, muted && styles.calmIconColor]}>
