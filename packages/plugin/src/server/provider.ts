@@ -243,7 +243,14 @@ export interface ProviderStatusRequest {
 
 export const ProviderStatusSchema = z.discriminatedUnion("available", [
   z.object({ available: z.literal(true), diagnostic: z.string().optional() }).strip(),
-  z.object({ available: z.literal(false), diagnostic: z.string().min(1) }).strip(),
+  z
+    .object({
+      available: z.literal(false),
+      diagnostic: z.string().min(1),
+      /** The provider is installed but needs an interactive sign-in before use. */
+      reason: z.enum(["sign_in_required"]).optional(),
+    })
+    .strip(),
 ]);
 
 export type ProviderStatus = z.infer<typeof ProviderStatusSchema>;

@@ -3931,6 +3931,51 @@ describe("plugin provider overrides and launch", () => {
     }
   });
 
+  test("a signed-out plugin on an installation stays off until the owner switches it on", async () => {
+    const { registration, launches } = provider();
+    const diagnostic = "Run grok login --device-auth";
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => true,
+    });
+    try {
+      manager.replacePluginProviders([
+        {
+          ...registration,
+          id: "grok",
+          status: async () => ({ available: false, reason: "sign_in_required", diagnostic }),
+        },
+        {
+          ...registration,
+          id: "missing-cli",
+          status: async () => ({ available: false, diagnostic }),
+        },
+      ]);
+      const missing = await manager.getProvider({ provider: "missing-cli", wait: true });
+      expect(missing.status).toBe("unavailable");
+      expect(missing.detected).toBeUndefined();
+      const read = () => manager.getProvider({ provider: "grok", wait: true });
+      const automatic = await read();
+      expect(automatic).toMatchObject({
+        status: "unavailable",
+        enabled: false,
+        detected: "signed-out",
+      });
+      expect(automatic.error).toBeUndefined();
+      manager.applyMutableProviderConfig({ grok: { enabled: true } });
+      expect(await read()).toMatchObject({
+        status: "error",
+        enabled: true,
+        detected: "signed-out",
+        error: diagnostic,
+      });
+      expect(launches).toEqual([]);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
   test("applies plugin overrides and refreshes the resolved launch on config edits", async () => {
     const { registration, launches } = provider();
     const manager = new ProviderSnapshotManager({

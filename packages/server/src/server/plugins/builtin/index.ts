@@ -10,7 +10,7 @@ export const builtinPlugins = [
   "copilot-usage-source",
   "cursor-usage-source",
   "factory",
-  "grok-usage-source",
+  "grok-provider",
   "hoplite-provider",
   "kimi-usage-source",
   "minimax-usage-source",

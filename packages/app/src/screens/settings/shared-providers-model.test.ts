@@ -129,6 +129,26 @@ test("a found sign-in the Host reports signed out is installed but off, and a mi
   ]);
 });
 
+test("an installed, signed-out plugin CLI is installed but off, and a missing one is not", () => {
+  const grok = {
+    id: "plugin/grok-provider/grok",
+    providerType: "grok",
+    bindings: { host: "grok" },
+    policy: { label: "Grok" },
+  };
+  function family(detected?: "signed-out") {
+    const entries = [{ provider: "grok", status: "unavailable", detected }];
+    const sources: ProviderDetectionSource[] = [{ serverId: "host", kind: "host", entries }];
+    const [result] = groupInstallationProviders([grok], "active", sources);
+    return { ...result, group: providerFamilyGroup(result) };
+  }
+  expect(family("signed-out")).toMatchObject({
+    installed: true,
+    enabled: false,
+  });
+  expect(family()).toMatchObject({ group: "available", installed: false, controllable: false });
+});
+
 test("an explicit owner choice wins over detection in both directions", () => {
   const families = groupInstallationProviders(
     [builtin("claude", { enabled: false }), builtin("pi", { enabled: true })],

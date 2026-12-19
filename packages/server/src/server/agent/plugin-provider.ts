@@ -260,7 +260,11 @@ class ProviderRuntime {
   }
 
   async isAvailable(): Promise<boolean> {
-    return (await this.status()).available;
+    const status = await this.status();
+    if (!status.available && status.reason === "sign_in_required") {
+      throw Object.assign(new Error(status.diagnostic), { code: "SIGN_IN_REQUIRED" });
+    }
+    return status.available;
   }
 
   async catalog(

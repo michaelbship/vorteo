@@ -807,8 +807,8 @@ export class ProviderSnapshotManager {
         // Switching a found sign-in on or off from no choice keeps its configuration but changes
         // how its check is published, so it is checked again.
         if (
-          this.foundKind(provider, this.providerOverrides) !==
-          this.foundKind(provider, providerOverrides)
+          this.signInKind(provider, this.providerOverrides) !==
+          this.signInKind(provider, providerOverrides)
         )
           changed.add(provider);
       }
@@ -1081,17 +1081,26 @@ export class ProviderSnapshotManager {
     return undefined;
   }
 
-  /** A provider's own sign-in on an installation daemon, and whether the owner chose it. */
+  // Only an explicit sign-in requirement establishes that a plugin CLI is installed.
+  // Missing executables and ordinary plugin failures keep their existing behavior.
   private foundKind(
     provider: AgentProvider,
     overrides: Record<string, ProviderOverride> | undefined = this.providerOverrides,
+    detection?: ProviderDetection,
+  ): FoundKind | null {
+    if (this.pluginProviders.has(provider) && detection !== "signed-out") return null;
+    return this.signInKind(provider, overrides);
+  }
+
+  /** A provider's own sign-in on an installation daemon, and whether the owner chose it. */
+  private signInKind(
+    provider: AgentProvider,
+    overrides: Record<string, ProviderOverride> | undefined,
   ): FoundKind | null {
     const override = overrides?.[provider];
-    // Built-in providers only: plugin providers keep their own behaviour.
     if (
       !this.isInstallation() ||
-      !BUILTIN_PROVIDER_IDS.includes(provider) ||
-      this.pluginProviders.has(provider) ||
+      !(BUILTIN_PROVIDER_IDS.includes(provider) || this.pluginProviders.has(provider)) ||
       !isFoundAccount(provider, override)
     )
       return null;
@@ -1298,7 +1307,7 @@ export class ProviderSnapshotManager {
       binding.failure = identifyEntry(
         keyFailureEntry(
           this.generation.providerStates.get(provider)!.initial.entry,
-          this.foundKind(provider),
+          this.foundKind(provider, this.providerOverrides, detectionOf(error)),
           error,
         ),
       );
@@ -1436,8 +1445,10 @@ export class ProviderSnapshotManager {
     } catch (error) {
       // Kept on a found sign-in too, so the grant's expiry rechecks it (resolveCatalog).
       const host = hostCredentialFields(error);
-      if (found === "found-only") {
-        notThere(detectionOf(error), host);
+      const detected = detectionOf(error);
+      const signIn = this.foundKind(provider, this.providerOverrides, detected);
+      if (signIn === "found-only") {
+        notThere(detected, host);
         return;
       }
       const emitted = setEntry({
@@ -1445,7 +1456,7 @@ export class ProviderSnapshotManager {
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
-        ...(found ? { detected: detectionOf(error) } : {}),
+        ...(signIn ? { detected } : {}),
         ...providerFailureDetail(error),
         ...host,
       });
