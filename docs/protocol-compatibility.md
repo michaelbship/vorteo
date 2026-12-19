@@ -47,6 +47,18 @@ Clients and installation settings check the capability before requesting the bin
 Provider catalog entries can carry optional account metadata. An absent entry leaves
 the existing connection controls in place.
 
+### Saved project badge colours
+
+The optional `server_info.features.projectColors` flag means the daemon persists project badge
+colours (auto-assigned from the 20-colour ring and overridable via `project.color.set.request`
+/ `project.color.set.response`). `WorkspaceDescriptorPayload`, `WorkspaceProjectDescriptorPayload`,
+and `ProjectSyncEntry` carry optional `projectColor` / `color` (`{ name: string | null, chosen: boolean }`)
+using plain strings so older and newer releases tolerate future palette tokens. Host/Dev
+synchronization emits `set_color` and `create.color` only when peer entries report `color`,
+avoiding unknown sync fields on older daemons. Clients hide the Edit project colour picker when
+`projectColors` is absent and fall back to deterministic local assignment.
+`COMPAT(projectColors)`, added 2026-12-19; drop optional gates after 2027-06-19.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers

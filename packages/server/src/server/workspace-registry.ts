@@ -17,6 +17,11 @@ import {
 } from "@getpaseo/protocol/messages";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
+import {
+  pickNextProjectColor,
+  planAutoColorReassignmentsForClaim,
+  planAutoColorReassignmentsForStartup,
+} from "./project-color-ring.js";
 import { retainedProjectKey } from "./project-key.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
@@ -83,6 +88,10 @@ export const PersistedProjectRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  // Persisted 20-colour project badge identity; null means unassigned, "neutral" means grey.
+  // COMPAT(projectColors): added 2026-12-19; older persisted records omit color and colorChosen.
+  color: z.string().nullable().optional(),
+  colorChosen: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
@@ -182,6 +191,12 @@ export interface ProjectMutation {
   project: PersistedProjectRecord | null;
 }
 
+/** A saved project colour, with the projects whose automatic colour moved off it. */
+export interface ProjectColorChange {
+  project: PersistedProjectRecord;
+  reassigned: PersistedProjectRecord[];
+}
+
 export interface ProjectRegistry {
   initialize(): Promise<void>;
   existsOnDisk(): Promise<boolean>;
@@ -209,6 +224,15 @@ export interface ProjectRegistry {
   ): Promise<PersistedProjectRecord | null>;
   /** Startup seeding only: writes a record whose system marker ordinary requests cannot set. */
   writeSystemProject?(record: PersistedProjectRecord): Promise<void>;
+  /**
+   * Saves a project's colour (`null` for an automatic one) and the automatic colours it moves, in
+   * one write. Resolves null when there is no such project.
+   */
+  setProjectColor?(
+    projectId: string,
+    color: string | null,
+    updatedAt: string,
+  ): Promise<ProjectColorChange | null>;
   /** Central lifecycle seam for daemon-global project observers. */
   subscribeToMutations?(listener: (mutation: ProjectMutation) => void | Promise<void>): () => void;
 }
@@ -481,6 +505,55 @@ export class FileBackedProjectRegistry
     this.projectIdFactory = options?.projectIdFactory ?? generateProjectId;
   }
 
+  override async initialize(): Promise<void> {
+    await super.initialize();
+    await this.backfillMissingProjectColors();
+  }
+
+  private async backfillMissingProjectColors(): Promise<void> {
+    await this.mutateMany((records) => {
+      const all = Array.from(records.values());
+      const working = [...all];
+      const updatedById = new Map<string, PersistedProjectRecord>();
+
+      const needsColor = all
+        .filter(
+          (project) =>
+            !project.archivedAt && (project.color ?? null) === null && !project.colorChosen,
+        )
+        .sort(
+          (left, right) =>
+            Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+            left.projectId.localeCompare(right.projectId),
+        );
+      for (const project of needsColor) {
+        const assigned = pickNextProjectColor(working, project.projectId);
+        const next: PersistedProjectRecord = {
+          ...project,
+          color: assigned,
+          colorChosen: false,
+        };
+        const index = working.findIndex((entry) => entry.projectId === project.projectId);
+        if (index >= 0) working[index] = next;
+        updatedById.set(next.projectId, next);
+      }
+
+      for (const reassignment of planAutoColorReassignmentsForStartup(working)) {
+        const index = working.findIndex((entry) => entry.projectId === reassignment.projectId);
+        if (index < 0) continue;
+        const next: PersistedProjectRecord = {
+          ...working[index]!,
+          color: reassignment.nextColor,
+          colorChosen: false,
+        };
+        working[index] = next;
+        updatedById.set(next.projectId, next);
+      }
+
+      return Array.from(updatedById.values());
+    });
+  }
+
   override async get(projectId: string): Promise<PersistedProjectRecord | null> {
     return structuredClone(await super.get(projectId));
   }
@@ -507,7 +580,8 @@ export class FileBackedProjectRegistry
     try {
       const rootPath = logicalProjectsPath(input.rootPath);
       const projectKey = logicalProjectKey(input.projectKey ?? null);
-      const active = (await this.list())
+      const allProjects = await this.list();
+      const active = allProjects
         .filter((project) => !project.archivedAt && areEquivalentPaths(project.rootPath, rootPath))
         .sort(
           (left, right) =>
@@ -527,6 +601,7 @@ export class FileBackedProjectRegistry
         return refreshed;
       }
 
+      const assignedColor = pickNextProjectColor(allProjects);
       for (;;) {
         const projectId = this.projectIdFactory();
         if (await this.get(projectId)) continue;
@@ -536,6 +611,8 @@ export class FileBackedProjectRegistry
           kind: input.kind,
           displayName: input.displayName,
           projectKey,
+          color: assignedColor,
+          colorChosen: false,
           createdAt: input.timestamp,
           updatedAt: input.timestamp,
         });
@@ -659,6 +736,54 @@ export class FileBackedProjectRegistry
     });
     if (project) await this.notifyMutation({ kind: "upsert", projectId, project });
     return project;
+  }
+
+  /**
+   * Saves a project's colour and moves any automatic colour it claims, in one write: a failed
+   * write changes nothing, and the claim is planned from the records as they are when it is
+   * written, so an owner's choice saved meanwhile is never moved and no other field is replaced.
+   */
+  async setProjectColor(
+    projectId: string,
+    color: string | null,
+    updatedAt: string,
+  ): Promise<ProjectColorChange | null> {
+    const change = await this.mutateCache((records) => {
+      const current = records.get(projectId);
+      if (!current) return null;
+      const all = Array.from(records.values());
+      const project = PersistedProjectRecordSchema.parse(
+        pinSystemProjectFields(current, {
+          ...current,
+          color: color ?? pickNextProjectColor(all, projectId),
+          colorChosen: color !== null,
+          updatedAt,
+        }),
+      );
+      records.set(projectId, project);
+      const claims =
+        color === null ? [] : planAutoColorReassignmentsForClaim(all, projectId, color);
+      const reassigned: PersistedProjectRecord[] = [];
+      for (const claim of claims) {
+        const target = records.get(claim.projectId);
+        if (!target) continue;
+        const next = PersistedProjectRecordSchema.parse(
+          pinSystemProjectFields(target, {
+            ...target,
+            color: claim.nextColor,
+            colorChosen: false,
+            updatedAt,
+          }),
+        );
+        records.set(next.projectId, next);
+        reassigned.push(next);
+      }
+      return structuredClone({ project, reassigned });
+    });
+    if (!change) return null;
+    for (const project of [change.project, ...change.reassigned])
+      await this.notifyMutation({ kind: "upsert", projectId: project.projectId, project });
+    return change;
   }
 
   private async notifyMutation(mutation: {
@@ -899,6 +1024,8 @@ export function createPersistedProjectRecord(input: {
   customName?: string | null;
   projectKey?: string | null;
   customIconRevision?: string | null;
+  color?: string | null;
+  colorChosen?: boolean;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;
@@ -908,8 +1035,20 @@ export function createPersistedProjectRecord(input: {
     customName: input.customName ?? null,
     projectKey: input.projectKey ?? null,
     customIconRevision: input.customIconRevision ?? null,
+    color: input.color ?? null,
+    colorChosen: input.colorChosen ?? false,
     archivedAt: input.archivedAt ?? null,
   });
+}
+
+export function resolveProjectColorPayload(
+  record: Pick<PersistedProjectRecord, "color" | "colorChosen"> | null | undefined,
+): { name: string | null; chosen: boolean } | null {
+  if (!record) return null;
+  const name = record.color ?? null;
+  const chosen = record.colorChosen === true;
+  if (name === null && !chosen) return null;
+  return { name, chosen };
 }
 
 export function resolveProjectDisplayName(record: PersistedProjectRecord): string {

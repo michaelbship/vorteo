@@ -94,6 +94,7 @@ export function planProjectSync(
   for (const group of groups) {
     planKeys(group, changes, rekeyed, candidates);
     planCreates(group, hosts, archivedPaths, changes);
+    planColors(group, changes);
   }
   for (const [from, to] of safeRenames(hosts, groups, reserved, rekeyed, candidates)) {
     for (const host of hosts) changes.get(host.kind)!.push({ kind: "rename_key", from, to });
@@ -223,15 +224,58 @@ function planCreates(
   changes: PlannedChanges,
 ): void {
   const named = [...group.placements].sort(hostFirst)[0]!.project;
+  const canonicalColor = chooseColor(group.placements);
   for (const host of hosts) {
     if (group.placements.some((placement) => placement.host === host)) continue;
     if (archivedPaths.get(host.kind)!.has(group.path)) continue;
+    // COMPAT(projectColors): only send color on create when target host's sync entries carry color.
+    const targetSupportsColor =
+      host.projects.length === 0 || host.projects.some((project) => project.color !== undefined);
     changes.get(host.kind)!.push({
       kind: "create",
       rootPath: group.path,
       projectKey: group.key,
       displayName: named.displayName,
       customName: named.customName,
+      ...(canonicalColor !== undefined && targetSupportsColor ? { color: canonicalColor } : {}),
+    });
+  }
+}
+
+function sameColor(
+  left: ProjectSyncEntry["color"] | undefined,
+  right: ProjectSyncEntry["color"] | undefined,
+): boolean {
+  return (
+    (left?.name ?? null) === (right?.name ?? null) &&
+    Boolean(left?.chosen) === Boolean(right?.chosen)
+  );
+}
+
+/**
+ * Picks the canonical synced colour for a project present on multiple hosts:
+ * an explicitly owner-chosen colour wins over an automatic assignment, and Host wins ties.
+ */
+function chooseColor(placements: readonly Placement[]): ProjectSyncEntry["color"] | undefined {
+  const ordered = [...placements].sort(hostFirst);
+  const chosen = ordered.find((placement) => placement.project.color?.chosen === true);
+  if (chosen) return chosen.project.color;
+  const assigned = ordered.find((placement) => placement.project.color?.name);
+  return assigned?.project.color;
+}
+
+function planColors(group: Group, changes: PlannedChanges): void {
+  if (group.placements.length < 2) return;
+  // COMPAT(projectColors): older daemons omit `color` on sync entries; never send set_color to them.
+  if (group.placements.some((placement) => placement.project.color === undefined)) return;
+  const canonical = chooseColor(group.placements);
+  if (canonical === undefined) return;
+  for (const { host, project } of group.placements) {
+    if (sameColor(project.color, canonical)) continue;
+    changes.get(host.kind)!.push({
+      kind: "set_color",
+      projectId: project.projectId,
+      color: canonical,
     });
   }
 }

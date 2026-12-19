@@ -76,6 +76,7 @@ import {
   type ProviderLoginService,
 } from "../services/provider-login/service.js";
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
+import { isAllowedProjectColor, normalizeProjectColorInput } from "./project-color-ring.js";
 import type { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
@@ -343,12 +344,14 @@ import {
 } from "./workspace-registry-model.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
+  resolveProjectColorPayload,
   resolveProjectDisplayName,
   resolveWorkspaceDisplayName,
   resolveWorkspaceName,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
   type ProjectMutation,
+  type ProjectColorChange,
   type ProjectRegistry,
   type WorkspaceMutation,
   type WorkspaceRegistry,
@@ -4538,6 +4541,8 @@ export class Session {
         return this.handleArchiveWorkspaceRequest(msg);
       case "project.remove.request":
         return this.handleProjectRemoveRequest(msg);
+      case "project.color.set.request":
+        return this.handleProjectColorSetRequest(msg.projectId, msg.color, msg.requestId);
       case "workspace.title.suggest.request":
         return this.handleWorkspaceTitleSuggestRequest(msg);
       case "workspace.match.suggest.request":
@@ -6051,6 +6056,101 @@ export class Session {
     }
   }
 
+  private async handleProjectColorSetRequest(
+    projectId: string,
+    color: string | null,
+    requestId: string,
+  ): Promise<void> {
+    this.sessionLogger.info(
+      { projectId, requestId, hasColor: typeof color === "string" },
+      "session: project.color.set.request",
+    );
+    const normalized = normalizeProjectColorInput(color);
+    let change: ProjectColorChange | null;
+    try {
+      if (normalized !== null && !isAllowedProjectColor(normalized)) {
+        const current = await this.projectRegistry.get(projectId);
+        this.refuseProjectColor(
+          requestId,
+          projectId,
+          `Unsupported project colour: ${normalized}`,
+          current,
+        );
+        return;
+      }
+      if (!this.projectRegistry.setProjectColor)
+        throw new Error("This host cannot save project colours");
+      // One write saves the colour and moves any automatic colour it claims, or nothing changes.
+      change = await this.projectRegistry.setProjectColor(
+        projectId,
+        normalized,
+        new Date().toISOString(),
+      );
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, projectId, requestId },
+        "session: project.color.set.request error",
+      );
+      this.refuseProjectColor(
+        requestId,
+        projectId,
+        getErrorMessageOr(error, "Failed to update project colour"),
+      );
+      return;
+    }
+    if (!change) {
+      this.refuseProjectColor(requestId, projectId, "Project not found");
+      return;
+    }
+    this.emit({
+      type: "project.color.set.response",
+      payload: {
+        requestId,
+        projectId,
+        accepted: true,
+        color: resolveProjectColorPayload(change.project),
+        error: null,
+      },
+    });
+    // The colour is saved and answered; a failed update to other views is logged, never a second
+    // answer to this request.
+    await this.publishProjectColorChange(change).catch((error: unknown) => {
+      this.sessionLogger.error(
+        { err: error, projectId, requestId },
+        "session: project colour publication failed",
+      );
+    });
+  }
+
+  private refuseProjectColor(
+    requestId: string,
+    projectId: string,
+    error: string,
+    current: PersistedProjectRecord | null = null,
+  ): void {
+    this.emit({
+      type: "project.color.set.response",
+      payload: {
+        requestId,
+        projectId,
+        accepted: false,
+        color: current ? resolveProjectColorPayload(current) : null,
+        error,
+      },
+    });
+  }
+
+  private async publishProjectColorChange(change: ProjectColorChange): Promise<void> {
+    const projects = [change.project, ...change.reassigned];
+    for (const project of projects) await this.emitProjectUpdate({ kind: "upsert", project });
+    const affectedProjectIds = new Set(projects.map((project) => project.projectId));
+    const affectedWorkspaceIds = (await this.workspaceRegistry.list())
+      .filter((workspace) => affectedProjectIds.has(workspace.projectId))
+      .map((workspace) => workspace.workspaceId);
+    if (affectedWorkspaceIds.length > 0)
+      await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+  }
+
   private async handleProjectIconGetRequest(projectId: string, requestId: string): Promise<void> {
     try {
       const project = await this.projectRegistry.get(projectId);
@@ -6458,6 +6558,7 @@ export class Session {
         // Factory controller's bindings compared a project's key, so no project is pinned now.
         factory: false,
         previousKeys: project.previousProjectKeys?.length ? project.previousProjectKeys : undefined,
+        color: resolveProjectColorPayload(project),
         createdAt: project.createdAt,
       }));
       this.emit({
@@ -6576,6 +6677,16 @@ export class Session {
       await this.sidebarState?.renameProjectKey(change.from, change.to);
       return null;
     }
+    if (change.kind === "set_color") {
+      const updated = await this.projectRegistry.update(change.projectId, (current) => ({
+        ...current,
+        color: change.color?.name ?? null,
+        colorChosen: change.color?.chosen ?? false,
+        updatedAt: now,
+      }));
+      if (!updated) throw new Error("That project no longer exists on this host.");
+      return updated.projectId;
+    }
     const cwd = expandTilde(change.rootPath);
     if (!(await this.filesystem.isDirectory(cwd).catch(() => false)))
       throw new Error(`Directory not found on this host: ${cwd}`);
@@ -6587,14 +6698,30 @@ export class Session {
     const rejection = await this.rejectNewProjectOutsideProjectsFolder(cwd);
     if (rejection) throw new Error(rejection.message);
     const created = await this.workspaceProvisioning.findOrCreateProjectForDirectory(cwd);
-    if (change.customName && !created.customName)
-      await this.projectRegistry.update(created.projectId, (current) => ({
-        ...current,
-        customName: change.customName,
-        updatedAt: now,
-      }));
+    await this.applyProjectSyncCreateMetadata(created, change, now);
     await setKey(created.projectId, change.projectKey, now);
     return created.projectId;
+  }
+
+  private async applyProjectSyncCreateMetadata(
+    created: PersistedProjectRecord,
+    change: { customName: string | null; color?: { name: string | null; chosen: boolean } | null },
+    now: string,
+  ): Promise<void> {
+    const applyCustomName = Boolean(change.customName && !created.customName);
+    const applyColor = Boolean(change.color && !created.colorChosen);
+    if (!applyCustomName && !applyColor) return;
+    await this.projectRegistry.update(created.projectId, (current) => ({
+      ...current,
+      ...(applyCustomName ? { customName: change.customName } : {}),
+      ...(applyColor
+        ? {
+            color: change.color?.name ?? current.color ?? null,
+            colorChosen: change.color?.chosen ?? false,
+          }
+        : {}),
+      updatedAt: now,
+    }));
   }
 
   private async handleWorkspaceLifecycleSetRequest(
@@ -10289,6 +10416,7 @@ export class Session {
         ? basename(workspace.worktreeRoot)
         : undefined;
 
+    const projectColor = resolveProjectColorPayload(resolvedProjectRecord);
     return {
       id: workspace.workspaceId,
       projectId: workspace.projectId,
@@ -10300,6 +10428,7 @@ export class Session {
         : workspace.projectId,
       projectCustomName: resolvedProjectRecord?.customName ?? null,
       projectCustomIconRevision: resolvedProjectRecord?.customIconRevision ?? null,
+      ...(projectColor ? { projectColor } : {}),
       projectRootPath: resolvedProjectRecord?.rootPath ?? workspace.cwd,
       workspaceDirectory: workspace.cwd,
       setupStatus: this.workspaceSetupObservation.status(workspace),
@@ -10386,6 +10515,7 @@ export class Session {
     result: CreatePaseoWorktreeResult,
   ): Promise<WorkspaceDescriptorPayload> {
     const projectRecord = await this.projectRegistry.get(result.workspace.projectId);
+    const projectColor = resolveProjectColorPayload(projectRecord);
     return {
       id: result.workspace.workspaceId,
       projectId: result.workspace.projectId,
@@ -10395,6 +10525,7 @@ export class Session {
         : result.workspace.projectId,
       projectCustomName: projectRecord?.customName ?? null,
       projectCustomIconRevision: projectRecord?.customIconRevision ?? null,
+      ...(projectColor ? { projectColor } : {}),
       projectRootPath: projectRecord?.rootPath ?? result.repoRoot,
       workspaceDirectory: result.workspace.cwd,
       setupStatus: this.workspaceSetupObservation.status(result.workspace),
@@ -10579,12 +10710,14 @@ export class Session {
     project: PersistedProjectRecord,
   ): Promise<WorkspaceProjectDescriptorPayload> {
     const icon = await this.projectIcons.snapshot(project);
+    const projectColor = resolveProjectColorPayload(project);
     return {
       projectId: project.projectId,
       ...(project.projectKey ? { projectKey: project.projectKey } : {}),
       projectDisplayName: resolveProjectDisplayName(project),
       projectCustomName: project.customName ?? null,
       projectCustomIconRevision: project.customIconRevision ?? null,
+      ...(projectColor ? { projectColor } : {}),
       projectIconRevision: icon.revision,
       projectRootPath: project.rootPath,
       projectKind: project.kind,
