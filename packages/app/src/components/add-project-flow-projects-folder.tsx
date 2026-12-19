@@ -1,7 +1,14 @@
 import { ChevronRight, Folder, FolderGit2, FolderPlus } from "lucide-react-native";
 import { useCallback, useMemo, type ComponentType, type RefObject } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import {
+  Pressable,
+  StyleSheet as RNStyleSheet,
+  Text,
+  View,
+  type PressableStateCallbackType,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { isWeb } from "@/constants/platform";
 import { hoverStyle } from "@/styles/hover";
 import { Button } from "@/components/ui/button";
 import { Shortcut } from "@/components/ui/shortcut";
@@ -126,18 +133,32 @@ export function ProjectsFolderRowView({
     ],
     [active],
   );
+  const label =
+    row.action === "open-project" ? `Open project ${row.title}` : `Open folder ${row.title}`;
+  // React Native Web renders a button role as a <button>, and the row holds the Add button. On
+  // web the row is a plain pointer target and a button of its own fills it for the keyboard.
   return (
     <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={
-        row.action === "open-project" ? `Open project ${row.title}` : `Open folder ${row.title}`
-      }
-      accessibilityState={accessibilityState}
+      accessibilityRole={isWeb ? undefined : "button"}
+      accessibilityLabel={isWeb ? undefined : label}
+      accessibilityState={isWeb ? undefined : accessibilityState}
+      tabIndex={isWeb ? -1 : undefined}
       disabled={disabled}
       onPress={handleSelect}
       style={style}
       testID={`add-project-flow-folder-${encodeURIComponent(row.title)}`}
     >
+      {isWeb ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={accessibilityState}
+          disabled={disabled}
+          onPress={handleSelect}
+          style={RNStyleSheet.absoluteFill}
+          testID={`add-project-flow-open-row-${encodeURIComponent(row.title)}`}
+        />
+      ) : null}
       <View style={styles.iconSlot}>
         <MutedIcon icon={row.git ? FolderGit2 : Folder} size={16} />
       </View>
