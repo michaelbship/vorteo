@@ -1654,8 +1654,24 @@ function reduceTimelineToolCall(
   });
 }
 
+function isLoadingCompaction(item: StreamItem): boolean {
+  return item.kind === "compaction" && item.status === "loading";
+}
+
+/**
+ * An interrupted compaction never reports its boundary, so nothing would ever resolve its marker.
+ * Sending a message while the agent compacts interrupts it and the next turn starts over, which
+ * left one "Compacting..." divider spinning under every message sent. A newer attempt or the end
+ * of the turn retires the markers that can no longer finish.
+ */
+function dropLoadingCompactions(state: StreamItem[]): StreamItem[] {
+  return state.some(isLoadingCompaction)
+    ? state.filter((item) => !isLoadingCompaction(item))
+    : state;
+}
+
 function reduceTimelineCompaction(
-  state: StreamItem[],
+  currentState: StreamItem[],
   item: Extract<
     Extract<AgentStreamEventPayload, { type: "timeline" }>["item"],
     { type: "compaction" }
@@ -1663,6 +1679,7 @@ function reduceTimelineCompaction(
   timestamp: Date,
   timelineCursor?: TimelinePosition,
 ): StreamItem[] {
+  const state = item.status === "loading" ? dropLoadingCompactions(currentState) : currentState;
   if (item.status === "completed") {
     const matchingIdx = item.compactionId
       ? state.findIndex(
@@ -1818,11 +1835,12 @@ export function reduceStreamUpdate(
       );
       return event.item.type === "reasoning" ? updated : finalizeActiveThoughts(updated);
     }
-    case "thread_started":
-    case "turn_started":
     case "turn_completed":
     case "turn_failed":
     case "turn_canceled":
+      return finalizeActiveThoughts(dropLoadingCompactions(state));
+    case "thread_started":
+    case "turn_started":
     case "permission_requested":
     case "permission_resolved":
     case "attention_required":
