@@ -8648,6 +8648,111 @@ test("creation reconnect observation uses connection-owned subscriptions and rel
   expect(phases).toEqual(["accepted", "failed"]);
 });
 
+test.each([
+  { profileId: "planner", nodeAccess: undefined, replayed: true },
+  { profileId: "chat-only", nodeAccess: { mode: "none" }, replayed: false },
+])(
+  "checks profile Node access after reconnecting to an older Host ($profileId)",
+  async ({ profileId, nodeAccess, replayed }) => {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "profile-reconnect",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const features = { creationLifecycle: true, ownedSubscriptions: true };
+    const connect = client.connect();
+    transport.triggerOpen({ features: { ...features, agentProfileNodeAccess: true } });
+    await connect;
+
+    const intent = {
+      provider: "codex",
+      cwd: "/project",
+      profileId,
+      idempotencyKey: "reconnect-profile",
+    };
+    const creation = client.createAgent(intent);
+    let refusal: unknown;
+    const settled = creation.catch((error: unknown) => {
+      refusal = error;
+    });
+    const expectedRequest = {
+      type: "agent.create.request",
+      idempotencyKey: intent.idempotencyKey,
+      config: { profileId },
+    };
+    expect(parseSentFrame(transport.sent[0])).toMatchObject(expectedRequest);
+
+    transport.triggerClose();
+    const reconnect = client.connect();
+    transport.triggerOpen({ features });
+    await reconnect;
+    const subscription = parseSentFrame(transport.sent[0]);
+    expect(subscription).toMatchObject({
+      type: "creation.subscribe.request",
+      idempotencyKey: intent.idempotencyKey,
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "creation.subscribe.response",
+        payload: {
+          requestId: subscription.requestId,
+          subscriptionId: "creation-recovery",
+          snapshot: null,
+          error: null,
+        },
+      }),
+    );
+    await expect
+      .poll(() => refusal ?? parseSentFrame(transport.sent.at(-1)))
+      .toMatchObject({
+        type: "get_daemon_config_request",
+      });
+    const configRequest = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "get_daemon_config_response",
+        payload: {
+          requestId: configRequest.requestId,
+          config: {
+            mcp: { injectIntoAgents: false },
+            agentProfiles: [{ id: profileId, provider: "codex", name: profileId, nodeAccess }],
+          },
+        },
+      }),
+    );
+
+    await expect.poll(() => transport.sent.length).toBe(3);
+    const followup = parseSentFrame(transport.sent[2]);
+    if (followup.type === "agent.create.request") {
+      transport.triggerMessage(
+        wrapSessionMessage({
+          type: "agent.create.response",
+          payload: { requestId: followup.requestId, agent: null, error: "Provider unavailable" },
+        }),
+      );
+    }
+    await settled;
+    const release = parseSentFrame(transport.sent.at(-1));
+    expect(release).toMatchObject({
+      type: "subscription.release.request",
+      subscriptionId: "creation-recovery",
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "subscription.release.response",
+        payload: { requestId: release.requestId, subscriptionId: "creation-recovery" },
+      }),
+    );
+    const createRequests = transport.sent
+      .map(parseSentFrame)
+      .filter((request) => request.type === "agent.create.request");
+    expect(createRequests).toMatchObject(replayed ? [expectedRequest] : []);
+  },
+);
+
 test("uploadFile started while connecting waits for the connection and uploads", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

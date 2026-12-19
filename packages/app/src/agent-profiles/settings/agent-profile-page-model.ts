@@ -18,6 +18,7 @@ export function profileDraftKey(state: AgentProfileFormState): string {
     state.workerProfileIds,
     state.workerAccountId,
     state.maxWorkers,
+    state.nodeAccess,
     [...state.excludedEnvironments].sort(),
   ]);
 }

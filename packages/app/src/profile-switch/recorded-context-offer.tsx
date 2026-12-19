@@ -2,7 +2,9 @@ import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import { assertDestinationProfileLaunchSupported } from "@/agent-profiles/internal/draft-node-access-guard";
 import { Button } from "@/components/ui/button";
+import { queryClient } from "@/data/query-client";
 import { useSessionStore } from "@/stores/session-store";
 
 interface RecordedContextOfferProps {
@@ -30,6 +32,12 @@ export function RecordedContextOffer({ serverId, agentId, switchId }: RecordedCo
     setBusy(true);
     setError(null);
     try {
+      await assertDestinationProfileLaunchSupported({
+        serverId,
+        profileId: agent.profile?.id,
+        queryClient,
+        client: session.client,
+      });
       await session.client.switchAgentProfile(agentId, {
         provider: agent.provider,
         profileId: agent.profile?.id,

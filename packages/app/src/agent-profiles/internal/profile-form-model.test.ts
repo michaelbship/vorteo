@@ -292,6 +292,34 @@ it("keeps profile availability independent of the environment catalog and allows
   expect(model.getState().submitValue?.excludedEnvironments).toEqual([]);
 });
 
+it("keeps environment exclusions when saving profile Node access", () => {
+  const model = openWithCatalog({
+    mode: "edit",
+    profile: {
+      id: "review",
+      name: "Review",
+      provider: "codex",
+      excludedEnvironments: ["container"],
+    },
+  });
+
+  model.setNodeAccess({ mode: "none" });
+  expect(model.getState().submitValue).toMatchObject({
+    excludedEnvironments: ["container"],
+    nodeAccess: { mode: "none" },
+  });
+
+  model.setNodeAccess({
+    mode: "selected",
+    includeMainHost: true,
+    nodeIds: ["build-node", "build-node"],
+  });
+  expect(model.getState().submitValue).toMatchObject({
+    excludedEnvironments: ["container"],
+    nodeAccess: { mode: "selected", includeMainHost: true, nodeIds: ["build-node"] },
+  });
+});
+
 it("makes new profiles available in every environment", () => {
   const model = openAgentProfileForm({
     mode: "create",

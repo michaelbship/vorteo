@@ -58,6 +58,7 @@ export function editSharedProfile(
     ...original,
     ...workflowValue,
     skillPolicy: value.skillPolicy,
+    nodeAccess: value.nodeAccess,
     workerProfileIds: value.workerProfileIds ?? original?.workerProfileIds,
     workerAccount: value.workerAccount,
     id,
@@ -79,9 +80,20 @@ export function editSharedProfile(
         : account;
     }
   }
+  pruneInheritedWorkflowFields(workflow, original, group.defaults);
+  applyWorkflowReasoning(workflow, thinkingOptionId, group.defaults.thinkingOptionId);
+  return workflow;
+}
+
+function pruneInheritedWorkflowFields(
+  workflow: AgentProfile,
+  original: AgentProfile | undefined,
+  defaults: ProviderPreferences["defaults"],
+): void {
   for (const key of [
     "instructions",
     "skillPolicy",
+    "nodeAccess",
     "workerProfileId",
     "workerProfileIds",
     "workerAccount",
@@ -92,14 +104,13 @@ export function editSharedProfile(
   ] as const) {
     if (
       original?.[key] === undefined &&
-      JSON.stringify(workflow[key]) === JSON.stringify(group.defaults[key])
+      JSON.stringify(workflow[key]) === JSON.stringify(defaults[key])
     )
       delete workflow[key];
   }
-  if (workflow.model === group.defaults.model) delete workflow.model;
-  if (workflow.modeId === group.defaults.modeId) delete workflow.modeId;
-  applyWorkflowReasoning(workflow, thinkingOptionId, group.defaults.thinkingOptionId);
-  return workflow;
+  if (workflow.nodeAccess === undefined) delete workflow.nodeAccess;
+  if (workflow.model === defaults.model) delete workflow.model;
+  if (workflow.modeId === defaults.modeId) delete workflow.modeId;
 }
 
 /** An empty reasoning choice follows the model default, even over a provider default level. */

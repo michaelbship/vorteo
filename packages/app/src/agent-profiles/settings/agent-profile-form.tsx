@@ -9,6 +9,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { AgentProfileSkillsRow } from "./agent-profile-skills-row";
 import { AgentProfileAppearanceField } from "./agent-profile-appearance-field";
+import { ProfileNodeAccessField } from "./profile-node-access-field";
 import type {
   AgentProfileFormDisplay,
   AgentProfileFormModel,
@@ -503,6 +504,16 @@ export function AgentProfileForm({
         </ScrollView>
       </Section>
       {modelDetails?.(disabled)}
+      {!defaults ? (
+        <Section title="Node access">
+          <ProfileNodeAccessField
+            serverId={serverId}
+            value={state.nodeAccess}
+            onChange={model.setNodeAccess}
+            disabled={disabled || ownerLocked}
+          />
+        </Section>
+      ) : null}
       <Section title="Instructions">
         <TextField
           label="Launch instructions"

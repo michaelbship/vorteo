@@ -1,3 +1,7 @@
+import {
+  normalizeProfileNodeAccess,
+  type ProfileNodeAccess,
+} from "@getpaseo/protocol/agent-profile";
 import type { SkillPolicy } from "@getpaseo/protocol/skill-library";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type {
@@ -98,6 +102,7 @@ export interface AgentProfileFormState {
   color: string;
   notes: string;
   excludedEnvironments: InstallationEnvironment["kind"][];
+  nodeAccess: ProfileNodeAccess | undefined;
   instructions: string;
   skillPolicy: SkillPolicy | undefined;
   workerProfileId: string;
@@ -160,6 +165,7 @@ export interface AgentProfileFormModel {
   setAppearance: (value: { icon: string; color: string }) => void;
   setNotes: (value: string) => void;
   setExcludedEnvironments: (value: InstallationEnvironment["kind"][]) => void;
+  setNodeAccess: (value: ProfileNodeAccess | undefined) => void;
   setSkillPolicy: (value: SkillPolicy | undefined) => void;
   setInstructions: (value: string) => void;
   setWorkerAccount: (value: string) => void;
@@ -492,6 +498,7 @@ function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | nul
     ...(notes ? { notes } : {}),
     instructions: state.instructions.trim(),
     excludedEnvironments: [...state.excludedEnvironments],
+    ...(state.nodeAccess ? { nodeAccess: normalizeProfileNodeAccess(state.nodeAccess) } : {}),
     ...(state.skillPolicy ? { skillPolicy: state.skillPolicy } : {}),
     workerProfileId: state.workerProfileId,
     ...(state.workerProfileIds !== undefined
@@ -545,6 +552,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     color: profile.color ?? "",
     notes: profile.notes ?? "",
     excludedEnvironments: [...(profile.excludedEnvironments ?? [])],
+    nodeAccess: normalizeProfileNodeAccess(profile.nodeAccess),
     instructions: profile.instructions ?? "",
     skillPolicy: profile.skillPolicy,
     workerProfileId: profile.workerProfileId ?? "",
@@ -835,6 +843,8 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     setNotes: (value) => publish((current) => ({ ...current, notes: value })),
     setExcludedEnvironments: (value) =>
       publish((current) => ({ ...current, excludedEnvironments: [...value] })),
+    setNodeAccess: (value) =>
+      publish((current) => ({ ...current, nodeAccess: normalizeProfileNodeAccess(value) })),
     setSkillPolicy: (value) => publish((current) => ({ ...current, skillPolicy: value })),
     setInstructions: (value) => publish((current) => ({ ...current, instructions: value })),
     setWorkerAccount: (value) =>

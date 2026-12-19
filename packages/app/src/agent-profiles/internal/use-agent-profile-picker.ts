@@ -1,4 +1,6 @@
 import { isProviderSelectable, isProviderDetecting } from "../provider-availability";
+import { queryClient } from "@/data/query-client";
+import { assertDestinationProfileLaunchSupported } from "./draft-node-access-guard";
 import {
   canonicalProfileId,
   resolveProviderType,
@@ -210,6 +212,8 @@ export function useAgentProfilePicker(
           reviewedContext: context,
           workspaceId: workspace.id,
           idempotencyKey: handoff.idempotencyKey,
+          destinationServerId: handoff.destinationServerId,
+          queryClient,
         });
         setHandoff(null);
         router.push(
@@ -226,6 +230,7 @@ export function useAgentProfilePicker(
         handoff.source,
         handoff.profile,
         context,
+        { serverId, queryClient },
       );
       setHandoff(null);
       router.push(buildHostAgentDetailRoute(handoff.serverId, successor.id, successor.workspaceId));
@@ -301,6 +306,14 @@ export function useAgentProfilePicker(
           ...(historyLookups !== undefined ? { historyLookups } : {}),
         };
       };
+      // A Host without profile Node access would ignore a chat-only profile; refuse instead.
+      await assertDestinationProfileLaunchSupported({
+        serverId,
+        profileId: pendingSwitch.id,
+        queryClient,
+        client,
+        knownProfile: pendingSwitch,
+      });
       await switchThreadProfile(client, agentId, readTarget, { stopTurn, afterTurnId, onStage });
       setPendingSwitch(null);
       recovery?.onRecovered();

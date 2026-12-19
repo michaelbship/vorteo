@@ -523,6 +523,8 @@ export interface DaemonClientConfig {
   clientId: string;
   /** Create one cache for the confirmed daemon identity, retained for this client lifetime. */
   createPluginClientBundleStore?: (serverId: string) => PluginClientBundleStore;
+  /** Verify live profile policy on replay when the Host cannot enforce profile Node access. */
+  verifyReplayProfileNodeAccess?: (profileId: string, client: DaemonClient) => Promise<void>;
   clientType?: "mobile" | "browser" | "cli" | "mcp" | "hub";
   appVersion?: string;
   runtimeGeneration?: number | null;
@@ -2200,6 +2202,11 @@ export class DaemonClient {
   // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
   supportsWorkerNodeSharing(): boolean {
     return this.lastServerInfoMessage?.features?.workerNodeSharing === true;
+  }
+
+  // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
+  supportsAgentProfileNodeAccess(): boolean {
+    return this.lastServerInfoMessage?.features?.agentProfileNodeAccess === true;
   }
 
   canMutateExecutionNodesLive(): boolean {
@@ -4114,7 +4121,50 @@ export class DaemonClient {
     },
     legacyAgent: (input) => this.createLegacyAgent(input),
     legacyWorkspace: (input) => this.createLegacyWorkspace(input, input.requestId),
+    beforeReplay: async (kind, input) => {
+      const config =
+        kind === "workspace"
+          ? (input.agent as CreateWorkspaceRequestOptions["agent"])?.config
+          : (input.config as AgentSessionConfig | undefined);
+      if (!config) return;
+      this.requireWorkflowLaunchSupport(config.profileId);
+      if (
+        config.toolAccess !== undefined &&
+        this.lastServerInfoMessage?.features?.agentToolAccess !== true
+      ) {
+        throw new Error("Update the Paseo host to create agents without tools.");
+      }
+      if (config.profileId && !this.supportsAgentProfileNodeAccess())
+        await this.verifyReplayProfileNodeAccess(config.profileId);
+    },
   });
+
+  private async verifyReplayProfileNodeAccess(profileId: string): Promise<void> {
+    const serverInfo = this.lastServerInfoMessage;
+    const verify = this.config.verifyReplayProfileNodeAccess;
+    if (verify) {
+      await verify(profileId, this);
+    } else {
+      // Loaded only on this fallback (an older Host and no verifier supplied): the profile
+      // schemas must stay out of the client's startup graph.
+      const [{ findMatchingProfilesInConfig }, { profileRequiresNodeAccessEnforcement }] =
+        await Promise.all([
+          import("@getpaseo/protocol/provider-preferences"),
+          import("@getpaseo/protocol/agent-profile"),
+        ]);
+      const { config } = await this.getDaemonConfig();
+      const profiles = findMatchingProfilesInConfig(profileId, config);
+      // The Host configuration cannot confirm the live installation library.
+      if (config.sharedProviderPreferences?.installation || profiles.length === 0)
+        throw new Error("Could not verify this profile's Node access. Retry the launch.");
+      if (profiles.some(profileRequiresNodeAccessEnforcement))
+        throw new Error("Update the Paseo host to launch profiles with Node access restrictions.");
+    }
+    if (serverInfo !== this.lastServerInfoMessage)
+      throw new Error(
+        "Connection changed before launch completed. Retry to verify this profile's Node access.",
+      );
+  }
 
   // Background workspaces are gated once at the transport boundary.
   private requireBackgroundWorkspaces(): void {

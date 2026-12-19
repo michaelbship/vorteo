@@ -43,6 +43,13 @@ export const ProfileNodeAccessSchema = z.discriminatedUnion("mode", [
 ]);
 export type ProfileNodeAccess = z.infer<typeof ProfileNodeAccessSchema>;
 
+/** An explicit policy, including a Home-only selection, requires Host enforcement. */
+export function profileRequiresNodeAccessEnforcement(
+  profile: Pick<AgentProfile, "nodeAccess"> | null | undefined,
+): boolean {
+  return profile?.nodeAccess !== undefined;
+}
+
 export interface ResolvedProfileNodeAccessNone {
   mode: "none";
 }
