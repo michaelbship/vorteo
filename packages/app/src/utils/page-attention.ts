@@ -22,10 +22,16 @@ const INPUT_EVENTS = [
   "input",
 ] as const;
 
-interface AttentionClock {
+interface AttentionClock<Handle> {
   now(): number;
-  setTimeout(callback: () => void, ms: number): unknown;
-  clearTimeout(handle: unknown): void;
+  setTimeout(callback: () => void, ms: number): Handle;
+  clearTimeout(handle: Handle): void;
+}
+
+interface PageAttentionOptions<Handle> {
+  target: AttentionTarget;
+  clock: AttentionClock<Handle>;
+  timeoutMs?: number;
 }
 
 type AttentionTarget = Pick<Window, "addEventListener" | "removeEventListener"> & {
@@ -36,7 +42,9 @@ type AttentionTarget = Pick<Window, "addEventListener" | "removeEventListener"> 
 };
 
 function isEmbeddedFrame(node: unknown): boolean {
-  return (node as { tagName?: unknown } | null)?.tagName === "IFRAME";
+  return (
+    typeof node === "object" && node !== null && "tagName" in node && node.tagName === "IFRAME"
+  );
 }
 
 /**
@@ -54,16 +62,16 @@ function isEmbeddedFrame(node: unknown): boolean {
  * and mount again later do not hand an unused page a fresh period. One timer per idle period,
  * armed only while something subscribes, decides when attention lapses.
  */
-export function createPageAttention(
-  target: AttentionTarget,
-  clock: AttentionClock,
+export function createPageAttention<Handle>({
+  target,
+  clock,
   timeoutMs = PAGE_ATTENTION_TIMEOUT_MS,
-) {
+}: PageAttentionOptions<Handle>) {
   const listeners = new Set<() => void>();
   // Opening the page counts as using it.
   let lastUse = clock.now();
   let attended = false;
-  let timer: unknown = null;
+  let timer: Handle | null = null;
   let pointerInFrame = false;
 
   const visible = () => target.document.visibilityState === "visible";
@@ -193,14 +201,10 @@ const INSTALLED = Symbol.for("vorteo.pageAttention");
  * Creates the page's attention store and disposes any earlier one on the same page, so evaluating
  * this module again (Fast Refresh) never stacks a second set of page listeners.
  */
-export function installPageAttention(
-  target: AttentionTarget,
-  clock: AttentionClock,
-  timeoutMs = PAGE_ATTENTION_TIMEOUT_MS,
-): PageAttention {
-  const holder = target as AttentionTarget & { [INSTALLED]?: PageAttention };
+export function installPageAttention<Handle>(options: PageAttentionOptions<Handle>): PageAttention {
+  const holder = options.target as AttentionTarget & { [INSTALLED]?: PageAttention };
   holder[INSTALLED]?.dispose();
-  const attention = createPageAttention(target, clock, timeoutMs);
+  const attention = createPageAttention(options);
   holder[INSTALLED] = attention;
   return attention;
 }
@@ -209,16 +213,16 @@ export function installPageAttention(
  * Elapsed time comes from the monotonic clock, so correcting the system clock never stretches or
  * shortens the idle period.
  */
-export const pageAttentionClock: AttentionClock = {
+export const pageAttentionClock: AttentionClock<ReturnType<typeof setTimeout>> = {
   now: () => performance.now(),
   setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
-  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+  clearTimeout: (handle) => globalThis.clearTimeout(handle),
 };
 
 const browserAttention =
   !PAGE_ATTENTION_IDLE_STOP || typeof window === "undefined" || typeof document === "undefined"
     ? null
-    : installPageAttention(window, pageAttentionClock);
+    : installPageAttention({ target: window, clock: pageAttentionClock });
 
 function subscribeNever(): () => void {
   return () => {};

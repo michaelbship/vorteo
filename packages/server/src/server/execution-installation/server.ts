@@ -219,7 +219,7 @@ import {
 import type { InstructionRequestEnvironment } from "@getpaseo/protocol/instruction-requests";
 import { InstructionRequestError, InstructionRequests } from "./settings/instruction-requests.js";
 import { HealthDismissalError, HealthDismissalStore } from "./health-dismissals.js";
-import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
+import type { HealthDismissal, HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
 import type { LiveDevStatus } from "@getpaseo/protocol/live-dev";
 
 import { inspectContainerSource } from "./container-updates.js";
@@ -3164,9 +3164,7 @@ export function createInstallationServer(
         const dismissals = dismissalStore.list().dismissals;
         const sessionHostJobs = restarts.listSessionHosts();
         const needsSessionHostStatus = hasFailedSessionHostInstall(sessionHostJobs, dismissals);
-        const liveSessionHostStatus = needsSessionHostStatus
-          ? await sessionHostStatus(true).catch(() => null)
-          : null;
+        const liveSessionHostStatus = needsSessionHostStatus ? await sessionHostStatus(true) : null;
         const hasAttention = computeBootAttention({
           dismissals,
           restarts: restarts.list(),
@@ -4328,11 +4326,13 @@ interface BootAttentionRecord {
   resolvedBy?: { requestId: string };
 }
 
-function recordListHasAttention(
-  records: readonly BootAttentionRecord[],
-  dismissedIds: ReadonlySet<string>,
-  targetKey: (record: BootAttentionRecord) => string | null,
-): boolean {
+interface AttentionQueue {
+  records: readonly BootAttentionRecord[];
+  dismissedIds: ReadonlySet<string>;
+  targetKey: (record: BootAttentionRecord) => string | null;
+}
+
+function recordListHasAttention({ records, dismissedIds, targetKey }: AttentionQueue): boolean {
   for (const record of records) {
     if (
       record.stage === "recovery_required" ||
@@ -4385,9 +4385,32 @@ function sessionHostFailureResolved(
   );
 }
 
+type DismissalKey = Pick<HealthDismissal, "queue" | "id">;
+
+interface InstructionRequestAttention {
+  status: string;
+  baseRevision: number;
+  stale?: boolean;
+}
+
+export interface BootAttentionInput {
+  dismissals: readonly DismissalKey[];
+  restarts: readonly BootAttentionRecord[];
+  helpers: readonly BootAttentionRecord[];
+  brokers: readonly BootAttentionRecord[];
+  monitors: readonly BootAttentionRecord[];
+  services: readonly BootAttentionRecord[];
+  sessionHosts: readonly BootAttentionRecord[];
+  sessionHostStatus?: SessionHostStatus | null;
+  instructionRequests: {
+    revision: number;
+    requests: readonly InstructionRequestAttention[];
+  };
+}
+
 function hasFailedSessionHostInstall(
   sessionHosts: readonly BootAttentionRecord[],
-  dismissals: readonly { queue: string; id: string }[],
+  dismissals: readonly DismissalKey[],
 ): boolean {
   const dismissedIds = new Set(
     dismissals.filter((entry) => entry.queue === "session-host").map((entry) => entry.id),
@@ -4401,20 +4424,7 @@ function hasFailedSessionHostInstall(
   );
 }
 
-export function computeBootAttention(input: {
-  dismissals: readonly { queue: string; id: string }[];
-  restarts: readonly BootAttentionRecord[];
-  helpers: readonly BootAttentionRecord[];
-  brokers: readonly BootAttentionRecord[];
-  monitors: readonly BootAttentionRecord[];
-  services: readonly BootAttentionRecord[];
-  sessionHosts: readonly BootAttentionRecord[];
-  sessionHostStatus?: SessionHostStatus | null;
-  instructionRequests: {
-    revision: number;
-    requests: readonly { status: string; baseRevision: number; stale?: boolean }[];
-  };
-}): boolean {
+export function computeBootAttention(input: BootAttentionInput): boolean {
   const dismissedByQueue = new Map<string, Set<string>>();
   for (const entry of input.dismissals) {
     let set = dismissedByQueue.get(entry.queue);
@@ -4430,17 +4440,57 @@ export function computeBootAttention(input: {
   const byTargetAndOp = (record: BootAttentionRecord) =>
     record.target && record.operation ? `${record.target}:${record.operation}` : null;
 
-  if (recordListHasAttention(input.restarts, dismissed("restart"), byTarget)) return true;
-  if (recordListHasAttention(input.helpers, dismissed("native-helper"), byTarget)) return true;
-  if (recordListHasAttention(input.brokers, dismissed("preview-broker"), byTarget)) return true;
-  if (recordListHasAttention(input.monitors, dismissed("preview-monitor"), byTarget)) return true;
-  if (recordListHasAttention(input.services, dismissed("maintenance-service"), byTarget)) {
+  if (
+    recordListHasAttention({
+      records: input.restarts,
+      dismissedIds: dismissed("restart"),
+      targetKey: byTarget,
+    })
+  )
+    return true;
+  if (
+    recordListHasAttention({
+      records: input.helpers,
+      dismissedIds: dismissed("native-helper"),
+      targetKey: byTarget,
+    })
+  )
+    return true;
+  if (
+    recordListHasAttention({
+      records: input.brokers,
+      dismissedIds: dismissed("preview-broker"),
+      targetKey: byTarget,
+    })
+  )
+    return true;
+  if (
+    recordListHasAttention({
+      records: input.monitors,
+      dismissedIds: dismissed("preview-monitor"),
+      targetKey: byTarget,
+    })
+  )
+    return true;
+  if (
+    recordListHasAttention({
+      records: input.services,
+      dismissedIds: dismissed("maintenance-service"),
+      targetKey: byTarget,
+    })
+  ) {
     return true;
   }
   const unresolvedSessionHosts = input.sessionHosts.filter(
     (job) => !sessionHostFailureResolved(job, input.sessionHostStatus),
   );
-  if (recordListHasAttention(unresolvedSessionHosts, dismissed("session-host"), byTargetAndOp)) {
+  if (
+    recordListHasAttention({
+      records: unresolvedSessionHosts,
+      dismissedIds: dismissed("session-host"),
+      targetKey: byTargetAndOp,
+    })
+  ) {
     return true;
   }
   return input.instructionRequests.requests.some((request) => {

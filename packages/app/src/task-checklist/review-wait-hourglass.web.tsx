@@ -45,7 +45,12 @@ const FLIP: Keyframe[] = FLIP_TRACK.offsets.map((offset, index) => ({
  * motion, a hidden tab or panel, or an unattended page) it holds the first frame, as native does
  * under reduced motion: a full top bulb, no pile and no stream.
  */
-function useSandLoop(keyframes: Keyframe[], running: boolean): RefCallback<NativeView> {
+interface SandLoop {
+  keyframes: Keyframe[];
+  running: boolean;
+}
+
+function useSandLoop({ keyframes, running }: SandLoop): RefCallback<NativeView> {
   const element = useRef<HTMLElement | null>(null);
   const setElement = useCallback((instance: NativeView | null) => {
     element.current = instance instanceof HTMLElement ? instance : null;
@@ -80,12 +85,12 @@ export const ReviewWaitHourglass = memo(function ReviewWaitHourglass({
   // Waiting can last hours; an unattended page holds the sand still instead of drawing frames.
   const attended = usePageAttended();
   const running = useWebAnimationActive() && attended;
-  const drain = useSandLoop(DRAIN, running);
-  const drainCounter = useSandLoop(DRAIN_COUNTER, running);
-  const pile = useSandLoop(PILE, running);
-  const pileCounter = useSandLoop(PILE_COUNTER, running);
-  const stream = useSandLoop(STREAM, running);
-  const flip = useSandLoop(FLIP, running);
+  const drain = useSandLoop({ keyframes: DRAIN, running });
+  const drainCounter = useSandLoop({ keyframes: DRAIN_COUNTER, running });
+  const pile = useSandLoop({ keyframes: PILE, running });
+  const pileCounter = useSandLoop({ keyframes: PILE_COUNTER, running });
+  const stream = useSandLoop({ keyframes: STREAM, running });
+  const flip = useSandLoop({ keyframes: FLIP, running });
   return (
     <View style={frameStyle}>
       <View ref={flip} style={layers.flip}>

@@ -5,6 +5,7 @@ import type {
 } from "@getpaseo/protocol/installation-enrollment";
 import {
   InstallationRequestFailed,
+  InstallationRequestTimedOut,
   InstallationRouteUnavailable,
   OWNER_BOOT_READ_TIMEOUT_MS,
   OwnerAccessExpired,
@@ -1254,7 +1255,8 @@ test.each(["bootstrap", "boot-status/query"])(
     try {
       const outcome = requestInstallationOwner(path, "", {}).then(
         () => "answered",
-        () => "gave up",
+        (error: unknown) =>
+          error instanceof InstallationRequestTimedOut ? "gave up" : "other error",
       );
       await vi.advanceTimersByTimeAsync(OWNER_BOOT_READ_TIMEOUT_MS);
       expect(await Promise.race([outcome, Promise.resolve("still waiting")])).toBe("gave up");

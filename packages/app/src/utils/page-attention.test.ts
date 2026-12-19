@@ -48,7 +48,7 @@ describe("page attention", () => {
   it("lapses after the timeout or when hidden, ignores blur, and returns on input", () => {
     const clock = fakeClock();
     const page = fakePage("visible");
-    const attention = createPageAttention(page.target, clock, 1000);
+    const attention = createPageAttention({ target: page.target, clock: clock, timeoutMs: 1000 });
     let changes = 0;
     const unsubscribe = attention.subscribe(() => changes++);
 
@@ -79,7 +79,7 @@ describe("page attention", () => {
   it("wakes when the page becomes visible again, without focus or input", () => {
     const clock = fakeClock();
     const page = fakePage("hidden");
-    const attention = createPageAttention(page.target, clock, 1000);
+    const attention = createPageAttention({ target: page.target, clock: clock, timeoutMs: 1000 });
     const unsubscribe = attention.subscribe(() => {});
     expect(attention.isAttended()).toBe(false);
 
@@ -98,7 +98,7 @@ describe("page attention", () => {
   it("keeps the last use when marks unmount and mount again", () => {
     const clock = fakeClock();
     const page = fakePage("visible");
-    const attention = createPageAttention(page.target, clock, 1000);
+    const attention = createPageAttention({ target: page.target, clock: clock, timeoutMs: 1000 });
 
     let unsubscribe = attention.subscribe(() => {});
     clock.advance(800);
@@ -128,7 +128,7 @@ describe("page attention", () => {
     for (const type of ["click", "input"]) {
       const clock = fakeClock();
       const page = fakePage("visible");
-      const attention = createPageAttention(page.target, clock, 1000);
+      const attention = createPageAttention({ target: page.target, clock: clock, timeoutMs: 1000 });
       attention.subscribe(() => {});
       clock.advance(900);
       page.target.dispatchEvent(new Event(type));
@@ -146,7 +146,7 @@ describe("page attention", () => {
       activeElement?: unknown;
       hasFocus?: () => boolean;
     };
-    const attention = createPageAttention(page.target, clock, 1000);
+    const attention = createPageAttention({ target: page.target, clock: clock, timeoutMs: 1000 });
     attention.subscribe(() => {});
 
     // Pointer moves into a preview: input inside it never reaches this page.
@@ -187,17 +187,17 @@ describe("page attention", () => {
       removed++;
       remove(...args);
     };
-    installPageAttention(page.target, clock);
+    installPageAttention({ target: page.target, clock: clock });
     const perStore = added;
-    installPageAttention(page.target, clock);
-    installPageAttention(page.target, clock);
+    installPageAttention({ target: page.target, clock: clock });
+    installPageAttention({ target: page.target, clock: clock });
     expect(added - removed).toBe(perStore);
   });
 
   it("forgets a frame the pointer was over once the page itself receives pointer input", () => {
     const clock = fakeClock();
     const page = fakePage("visible");
-    const attention = createPageAttention(page.target, clock, 1000);
+    const attention = createPageAttention({ target: page.target, clock: clock, timeoutMs: 1000 });
     attention.subscribe(() => {});
     const over = new Event("pointerover");
     Object.defineProperty(over, "target", { value: { tagName: "IFRAME" } });
@@ -212,7 +212,11 @@ describe("page attention", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     try {
       const page = fakePage("visible");
-      const attention = createPageAttention(page.target, pageAttentionClock, 1000);
+      const attention = createPageAttention({
+        target: page.target,
+        clock: pageAttentionClock,
+        timeoutMs: 1000,
+      });
       attention.subscribe(() => {});
       // The system clock is corrected an hour back; elapsed time keeps running.
       vi.setSystemTime(Date.now() - 3_600_000);

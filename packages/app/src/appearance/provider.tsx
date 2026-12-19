@@ -21,8 +21,6 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { UnistylesRuntime } from "react-native-unistyles";
 import {
-  APP_SETTINGS_KEY,
-  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_THEME_PREFERENCE,
   resolveContentMaxWidth,
   savePluginThemeSnapshot,
@@ -30,8 +28,7 @@ import {
   type AppSettings,
   type PluginThemeSnapshot,
 } from "@/hooks/use-settings";
-import { normalizeAppSettings } from "@/hooks/use-settings/storage";
-import { readItemSync } from "@/storage/app-storage";
+import { readInitialWebAppSettings } from "./initial-settings";
 import {
   pluginThemeSnapshot,
   rememberPluginThemeHost,
@@ -87,36 +84,6 @@ function applyBuiltInTheme(preference: AppSettings["theme"]): void {
   UnistylesRuntime.setTheme(THEME_TO_UNISTYLES[builtInPreference]);
 }
 
-function readWebStorageItem(
-  key: string,
-  storage?: Pick<Storage, "getItem"> | null,
-): string | null | undefined {
-  if (storage !== undefined) {
-    return storage ? storage.getItem(key) : undefined;
-  }
-  if (!isWeb || typeof window === "undefined") return undefined;
-  // The same demo-aware synchronous read the saved language uses at startup.
-  return readItemSync(key);
-}
-
-/**
- * Synchronously reads saved app appearance settings on web so Render 1 can apply the saved
- * theme and mount children (including HostRuntimeBootstrapProvider) without waiting for an
- * async storage query round-trip.
- */
-export function readInitialWebAppSettings(
-  storage?: Pick<Storage, "getItem"> | null,
-): AppSettings | null {
-  try {
-    const raw = readWebStorageItem(APP_SETTINGS_KEY, storage);
-    if (raw === undefined) return null;
-    if (raw === null) return DEFAULT_CLIENT_SETTINGS;
-    return normalizeAppSettings(JSON.parse(raw));
-  } catch {
-    return DEFAULT_CLIENT_SETTINGS;
-  }
-}
-
 type AppearanceSettingsFields = Pick<
   AppSettings,
   | "theme"
@@ -129,13 +96,15 @@ type AppearanceSettingsFields = Pick<
   | "syntaxTheme"
 >;
 
-function applyResolvedAppearance(input: {
+interface ResolvedAppearanceInput {
   settings: AppearanceSettingsFields;
   dataSaver: boolean;
   touch: boolean;
   preview: AppearanceId | null;
   selected: PluginThemeOption | null;
-}): void {
+}
+
+function applyResolvedAppearance(input: ResolvedAppearanceInput): void {
   const appearance = {
     contributedTheme: input.preview ? undefined : input.selected?.theme,
     touch: input.touch,

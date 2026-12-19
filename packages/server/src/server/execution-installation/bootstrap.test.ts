@@ -189,7 +189,7 @@ test("POST /api/installation/owner/bootstrap enforces origin, auth, no-store, an
     expect(unlock.status).toBe(200);
     const setCookie = unlock.headers["set-cookie"];
     const cookieHeader = (Array.isArray(setCookie) ? setCookie[0] : setCookie)?.split(";")[0];
-    expect(cookieHeader).toBeTruthy();
+    expect(cookieHeader).toMatch(/^[\w-]*vorteo-owner[\w-]*=.+/);
 
     const bootstrap = await sendHttp(`${baseUrl}/api/installation/owner/bootstrap`, {
       method: "POST",
@@ -417,7 +417,7 @@ test("POST /api/installation/owner/boot-status/query forwards synchronous journa
     expect(unlock.status).toBe(200);
     const setCookie = unlock.headers["set-cookie"];
     const cookieHeader = (Array.isArray(setCookie) ? setCookie[0] : setCookie)?.split(";")[0];
-    expect(cookieHeader).toBeTruthy();
+    expect(cookieHeader).toMatch(/^[\w-]*vorteo-owner[\w-]*=.+/);
 
     // Corrupt the lifecycle journal so restarts.listServices() throws synchronously inside the handler.
     await writeFile(path.join(dir, "restart-jobs.json"), "{corrupt-journal", "utf8");

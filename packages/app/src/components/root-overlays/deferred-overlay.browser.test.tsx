@@ -154,10 +154,8 @@ it("consumes Escape on keydown before global shortcuts and paints above another 
     const dialog = await screen.findByRole("dialog", { name: "Download failed" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     const layer = Array.from(overlayRoot.children).find((element) => element.contains(dialog));
-    expect(layer).toBeDefined();
-    expect(Number(getComputedStyle(layer!).zIndex)).toBeGreaterThan(
-      Number(underneath.style.zIndex),
-    );
+    if (!(layer instanceof HTMLElement)) throw new Error("The dialog is not in an overlay layer");
+    expect(Number(getComputedStyle(layer).zIndex)).toBeGreaterThan(Number(underneath.style.zIndex));
   } finally {
     unmount();
     removeUnderlying?.();

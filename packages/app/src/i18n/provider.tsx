@@ -1,5 +1,6 @@
 import * as Localization from "expo-localization";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import type { i18n as I18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { isWeb } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -13,7 +14,7 @@ interface I18nProviderProps {
 }
 
 /** The longest the first render waits for a downloaded language before English shows. */
-const FIRST_LANGUAGE_WAIT_MS = 1500;
+export const FIRST_LANGUAGE_WAIT_MS = 1500;
 
 function getSystemLocales(): string[] {
   if (isWeb && typeof navigator !== "undefined" && navigator.languages?.length > 0) {
@@ -23,6 +24,11 @@ function getSystemLocales(): string[] {
   return Localization.getLocales().map((locale) => locale.languageTag);
 }
 
+interface FirstLanguage {
+  instance: I18n;
+  locale: SupportedLocale;
+}
+
 /**
  * Web downloads languages other than English on first use (i18next.web.ts). When the first
  * language is one of those and has not arrived, the app keeps showing the boot screen rather
@@ -30,8 +36,8 @@ function getSystemLocales(): string[] {
  * at once. Later switches keep the current language until the next one arrives. Native reads
  * every language synchronously, so it never waits.
  */
-function useFirstLanguageReady(locale: SupportedLocale): boolean {
-  const [ready, setReady] = useState(() => !isWeb || i18n.language === locale);
+function useFirstLanguageReady({ instance, locale }: FirstLanguage): boolean {
+  const [ready, setReady] = useState(() => !isWeb || instance.language === locale);
 
   useEffect(() => {
     if (ready) return;
@@ -42,14 +48,27 @@ function useFirstLanguageReady(locale: SupportedLocale): boolean {
   useEffect(() => {
     if (ready) return;
     const update = () => {
-      if (i18n.language === locale) setReady(true);
+      if (instance.language === locale) setReady(true);
     };
-    i18n.on("languageChanged", update);
+    instance.on("languageChanged", update);
     update();
-    return () => i18n.off("languageChanged", update);
-  }, [ready, locale]);
+    return () => instance.off("languageChanged", update);
+  }, [ready, locale, instance]);
 
   return ready;
+}
+
+interface LanguageGateProps {
+  instance: I18n;
+  locale: SupportedLocale;
+  children: ReactNode;
+}
+
+/** Holds the app until its first language is ready, for at most FIRST_LANGUAGE_WAIT_MS. */
+export function LanguageGate({ instance, locale, children }: LanguageGateProps) {
+  ensureI18nLanguageForRender(locale, instance);
+  const ready = useFirstLanguageReady({ instance, locale });
+  return <I18nextProvider i18n={instance}>{ready ? children : null}</I18nextProvider>;
 }
 
 export function I18nProvider({ children }: I18nProviderProps) {
@@ -61,8 +80,9 @@ export function I18nProvider({ children }: I18nProviderProps) {
   const language = isLoading ? savedLanguage : settings.language;
   const locale = resolveSupportedLocale(language, systemLocales);
 
-  ensureI18nLanguageForRender(locale, i18n);
-  const ready = useFirstLanguageReady(locale);
-
-  return <I18nextProvider i18n={i18n}>{ready ? children : null}</I18nextProvider>;
+  return (
+    <LanguageGate instance={i18n} locale={locale}>
+      {children}
+    </LanguageGate>
+  );
 }

@@ -104,6 +104,14 @@ interface InstallationPanelState {
   sessionsSupported: boolean;
 }
 
+/** What decides whether a refresh also reads the admin details. */
+interface AdminDetailsDecision {
+  scope: "boot" | "full";
+  restartSummary: RestartSummary | null;
+  shouldQueryBootStatus: boolean;
+  bootStatus: InstallationBootStatus | null | undefined;
+}
+
 export class InstallationPanelModel {
   private state: InstallationPanelState = {
     serviceQueue: null,
@@ -497,12 +505,12 @@ export class InstallationPanelModel {
     }
   }
 
-  private shouldLoadAdminDetails(
-    scope: "boot" | "full",
-    restartSummary: RestartSummary | null,
-    shouldQueryBootStatus: boolean,
-    bootStatus: InstallationBootStatus | null | undefined,
-  ): boolean {
+  private shouldLoadAdminDetails({
+    scope,
+    restartSummary,
+    shouldQueryBootStatus,
+    bootStatus,
+  }: AdminDetailsDecision): boolean {
     if (scope === "full" || this.adminQueryRetainers > 0) return true;
     if (restartSummaryHasActiveNotice(restartSummary) || this.hasLoadedAdminAttention()) {
       return true;
@@ -534,7 +542,9 @@ export class InstallationPanelModel {
       // A reply from before a Lock or a new unlock belongs to an ended session: it must not
       // decide anything for the current one, whose own queued refresh runs below.
       if (!this.isCurrent(generation)) return;
-      if (!this.shouldLoadAdminDetails(scope, restartSummary, shouldQueryBootStatus, bootStatus)) {
+      if (
+        !this.shouldLoadAdminDetails({ scope, restartSummary, shouldQueryBootStatus, bootStatus })
+      ) {
         // A light-only cycle leaves the loaded details behind, so the next open reloads them.
         this.adminDetailsLoaded = false;
         return;

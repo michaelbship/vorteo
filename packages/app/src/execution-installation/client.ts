@@ -164,6 +164,15 @@ export interface InstallationClientPorts {
 export class OwnerAccessExpired extends Error {}
 export class InstallationRouteUnavailable extends Error {}
 /** A coordinator reply that was not OK, with its HTTP status for callers that branch on it. */
+/** A startup owner read that got no answer within its deadline. */
+export class InstallationRequestTimedOut extends Error {
+  constructor(
+    readonly path: string,
+    readonly timeoutMs: number,
+  ) {
+    super("The installation coordinator did not answer in time");
+  }
+}
 export class InstallationRequestFailed extends Error {
   constructor(
     message: string,
@@ -1331,25 +1340,27 @@ export async function requestInstallationOwner(
   password: string,
   body: unknown,
 ): Promise<unknown> {
-  if (!BOUNDED_OWNER_READS.has(path)) return sendOwnerRequest(path, password, body);
+  if (!BOUNDED_OWNER_READS.has(path)) return sendOwnerRequest({ path, password, body });
   const controller = new AbortController();
   const timer = setTimeout(
-    () => controller.abort(new Error("The installation coordinator did not answer in time")),
+    () => controller.abort(new InstallationRequestTimedOut(path, OWNER_BOOT_READ_TIMEOUT_MS)),
     OWNER_BOOT_READ_TIMEOUT_MS,
   );
   try {
-    return await sendOwnerRequest(path, password, body, controller.signal);
+    return await sendOwnerRequest({ path, password, body, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function sendOwnerRequest(
-  path: string,
-  password: string,
-  body: unknown,
-  signal?: AbortSignal,
-): Promise<unknown> {
+interface OwnerRequest {
+  path: string;
+  password: string;
+  body: unknown;
+  signal?: AbortSignal;
+}
+
+async function sendOwnerRequest({ path, password, body, signal }: OwnerRequest): Promise<unknown> {
   const response = await fetch(`/api/installation/owner/${path}`, {
     method: "POST",
     credentials: "same-origin",

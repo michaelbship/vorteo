@@ -317,12 +317,20 @@ async function executeProvidersSnapshotUpdate(
   });
 }
 
-function flushProvidersSnapshotSlot(
-  queryClient: QueryClient,
-  slotKey: string,
-  slot: CoalescedProvidersSnapshotSlot,
+interface ProvidersSnapshotFlush {
+  queryClient: QueryClient;
+  slotKey: string;
+  slot: CoalescedProvidersSnapshotSlot;
+  /** Replace a read still in flight instead of waiting for it. */
+  forceSupersede?: boolean;
+}
+
+function flushProvidersSnapshotSlot({
+  queryClient,
+  slotKey,
+  slot,
   forceSupersede = false,
-): void {
+}: ProvidersSnapshotFlush): void {
   if (slot.activeToken && !forceSupersede) {
     return;
   }
@@ -349,7 +357,7 @@ function flushProvidersSnapshotSlot(
       if (slot.activeToken === token) {
         slot.activeToken = null;
         if (slot.latest) {
-          flushProvidersSnapshotSlot(queryClient, slotKey, slot);
+          flushProvidersSnapshotSlot({ queryClient, slotKey, slot });
         } else if (!slot.microtaskScheduled) {
           providersSnapshotSlotsByClient.get(queryClient)?.delete(slotKey);
         }
@@ -376,7 +384,12 @@ export async function applyProvidersSnapshotUpdate(
         try {
           const hasLocalBody = await hasLocalProvidersSnapshotBody(input);
           if (hasLocalBody && slot.latest === input) {
-            flushProvidersSnapshotSlot(input.queryClient, slotKey, slot, true);
+            flushProvidersSnapshotSlot({
+              queryClient: input.queryClient,
+              slotKey,
+              slot,
+              forceSupersede: true,
+            });
           }
         } catch {
           /* Wait for the in-flight request to settle and flush normally. */
@@ -388,7 +401,7 @@ export async function applyProvidersSnapshotUpdate(
     slot.microtaskScheduled = true;
     queueMicrotask(() => {
       slot.microtaskScheduled = false;
-      flushProvidersSnapshotSlot(input.queryClient, slotKey, slot);
+      flushProvidersSnapshotSlot({ queryClient: input.queryClient, slotKey, slot });
     });
   });
 }

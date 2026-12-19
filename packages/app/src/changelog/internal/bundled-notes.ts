@@ -39,7 +39,7 @@ export interface BundledNotes {
 }
 
 /** The bundled release notes, loaded the first time `enabled` turns on. */
-export function useBundledNotes(enabled: boolean): BundledNotes {
+export function useBundledNotes({ enabled }: { enabled: boolean }): BundledNotes {
   const [state, setState] = useState<BundledNotesState>(readLoaded);
   const [attempt, setAttempt] = useState(0);
 

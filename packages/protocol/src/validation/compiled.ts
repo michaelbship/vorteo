@@ -130,7 +130,8 @@ export const date: Parser = (x, c) => {
   if (typeof x === "symbol" || typeof x === "bigint") return invalid(c, "date");
   let value: Date;
   try {
-    value = new Date(x as string);
+    // Same input as the schema's date coercion, which passes any value to the Date constructor.
+    value = Reflect.construct(Date, [x]);
   } catch {
     return invalid(c, "date");
   }

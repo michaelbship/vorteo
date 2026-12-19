@@ -41,6 +41,35 @@ import {
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { buildStoredAgentPayload } from "./agent/agent-projections.js";
 
+/** The real file registry, able to hold back its next workspace read until the test releases it. */
+class DelayingWorkspaceRegistry extends FileBackedWorkspaceRegistry {
+  private holdNext = false;
+  private release: (() => void) | null = null;
+  private entered: (() => void) | null = null;
+  readonly heldReadStarted = new Promise<void>((resolve) => {
+    this.entered = resolve;
+  });
+
+  holdNextRead(): void {
+    this.holdNext = true;
+  }
+
+  releaseHeldRead(): void {
+    this.release?.();
+  }
+
+  override async get(workspaceId: string) {
+    if (this.holdNext) {
+      this.holdNext = false;
+      this.entered?.();
+      await new Promise<void>((resolve) => {
+        this.release = resolve;
+      });
+    }
+    return super.get(workspaceId);
+  }
+}
+
 const tempDirs: string[] = [];
 
 function createTempDir(prefix: string): string {
@@ -293,7 +322,7 @@ describe("agent snapshot badge counts", () => {
     });
 
     const response = findByType(emitted, "fetch_agents_response");
-    expect(response, JSON.stringify(emitted)).toBeDefined();
+    expect(response, JSON.stringify(emitted)).toMatchObject({ type: "fetch_agents_response" });
     const byId = new Map(response!.payload.entries.map((entry) => [entry.agent.id, entry.agent]));
     expect(byId.get(liveAgent.id)).toMatchObject({
       queuedMessageCount: 0,
@@ -402,7 +431,7 @@ describe("agent snapshot badge counts", () => {
       updatedAt: "2026-12-15T09:00:00.000Z",
     });
     await projectRegistry.upsert(project);
-    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+    const workspaceRegistry = new DelayingWorkspaceRegistry(
       path.join(home, "workspaces.json"),
       logger,
     );
@@ -433,24 +462,6 @@ describe("agent snapshot badge counts", () => {
       new MessageQueueStore(path.join(home, "queues")),
       new QueueAttachmentStore(path.join(home, "queue-attachments")),
     );
-
-    const originalGetWorkspace = workspaceRegistry.get.bind(workspaceRegistry);
-    let delayNextPlacement = false;
-    let releaseDelayedPlacement: (() => void) | null = null;
-    let delayedPlacementEntered: (() => void) | null = null;
-    const delayedPlacementReady = new Promise<void>((resolve) => {
-      delayedPlacementEntered = resolve;
-    });
-    vi.spyOn(workspaceRegistry, "get").mockImplementation(async (workspaceId: string) => {
-      if (delayNextPlacement) {
-        delayNextPlacement = false;
-        delayedPlacementEntered?.();
-        await new Promise<void>((resolve) => {
-          releaseDelayedPlacement = resolve;
-        });
-      }
-      return originalGetWorkspace(workspaceId);
-    });
 
     const emitted: SessionOutboundMessage[] = [];
     const session = new Session({
@@ -498,7 +509,7 @@ describe("agent snapshot badge counts", () => {
     emitted.length = 0;
 
     // 1. Enqueue triggers a stored-agent update whose workspace placement is delayed.
-    delayNextPlacement = true;
+    workspaceRegistry.holdNextRead();
     const enqueued = await queue.mutate(storedRecord.id, {
       kind: "enqueue",
       operationId: "op-race-1",
@@ -506,7 +517,7 @@ describe("agent snapshot badge counts", () => {
       text: "Transient queued item",
       attachments: [],
     });
-    await delayedPlacementReady;
+    await workspaceRegistry.heldReadStarted;
 
     // 2. Before placement #1 resolves, delete the queued message so the authoritative count is 0.
     await queue.mutate(storedRecord.id, {
@@ -517,7 +528,7 @@ describe("agent snapshot badge counts", () => {
     });
 
     // 3. Release the delayed placement and wait for both serialized updates to finish.
-    releaseDelayedPlacement?.();
+    workspaceRegistry.releaseHeldRead();
     await vi.waitFor(() => {
       const updates = filterByType(emitted, "agent_update");
       expect(updates.length).toBeGreaterThanOrEqual(2);

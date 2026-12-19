@@ -11,10 +11,10 @@ it("keeps the first open in Settings and closes on subsequent navigation into Se
   }
 
   const { rerender } = render(<CommandCenter pathname="/settings" />);
-  expect(screen.getByRole("textbox", { name: "Command Center" })).toBeTruthy();
+  screen.getByRole("textbox", { name: "Command Center" });
 
   rerender(<CommandCenter pathname="/dashboard" />);
-  expect(screen.getByRole("textbox", { name: "Command Center" })).toBeTruthy();
+  screen.getByRole("textbox", { name: "Command Center" });
 
   rerender(<CommandCenter pathname="/settings/general" />);
   expect(screen.queryByRole("textbox", { name: "Command Center" })).toBeNull();

@@ -1,6 +1,3 @@
-/**
- * @vitest-environment jsdom
- */
 import React, { Component, type ReactNode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,7 +87,7 @@ describe("lazyPanelBody", () => {
       </AppErrorScreen>,
     );
 
-    expect(await screen.findByTestId("app-error")).toBeTruthy();
+    await screen.findByTestId("app-error");
     expect(screen.queryByTestId("panel-body-load-failed")).toBeNull();
   });
 });

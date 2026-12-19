@@ -53,7 +53,7 @@ interface ChangelogSheetProps {
 export function ChangelogSheet({ visible, onClose }: ChangelogSheetProps) {
   const { t } = useTranslation();
 
-  const bundled = useBundledNotes(visible);
+  const bundled = useBundledNotes({ enabled: visible });
   const { state, reload } = useChangelog(visible);
   const releases = useMemo(() => {
     // Nothing shows until the bundled notes settle, so they never reorder the list under the reader.

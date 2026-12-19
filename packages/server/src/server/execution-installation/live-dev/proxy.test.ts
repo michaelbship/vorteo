@@ -383,7 +383,7 @@ test("live dev enforces downstream acceptability on passthrough and pre-encoded 
   // Abrupt upstream socket close mid-passthrough is owned by pipeline without crashing process.
   await expect(
     rawGet(owner, "/assets/abrupt.png", { "accept-encoding": "identity" }),
-  ).rejects.toBeDefined();
+  ).rejects.toMatchObject({ code: "ECONNRESET" });
 });
 
 test("a browser that goes away stops the live bundle stream at Metro", async () => {
