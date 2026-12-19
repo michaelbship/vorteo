@@ -570,13 +570,16 @@ export function TaskCardTitle({ children }: { children: string }) {
   );
 }
 
-export function TaskCardActions({ children }: { children: ReactNode }) {
+export function TaskCardActions({ children, testID }: { children: ReactNode; testID?: string }) {
   const tile = useContext(CardTileContext);
   const touch = useVortonTouch();
   const hairline = useIsHairlineAffordance();
   if (tile.compact && tile.width < 320) return null;
   return (
-    <View style={[taskCardStyles.actions, hairline && !touch && taskCardStyles.hairlineActions]}>
+    <View
+      testID={testID}
+      style={[taskCardStyles.actions, hairline && !touch && taskCardStyles.hairlineActions]}
+    >
       {children}
     </View>
   );

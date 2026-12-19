@@ -818,6 +818,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
       title="Live previews"
       icon={HEADING_ICON}
       count={visibleItems.length}
+      countTone={runningCount > 0 ? "attention" : undefined}
       countLabel={`${visibleItems.length} shown, ${runningCount} running across all workspaces`}
       actions={headerActions}
       actionsOnlyWhenExpanded

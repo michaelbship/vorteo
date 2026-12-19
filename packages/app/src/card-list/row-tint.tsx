@@ -8,7 +8,7 @@ import Animated, {
   withDelay,
   withTiming,
 } from "react-native-reanimated";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { BAND_CHANGE_FADE_MS, BAND_CHANGE_TINT_MS } from "./band-change";
 
 /** How strongly a coloured state washes the row; grey states use the row's hover fill instead. */
@@ -21,7 +21,7 @@ const COLOURED_TINT_OPACITY = 0.16;
  * fading. It never takes a press and never changes the row's size. Give it a new `key` for each
  * move so a second move starts it again.
  */
-export function CardRowTint({ bucket }: { bucket: SidebarStateBucket | null }) {
+export function CardRowTint({ bucket }: { bucket: SidebarStatusKeyState | null }) {
   const reducedMotion = useReducedMotion();
   let tone = styles.quiet;
   if (bucket === "needs_input") tone = styles.needsInput;

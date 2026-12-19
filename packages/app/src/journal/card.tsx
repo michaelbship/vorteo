@@ -21,6 +21,7 @@ import { TaskCard, TaskCardHeader, TaskCardAction } from "@/agent-stream/task-ca
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
+import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
 import { BrushCleaning, History } from "lucide-react-native";
 import { useVortonTouch } from "@/vorton-touch";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
@@ -28,7 +29,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useSeenEntries } from "./use-seen-entries";
 import { useVisibleEntries } from "./use-visible-entries";
 import { JournalRow } from "./row";
-import { CountBadge } from "@/components/ui/count-badge";
+import { JournalHeaderSpark } from "./spark";
 
 export function JournalCard({ serverId, agentId }: { serverId: string; agentId: string }) {
   const { supported, entries } = useSessionStore(
@@ -130,7 +131,7 @@ function JournalContent({
           title="Journal"
           expanded={expanded}
           onPress={toggle}
-          count={badge}
+          triage={badge}
           testID="agent-journal-toggle"
         />
         <JournalViewAction
@@ -226,17 +227,37 @@ function JournalViewAction({
 }
 
 function JournalCount({ count, unread, ready }: { count: number; unread: number; ready: boolean }) {
-  const hasUnread = ready && unread > 0;
-  return (
-    <CountBadge
-      count={count}
-      label={ready ? `${count - unread} / ${count}` : String(count)}
-      accessibilityLabel={
-        ready ? `${count - unread} of ${count} journal entries read` : `${count} journal entries`
-      }
-      testID={hasUnread ? "journal-unread-count" : undefined}
-    />
-  );
+  const summary = useMemo<CardHeaderSummary>(() => {
+    if (count === 0) return { pills: [], accessibilityLabel: "0 journal entries" };
+    if (ready && unread > 0) {
+      return {
+        pills: [
+          {
+            tone: "attention",
+            mark: null,
+            leadingIcon: <JournalHeaderSpark />,
+            label: `${unread} unread`,
+            narrowLabel: `${unread} unread`,
+            accessibilityLabel: `${unread} unread of ${count} journal entries`,
+            testID: "journal-unread-count",
+          },
+        ],
+        accessibilityLabel: `${unread} unread of ${count} journal entries`,
+      };
+    }
+    return {
+      pills: [
+        {
+          tone: "quiet",
+          mark: null,
+          label: String(count),
+          accessibilityLabel: `${count} journal entries`,
+        },
+      ],
+      accessibilityLabel: `${count} journal entries`,
+    };
+  }, [count, ready, unread]);
+  return <CardTriageStrip summary={summary} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

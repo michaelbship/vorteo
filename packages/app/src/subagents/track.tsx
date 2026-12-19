@@ -4,6 +4,7 @@ import { TruncatedText } from "@/components/ui/truncated-text";
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { CARD_GAP } from "@/agent-stream/columns/geometry";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
+import { CardTriageStrip } from "@/agent-stream/card-triage-strip";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import {
   TaskCard,
@@ -12,8 +13,6 @@ import {
   TaskCardActions,
   TaskCardInfo,
 } from "@/agent-stream/task-card";
-import { CountBadge } from "@/components/ui/count-badge";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useVortonTouch } from "@/vorton-touch";
 import { useCallback, useMemo, useState, type ReactNode, type ReactElement } from "react";
@@ -52,13 +51,14 @@ import type { Theme } from "@/styles/theme";
 import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
-import { isActiveSubagent, type SubagentRow } from "./select";
+import { type SubagentRow } from "./select";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProviderSubagentStore } from "./provider-store";
 import { isClearableSubagent } from "./row-group";
 import { describeArchiveFinishedResult } from "./archive-finished";
 import type { ArchiveFinishedResult, ArchiveFinishedStatus } from "./use-archive-finished";
 import {
+  buildSubagentHeaderSummary,
   buildSubagentPillPresentation,
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
@@ -80,7 +80,6 @@ import { CardRowTint } from "@/card-list/row-tint";
 const ThemedX = withUnistyles(X);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedUnlink = withUnistyles(Unlink);
-const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 
@@ -306,12 +305,13 @@ function SubagentsGroup({
   // the heading and the fold do; on an older host they count main's rule, as main does.
   const clearable = useMemo(() => rows.filter(isClearableSubagent), [rows]);
   const archiveCount = clearable.length;
+  const cancelLabel = t("common.actions.cancel");
   const clearFinished = useClearFinishedSubagents({
     clearable,
     kind,
     onArchiveFinished,
     serverId,
-    cancelLabel: t("common.actions.cancel"),
+    cancelLabel,
   });
   const title = t(copy.titleKey);
   const [finishedOpen, setFinishedOpen] = useState(false);
@@ -327,27 +327,10 @@ function SubagentsGroup({
   );
   const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
 
-  // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
-  // The same rows the fold names, so a failed worker is never counted as finished.
-  const finishedCount = groups.finished.length;
-  const countBadge = useMemo(() => {
-    const total =
-      rows.length === 1
-        ? t("subagents.pillLabelOne")
-        : t("subagents.pillLabelMany", { count: rows.length });
-    return (
-      <CountBadge
-        count={rows.length}
-        label={`${finishedCount} / ${rows.length}`}
-        accessibilityLabel={`${t("subagents.finishedCount", { count: finishedCount })}, ${total}`}
-        testID={`subagents-group-${kind}-count`}
-      />
-    );
-  }, [finishedCount, kind, rows.length, t]);
-  const activeCount = groups.working.filter(isActiveSubagent).length;
-  const activityIndicator = useMemo(
-    () => (activeCount > 0 ? <SubagentActivityRing count={activeCount} label={title} /> : null),
-    [activeCount, title],
+  const headerSummary = useMemo(() => buildSubagentHeaderSummary(t, rows, kind), [kind, rows, t]);
+  const triageStrip = useMemo(
+    () => <CardTriageStrip summary={headerSummary} testID={`subagents-group-${kind}-triage`} />,
+    [headerSummary, kind],
   );
   const shows = showsSubagentsGroup({
     kind,
@@ -357,6 +340,7 @@ function SubagentsGroup({
   });
   if (!shows) return null;
   const canClear = kind === "provider" || Boolean(onArchiveFinished);
+  const clearDisabled = !canPressClear(archiveFinishedReady, status, archiveCount);
   const header = (
     <>
       <CardDisclosure
@@ -365,10 +349,9 @@ function SubagentsGroup({
         expanded={expanded}
         onPress={toggleExpanded}
         testID={`subagents-group-${kind}-toggle`}
-        count={countBadge}
-        compactIndicator={activityIndicator}
+        triage={triageStrip}
       />
-      <TaskCardActions>
+      <TaskCardActions testID={`subagents-group-${kind}-actions`}>
         <TaskCardInfo
           label={t("settings.groupInfo", { title })}
           testID={`subagents-group-${kind}-info`}
@@ -380,7 +363,7 @@ function SubagentsGroup({
             inline
             eligibleCount={archiveCount}
             status={status}
-            disabled={!canPressClear(archiveFinishedReady, status, archiveCount)}
+            disabled={clearDisabled}
             onPress={clearFinished}
           />
         ) : null}
@@ -596,24 +579,6 @@ function ArchiveFinishedResultLine({
   );
 }
 
-const ACTIVITY_RING_SIZE = 28;
-
-/** A collapsed tile shows working subagents as their count inside a spinning ring. */
-function SubagentActivityRing({ count, label }: { count: number; label: string }): ReactElement {
-  return (
-    <View style={styles.activityRing} testID="subagents-activity-ring">
-      <ThemedLoadingSpinner
-        size={ACTIVITY_RING_SIZE}
-        style={styles.activitySpinner}
-        uniProps={foregroundMutedColorMapping}
-      />
-      <Text style={styles.activityCount} accessibilityLabel={label} numberOfLines={1}>
-        {count}
-      </Text>
-    </View>
-  );
-}
-
 /**
  * Bulk archive, as a row above the list rather than an icon next to the count. The pill has no
  * header to hang an icon off, and a destructive-ish action reads better with its name attached.
@@ -676,7 +641,11 @@ export function ArchiveFinishedRow({
         testID="subagents-track-archive-finished"
         leftIcon={BrushCleaning}
         accessibilityLabel={actionLabel}
-        tooltipDescription="Clears finished sub-agents from this track. Running sub-agents remain."
+        tooltipDescription={
+          status.kind === "archiving"
+            ? "Archiving finished sub-agents from this track."
+            : "Clears finished sub-agents from this track. Running sub-agents remain."
+        }
       />
     );
   }
@@ -1192,15 +1161,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
   },
-  activityRing: {
-    width: ACTIVITY_RING_SIZE,
-    height: ACTIVITY_RING_SIZE,
-    flexShrink: 0,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  activitySpinner: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
-  activityCount: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));
 
 const HEADING_ICON = <TaskCardIcon kind="subagents" />;

@@ -16,6 +16,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { DraggedCardHeightHandle, useDraggedCardHeight } from "@/components/card-height-handle";
 import { CardDisclosure, type DisclosureTitleTag } from "@/agent-stream/card-disclosure";
+import { CardTriageStrip, type CardTriageTone } from "@/agent-stream/card-triage-strip";
 import { TaskCard, TaskCardHeader } from "@/agent-stream/task-card";
 import { CountBadge } from "@/components/ui/count-badge";
 import { usePanelStore } from "@/stores/panel-store";
@@ -176,6 +177,7 @@ export function GlobalCard({
   icon,
   count,
   countLabel,
+  countTone,
   countPlacement = "trailing",
   actions,
   actionsOnlyWhenExpanded = false,
@@ -189,6 +191,8 @@ export function GlobalCard({
   icon: ReactNode;
   count: number;
   countLabel: string;
+  /** Semantic triage tone rendered as a matching StatusMark pill instead of a neutral badge. */
+  countTone?: Exclude<CardTriageTone, "quiet">;
   /** Places the count badge at the trailing edge (default) or left of the accordion arrow. */
   countPlacement?: "trailing" | "beforeArrow";
   actions?: ReactNode;
@@ -222,17 +226,38 @@ export function GlobalCard({
   const position = shownOrdered.indexOf(kind);
   const previousKind = position > 0 ? shownOrdered[position - 1] : undefined;
   const showTopCutLine = previousKind !== undefined && scrolling.has(previousKind);
-  const badge = useMemo(
-    () => (
+  const triageSummary = useMemo(
+    () =>
+      countTone && count > 0
+        ? {
+            pills: [
+              {
+                tone: countTone,
+                // The held-on-usage tone draws the Waiting mark until it has a mark of its own.
+                mark: countTone === "quota_held" ? "waiting" : countTone,
+                label: String(count),
+                accessibilityLabel: countLabel,
+                testID: `${testID}-count`,
+              },
+            ],
+            accessibilityLabel: countLabel,
+          }
+        : null,
+    [count, countLabel, countTone, testID],
+  );
+  const badge = useMemo(() => {
+    if (triageSummary) {
+      return <CardTriageStrip compact={false} summary={triageSummary} />;
+    }
+    return (
       <CountBadge
         count={count}
         label={String(count)}
         accessibilityLabel={countLabel}
         testID={`${testID}-count`}
       />
-    ),
-    [count, countLabel, testID],
-  );
+    );
+  }, [count, countLabel, testID, triageSummary]);
   const { height: windowHeight } = useWindowDimensions();
   const dragged = useDraggedCardHeight(testID);
   const [bodyHeight, setBodyHeight] = useState(0);
