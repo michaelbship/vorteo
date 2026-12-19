@@ -22,6 +22,8 @@ import type {
 type TreeFolders = Record<string, SidebarTreeFolder>;
 
 const FOLDER_ID_MAX_LENGTH = 200;
+const SPACE_FOLDER_PREFIX = "s:";
+const PROJECT_FOLDER_PREFIX = "p:";
 
 /** A short, stable stand-in for a key too long to be part of a folder id. */
 function hashKey(key: string): string {
@@ -57,12 +59,12 @@ function has(record: object | undefined, key: string): boolean {
 
 /** The id of the tree folder the set-up makes for a workspace. Every device derives the same id. */
 export function treeFolderIdForSpace(serverId: string, spaceId: string): string {
-  return derivedFolderId("s:", `${serverId}:${spaceId}`);
+  return derivedFolderId(SPACE_FOLDER_PREFIX, `${serverId}:${spaceId}`);
 }
 
 /** The id of the tree folder the set-up makes for a project. */
 export function treeFolderIdForProject(projectKey: string): string {
-  return derivedFolderId("p:", projectKey);
+  return derivedFolderId(PROJECT_FOLDER_PREFIX, projectKey);
 }
 
 type Followed = { kind: "folder"; id: string } | { kind: "top" } | { kind: "unknown" };
@@ -227,7 +229,7 @@ function isExpectedRemoval(state: SidebarState, patch: SidebarStatePatch, id: st
  * | Write                                                          | Taken? |
  * | -------------------------------------------------------------- | ------ |
  * | A record for an id that has a forward (the folder was removed) | Only when `restoreFolders` names the id |
- * | A removal with `removeExpecting`, when the folder holds a child folder or a thread entry it does not name | No: the folder, its order, place and pin stay |
+ * | A removal with `removeExpecting`, when the folder holds a child folder or a thread entry it does not name | No: the folder, its order, place and pin stay, and so does its place in its parent's order |
  * | A removal with `removeExpecting` that names all the folder holds, or more | Yes |
  * | Any other record or removal                                    | Yes, as before |
  */
@@ -238,14 +240,44 @@ export function admitSidebarTreeWrites(
   if (!patch.treeFolders) return patch;
   const restored = new Set(patch.restoreFolders);
   const treeFolders: NonNullable<SidebarStatePatch["treeFolders"]> = {};
+  const kept: string[] = [];
   for (const [id, folder] of Object.entries(patch.treeFolders)) {
     const taken =
       folder === null
         ? isExpectedRemoval(state, patch, id)
         : !has(state.folderForward, id) || restored.has(id);
     if (taken) treeFolders[id] = folder;
+    else if (folder === null) kept.push(id);
   }
-  return { ...patch, treeFolders };
+  const treeOrder = withoutOrderEditsFor(state, patch.treeOrder, kept);
+  return { ...patch, treeFolders, ...(treeOrder ? { treeOrder } : {}) };
+}
+
+/**
+ * A removal usually comes with order edits that assume it: the folder's own order deleted, and
+ * its parent's order rewritten without it. When the removal is refused those edits go with it,
+ * so the folder keeps its saved order and its place in its parent. Other order edits apply.
+ */
+function withoutOrderEditsFor(
+  state: SidebarState,
+  treeOrder: SidebarStatePatch["treeOrder"],
+  keptFolderIds: readonly string[],
+): SidebarStatePatch["treeOrder"] {
+  if (!treeOrder || keptFolderIds.length === 0) return treeOrder;
+  const keptEntries = keptFolderIds.map((id) => sidebarFolderEntry(id));
+  function assumesRemoval(container: string, entries: string[] | null): boolean {
+    if (keptEntries.includes(container)) return true;
+    const stored = state.treeOrder?.[container] ?? [];
+    return keptEntries.some((entry) => stored.includes(entry) && !entries?.includes(entry));
+  }
+  return Object.fromEntries(
+    Object.entries(treeOrder).filter(([container, entries]) => !assumesRemoval(container, entries)),
+  );
+}
+
+/** A folder id the set-up derives from a workspace or a project. */
+export function isDerivedTreeFolderId(folderId: string): boolean {
+  return folderId.startsWith(SPACE_FOLDER_PREFIX) || folderId.startsWith(PROJECT_FOLDER_PREFIX);
 }
 
 /** Sets only the fields each edit gives, on folders that exist. Other entries are ignored. */

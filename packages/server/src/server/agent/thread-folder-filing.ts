@@ -8,6 +8,7 @@ import {
   type SidebarStateChange,
   type SidebarStatePatch,
 } from "@getpaseo/protocol/sidebar-state";
+import { isDerivedTreeFolderId } from "@getpaseo/protocol/sidebar-tree";
 import { assertNoReservedLabels, isOwnerAppClient } from "./lead-launch/fence.js";
 
 /*
@@ -33,6 +34,8 @@ import { assertNoReservedLabels, isOwnerAppClient } from "./lead-launch/fence.js
  * |     | removed folder back                                                   |         |       |
  * | F15 | Any client, the owner's app included, writes a removed folder's       | That key is dropped; only the Host's repair writes forwards | admitSidebarChange |
  * |     | forward                                                               |         |       |
+ * | F17 | Anyone but the owner's app, as the owner, writes a whole folder       | That record is dropped; the rest applies. Such a folder is renamed or | admitSidebarChange |
+ * |     | record at an id the set-up derives from a workspace or a project      | moved with `treeFolderEdits`, and removed as any other |       |
  * | F16 | An agent names a folder for a thread it starts on another daemon      | Refuse, plainly; the thread is filed by rule there | assertFolderIdStaysLocal |
  * | F13 | An agent removes, renames or archives a folder                        | Not offered as a tool | — |
  * | F14 | A tool call with no calling agent names a folder                      | Allow, as for every reserved label | agent tools |
@@ -174,7 +177,26 @@ export function admitSidebarChange(
   const dropped: readonly string[] = sender.ownerApp
     ? HOST_ONLY_SIDEBAR_KEYS
     : [...HOST_ONLY_SIDEBAR_KEYS, ...OWNER_ONLY_SIDEBAR_KEYS];
+  function admitted(body: SidebarStatePatch): SidebarStatePatch {
+    const kept = withoutKeys(body, dropped);
+    return sender.ownerApp ? kept : withoutDerivedFolderRecords(kept);
+  }
   return change.type === "initialize"
-    ? { type: "initialize", state: withoutKeys(change.state, dropped) }
-    : { type: "patch", patch: withoutKeys(change.patch, dropped) };
+    ? { type: "initialize", state: admitted(change.state) }
+    : { type: "patch", patch: admitted(change.patch) };
+}
+
+/**
+ * Row F17. The set-up makes a folder only where none exists, and gives it its preferred place.
+ * A folder planted first at an id the set-up derives would make the set-up pass it by, so only
+ * the owner's app writes a whole record there. Removals and field edits are not affected.
+ */
+function withoutDerivedFolderRecords(body: SidebarStatePatch): SidebarStatePatch {
+  if (!body.treeFolders) return body;
+  const treeFolders = Object.fromEntries(
+    Object.entries(body.treeFolders).filter(
+      ([id, folder]) => folder === null || !isDerivedTreeFolderId(id),
+    ),
+  );
+  return { ...body, treeFolders };
 }
