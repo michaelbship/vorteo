@@ -81,6 +81,11 @@ import {
   type LeadLaunchRecord,
 } from "../lead-launch/model.js";
 import {
+  THREAD_FOLDER_ID_LABEL,
+  THREAD_FOLDER_ID_MAX_LENGTH,
+} from "@getpaseo/protocol/agent-labels";
+import { assertAgentMayFileThread, parseFolderIdArgument } from "../thread-folder-filing.js";
+import {
   assertNoReservedLabels,
   checkPresetFence,
   governanceToForward,
@@ -1082,6 +1087,22 @@ function createToolCatalog(
       request,
     );
 
+  /** The folder label an update_agent call may write, checked by thread-folder-filing.ts. */
+  const folderLabelForUpdate = async (
+    agentId: string,
+    folderId: unknown,
+  ): Promise<Record<string, string> | null> => {
+    if (folderId === undefined) return null;
+    const parsed = parseFolderIdArgument(folderId);
+    if (callerAgentId)
+      assertAgentMayFileThread({
+        callerAgentId,
+        callerLoaded: Boolean(agentManager.getAgent(callerAgentId)),
+        target: agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId)),
+      });
+    return { [THREAD_FOLDER_ID_LABEL]: parsed };
+  };
+
   /** The destination daemon does not know this caller's worker preset; check it here. */
   const fenceRemoteCreate = async (
     name: string,
@@ -1740,6 +1761,11 @@ function createToolCatalog(
       "Required provider/model pair, for example codex/gpt-5.4.",
     ),
     labels: z.record(z.string(), z.string()).optional(),
+    folderId: z
+      .string()
+      .max(THREAD_FOLDER_ID_MAX_LENGTH)
+      .optional()
+      .describe("Sidebar folder for the new thread. Defaults to your folder; empty is the top."),
     settings: CreateAgentSettingsInputSchema.optional(),
     initialPrompt: z.string().trim().min(1, "initialPrompt is required"),
   };
@@ -2628,6 +2654,7 @@ function createToolCatalog(
               ? { "paseo.parent-server-id": options.serverId }
               : {}),
           },
+          folderId: parsedArgs.folderId,
           mode: parsedArgs.settings?.modeId,
           promptFailure: "throw",
           notifyOnFinish,
@@ -3608,15 +3635,22 @@ function createToolCatalog(
         agentId: z.string(),
         name: z.string().optional(),
         labels: z.record(z.string(), z.string()).optional(),
+        folderId: z
+          .string()
+          .max(THREAD_FOLDER_ID_MAX_LENGTH)
+          .optional()
+          .describe("Sidebar folder for yourself or a thread you created; empty is the top."),
         settings: UpdateAgentSettingsInputSchema.optional(),
       },
       outputSchema: {
         success: z.boolean(),
       },
     },
-    async ({ agentId, name, labels, settings }) => {
+    async ({ agentId, name, labels: sentLabels, folderId, settings }) => {
       assertAgentCanSetFeatures(settings?.features);
-      if (callerAgentId) assertNoReservedLabels(labels);
+      if (callerAgentId) assertNoReservedLabels(sentLabels);
+      const folderLabel = await folderLabelForUpdate(agentId, folderId);
+      const labels = folderLabel ? { ...sentLabels, ...folderLabel } : sentLabels;
       await presetFence("update_agent", {
         kind: "change",
         targetAgentId: agentId,
@@ -3625,7 +3659,7 @@ function createToolCatalog(
           settings?.thinkingOptionId !== undefined ||
           settings?.features !== undefined,
         mode: settings?.modeId !== undefined,
-        labels: labels ?? null,
+        labels: sentLabels ?? null,
       });
       const ceiling = ceilingReport("update_agent");
       if (settings?.modeId !== undefined) {

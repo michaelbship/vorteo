@@ -1,9 +1,12 @@
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { PARENT_AGENT_ID_LABEL, THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { folderLabelForNewThread } from "../thread-folder-filing.js";
 
 export interface CreateAgentCaller {
   id: string;
   cwd: string;
   workspaceId?: string;
+  /** The caller's own labels. A new thread takes the caller's folder from them. */
+  labels?: Record<string, string>;
 }
 
 export interface CreateAgentPlacement {
@@ -22,6 +25,8 @@ export async function resolveCreateAgentIntent(input: {
   explicitWorkspaceId?: string;
   caller: CreateAgentCaller | null;
   labels?: Record<string, string>;
+  /** The sidebar folder an agent named for the new thread; an empty string is the top level. */
+  folderId?: string;
   childAgentDefaultLabels?: Record<string, string>;
   resolveWorkspace: (workspaceId: string) => Promise<CreateAgentPlacement>;
   createWorkspace: () => Promise<CreateAgentPlacement>;
@@ -29,7 +34,7 @@ export async function resolveCreateAgentIntent(input: {
 }): Promise<CreateAgentIntent> {
   const parentAgentId = input.legacyDetached ? null : (input.caller?.id ?? null);
   const placement = await resolvePlacement(input);
-  const labels = {
+  const labels: Record<string, string> = {
     ...input.childAgentDefaultLabels,
     ...input.labels,
     ...(parentAgentId ? { [PARENT_AGENT_ID_LABEL]: parentAgentId } : {}),
@@ -41,6 +46,15 @@ export async function resolveCreateAgentIntent(input: {
   if (input.legacyDetached) {
     delete labels[PARENT_AGENT_ID_LABEL];
   }
+
+  // Filing is not parentage: a detached thread still starts in its starter's folder.
+  const folderId = folderLabelForNewThread({
+    folderId: input.folderId,
+    labels: input.labels,
+    callerLabels: input.caller?.labels,
+  });
+  if (folderId === null) delete labels[THREAD_FOLDER_ID_LABEL];
+  else if (folderId !== undefined) labels[THREAD_FOLDER_ID_LABEL] = folderId;
 
   return { ...placement, parentAgentId, labels };
 }

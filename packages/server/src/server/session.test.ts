@@ -573,6 +573,7 @@ interface SessionForTestOptions {
   daemonConfigStore?: Parameters<typeof asDaemonConfigStore>[0];
   providerLoginService?: SessionOptions["providerLoginService"];
   scheduleService?: Parameters<typeof asScheduleService>[0];
+  sidebarState?: { change: ReturnType<typeof vi.fn> };
 }
 
 function responseErrorCode(message: SessionOutboundMessage): unknown {
@@ -712,6 +713,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
+    sidebarState: options.sidebarState as unknown as SessionOptions["sidebarState"],
   };
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
@@ -7617,6 +7619,77 @@ test("a CLI or other non-app client cannot write daemon-only labels (#360)", asy
       payload: expect.objectContaining({ requestId: "labels" }),
     }),
   );
+});
+
+// Rows F1 and F2 of the filing table in agent/thread-folder-filing.ts.
+test.each([
+  ["F1: the owner's app sets the folder label", "browser", "f1", true],
+  ["F1: the owner's app clears the folder label", "mobile", "", true],
+  ["F2: the command line sends the folder label", "cli", "f1", false],
+  ["F2: a client of no known kind sends the folder label", undefined, "f1", false],
+] as const)("%s", async (_name, clientType, folderId, allowed) => {
+  const updateAgentMetadata = vi.fn(async () => ({ labelWriteSkipped: false }));
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    clientType,
+    messages,
+    agentManager: { updateAgentMetadata, getAgent: vi.fn(() => null) },
+  });
+  await session.handleMessage({
+    type: "update_agent_request",
+    agentId: "agent-1",
+    labels: { "vorteo.folder-id": folderId },
+    requestId: "file",
+  } as SessionInboundMessage);
+  if (allowed) {
+    expect(updateAgentMetadata).toHaveBeenCalledWith(
+      "agent-1",
+      expect.objectContaining({ labels: { "vorteo.folder-id": folderId } }),
+    );
+    return;
+  }
+  expect(updateAgentMetadata).not.toHaveBeenCalled();
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({ requestId: "file" }),
+    }),
+  );
+});
+
+// Row F12: only the owner's app, as the owner, sets where threads start. Anyone else's patch
+// loses those two keys and the rest of it still applies. A service cannot change the sidebar.
+test.each([
+  ["F12: the owner's app sets places", "browser", "owner", "kept"],
+  ["F12: the command line sets places", "cli", "owner", "dropped"],
+  ["F12: a plugin session sets places", "browser", null, "dropped"],
+  ["F12: a service sets places", "browser", "service:svc_1", "refused"],
+] as const)("%s", async (_name, clientType, principalId, places) => {
+  const change = vi.fn(async () => ({ revision: 1, state: null }));
+  const session = createSessionForTest({ clientType, principalId, sidebarState: { change } });
+  const sentPlaces = {
+    folderPlaces: { f1: { serverId: "srv", path: "/work/site" } },
+    startingPlaces: { srv: { path: "/work" } },
+  };
+  for (const sent of [
+    { type: "patch", patch: { projectOrder: ["a"], ...sentPlaces } },
+    { type: "initialize", state: { projectOrder: ["a"], ...sentPlaces } },
+  ] as const) {
+    change.mockClear();
+    await session.handleMessage({
+      type: "sidebar.state.change.request",
+      requestId: "places",
+      change: sent,
+    } as SessionInboundMessage);
+    if (places === "refused") {
+      expect(change).not.toHaveBeenCalled();
+      continue;
+    }
+    const body = { projectOrder: ["a"], ...(places === "kept" ? sentPlaces : {}) };
+    expect(change).toHaveBeenCalledExactlyOnceWith(
+      sent.type === "patch" ? { type: "patch", patch: body } : { type: "initialize", state: body },
+    );
+  }
 });
 
 // Every owner-only Factory field, refused from the CLI and accepted from the app, plus the calls
