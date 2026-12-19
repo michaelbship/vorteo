@@ -531,6 +531,9 @@ export class InstallationPanelModel {
       this.publish({ restartSummary });
       if (!this.state.unlocked) return;
       this.applyBootStatus(bootStatus, generation);
+      // A reply from before a Lock or a new unlock belongs to an ended session: it must not
+      // decide anything for the current one, whose own queued refresh runs below.
+      if (!this.isCurrent(generation)) return;
       if (!this.shouldLoadAdminDetails(scope, restartSummary, shouldQueryBootStatus, bootStatus)) {
         // A light-only cycle leaves the loaded details behind, so the next open reloads them.
         this.adminDetailsLoaded = false;
@@ -538,6 +541,7 @@ export class InstallationPanelModel {
       }
       if (scope === "boot") {
         await Promise.all([this.refreshRecoveryAccess(), this.readServiceQueue(true)]);
+        if (!this.isCurrent(generation)) return;
       }
       // This read answers every full refresh requested before it started; later ones still run.
       this.pendingFullRefresh = false;

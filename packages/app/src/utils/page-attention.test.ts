@@ -208,14 +208,18 @@ describe("page attention", () => {
     expect(attention.isAttended()).toBe(false);
   });
 
-  it("measures idle time on the monotonic clock, not the wall clock", () => {
-    const before = pageAttentionClock.now();
-    // The system clock is corrected an hour back.
-    const wall = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 3_600_000);
+  it("ends attention after the idle period of elapsed time even when the wall clock jumps back", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     try {
-      expect(pageAttentionClock.now()).toBeGreaterThanOrEqual(before);
+      const page = fakePage("visible");
+      const attention = createPageAttention(page.target, pageAttentionClock, 1000);
+      attention.subscribe(() => {});
+      // The system clock is corrected an hour back; elapsed time keeps running.
+      vi.setSystemTime(Date.now() - 3_600_000);
+      vi.advanceTimersByTime(1100);
+      expect(attention.isAttended()).toBe(false);
     } finally {
-      wall.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

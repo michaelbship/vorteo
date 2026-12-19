@@ -1923,6 +1923,34 @@ test("reopening Maintenance after light-only checks reloads the admin details on
   second();
 });
 
+test("a poll answered after Lock and unlock leaves the new session's full refresh to run", async () => {
+  const calls: string[] = [];
+  let bootStatus: () => Promise<{
+    hasAttention: boolean;
+    liveDev: LiveDevStatus | null;
+  }> = async () => ({ hasAttention: false, liveDev: null });
+  const model = new InstallationPanelModel(
+    deferredPanelClient(calls, () => bootStatus()),
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+  await model.initialize();
+  let answerOldPoll: ((value: { hasAttention: boolean; liveDev: null }) => void) | undefined;
+  bootStatus = () =>
+    new Promise((resolve) => {
+      answerOldPoll = resolve;
+    });
+  const oldPoll = model.pollRefresh();
+  await expect.poll(() => answerOldPoll).toBeDefined();
+  await model.lock();
+  await model.unlock();
+  bootStatus = async () => ({ hasAttention: false, liveDev: null });
+  // The previous session's poll answers last and asks for the admin details.
+  answerOldPoll?.({ hasAttention: true, liveDev: null });
+  await oldPoll;
+  await expect.poll(() => model.getState().lastUpdatedAt).not.toBeNull();
+  expect(model.getState().unlocked).toBe(true);
+});
+
 test("deferred cold start surfaces failed restarts, pending instructions, active liveDev, and legacy 404 fallback with Maintenance closed", async () => {
   const baseDeferredClient = () => ({
     restartSummary: async () => ({ requested: 0, queued: 0, running: 0 }),
