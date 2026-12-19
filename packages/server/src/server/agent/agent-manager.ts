@@ -5606,6 +5606,11 @@ export class AgentManager {
       .filter((subagent) => publicParentIds.has(subagent.parentAgentId));
   }
 
+  /** Counts currently running top-level provider subagents for a parent agent in O(1). */
+  countActiveProviderSubagents(parentAgentId: string): number {
+    return this.providerSubagents.countActiveTopLevel(parentAgentId);
+  }
+
   getProviderSubagent(
     parentAgentId: string,
     subagentId: string,

@@ -1210,23 +1210,7 @@
         overlay.setAttribute("aria-hidden", "true");
         overlay.inert = true;
         overlay.style.pointerEvents = "none";
-        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !overlay.animate) {
-          overlay.remove();
-          return;
-        }
-        var fade = overlay.animate([{ opacity: 1 }, { opacity: 0 }], {
-          duration: 350,
-          easing: "ease-out",
-          fill: "forwards",
-        });
-        fade.finished.then(
-          function () {
-            overlay.remove();
-          },
-          function () {
-            overlay.remove();
-          },
-        );
+        overlay.remove();
       };
       document.getElementById("boot-status").hidden = false;
     </script>

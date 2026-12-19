@@ -1,5 +1,7 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-15): Boot network and startup work across `packages/protocol`, `packages/server` and `packages/app`. Added optional `queuedMessageCount` and `activeProviderSubagentCount` snapshot fields gated on `server_info.features.agentSnapshotBadgeCounts` (`COMPAT(agentSnapshotBadgeCounts)`), so the sidebar computes workspace badges without per-agent requests at boot; coalesced burst `providers_snapshot_update` pushes with supersession fencing; moved the sidebar footer's GitHub update check to an explicit click; made the project icon cache restore non-blocking; seeded the web appearance synchronously before the first paint; and removed the 350 ms boot overlay fade. The agent directory page size stays 15.
+
 Maintenance review (2026-12-19) confirmed that the combined quota history and compaction fixes match the installed server and app files.
 
 Maintenance review (2026-12-18) for 26.12.1801 confirmed that a quick return to the tab preserves the twenty-second wait. An isolated Chromium check preserved a draft through a manual reload. The switch refusal keeps the existing busy code.

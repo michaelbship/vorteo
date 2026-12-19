@@ -65,6 +65,10 @@ export class ProjectIconCache {
   private activeServerIds = new Set<string>();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
+  private restorePromise: Promise<void> | null = null;
+  private hasCompletedRestore = false;
+  private readonly preRestoreTouchedKeys = new Set<string>();
+  private readonly reconciledServerIds = new Map<string, string>();
 
   constructor(private readonly storage: ProjectIconCacheStorage) {}
 
@@ -74,13 +78,38 @@ export class ProjectIconCache {
     for (const [key, entry] of this.entries) {
       if (!this.activeServerIds.has(entry.serverId)) {
         this.entries.delete(key);
+        if (!this.hasCompletedRestore) this.preRestoreTouchedKeys.add(key);
         changed = true;
       }
     }
     if (changed) this.schedulePersist();
   }
 
-  async restore(): Promise<void> {
+  restore(): Promise<void> {
+    if (this.restorePromise) return this.restorePromise;
+    const current = this.performRestore().finally(() => {
+      if (this.restorePromise === current) {
+        this.restorePromise = null;
+      }
+      this.hasCompletedRestore = true;
+      this.preRestoreTouchedKeys.clear();
+      this.reconciledServerIds.clear();
+    });
+    this.restorePromise = current;
+    return current;
+  }
+
+  private resolveReconciledServerId(serverId: string): string {
+    let current = serverId;
+    const seen = new Set<string>();
+    while (this.reconciledServerIds.has(current) && !seen.has(current)) {
+      seen.add(current);
+      current = this.reconciledServerIds.get(current)!;
+    }
+    return current;
+  }
+
+  private async performRestore(): Promise<void> {
     let raw: string | null;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -103,10 +132,34 @@ export class ProjectIconCache {
         entries?: unknown;
       };
       if (parsed.version !== CACHE_VERSION || !Array.isArray(parsed.entries)) return;
+      const hydrated: Array<[string, StoredIcon]> = [];
       for (const value of parsed.entries) {
-        const entry = parseStoredIcon(value);
-        if (entry && this.activeServerIds.has(entry.serverId)) {
-          this.entries.set(keyOf(entry), entry);
+        const parsedEntry = parseStoredIcon(value);
+        if (!parsedEntry) continue;
+        const resolvedServerId = this.resolveReconciledServerId(parsedEntry.serverId);
+        if (!this.activeServerIds.has(resolvedServerId)) continue;
+        const entry =
+          resolvedServerId === parsedEntry.serverId
+            ? parsedEntry
+            : { ...parsedEntry, serverId: resolvedServerId };
+        const key = keyOf(entry);
+        // Never let delayed hydration overwrite keys already written or evicted in memory.
+        if (this.preRestoreTouchedKeys.has(key) || this.entries.has(key)) continue;
+        hydrated.push([key, entry]);
+      }
+      if (hydrated.length > 0) {
+        const existing = [...this.entries.entries()];
+        this.entries.clear();
+        const budgetForHydrated = Math.max(0, MAX_ENTRIES - existing.length);
+        const retainedHydrated =
+          hydrated.length > budgetForHydrated
+            ? hydrated.slice(hydrated.length - budgetForHydrated)
+            : hydrated;
+        for (const [key, entry] of retainedHydrated) {
+          this.entries.set(key, entry);
+        }
+        for (const [key, entry] of existing) {
+          this.entries.set(key, entry);
         }
       }
     } catch {
@@ -121,6 +174,7 @@ export class ProjectIconCache {
 
   private write(identity: ProjectIconIdentity, icon: ProjectIcon | null): void {
     const key = keyOf(identity);
+    if (!this.hasCompletedRestore) this.preRestoreTouchedKeys.add(key);
     this.entries.delete(key);
     this.entries.set(key, { ...identity, icon });
     while (this.entries.size > MAX_ENTRIES) {
@@ -182,17 +236,30 @@ export class ProjectIconCache {
   }
 
   reconcileServerId(oldServerId: string, newServerId: string): void {
+    if (!this.hasCompletedRestore && oldServerId !== newServerId) {
+      this.reconciledServerIds.set(oldServerId, newServerId);
+    }
     for (const [key, entry] of this.entries) {
       if (entry.serverId !== oldServerId) continue;
       this.entries.delete(key);
+      if (!this.hasCompletedRestore) this.preRestoreTouchedKeys.add(key);
       const reconciled = { ...entry, serverId: newServerId };
-      this.entries.set(keyOf(reconciled), reconciled);
+      const nextKey = keyOf(reconciled);
+      if (!this.hasCompletedRestore) this.preRestoreTouchedKeys.add(nextKey);
+      this.entries.set(nextKey, reconciled);
     }
     if (this.activeServerIds.delete(oldServerId)) this.activeServerIds.add(newServerId);
     this.schedulePersist();
   }
 
   async flush(): Promise<void> {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (this.restorePromise) {
+      await this.restorePromise.catch(() => undefined);
+    }
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;

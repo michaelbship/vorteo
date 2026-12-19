@@ -1302,6 +1302,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   // server_info.features.agentBackgroundWork. The complete current list, replaced on every change;
   // absent from older daemons and from agents whose provider reports none.
   backgroundWork: z.array(AgentBackgroundWorkItemSchema).optional(),
+  // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15, advertised by
+  // server_info.features.agentSnapshotBadgeCounts; remove legacy RPC fallbacks after 2027-06-15.
+  queuedMessageCount: z.number().int().nonnegative().optional(),
+  activeProviderSubagentCount: z.number().int().nonnegative().optional(),
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
@@ -5307,6 +5311,9 @@ export const ServerInfoStatusPayloadSchema = z
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
         agentBackgroundWork: z.boolean().optional(),
+        // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15; agent snapshots carry
+        // queuedMessageCount and activeProviderSubagentCount; remove fallbacks after 2027-06-15.
+        agentSnapshotBadgeCounts: z.boolean().optional(),
         // COMPAT(previews): added November 2026; gate the Artifacts gallery until the daemon floor includes it.
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.

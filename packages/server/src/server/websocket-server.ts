@@ -3009,6 +3009,9 @@ export class VoiceAssistantWebSocketServer {
         agentTaskSnapshots: true,
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
         agentBackgroundWork: true,
+        // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15; agent snapshots carry
+        // queuedMessageCount and activeProviderSubagentCount.
+        agentSnapshotBadgeCounts: true,
         agentChecklistMutations: true,
         checklistBlockedStatus: true,
         sidebarState: this.supportsSidebarState(),

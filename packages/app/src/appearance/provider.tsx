@@ -13,6 +13,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,6 +21,8 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { UnistylesRuntime } from "react-native-unistyles";
 import {
+  APP_SETTINGS_KEY,
+  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_THEME_PREFERENCE,
   resolveContentMaxWidth,
   savePluginThemeSnapshot,
@@ -27,6 +30,8 @@ import {
   type AppSettings,
   type PluginThemeSnapshot,
 } from "@/hooks/use-settings";
+import { normalizeAppSettings } from "@/hooks/use-settings/storage";
+import { readItemSync } from "@/storage/app-storage";
 import {
   pluginThemeSnapshot,
   rememberPluginThemeHost,
@@ -82,6 +87,85 @@ function applyBuiltInTheme(preference: AppSettings["theme"]): void {
   UnistylesRuntime.setTheme(THEME_TO_UNISTYLES[builtInPreference]);
 }
 
+function readWebStorageItem(
+  key: string,
+  storage?: Pick<Storage, "getItem"> | null,
+): string | null | undefined {
+  if (storage !== undefined) {
+    return storage ? storage.getItem(key) : undefined;
+  }
+  if (!isWeb || typeof window === "undefined") return undefined;
+  // The same demo-aware synchronous read the saved language uses at startup.
+  return readItemSync(key);
+}
+
+/**
+ * Synchronously reads saved app appearance settings on web so Render 1 can apply the saved
+ * theme and mount children (including HostRuntimeBootstrapProvider) without waiting for an
+ * async storage query round-trip.
+ */
+export function readInitialWebAppSettings(
+  storage?: Pick<Storage, "getItem"> | null,
+): AppSettings | null {
+  try {
+    const raw = readWebStorageItem(APP_SETTINGS_KEY, storage);
+    if (raw === undefined) return null;
+    if (raw === null) return DEFAULT_CLIENT_SETTINGS;
+    return normalizeAppSettings(JSON.parse(raw));
+  } catch {
+    return DEFAULT_CLIENT_SETTINGS;
+  }
+}
+
+type AppearanceSettingsFields = Pick<
+  AppSettings,
+  | "theme"
+  | "uiFontFamily"
+  | "monoFontFamily"
+  | "uiBaseFontSize"
+  | "contentFontSize"
+  | "codeFontSize"
+  | "contentMaxWidth"
+  | "syntaxTheme"
+>;
+
+function applyResolvedAppearance(input: {
+  settings: AppearanceSettingsFields;
+  dataSaver: boolean;
+  touch: boolean;
+  preview: AppearanceId | null;
+  selected: PluginThemeOption | null;
+}): void {
+  const appearance = {
+    contributedTheme: input.preview ? undefined : input.selected?.theme,
+    touch: input.touch,
+    ...vortonAppearance(
+      {
+        dataSaver: input.dataSaver,
+        uiFontFamily: input.settings.uiFontFamily,
+        monoFontFamily: input.settings.monoFontFamily,
+        uiBaseFontSize: input.settings.uiBaseFontSize,
+        contentFontSize: input.settings.contentFontSize,
+        codeFontSize: input.settings.codeFontSize,
+        contentMaxWidth: resolveContentMaxWidth({
+          contentMaxWidth: input.settings.contentMaxWidth,
+        }),
+        syntaxTheme: input.settings.syntaxTheme,
+      },
+      input.touch,
+    ),
+  };
+  if (!input.preview && input.selected) applyContributedTheme(input.selected.theme, appearance);
+  else applyBuiltInTheme(input.preview ?? input.settings.theme);
+  applyAppearance(appearance);
+  applyShellAppearance(
+    input.preview
+      ? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]
+      : (input.selected?.theme ?? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]),
+    input.preview === null,
+  );
+}
+
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const dataSaver = useDataSaver();
   const { settings, updateSettings, isLoading } = useAppSettings();
@@ -90,12 +174,18 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [preview, setPreview] = useState<AppearanceId | null>(null);
   const [previewApplied, setPreviewApplied] = useState(false);
   const systemScheme = useColorScheme();
+  const [initialWebSettings] = useState<AppSettings | null>(() =>
+    isWeb ? readInitialWebAppSettings() : null,
+  );
+  const effectiveSettings = isLoading && initialWebSettings ? initialWebSettings : settings;
 
   useEffect(() => applyVortonWeb(touch), [touch]);
   const compact = useIsCompactFormFactor();
   useEffect(() => applyShellTopChrome(compact), [compact]);
-  const [hasAppliedAppearance, setHasAppliedAppearance] = useState(false);
-  const lastTransitionTheme = useRef<string | null>(null);
+  const [hasAppliedAppearance, setHasAppliedAppearance] = useState(
+    () => initialWebSettings !== null,
+  );
+  const lastTransitionTheme = useRef<string | null>(initialWebSettings?.theme ?? null);
   useEffect(() => {
     if (isLoading || !isWeb) return;
     const next = preview ?? settings.theme;
@@ -119,7 +209,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   }, [isLoading, preview, settings.theme]);
 
   const options = usePluginThemeCatalog();
-  const snapshotHostStatus = usePluginCatalogStatus(settings.pluginThemeSnapshot?.serverId ?? "");
+  const snapshotHostStatus = usePluginCatalogStatus(
+    effectiveSettings.pluginThemeSnapshot?.serverId ?? "",
+  );
   const hosts = useHosts();
   const hostsLoaded = useHostRegistryLoaded();
   const configuredHosts = useMemo(
@@ -145,10 +237,10 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [versionEntries],
   );
   const resolution = useMemo(() => {
-    if (settings.theme !== PLUGIN_THEME_PREFERENCE) return null;
+    if (effectiveSettings.theme !== PLUGIN_THEME_PREFERENCE) return null;
     return resolveSelectedPluginTheme({
-      pluginThemeId: settings.pluginThemeId,
-      snapshot: settings.pluginThemeSnapshot,
+      pluginThemeId: effectiveSettings.pluginThemeId,
+      snapshot: effectiveSettings.pluginThemeSnapshot,
       options,
       snapshotHostStatus,
       configuredHosts,
@@ -156,11 +248,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     });
   }, [
     configuredHosts,
+    effectiveSettings.pluginThemeId,
+    effectiveSettings.pluginThemeSnapshot,
+    effectiveSettings.theme,
     hostVersions,
     options,
-    settings.pluginThemeId,
-    settings.pluginThemeSnapshot,
-    settings.theme,
     snapshotHostStatus,
   ]);
   const selected = resolution?.option ?? null;
@@ -209,51 +301,47 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     themeId,
   ]);
 
-  useEffect(() => {
-    if (isLoading) return;
-    const appearance = {
-      contributedTheme: preview ? undefined : selected?.theme,
+  // Apply appearance in pre-paint commit (never during render) so retried/abandoned renders
+  // never mutate globals, while web still seeds Render 1 synchronously and reconciles when
+  // async settings finish loading.
+  useLayoutEffect(() => {
+    if (isLoading && !initialWebSettings) return;
+    applyResolvedAppearance({
+      settings: {
+        theme: effectiveSettings.theme,
+        uiFontFamily: effectiveSettings.uiFontFamily,
+        monoFontFamily: effectiveSettings.monoFontFamily,
+        uiBaseFontSize: effectiveSettings.uiBaseFontSize,
+        contentFontSize: effectiveSettings.contentFontSize,
+        codeFontSize: effectiveSettings.codeFontSize,
+        contentMaxWidth: effectiveSettings.contentMaxWidth,
+        syntaxTheme: effectiveSettings.syntaxTheme,
+      },
+      dataSaver,
       touch,
-      ...vortonAppearance(
-        {
-          dataSaver,
-          uiFontFamily: settings.uiFontFamily,
-          monoFontFamily: settings.monoFontFamily,
-          uiBaseFontSize: settings.uiBaseFontSize,
-          contentFontSize: settings.contentFontSize,
-          codeFontSize: settings.codeFontSize,
-          contentMaxWidth: resolveContentMaxWidth({ contentMaxWidth: settings.contentMaxWidth }),
-          syntaxTheme: settings.syntaxTheme,
-        },
-        touch,
-      ),
-    };
-    if (!preview && selected) applyContributedTheme(selected.theme, appearance);
-    else applyBuiltInTheme(preview ?? settings.theme);
-    applyAppearance(appearance);
-    applyShellAppearance(
-      preview
-        ? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]
-        : (selected?.theme ?? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]),
-      preview === null,
-    );
-    setPreviewApplied(preview !== null);
-    setHasAppliedAppearance(true);
+      preview,
+      selected,
+    });
+    if (!isLoading) {
+      setPreviewApplied(preview !== null);
+      setHasAppliedAppearance(true);
+    }
   }, [
     dataSaver,
+    effectiveSettings.codeFontSize,
+    effectiveSettings.contentFontSize,
+    effectiveSettings.contentMaxWidth,
+    effectiveSettings.monoFontFamily,
+    effectiveSettings.syntaxTheme,
+    effectiveSettings.theme,
+    effectiveSettings.uiBaseFontSize,
+    effectiveSettings.uiFontFamily,
+    initialWebSettings,
     isLoading,
     preview,
-    touch,
     selected,
-    settings.theme,
-    settings.uiFontFamily,
-    settings.monoFontFamily,
-    settings.uiBaseFontSize,
-    settings.contentFontSize,
-    settings.codeFontSize,
-    settings.contentMaxWidth,
-    settings.syntaxTheme,
     systemScheme,
+    touch,
   ]);
 
   const select = useCallback(

@@ -75,6 +75,10 @@ export interface Agent {
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
   /** Background commands and monitors the provider reports; runtime state, never cached. */
   backgroundWork?: import("@getpaseo/protocol/agent-background-work").AgentBackgroundWorkItem[];
+  /** Durable queued message count supplied by daemons advertising agentSnapshotBadgeCounts. */
+  queuedMessageCount?: number;
+  /** Active top-level provider subagent count supplied by daemons advertising agentSnapshotBadgeCounts. */
+  activeProviderSubagentCount?: number;
   goalState?: import("@getpaseo/protocol/agent-goals").AgentGoalState;
   profile?: { id: string; name: string };
   quotaPausedAt?: string;
