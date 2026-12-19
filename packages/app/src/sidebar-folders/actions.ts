@@ -1,12 +1,18 @@
 import { useCallback } from "react";
 import { create } from "zustand";
 import { isSameSidebarFolderScope } from "@getpaseo/protocol/sidebar-folders";
-import type { SidebarFolderScope } from "@getpaseo/protocol/sidebar-state";
+import {
+  SidebarStartingPlaceSchema,
+  type SidebarFolderScope,
+} from "@getpaseo/protocol/sidebar-state";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { commitSidebarPatch } from "@/sidebar-state/local";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarFolderStore } from "./store";
+import { isUsableStartPath } from "./start-place";
+import { fileThreadPlan, type FiledThread, type ThreadFilingPlan } from "./thread-filing";
 import {
   createSidebarFolderPatch,
   moveSidebarEntryPatch,
@@ -184,4 +190,87 @@ export function useMoveToSidebarFolderAction(input: {
     [scope, entry, title],
   );
   return supported && hasFolders ? open : null;
+}
+
+/**
+ * Whether threads can be filed now: the sidebar authority advertises it, and its own state has
+ * arrived. Until then the cache may hold another session's folders, and no edit would be queued.
+ * Off, the actions below do nothing.
+ */
+export function useThreadFoldersSupported(): boolean {
+  return useSidebarSyncStatus((state) => state.threadFoldersSupported && state.hostSnapshotApplied);
+}
+
+function threadFoldersSupported(): boolean {
+  const status = useSidebarSyncStatus.getState();
+  return status.threadFoldersSupported && status.hostSnapshotApplied;
+}
+
+/**
+ * The folders a thread may be moved into: the folder sidebar's tree
+ * once it exists, because that sidebar draws no other folder, and until then today's folders,
+ * whose ids the tree's set-up keeps.
+ */
+function targetFolders(): Record<string, unknown> {
+  const { sidebarFolders, treeFolders } = useSidebarFolderStore.getState();
+  return treeFolders ?? sidebarFolders;
+}
+
+/** The daemon that runs a thread cannot be reached, so its folder label was not written. */
+export class ThreadHostDisconnectedError extends Error {
+  constructor(readonly serverId: string) {
+    super("The thread's host is disconnected");
+    this.name = "ThreadHostDisconnectedError";
+  }
+}
+
+export interface ThreadFilingPorts {
+  writeLabels(plan: ThreadFilingPlan): Promise<void>;
+}
+
+const threadFilingPorts: ThreadFilingPorts = {
+  writeLabels: async (plan) => {
+    const snapshot = getHostRuntimeStore().getSnapshot(plan.serverId);
+    if (!snapshot?.client || snapshot.connectionStatus !== "online")
+      throw new ThreadHostDisconnectedError(plan.serverId);
+    await snapshot.client.updateAgent(plan.agentId, { labels: plan.labels });
+  },
+};
+
+// KNOWN-LIMITATION(folder-label-unreserved-on-older-daemon): a daemon without `threadFolders`
+// keeps the label but does not reserve it, so an agent or a command-line client on that daemon
+// can also write it; accepted because a folder grants nothing and only says where a thread is
+// listed, and refusing the owner's move would leave every thread on a not-yet-updated daemon
+// unmovable; to close: update that daemon, which then reserves the label.
+/**
+ * Moves a thread to a folder, or to the top with `folderId: null`, by writing its folder label
+ * on the daemon that runs it. Returns null when nothing is written: the feature is off on the
+ * sidebar authority, the folder is not one a thread can be moved into, or the thread is there
+ * already. The thread's own daemon may be older: every daemon keeps labels.
+ */
+export function fileThreadInFolder(
+  input: { thread: FiledThread; folderId: string | null },
+  ports: ThreadFilingPorts = threadFilingPorts,
+): Promise<void> | null {
+  const plan = fileThreadPlan({
+    supported: threadFoldersSupported(),
+    thread: input.thread,
+    folderId: input.folderId,
+    folders: targetFolders(),
+  });
+  return plan ? ports.writeLabels(plan) : null;
+}
+
+/**
+ * Sets where a daemon's new threads start when no folder says otherwise, or clears it with
+ * `path: null`. Returns null when nothing is written: the feature is off or the value is not valid.
+ */
+export function setStartingPlace(serverId: string, path: string | null): true | null {
+  if (!threadFoldersSupported()) return null;
+  if (serverId.trim().length === 0 || serverId.length > 200) return null;
+  if (path !== null && !isUsableStartPath(path)) return null;
+  const parsed = SidebarStartingPlaceSchema.nullable().safeParse(path === null ? null : { path });
+  if (!parsed.success) return null;
+  commitSidebarPatch({ startingPlaces: { [serverId]: parsed.data } });
+  return true;
 }
