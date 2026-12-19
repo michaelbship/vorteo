@@ -325,18 +325,25 @@ index 39e0d9d..bb3b57e 100644
          this.dependenciesMap.clear()
          this.disposeListenersMap.clear()
 diff --git a/node_modules/react-native-unistyles/src/web/shadowRegistry.ts b/node_modules/react-native-unistyles/src/web/shadowRegistry.ts
-index 5ec13be..360e1b3 100644
 --- a/node_modules/react-native-unistyles/src/web/shadowRegistry.ts
 +++ b/node_modules/react-native-unistyles/src/web/shadowRegistry.ts
 @@ -1,7 +1,6 @@
  import type { UnistylesTheme, UnistylesValues } from '../types'
  import type { UniGeneratedStyle, UnistylesServices } from './types'
- 
+
 -import { UnistyleDependency } from '../specs/NativePlatform/NativePlatform.nitro'
  import { deepMergeObjects } from '../utils'
  import { extractSecrets, extractUnistyleDependencies, isGeneratedUnistyle, isServer } from './utils'
  import { getVariants } from './variants'
-@@ -82,15 +81,18 @@ export class UnistylesShadowRegistry {
+@@ -16,6 +15,7 @@
+     // END MOCKS
+
+     private scopedTheme: UnistylesTheme | undefined = undefined
++    private scopedThemes = new Set<UnistylesTheme>()
+     private disposeMap = new Map<string, VoidFunction>()
+
+     constructor(private services: UnistylesServices) {}
+@@ -82,15 +82,18 @@
          const injectedClassNames = parsedStyles?._web?._classNames ?? []
          const injectedClassName = Array.isArray(injectedClassNames) ? injectedClassNames.join(' ') : injectedClassNames
          const dependencies = extractUnistyleDependencies(parsedStyles)
@@ -346,7 +353,7 @@ index 5ec13be..360e1b3 100644
 +        // Numeric theme tokens are not CSS variables. Keep theme subscriptions so
 +        // existing rules update without remounting stateful React screens.
 +        const filteredDependencies = dependencies
- 
+
          if (!existingHash) {
              this.disposeMap.set(
                  hash,
@@ -359,16 +366,30 @@ index 5ec13be..360e1b3 100644
                  }),
              )
          }
-@@ -111,13 +113,17 @@ export class UnistylesShadowRegistry {
+@@ -102,22 +105,31 @@
+
+     setScopedTheme = (theme?: UnistylesTheme) => {
+         this.scopedTheme = theme
++        if (theme !== undefined) {
++            this.scopedThemes.add(theme)
++        }
+     }
+
+     getScopedTheme = () => this.scopedTheme
+
++    hasScopedTheme = (theme: UnistylesTheme) => this.scopedTheme === theme || this.scopedThemes.has(theme)
++
+     remove = (ref: any, hash?: string) => {
+         if (isServer() || !(ref instanceof HTMLElement) || !hash) {
              return
          }
- 
+
 +        const dispose = this.disposeMap.get(hash)
          this.services.registry.remove(ref, hash).then((removed) => {
              if (!removed) {
                  return
              }
- 
+
 -            this.disposeMap.get(hash)?.()
 -            this.disposeMap.delete(hash)
 +            dispose?.()
@@ -378,19 +399,26 @@ index 5ec13be..360e1b3 100644
 +            }
          })
      }
- 
+
 diff --git a/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.js b/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.js
-index 6d34952..a4a618f 100644
 --- a/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.js
 +++ b/node_modules/react-native-unistyles/lib/module/web/shadowRegistry.js
 @@ -1,6 +1,5 @@
  "use strict";
- 
+
 -import { UnistyleDependency } from '../specs/NativePlatform/NativePlatform.nitro';
  import { deepMergeObjects } from '../utils';
  import { extractSecrets, extractUnistyleDependencies, isGeneratedUnistyle, isServer } from './utils';
  import { getVariants } from './variants';
-@@ -78,10 +77,14 @@ export class UnistylesShadowRegistry {
+@@ -14,6 +13,7 @@
+   // END MOCKS
+
+   scopedTheme = undefined;
++  scopedThemes = new Set();
+   disposeMap = new Map();
+   constructor(services) {
+     this.services = services;
+@@ -78,10 +78,14 @@
      const injectedClassNames = parsedStyles?._web?._classNames ?? [];
      const injectedClassName = Array.isArray(injectedClassNames) ? injectedClassNames.join(' ') : injectedClassNames;
      const dependencies = extractUnistyleDependencies(parsedStyles);
@@ -407,7 +435,17 @@ index 6d34952..a4a618f 100644
        }));
      }
      const hashClassname = forChild ? hash.replace(' > *', '') : hash;
-@@ -99,12 +102,16 @@ export class UnistylesShadowRegistry {
+@@ -93,18 +97,26 @@
+   };
+   setScopedTheme = theme => {
+     this.scopedTheme = theme;
++    if (theme !== undefined) {
++      this.scopedThemes.add(theme);
++    }
+   };
+   getScopedTheme = () => this.scopedTheme;
++  hasScopedTheme = theme => this.scopedTheme === theme || this.scopedThemes.has(theme);
+   remove = (ref, hash) => {
      if (isServer() || !(ref instanceof HTMLElement) || !hash) {
        return;
      }
@@ -427,10 +465,9 @@ index 6d34952..a4a618f 100644
    };
    flush = () => {};
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry.js b/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry.js
-index cbb0e1c..d832fa9 100644
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/shadowRegistry.js
-@@ -4,7 +4,6 @@ Object.defineProperty(exports, "__esModule", {
+@@ -4,7 +4,6 @@
    value: true
  });
  exports.UnistylesShadowRegistry = void 0;
@@ -438,7 +475,15 @@ index cbb0e1c..d832fa9 100644
  var _utils = require("../utils");
  var _utils2 = require("./utils");
  var _variants = require("./variants");
-@@ -82,10 +81,14 @@ class UnistylesShadowRegistry {
+@@ -18,6 +17,7 @@
+   // END MOCKS
+
+   scopedTheme = undefined;
++  scopedThemes = new Set();
+   disposeMap = new Map();
+   constructor(services) {
+     this.services = services;
+@@ -82,10 +82,14 @@
      const injectedClassNames = parsedStyles?._web?._classNames ?? [];
      const injectedClassName = Array.isArray(injectedClassNames) ? injectedClassNames.join(' ') : injectedClassNames;
      const dependencies = (0, _utils2.extractUnistyleDependencies)(parsedStyles);
@@ -455,7 +500,17 @@ index cbb0e1c..d832fa9 100644
        }));
      }
      const hashClassname = forChild ? hash.replace(' > *', '') : hash;
-@@ -103,12 +106,16 @@ class UnistylesShadowRegistry {
+@@ -97,18 +101,26 @@
+   };
+   setScopedTheme = theme => {
+     this.scopedTheme = theme;
++    if (theme !== undefined) {
++      this.scopedThemes.add(theme);
++    }
+   };
+   getScopedTheme = () => this.scopedTheme;
++  hasScopedTheme = theme => this.scopedTheme === theme || this.scopedThemes.has(theme);
+   remove = (ref, hash) => {
      if ((0, _utils2.isServer)() || !(ref instanceof HTMLElement) || !hash) {
        return;
      }
@@ -825,77 +880,6 @@ diff --git a/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles
        ...(narrowedProps.style ? {
          style: styleSecrets.styles
        } : {}),
-diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
-index 305fa49..5957aa5 100644
---- a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
-+++ b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
-@@ -35,10 +35,17 @@ class UnistylesRuntime {
-     return this.darkMedia;
-   }
-   get colorScheme() {
-+    // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
-+    // MediaQueryList change events while the document is hidden and drops the pending event
-+    // of any list whose `matches` was read before the document became visible again, which
-+    // would silence the adaptive-theme listeners registered on those two lists.
-+    if ((0, _utils.isServer)()) {
-+      return _types.ColorScheme.Unspecified;
-+    }
-     switch (true) {
--      case this.getLightMedia()?.matches:
-+      case window.matchMedia('(prefers-color-scheme: light)').matches:
-         return _types.ColorScheme.Light;
--      case this.getDarkMedia()?.matches:
-+      case window.matchMedia('(prefers-color-scheme: dark)').matches:
-         return _types.ColorScheme.Dark;
-       default:
-         return _types.ColorScheme.Unspecified;
-diff --git a/node_modules/react-native-unistyles/lib/module/web/runtime.js b/node_modules/react-native-unistyles/lib/module/web/runtime.js
-index 7f13a06..c487bee 100644
---- a/node_modules/react-native-unistyles/lib/module/web/runtime.js
-+++ b/node_modules/react-native-unistyles/lib/module/web/runtime.js
-@@ -31,10 +31,17 @@ export class UnistylesRuntime {
-     return this.darkMedia;
-   }
-   get colorScheme() {
-+    // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
-+    // MediaQueryList change events while the document is hidden and drops the pending event
-+    // of any list whose `matches` was read before the document became visible again, which
-+    // would silence the adaptive-theme listeners registered on those two lists.
-+    if (isServer()) {
-+      return ColorScheme.Unspecified;
-+    }
-     switch (true) {
--      case this.getLightMedia()?.matches:
-+      case window.matchMedia('(prefers-color-scheme: light)').matches:
-         return ColorScheme.Light;
--      case this.getDarkMedia()?.matches:
-+      case window.matchMedia('(prefers-color-scheme: dark)').matches:
-         return ColorScheme.Dark;
-       default:
-         return ColorScheme.Unspecified;
-diff --git a/node_modules/react-native-unistyles/src/web/runtime.ts b/node_modules/react-native-unistyles/src/web/runtime.ts
-index a16dac0..6519858 100644
---- a/node_modules/react-native-unistyles/src/web/runtime.ts
-+++ b/node_modules/react-native-unistyles/src/web/runtime.ts
-@@ -41,8 +41,16 @@ export class UnistylesRuntime {
-     get colorScheme() {
-+        // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
-+        // MediaQueryList change events while the document is hidden and drops the pending event
-+        // of any list whose `matches` was read before the document became visible again, which
-+        // would silence the adaptive-theme listeners registered on those two lists.
-+        if (isServer()) {
-+            return ColorScheme.Unspecified
-+        }
-+
-         switch (true) {
--            case this.getLightMedia()?.matches:
-+            case window.matchMedia('(prefers-color-scheme: light)').matches:
-                 return ColorScheme.Light
--            case this.getDarkMedia()?.matches:
-+            case window.matchMedia('(prefers-color-scheme: dark)').matches:
-                 return ColorScheme.Dark
-             default:
-                 return ColorScheme.Unspecified
 diff --git a/node_modules/react-native-unistyles/android/src/main/java/com/unistyles/NativePlatform+android.kt b/node_modules/react-native-unistyles/android/src/main/java/com/unistyles/NativePlatform+android.kt
 index 0f8d1f0..154a12a 100644
 --- a/node_modules/react-native-unistyles/android/src/main/java/com/unistyles/NativePlatform+android.kt
@@ -1103,16 +1087,221 @@ index 01026dc..3786ec4 100644
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/css/state.js b/node_modules/react-native-unistyles/lib/commonjs/web/css/state.js
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/css/state.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/css/state.js
-@@ -51,7 +51,29 @@ class CSSState {
+@@ -46,15 +46,269 @@
+     const secondLevelMap = safeGetMap(firstLevelMap, mediaQuery);
+     const thirdLevelMap = safeGetMap(secondLevelMap, className);
+     thirdLevelMap.set(propertyKey, value);
++    const ruleKey = `${isMq ? 'Q' : 'M'}\0${mediaQuery}\0${className}`;
++    if (this.pendingRemovalKeys.delete(ruleKey)) {
++      this.pendingMovedKeys.add(ruleKey);
++    }
++    this.pendingRuleKeys.add(ruleKey);
+   };
+   add = (hash, values) => {
      (0, _core.convertToCSS)(hash, (0, _convert.convertUnistyles)(values, this.services.runtime), this);
      this.recreate();
    };
-+  // Vorteo: rebuilding serializes every rule, and a theme or breakpoint change adds one
-+  // style per mounted component, so a rebuild per add was quadratic (seconds per change).
-+  // Inside a batch, adds mark the sheet dirty and the outermost batch rebuilds it once.
++  // Vorteo: rebuilding serializes every rule, and mounting hundreds of components or
++  // restyling on theme/breakpoint changes rebuilt the full sheet on every add (O(N^2)).
++  // Maintain a single CSSStyleSheet in exact getStyles() bucket order via incremental
++  // insertRule/deleteRule, verifying stylesheet identity, rule count, and cached CSSRule
++  // identity at touched indices and insertion boundaries. Fall back to innerText when no
++  // CSSOM sheet exists (e.g. unit-test tag mocks).
 +  batchDepth = 0;
 +  recreatePending = false;
 +  removalRecreateScheduled = false;
++  sheetSynced = false;
++  attachedSheet = null;
++  sheetRuleKeys = [];
++  sheetRuleRefs = [];
++  themeRuleCount = 0;
++  mainBucketCounts = new Map();
++  mqBucketCounts = new Map();
++  pendingRuleKeys = new Set();
++  pendingRemovalKeys = new Set();
++  pendingMovedKeys = new Set();
++  formatRule = (mediaQuery, className, thirdLevelMap) => {
++    let body = '';
++    for (const [propertyKey, value] of thirdLevelMap) {
++      if (value === undefined) {
++        continue;
++      }
++      body += `${(0, _utils.hyphenate)(propertyKey)}:${value};`;
++    }
++    const rule = `.${className}{${body}}`;
++    return mediaQuery ? `${mediaQuery}{${rule}}` : rule;
++  };
++  adjustBucketCount = (key, delta) => {
++    const kind = key[0];
++    if (kind === 'T') {
++      this.themeRuleCount += delta;
++      return;
++    }
++    const sep = key.indexOf('\0', 2);
++    if (sep === -1) return;
++    const mediaQuery = key.slice(2, sep);
++    const counts = kind === 'M' ? this.mainBucketCounts : this.mqBucketCounts;
++    const next = (counts.get(mediaQuery) ?? 0) + delta;
++    if (next <= 0) {
++      counts.delete(mediaQuery);
++    } else {
++      counts.set(mediaQuery, next);
++    }
++  };
++  getBucketEndIndex = key => {
++    const kind = key[0];
++    if (kind === 'T') {
++      return this.themeRuleCount;
++    }
++    const sep = key.indexOf('\0', 2);
++    const mediaQuery = sep === -1 ? '' : key.slice(2, sep);
++    if (kind === 'M') {
++      let idx = this.themeRuleCount;
++      for (const bucketMq of this.mainMap.keys()) {
++        idx += this.mainBucketCounts.get(bucketMq) ?? 0;
++        if (bucketMq === mediaQuery) {
++          break;
++        }
++      }
++      return idx;
++    }
++    let idx = this.themeRuleCount;
++    for (const count of this.mainBucketCounts.values()) {
++      idx += count;
++    }
++    for (const bucketMq of this.mqMap.keys()) {
++      idx += this.mqBucketCounts.get(bucketMq) ?? 0;
++      if (bucketMq === mediaQuery) {
++        break;
++      }
++    }
++    return idx;
++  };
++  resolveRuleCss = key => {
++    const kind = key[0];
++    if (kind === 'T') {
++      return this.themesCSS.get(key.slice(2)) ?? null;
++    }
++    const sep = key.indexOf('\0', 2);
++    if (sep === -1) return null;
++    const mediaQuery = key.slice(2, sep);
++    const className = key.slice(sep + 1);
++    const sourceMap = kind === 'M' ? this.mainMap : this.mqMap;
++    const declarations = sourceMap.get(mediaQuery)?.get(className);
++    return declarations ? this.formatRule(mediaQuery, className, declarations) : null;
++  };
++  isSheetHeaderValid = sheet => {
++    return this.sheetSynced && this.attachedSheet === sheet && sheet.cssRules.length === this.sheetRuleKeys.length;
++  };
++  matchesRuleAt = (sheet, index) => {
++    return index >= 0 && index < this.sheetRuleRefs.length && sheet.cssRules[index] === this.sheetRuleRefs[index];
++  };
++  hasBoundaryDrift = (sheet, insertIdx) => {
++    const len = this.sheetRuleRefs.length;
++    if (len === 0) return false;
++    if (sheet.cssRules[0] !== this.sheetRuleRefs[0]) return true;
++    if (sheet.cssRules[len - 1] !== this.sheetRuleRefs[len - 1]) return true;
++    if (insertIdx !== undefined) {
++      if (insertIdx > 0 && insertIdx - 1 < len && sheet.cssRules[insertIdx - 1] !== this.sheetRuleRefs[insertIdx - 1]) {
++        return true;
++      }
++      if (insertIdx < len && sheet.cssRules[insertIdx] !== this.sheetRuleRefs[insertIdx]) {
++        return true;
++      }
++    }
++    return false;
++  };
++  appendRuleToFreshSheet = (sheet, key, cssRule) => {
++    const insertIdx = this.sheetRuleKeys.length;
++    try {
++      sheet.insertRule(cssRule, insertIdx);
++      this.sheetRuleKeys.push(key);
++      this.sheetRuleRefs.push(sheet.cssRules[insertIdx] ?? null);
++      this.adjustBucketCount(key, 1);
++    } catch {
++      // Ignore rules rejected by CSSOM (e.g. unsupported vendor pseudo-elements),
++      // matching browser textContent parsing without desynchronizing indices.
++    }
++  };
++  deleteSheetRule = (sheet, key) => {
++    const idx = this.sheetRuleKeys.indexOf(key);
++    if (idx === -1) return true;
++    if (!this.isSheetHeaderValid(sheet) || !this.matchesRuleAt(sheet, idx)) {
++      return false;
++    }
++    sheet.deleteRule(idx);
++    this.sheetRuleKeys.splice(idx, 1);
++    this.sheetRuleRefs.splice(idx, 1);
++    this.adjustBucketCount(key, -1);
++    return true;
++  };
++  upsertSheetRule = (sheet, key, cssRule, moveToBucketEnd = false) => {
++    const existingIdx = this.sheetRuleKeys.indexOf(key);
++    let insertIdx;
++    if (existingIdx !== -1) {
++      if (!this.isSheetHeaderValid(sheet) || !this.matchesRuleAt(sheet, existingIdx)) {
++        return false;
++      }
++      sheet.deleteRule(existingIdx);
++      this.sheetRuleKeys.splice(existingIdx, 1);
++      this.sheetRuleRefs.splice(existingIdx, 1);
++      this.adjustBucketCount(key, -1);
++      insertIdx = moveToBucketEnd ? this.getBucketEndIndex(key) : existingIdx;
++    } else {
++      insertIdx = this.getBucketEndIndex(key);
++    }
++    if (!this.isSheetHeaderValid(sheet) || this.hasBoundaryDrift(sheet, insertIdx)) {
++      return false;
++    }
++    try {
++      sheet.insertRule(cssRule, insertIdx);
++      this.sheetRuleKeys.splice(insertIdx, 0, key);
++      this.sheetRuleRefs.splice(insertIdx, 0, sheet.cssRules[insertIdx] ?? null);
++      this.adjustBucketCount(key, 1);
++    } catch {
++      // Ignore rules rejected by CSSOM (e.g. unsupported vendor pseudo-elements),
++      // matching browser textContent parsing without desynchronizing indices.
++    }
++    return true;
++  };
++  syncFullSheet = sheet => {
++    let activeSheet = sheet;
++    if (this.styleTag && this.styleTag.textContent) {
++      this.styleTag.textContent = '';
++      if (!this.styleTag.sheet) {
++        this.sheetSynced = false;
++        this.attachedSheet = null;
++        return;
++      }
++      activeSheet = this.styleTag.sheet;
++    }
++    while (activeSheet.cssRules.length > 0) {
++      activeSheet.deleteRule(activeSheet.cssRules.length - 1);
++    }
++    this.attachedSheet = activeSheet;
++    this.sheetRuleKeys = [];
++    this.sheetRuleRefs = [];
++    this.themeRuleCount = 0;
++    this.mainBucketCounts.clear();
++    this.mqBucketCounts.clear();
++    for (const [themeKey, themeCss] of this.themesCSS) {
++      this.appendRuleToFreshSheet(activeSheet, `T\0${themeKey}`, themeCss);
++    }
++    for (const [mediaQuery, secondLevelMap] of this.mainMap) {
++      for (const [className, thirdLevelMap] of secondLevelMap) {
++        this.appendRuleToFreshSheet(activeSheet, `M\0${mediaQuery}\0${className}`, this.formatRule(mediaQuery, className, thirdLevelMap));
++      }
++    }
++    for (const [mediaQuery, secondLevelMap] of this.mqMap) {
++      for (const [className, thirdLevelMap] of secondLevelMap) {
++        this.appendRuleToFreshSheet(activeSheet, `Q\0${mediaQuery}\0${className}`, this.formatRule(mediaQuery, className, thirdLevelMap));
++      }
++    }
++    this.pendingRuleKeys.clear();
++    this.pendingRemovalKeys.clear();
++    this.pendingMovedKeys.clear();
++    this.sheetSynced = true;
++  };
 +  batch = run => {
 +    this.batchDepth += 1;
 +    try {
@@ -1125,21 +1314,82 @@ diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/css/state.js b
 +    }
 +  };
    recreate = () => {
+-    if (this.styleTag) {
 +    if (this.batchDepth > 0) {
 +      this.recreatePending = true;
 +      return;
 +    }
 +    this.recreatePending = false;
-     if (this.styleTag) {
++    if (!this.styleTag) {
++      return;
++    }
++    const sheet = this.styleTag.sheet;
++    if (!sheet || typeof sheet.insertRule !== 'function' || typeof sheet.deleteRule !== 'function') {
++      this.pendingRuleKeys.clear();
++      this.pendingRemovalKeys.clear();
++      this.pendingMovedKeys.clear();
        this.styleTag.innerText = this.getStyles();
++      return;
++    }
++    if (!this.isSheetHeaderValid(sheet) || this.hasBoundaryDrift(sheet)) {
++      this.syncFullSheet(sheet);
++      return;
      }
-@@ -79,7 +101,16 @@ class CSSState {
-     this.mqMap.forEach(styles => {
-       styles.delete(hash);
++    for (const ruleKey of this.pendingRemovalKeys) {
++      if (!this.deleteSheetRule(sheet, ruleKey)) {
++        this.syncFullSheet(sheet);
++        return;
++      }
++    }
++    this.pendingRemovalKeys.clear();
++    for (const ruleKey of this.pendingRuleKeys) {
++      const cssRule = this.resolveRuleCss(ruleKey);
++      if (cssRule !== null) {
++        const moveToBucketEnd = this.pendingMovedKeys.has(ruleKey);
++        if (!this.upsertSheetRule(sheet, ruleKey, cssRule, moveToBucketEnd)) {
++          this.syncFullSheet(sheet);
++          return;
++        }
++        this.pendingMovedKeys.delete(ruleKey);
++      }
++    }
++    this.pendingRuleKeys.clear();
++    this.pendingMovedKeys.clear();
+   };
+   addTheme = (theme, values) => {
+     let themeVars = '';
+@@ -69,17 +323,38 @@
+     Object.entries(values).forEach(([key, value]) => convertToCSS(key, value));
+     if (theme === 'light' || theme === 'dark') {
+       this.themesCSS.set(`media ${theme}`, `@media (prefers-color-scheme: ${theme}){:root{${themeVars}}}`);
++      this.pendingRuleKeys.add(`T\0media ${theme}`);
+     }
+     this.themesCSS.set(theme, `:root.${theme}{${themeVars}}`);
++    this.pendingRuleKeys.add(`T\0${theme}`);
+   };
+   remove = hash => {
+-    this.mainMap.forEach(styles => {
+-      styles.delete(hash);
++    this.mainMap.forEach((styles, mediaQuery) => {
++      if (styles.delete(hash)) {
++        const ruleKey = `M\0${mediaQuery}\0${hash}`;
++        this.pendingRuleKeys.delete(ruleKey);
++        this.pendingMovedKeys.delete(ruleKey);
++        this.pendingRemovalKeys.add(ruleKey);
++      }
      });
--    this.recreate();
+-    this.mqMap.forEach(styles => {
+-      styles.delete(hash);
++    this.mqMap.forEach((styles, mediaQuery) => {
++      if (styles.delete(hash)) {
++        const ruleKey = `Q\0${mediaQuery}\0${hash}`;
++        this.pendingRuleKeys.delete(ruleKey);
++        this.pendingMovedKeys.delete(ruleKey);
++        this.pendingRemovalKeys.add(ruleKey);
++      }
++    });
 +    // Vorteo: a removed class is no longer on any element, so its rule can go in one
-+    // rebuild after the current task's removals instead of one rebuild per removal.
++    // microtask flush after the current task's removals instead of one flush per removal.
 +    if (this.removalRecreateScheduled) {
 +      return;
 +    }
@@ -1147,23 +1397,264 @@ diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/css/state.js b
 +    queueMicrotask(() => {
 +      this.removalRecreateScheduled = false;
 +      this.recreate();
-+    });
+     });
+-    this.recreate();
    };
    getStyles = () => {
      let styles = Array.from(this.themesCSS.entries()).reduce((acc, [, themeCss]) => {
+@@ -155,6 +430,34 @@
+   reset = () => {
+     this.mqMap.clear();
+     this.mainMap.clear();
++    this.pendingRemovalKeys.clear();
++    this.pendingMovedKeys.clear();
++    for (const key of Array.from(this.pendingRuleKeys)) {
++      if (key[0] !== 'T') {
++        this.pendingRuleKeys.delete(key);
++      }
++    }
++    const sheet = this.styleTag?.sheet;
++    if (sheet && this.isSheetHeaderValid(sheet) && !this.hasBoundaryDrift(sheet) && typeof sheet.deleteRule === 'function') {
++      let clean = true;
++      while (this.sheetRuleKeys.length > this.themeRuleCount) {
++        const lastIdx = this.sheetRuleKeys.length - 1;
++        if (!this.matchesRuleAt(sheet, lastIdx)) {
++          clean = false;
++          break;
++        }
++        sheet.deleteRule(lastIdx);
++        this.sheetRuleKeys.pop();
++        this.sheetRuleRefs.pop();
++      }
++      this.mainBucketCounts.clear();
++      this.mqBucketCounts.clear();
++      if (!clean) {
++        this.sheetSynced = false;
++      }
++    } else if (sheet) {
++      this.sheetSynced = false;
++    }
+   };
+ }
+ exports.CSSState = CSSState;
 diff --git a/node_modules/react-native-unistyles/lib/module/web/css/state.js b/node_modules/react-native-unistyles/lib/module/web/css/state.js
 --- a/node_modules/react-native-unistyles/lib/module/web/css/state.js
 +++ b/node_modules/react-native-unistyles/lib/module/web/css/state.js
-@@ -47,7 +47,29 @@ export class CSSState {
+@@ -42,15 +42,269 @@
+     const secondLevelMap = safeGetMap(firstLevelMap, mediaQuery);
+     const thirdLevelMap = safeGetMap(secondLevelMap, className);
+     thirdLevelMap.set(propertyKey, value);
++    const ruleKey = `${isMq ? 'Q' : 'M'}\0${mediaQuery}\0${className}`;
++    if (this.pendingRemovalKeys.delete(ruleKey)) {
++      this.pendingMovedKeys.add(ruleKey);
++    }
++    this.pendingRuleKeys.add(ruleKey);
+   };
+   add = (hash, values) => {
      convertToCSS(hash, convertUnistyles(values, this.services.runtime), this);
      this.recreate();
    };
-+  // Vorteo: rebuilding serializes every rule, and a theme or breakpoint change adds one
-+  // style per mounted component, so a rebuild per add was quadratic (seconds per change).
-+  // Inside a batch, adds mark the sheet dirty and the outermost batch rebuilds it once.
++  // Vorteo: rebuilding serializes every rule, and mounting hundreds of components or
++  // restyling on theme/breakpoint changes rebuilt the full sheet on every add (O(N^2)).
++  // Maintain a single CSSStyleSheet in exact getStyles() bucket order via incremental
++  // insertRule/deleteRule, verifying stylesheet identity, rule count, and cached CSSRule
++  // identity at touched indices and insertion boundaries. Fall back to innerText when no
++  // CSSOM sheet exists (e.g. unit-test tag mocks).
 +  batchDepth = 0;
 +  recreatePending = false;
 +  removalRecreateScheduled = false;
++  sheetSynced = false;
++  attachedSheet = null;
++  sheetRuleKeys = [];
++  sheetRuleRefs = [];
++  themeRuleCount = 0;
++  mainBucketCounts = new Map();
++  mqBucketCounts = new Map();
++  pendingRuleKeys = new Set();
++  pendingRemovalKeys = new Set();
++  pendingMovedKeys = new Set();
++  formatRule = (mediaQuery, className, thirdLevelMap) => {
++    let body = '';
++    for (const [propertyKey, value] of thirdLevelMap) {
++      if (value === undefined) {
++        continue;
++      }
++      body += `${hyphenate(propertyKey)}:${value};`;
++    }
++    const rule = `.${className}{${body}}`;
++    return mediaQuery ? `${mediaQuery}{${rule}}` : rule;
++  };
++  adjustBucketCount = (key, delta) => {
++    const kind = key[0];
++    if (kind === 'T') {
++      this.themeRuleCount += delta;
++      return;
++    }
++    const sep = key.indexOf('\0', 2);
++    if (sep === -1) return;
++    const mediaQuery = key.slice(2, sep);
++    const counts = kind === 'M' ? this.mainBucketCounts : this.mqBucketCounts;
++    const next = (counts.get(mediaQuery) ?? 0) + delta;
++    if (next <= 0) {
++      counts.delete(mediaQuery);
++    } else {
++      counts.set(mediaQuery, next);
++    }
++  };
++  getBucketEndIndex = key => {
++    const kind = key[0];
++    if (kind === 'T') {
++      return this.themeRuleCount;
++    }
++    const sep = key.indexOf('\0', 2);
++    const mediaQuery = sep === -1 ? '' : key.slice(2, sep);
++    if (kind === 'M') {
++      let idx = this.themeRuleCount;
++      for (const bucketMq of this.mainMap.keys()) {
++        idx += this.mainBucketCounts.get(bucketMq) ?? 0;
++        if (bucketMq === mediaQuery) {
++          break;
++        }
++      }
++      return idx;
++    }
++    let idx = this.themeRuleCount;
++    for (const count of this.mainBucketCounts.values()) {
++      idx += count;
++    }
++    for (const bucketMq of this.mqMap.keys()) {
++      idx += this.mqBucketCounts.get(bucketMq) ?? 0;
++      if (bucketMq === mediaQuery) {
++        break;
++      }
++    }
++    return idx;
++  };
++  resolveRuleCss = key => {
++    const kind = key[0];
++    if (kind === 'T') {
++      return this.themesCSS.get(key.slice(2)) ?? null;
++    }
++    const sep = key.indexOf('\0', 2);
++    if (sep === -1) return null;
++    const mediaQuery = key.slice(2, sep);
++    const className = key.slice(sep + 1);
++    const sourceMap = kind === 'M' ? this.mainMap : this.mqMap;
++    const declarations = sourceMap.get(mediaQuery)?.get(className);
++    return declarations ? this.formatRule(mediaQuery, className, declarations) : null;
++  };
++  isSheetHeaderValid = sheet => {
++    return this.sheetSynced && this.attachedSheet === sheet && sheet.cssRules.length === this.sheetRuleKeys.length;
++  };
++  matchesRuleAt = (sheet, index) => {
++    return index >= 0 && index < this.sheetRuleRefs.length && sheet.cssRules[index] === this.sheetRuleRefs[index];
++  };
++  hasBoundaryDrift = (sheet, insertIdx) => {
++    const len = this.sheetRuleRefs.length;
++    if (len === 0) return false;
++    if (sheet.cssRules[0] !== this.sheetRuleRefs[0]) return true;
++    if (sheet.cssRules[len - 1] !== this.sheetRuleRefs[len - 1]) return true;
++    if (insertIdx !== undefined) {
++      if (insertIdx > 0 && insertIdx - 1 < len && sheet.cssRules[insertIdx - 1] !== this.sheetRuleRefs[insertIdx - 1]) {
++        return true;
++      }
++      if (insertIdx < len && sheet.cssRules[insertIdx] !== this.sheetRuleRefs[insertIdx]) {
++        return true;
++      }
++    }
++    return false;
++  };
++  appendRuleToFreshSheet = (sheet, key, cssRule) => {
++    const insertIdx = this.sheetRuleKeys.length;
++    try {
++      sheet.insertRule(cssRule, insertIdx);
++      this.sheetRuleKeys.push(key);
++      this.sheetRuleRefs.push(sheet.cssRules[insertIdx] ?? null);
++      this.adjustBucketCount(key, 1);
++    } catch {
++      // Ignore rules rejected by CSSOM (e.g. unsupported vendor pseudo-elements),
++      // matching browser textContent parsing without desynchronizing indices.
++    }
++  };
++  deleteSheetRule = (sheet, key) => {
++    const idx = this.sheetRuleKeys.indexOf(key);
++    if (idx === -1) return true;
++    if (!this.isSheetHeaderValid(sheet) || !this.matchesRuleAt(sheet, idx)) {
++      return false;
++    }
++    sheet.deleteRule(idx);
++    this.sheetRuleKeys.splice(idx, 1);
++    this.sheetRuleRefs.splice(idx, 1);
++    this.adjustBucketCount(key, -1);
++    return true;
++  };
++  upsertSheetRule = (sheet, key, cssRule, moveToBucketEnd = false) => {
++    const existingIdx = this.sheetRuleKeys.indexOf(key);
++    let insertIdx;
++    if (existingIdx !== -1) {
++      if (!this.isSheetHeaderValid(sheet) || !this.matchesRuleAt(sheet, existingIdx)) {
++        return false;
++      }
++      sheet.deleteRule(existingIdx);
++      this.sheetRuleKeys.splice(existingIdx, 1);
++      this.sheetRuleRefs.splice(existingIdx, 1);
++      this.adjustBucketCount(key, -1);
++      insertIdx = moveToBucketEnd ? this.getBucketEndIndex(key) : existingIdx;
++    } else {
++      insertIdx = this.getBucketEndIndex(key);
++    }
++    if (!this.isSheetHeaderValid(sheet) || this.hasBoundaryDrift(sheet, insertIdx)) {
++      return false;
++    }
++    try {
++      sheet.insertRule(cssRule, insertIdx);
++      this.sheetRuleKeys.splice(insertIdx, 0, key);
++      this.sheetRuleRefs.splice(insertIdx, 0, sheet.cssRules[insertIdx] ?? null);
++      this.adjustBucketCount(key, 1);
++    } catch {
++      // Ignore rules rejected by CSSOM (e.g. unsupported vendor pseudo-elements),
++      // matching browser textContent parsing without desynchronizing indices.
++    }
++    return true;
++  };
++  syncFullSheet = sheet => {
++    let activeSheet = sheet;
++    if (this.styleTag && this.styleTag.textContent) {
++      this.styleTag.textContent = '';
++      if (!this.styleTag.sheet) {
++        this.sheetSynced = false;
++        this.attachedSheet = null;
++        return;
++      }
++      activeSheet = this.styleTag.sheet;
++    }
++    while (activeSheet.cssRules.length > 0) {
++      activeSheet.deleteRule(activeSheet.cssRules.length - 1);
++    }
++    this.attachedSheet = activeSheet;
++    this.sheetRuleKeys = [];
++    this.sheetRuleRefs = [];
++    this.themeRuleCount = 0;
++    this.mainBucketCounts.clear();
++    this.mqBucketCounts.clear();
++    for (const [themeKey, themeCss] of this.themesCSS) {
++      this.appendRuleToFreshSheet(activeSheet, `T\0${themeKey}`, themeCss);
++    }
++    for (const [mediaQuery, secondLevelMap] of this.mainMap) {
++      for (const [className, thirdLevelMap] of secondLevelMap) {
++        this.appendRuleToFreshSheet(activeSheet, `M\0${mediaQuery}\0${className}`, this.formatRule(mediaQuery, className, thirdLevelMap));
++      }
++    }
++    for (const [mediaQuery, secondLevelMap] of this.mqMap) {
++      for (const [className, thirdLevelMap] of secondLevelMap) {
++        this.appendRuleToFreshSheet(activeSheet, `Q\0${mediaQuery}\0${className}`, this.formatRule(mediaQuery, className, thirdLevelMap));
++      }
++    }
++    this.pendingRuleKeys.clear();
++    this.pendingRemovalKeys.clear();
++    this.pendingMovedKeys.clear();
++    this.sheetSynced = true;
++  };
 +  batch = run => {
 +    this.batchDepth += 1;
 +    try {
@@ -1176,21 +1667,82 @@ diff --git a/node_modules/react-native-unistyles/lib/module/web/css/state.js b/n
 +    }
 +  };
    recreate = () => {
+-    if (this.styleTag) {
 +    if (this.batchDepth > 0) {
 +      this.recreatePending = true;
 +      return;
 +    }
 +    this.recreatePending = false;
-     if (this.styleTag) {
++    if (!this.styleTag) {
++      return;
++    }
++    const sheet = this.styleTag.sheet;
++    if (!sheet || typeof sheet.insertRule !== 'function' || typeof sheet.deleteRule !== 'function') {
++      this.pendingRuleKeys.clear();
++      this.pendingRemovalKeys.clear();
++      this.pendingMovedKeys.clear();
        this.styleTag.innerText = this.getStyles();
++      return;
++    }
++    if (!this.isSheetHeaderValid(sheet) || this.hasBoundaryDrift(sheet)) {
++      this.syncFullSheet(sheet);
++      return;
      }
-@@ -75,7 +97,16 @@ export class CSSState {
-     this.mqMap.forEach(styles => {
-       styles.delete(hash);
++    for (const ruleKey of this.pendingRemovalKeys) {
++      if (!this.deleteSheetRule(sheet, ruleKey)) {
++        this.syncFullSheet(sheet);
++        return;
++      }
++    }
++    this.pendingRemovalKeys.clear();
++    for (const ruleKey of this.pendingRuleKeys) {
++      const cssRule = this.resolveRuleCss(ruleKey);
++      if (cssRule !== null) {
++        const moveToBucketEnd = this.pendingMovedKeys.has(ruleKey);
++        if (!this.upsertSheetRule(sheet, ruleKey, cssRule, moveToBucketEnd)) {
++          this.syncFullSheet(sheet);
++          return;
++        }
++        this.pendingMovedKeys.delete(ruleKey);
++      }
++    }
++    this.pendingRuleKeys.clear();
++    this.pendingMovedKeys.clear();
+   };
+   addTheme = (theme, values) => {
+     let themeVars = '';
+@@ -65,17 +319,38 @@
+     Object.entries(values).forEach(([key, value]) => convertToCSS(key, value));
+     if (theme === 'light' || theme === 'dark') {
+       this.themesCSS.set(`media ${theme}`, `@media (prefers-color-scheme: ${theme}){:root{${themeVars}}}`);
++      this.pendingRuleKeys.add(`T\0media ${theme}`);
+     }
+     this.themesCSS.set(theme, `:root.${theme}{${themeVars}}`);
++    this.pendingRuleKeys.add(`T\0${theme}`);
+   };
+   remove = hash => {
+-    this.mainMap.forEach(styles => {
+-      styles.delete(hash);
++    this.mainMap.forEach((styles, mediaQuery) => {
++      if (styles.delete(hash)) {
++        const ruleKey = `M\0${mediaQuery}\0${hash}`;
++        this.pendingRuleKeys.delete(ruleKey);
++        this.pendingMovedKeys.delete(ruleKey);
++        this.pendingRemovalKeys.add(ruleKey);
++      }
      });
--    this.recreate();
+-    this.mqMap.forEach(styles => {
+-      styles.delete(hash);
++    this.mqMap.forEach((styles, mediaQuery) => {
++      if (styles.delete(hash)) {
++        const ruleKey = `Q\0${mediaQuery}\0${hash}`;
++        this.pendingRuleKeys.delete(ruleKey);
++        this.pendingMovedKeys.delete(ruleKey);
++        this.pendingRemovalKeys.add(ruleKey);
++      }
++    });
 +    // Vorteo: a removed class is no longer on any element, so its rule can go in one
-+    // rebuild after the current task's removals instead of one rebuild per removal.
++    // microtask flush after the current task's removals instead of one flush per removal.
 +    if (this.removalRecreateScheduled) {
 +      return;
 +    }
@@ -1198,23 +1750,308 @@ diff --git a/node_modules/react-native-unistyles/lib/module/web/css/state.js b/n
 +    queueMicrotask(() => {
 +      this.removalRecreateScheduled = false;
 +      this.recreate();
-+    });
+     });
+-    this.recreate();
    };
    getStyles = () => {
      let styles = Array.from(this.themesCSS.entries()).reduce((acc, [, themeCss]) => {
+@@ -151,6 +426,34 @@
+   reset = () => {
+     this.mqMap.clear();
+     this.mainMap.clear();
++    this.pendingRemovalKeys.clear();
++    this.pendingMovedKeys.clear();
++    for (const key of Array.from(this.pendingRuleKeys)) {
++      if (key[0] !== 'T') {
++        this.pendingRuleKeys.delete(key);
++      }
++    }
++    const sheet = this.styleTag?.sheet;
++    if (sheet && this.isSheetHeaderValid(sheet) && !this.hasBoundaryDrift(sheet) && typeof sheet.deleteRule === 'function') {
++      let clean = true;
++      while (this.sheetRuleKeys.length > this.themeRuleCount) {
++        const lastIdx = this.sheetRuleKeys.length - 1;
++        if (!this.matchesRuleAt(sheet, lastIdx)) {
++          clean = false;
++          break;
++        }
++        sheet.deleteRule(lastIdx);
++        this.sheetRuleKeys.pop();
++        this.sheetRuleRefs.pop();
++      }
++      this.mainBucketCounts.clear();
++      this.mqBucketCounts.clear();
++      if (!clean) {
++        this.sheetSynced = false;
++      }
++    } else if (sheet) {
++      this.sheetSynced = false;
++    }
+   };
+ }
+ //# sourceMappingURL=state.js.map
+\ No newline at end of file
 diff --git a/node_modules/react-native-unistyles/src/web/css/state.ts b/node_modules/react-native-unistyles/src/web/css/state.ts
 --- a/node_modules/react-native-unistyles/src/web/css/state.ts
 +++ b/node_modules/react-native-unistyles/src/web/css/state.ts
-@@ -66,7 +66,36 @@ export class CSSState {
+@@ -59,6 +59,11 @@
+         const thirdLevelMap = safeGetMap(secondLevelMap, className)
+
+         thirdLevelMap.set(propertyKey, value)
++        const ruleKey = `${isMq ? 'Q' : 'M'}\0${mediaQuery}\0${className}`
++        if (this.pendingRemovalKeys.delete(ruleKey)) {
++            this.pendingMovedKeys.add(ruleKey)
++        }
++        this.pendingRuleKeys.add(ruleKey)
+     }
+
+     add = (hash: string, values: UnistylesValues) => {
+@@ -66,10 +71,315 @@
          this.recreate()
      }
- 
-+    // Vorteo: rebuilding serializes every rule, and a theme or breakpoint change adds one
-+    // style per mounted component, so a rebuild per add was quadratic (seconds per change).
-+    // Inside a batch, adds mark the sheet dirty and the outermost batch rebuilds it once.
+
++    // Vorteo: rebuilding serializes every rule, and mounting hundreds of components or
++    // restyling on theme/breakpoint changes rebuilt the full sheet on every add (O(N^2)).
++    // Maintain a single CSSStyleSheet in exact getStyles() bucket order via incremental
++    // insertRule/deleteRule, verifying stylesheet identity, rule count, and cached CSSRule
++    // identity at touched indices and insertion boundaries. Fall back to innerText when no
++    // CSSOM sheet exists (e.g. unit-test tag mocks).
 +    batchDepth = 0
 +    private recreatePending = false
 +    private removalRecreateScheduled = false
++    private sheetSynced = false
++    private attachedSheet: CSSStyleSheet | null = null
++    private sheetRuleKeys: Array<string> = []
++    private sheetRuleRefs: Array<CSSRule | null> = []
++    private themeRuleCount = 0
++    private mainBucketCounts = new Map<string, number>()
++    private mqBucketCounts = new Map<string, number>()
++    private pendingRuleKeys = new Set<string>()
++    private pendingRemovalKeys = new Set<string>()
++    private pendingMovedKeys = new Set<string>()
++
++    private formatRule = (mediaQuery: string, className: string, thirdLevelMap: Map<string, any>) => {
++        let body = ''
++
++        for (const [propertyKey, value] of thirdLevelMap) {
++            if (value === undefined) {
++                continue
++            }
++
++            body += `${hyphenate(propertyKey)}:${value};`
++        }
++
++        const rule = `.${className}{${body}}`
++
++        return mediaQuery ? `${mediaQuery}{${rule}}` : rule
++    }
++
++    private adjustBucketCount = (key: string, delta: number) => {
++        const kind = key[0]
++        if (kind === 'T') {
++            this.themeRuleCount += delta
++            return
++        }
++        const sep = key.indexOf('\0', 2)
++        if (sep === -1) return
++        const mediaQuery = key.slice(2, sep)
++        const counts = kind === 'M' ? this.mainBucketCounts : this.mqBucketCounts
++        const next = (counts.get(mediaQuery) ?? 0) + delta
++        if (next <= 0) {
++            counts.delete(mediaQuery)
++        } else {
++            counts.set(mediaQuery, next)
++        }
++    }
++
++    private getBucketEndIndex = (key: string): number => {
++        const kind = key[0]
++        if (kind === 'T') {
++            return this.themeRuleCount
++        }
++        const sep = key.indexOf('\0', 2)
++        const mediaQuery = sep === -1 ? '' : key.slice(2, sep)
++        if (kind === 'M') {
++            let idx = this.themeRuleCount
++            for (const bucketMq of this.mainMap.keys()) {
++                idx += this.mainBucketCounts.get(bucketMq) ?? 0
++                if (bucketMq === mediaQuery) {
++                    break
++                }
++            }
++            return idx
++        }
++        let idx = this.themeRuleCount
++        for (const count of this.mainBucketCounts.values()) {
++            idx += count
++        }
++        for (const bucketMq of this.mqMap.keys()) {
++            idx += this.mqBucketCounts.get(bucketMq) ?? 0
++            if (bucketMq === mediaQuery) {
++                break
++            }
++        }
++        return idx
++    }
++
++    private resolveRuleCss = (key: string): string | null => {
++        const kind = key[0]
++        if (kind === 'T') {
++            return this.themesCSS.get(key.slice(2)) ?? null
++        }
++        const sep = key.indexOf('\0', 2)
++        if (sep === -1) return null
++        const mediaQuery = key.slice(2, sep)
++        const className = key.slice(sep + 1)
++        const sourceMap = kind === 'M' ? this.mainMap : this.mqMap
++        const declarations = sourceMap.get(mediaQuery)?.get(className)
++        return declarations ? this.formatRule(mediaQuery, className, declarations) : null
++    }
++
++    private isSheetHeaderValid = (sheet: CSSStyleSheet): boolean => {
++        return (
++            this.sheetSynced &&
++            this.attachedSheet === sheet &&
++            sheet.cssRules.length === this.sheetRuleKeys.length
++        )
++    }
++
++    private matchesRuleAt = (sheet: CSSStyleSheet, index: number): boolean => {
++        return (
++            index >= 0 &&
++            index < this.sheetRuleRefs.length &&
++            sheet.cssRules[index] === this.sheetRuleRefs[index]
++        )
++    }
++
++    private hasBoundaryDrift = (sheet: CSSStyleSheet, insertIdx?: number): boolean => {
++        const len = this.sheetRuleRefs.length
++        if (len === 0) return false
++        if (sheet.cssRules[0] !== this.sheetRuleRefs[0]) return true
++        if (sheet.cssRules[len - 1] !== this.sheetRuleRefs[len - 1]) return true
++        if (insertIdx !== undefined) {
++            if (
++                insertIdx > 0 &&
++                insertIdx - 1 < len &&
++                sheet.cssRules[insertIdx - 1] !== this.sheetRuleRefs[insertIdx - 1]
++            ) {
++                return true
++            }
++            if (insertIdx < len && sheet.cssRules[insertIdx] !== this.sheetRuleRefs[insertIdx]) {
++                return true
++            }
++        }
++        return false
++    }
++
++    private appendRuleToFreshSheet = (sheet: CSSStyleSheet, key: string, cssRule: string) => {
++        const insertIdx = this.sheetRuleKeys.length
++        try {
++            sheet.insertRule(cssRule, insertIdx)
++            this.sheetRuleKeys.push(key)
++            this.sheetRuleRefs.push(sheet.cssRules[insertIdx] ?? null)
++            this.adjustBucketCount(key, 1)
++        } catch {
++            // Ignore rules rejected by CSSOM (e.g. unsupported vendor pseudo-elements),
++            // matching browser textContent parsing without desynchronizing indices.
++        }
++    }
++
++    private deleteSheetRule = (sheet: CSSStyleSheet, key: string): boolean => {
++        const idx = this.sheetRuleKeys.indexOf(key)
++        if (idx === -1) return true
++        if (!this.isSheetHeaderValid(sheet) || !this.matchesRuleAt(sheet, idx)) {
++            return false
++        }
++        sheet.deleteRule(idx)
++        this.sheetRuleKeys.splice(idx, 1)
++        this.sheetRuleRefs.splice(idx, 1)
++        this.adjustBucketCount(key, -1)
++        return true
++    }
++
++    private upsertSheetRule = (
++        sheet: CSSStyleSheet,
++        key: string,
++        cssRule: string,
++        moveToBucketEnd = false,
++    ): boolean => {
++        const existingIdx = this.sheetRuleKeys.indexOf(key)
++        let insertIdx: number
++        if (existingIdx !== -1) {
++            if (!this.isSheetHeaderValid(sheet) || !this.matchesRuleAt(sheet, existingIdx)) {
++                return false
++            }
++            sheet.deleteRule(existingIdx)
++            this.sheetRuleKeys.splice(existingIdx, 1)
++            this.sheetRuleRefs.splice(existingIdx, 1)
++            this.adjustBucketCount(key, -1)
++            insertIdx = moveToBucketEnd ? this.getBucketEndIndex(key) : existingIdx
++        } else {
++            insertIdx = this.getBucketEndIndex(key)
++        }
++        if (!this.isSheetHeaderValid(sheet) || this.hasBoundaryDrift(sheet, insertIdx)) {
++            return false
++        }
++        try {
++            sheet.insertRule(cssRule, insertIdx)
++            this.sheetRuleKeys.splice(insertIdx, 0, key)
++            this.sheetRuleRefs.splice(insertIdx, 0, sheet.cssRules[insertIdx] ?? null)
++            this.adjustBucketCount(key, 1)
++        } catch {
++            // Ignore rules rejected by CSSOM (e.g. unsupported vendor pseudo-elements),
++            // matching browser textContent parsing without desynchronizing indices.
++        }
++        return true
++    }
++
++    private syncFullSheet = (sheet: CSSStyleSheet) => {
++        let activeSheet = sheet
++        if (this.styleTag && this.styleTag.textContent) {
++            this.styleTag.textContent = ''
++            if (!this.styleTag.sheet) {
++                this.sheetSynced = false
++                this.attachedSheet = null
++                return
++            }
++            activeSheet = this.styleTag.sheet
++        }
++        while (activeSheet.cssRules.length > 0) {
++            activeSheet.deleteRule(activeSheet.cssRules.length - 1)
++        }
++        this.attachedSheet = activeSheet
++        this.sheetRuleKeys = []
++        this.sheetRuleRefs = []
++        this.themeRuleCount = 0
++        this.mainBucketCounts.clear()
++        this.mqBucketCounts.clear()
++
++        for (const [themeKey, themeCss] of this.themesCSS) {
++            this.appendRuleToFreshSheet(activeSheet, `T\0${themeKey}`, themeCss)
++        }
++        for (const [mediaQuery, secondLevelMap] of this.mainMap) {
++            for (const [className, thirdLevelMap] of secondLevelMap) {
++                this.appendRuleToFreshSheet(
++                    activeSheet,
++                    `M\0${mediaQuery}\0${className}`,
++                    this.formatRule(mediaQuery, className, thirdLevelMap),
++                )
++            }
++        }
++        for (const [mediaQuery, secondLevelMap] of this.mqMap) {
++            for (const [className, thirdLevelMap] of secondLevelMap) {
++                this.appendRuleToFreshSheet(
++                    activeSheet,
++                    `Q\0${mediaQuery}\0${className}`,
++                    this.formatRule(mediaQuery, className, thirdLevelMap),
++                )
++            }
++        }
++        this.pendingRuleKeys.clear()
++        this.pendingRemovalKeys.clear()
++        this.pendingMovedKeys.clear()
++        this.sheetSynced = true
++    }
 +
 +    batch = <T>(run: () => T): T => {
 +        this.batchDepth += 1
@@ -1231,6 +2068,7 @@ diff --git a/node_modules/react-native-unistyles/src/web/css/state.ts b/node_mod
 +    }
 +
      recreate = () => {
+-        if (this.styleTag) {
 +        if (this.batchDepth > 0) {
 +            this.recreatePending = true
 +
@@ -1239,16 +2077,86 @@ diff --git a/node_modules/react-native-unistyles/src/web/css/state.ts b/node_mod
 +
 +        this.recreatePending = false
 +
-         if (this.styleTag) {
++        if (!this.styleTag) {
++            return
++        }
++
++        const sheet = this.styleTag.sheet
++        if (!sheet || typeof sheet.insertRule !== 'function' || typeof sheet.deleteRule !== 'function') {
++            this.pendingRuleKeys.clear()
++            this.pendingRemovalKeys.clear()
++            this.pendingMovedKeys.clear()
              this.styleTag.innerText = this.getStyles()
++
++            return
          }
-@@ -103,7 +132,17 @@ export class CSSState {
-         this.mqMap.forEach((styles) => {
-             styles.delete(hash)
++
++        if (!this.isSheetHeaderValid(sheet) || this.hasBoundaryDrift(sheet)) {
++            this.syncFullSheet(sheet)
++
++            return
++        }
++
++        for (const ruleKey of this.pendingRemovalKeys) {
++            if (!this.deleteSheetRule(sheet, ruleKey)) {
++                this.syncFullSheet(sheet)
++
++                return
++            }
++        }
++        this.pendingRemovalKeys.clear()
++
++        for (const ruleKey of this.pendingRuleKeys) {
++            const cssRule = this.resolveRuleCss(ruleKey)
++            if (cssRule !== null) {
++                const moveToBucketEnd = this.pendingMovedKeys.has(ruleKey)
++                if (!this.upsertSheetRule(sheet, ruleKey, cssRule, moveToBucketEnd)) {
++                    this.syncFullSheet(sheet)
++
++                    return
++                }
++                this.pendingMovedKeys.delete(ruleKey)
++            }
++        }
++        this.pendingRuleKeys.clear()
++        this.pendingMovedKeys.clear()
+     }
+
+     addTheme = (theme: string, values: Record<string, any>) => {
+@@ -91,19 +401,41 @@
+
+         if (theme === 'light' || theme === 'dark') {
+             this.themesCSS.set(`media ${theme}`, `@media (prefers-color-scheme: ${theme}){:root{${themeVars}}}`)
++            this.pendingRuleKeys.add(`T\0media ${theme}`)
+         }
+
+         this.themesCSS.set(theme, `:root.${theme}{${themeVars}}`)
++        this.pendingRuleKeys.add(`T\0${theme}`)
+     }
+
+     remove = (hash: string) => {
+-        this.mainMap.forEach((styles) => {
+-            styles.delete(hash)
++        this.mainMap.forEach((styles, mediaQuery) => {
++            if (styles.delete(hash)) {
++                const ruleKey = `M\0${mediaQuery}\0${hash}`
++                this.pendingRuleKeys.delete(ruleKey)
++                this.pendingMovedKeys.delete(ruleKey)
++                this.pendingRemovalKeys.add(ruleKey)
++            }
          })
--        this.recreate()
+-        this.mqMap.forEach((styles) => {
+-            styles.delete(hash)
++        this.mqMap.forEach((styles, mediaQuery) => {
++            if (styles.delete(hash)) {
++                const ruleKey = `Q\0${mediaQuery}\0${hash}`
++                this.pendingRuleKeys.delete(ruleKey)
++                this.pendingMovedKeys.delete(ruleKey)
++                this.pendingRemovalKeys.add(ruleKey)
++            }
++        })
 +        // Vorteo: a removed class is no longer on any element, so its rule can go in one
-+        // rebuild after the current task's removals instead of one rebuild per removal.
++        // microtask flush after the current task's removals instead of one flush per removal.
 +        if (this.removalRecreateScheduled) {
 +            return
 +        }
@@ -1257,10 +2165,50 @@ diff --git a/node_modules/react-native-unistyles/src/web/css/state.ts b/node_mod
 +        queueMicrotask(() => {
 +            this.removalRecreateScheduled = false
 +            this.recreate()
-+        })
+         })
+-        this.recreate()
      }
- 
+
      getStyles = () => {
+@@ -194,5 +526,38 @@
+     reset = () => {
+         this.mqMap.clear()
+         this.mainMap.clear()
++        this.pendingRemovalKeys.clear()
++        this.pendingMovedKeys.clear()
++        for (const key of Array.from(this.pendingRuleKeys)) {
++            if (key[0] !== 'T') {
++                this.pendingRuleKeys.delete(key)
++            }
++        }
++        const sheet = this.styleTag?.sheet
++        if (
++            sheet &&
++            this.isSheetHeaderValid(sheet) &&
++            !this.hasBoundaryDrift(sheet) &&
++            typeof sheet.deleteRule === 'function'
++        ) {
++            let clean = true
++            while (this.sheetRuleKeys.length > this.themeRuleCount) {
++                const lastIdx = this.sheetRuleKeys.length - 1
++                if (!this.matchesRuleAt(sheet, lastIdx)) {
++                    clean = false
++                    break
++                }
++                sheet.deleteRule(lastIdx)
++                this.sheetRuleKeys.pop()
++                this.sheetRuleRefs.pop()
++            }
++            this.mainBucketCounts.clear()
++            this.mqBucketCounts.clear()
++            if (!clean) {
++                this.sheetSynced = false
++            }
++        } else if (sheet) {
++            this.sheetSynced = false
++        }
+     }
+ }
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/listener.js b/node_modules/react-native-unistyles/lib/commonjs/web/listener.js
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/listener.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/listener.js
@@ -1313,10 +2261,29 @@ diff --git a/node_modules/react-native-unistyles/src/web/listener.ts b/node_modu
              const stylesheetListeners = this.stylesheetListeners[dependency] ?? []
  
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
-index 5957aa5..8905143 100644
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
-@@ -191,7 +191,6 @@ class UnistylesRuntime {
+@@ -35,10 +35,17 @@
+     return this.darkMedia;
+   }
+   get colorScheme() {
++    // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
++    // MediaQueryList change events while the document is hidden and drops the pending event
++    // of any list whose `matches` was read before the document became visible again, which
++    // would silence the adaptive-theme listeners registered on those two lists.
++    if ((0, _utils.isServer)()) {
++      return _types.ColorScheme.Unspecified;
++    }
+     switch (true) {
+-      case this.getLightMedia()?.matches:
++      case window.matchMedia('(prefers-color-scheme: light)').matches:
+         return _types.ColorScheme.Light;
+-      case this.getDarkMedia()?.matches:
++      case window.matchMedia('(prefers-color-scheme: dark)').matches:
+         return _types.ColorScheme.Dark;
+       default:
+         return _types.ColorScheme.Unspecified;
+@@ -184,7 +191,6 @@
      }
      const newTheme = updater(oldTheme);
      this.services.state.themes.set(themeName, newTheme);
@@ -1324,21 +2291,47 @@ index 5957aa5..8905143 100644
      if (this.services.state.CSSVars) {
        this.services.state.cssThemes.set(themeName, Object.fromEntries(Object.entries(newTheme).map(([key, value]) => {
          return (0, _utils.convertTheme)(key, value);
-@@ -199,6 +198,9 @@ class UnistylesRuntime {
+@@ -192,6 +198,16 @@
        this.services.registry.css.addTheme(themeName, newTheme);
        this.services.registry.css.recreate();
      }
 +    // Vorteo: announce after refreshing the CSS-variable copy, which restyling reads, so an
 +    // in-place update of the active theme restyles numeric tokens from the new values.
-+    this.services.listener.emitChange(_NativePlatform.UnistyleDependency.Theme);
++    // Skip subscriber restyling when updating an inactive theme — its CSS variables are
++    // already refreshed above and active views do not read it until setTheme switches to it.
++    const activeThemeName = this.services.state.themeName;
++    const hasScopedTheme = this.services.shadowRegistry?.hasScopedTheme?.(themeName) ?? false;
++    const affectsActiveTheme = !activeThemeName || themeName === activeThemeName || hasScopedTheme || this.services.state.hasAdaptiveThemes && (themeName === 'light' || themeName === 'dark');
++    if (affectsActiveTheme) {
++      this.services.listener.emitChange(_NativePlatform.UnistyleDependency.Theme);
++    }
    };
    getTheme = (themeName = this.themeName, CSSVars = false) => {
      const hasSomeThemes = this.services.state.themes.size > 0;
 diff --git a/node_modules/react-native-unistyles/lib/module/web/runtime.js b/node_modules/react-native-unistyles/lib/module/web/runtime.js
-index c487bee..6eb266a 100644
 --- a/node_modules/react-native-unistyles/lib/module/web/runtime.js
 +++ b/node_modules/react-native-unistyles/lib/module/web/runtime.js
-@@ -187,7 +187,6 @@ export class UnistylesRuntime {
+@@ -31,10 +31,17 @@
+     return this.darkMedia;
+   }
+   get colorScheme() {
++    // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
++    // MediaQueryList change events while the document is hidden and drops the pending event
++    // of any list whose `matches` was read before the document became visible again, which
++    // would silence the adaptive-theme listeners registered on those two lists.
++    if (isServer()) {
++      return ColorScheme.Unspecified;
++    }
+     switch (true) {
+-      case this.getLightMedia()?.matches:
++      case window.matchMedia('(prefers-color-scheme: light)').matches:
+         return ColorScheme.Light;
+-      case this.getDarkMedia()?.matches:
++      case window.matchMedia('(prefers-color-scheme: dark)').matches:
+         return ColorScheme.Dark;
+       default:
+         return ColorScheme.Unspecified;
+@@ -180,7 +187,6 @@
      }
      const newTheme = updater(oldTheme);
      this.services.state.themes.set(themeName, newTheme);
@@ -1346,36 +2339,74 @@ index c487bee..6eb266a 100644
      if (this.services.state.CSSVars) {
        this.services.state.cssThemes.set(themeName, Object.fromEntries(Object.entries(newTheme).map(([key, value]) => {
          return convertTheme(key, value);
-@@ -195,6 +194,9 @@ export class UnistylesRuntime {
+@@ -188,6 +194,16 @@
        this.services.registry.css.addTheme(themeName, newTheme);
        this.services.registry.css.recreate();
      }
 +    // Vorteo: announce after refreshing the CSS-variable copy, which restyling reads, so an
 +    // in-place update of the active theme restyles numeric tokens from the new values.
-+    this.services.listener.emitChange(UnistyleDependency.Theme);
++    // Skip subscriber restyling when updating an inactive theme — its CSS variables are
++    // already refreshed above and active views do not read it until setTheme switches to it.
++    const activeThemeName = this.services.state.themeName;
++    const hasScopedTheme = this.services.shadowRegistry?.hasScopedTheme?.(themeName) ?? false;
++    const affectsActiveTheme = !activeThemeName || themeName === activeThemeName || hasScopedTheme || this.services.state.hasAdaptiveThemes && (themeName === 'light' || themeName === 'dark');
++    if (affectsActiveTheme) {
++      this.services.listener.emitChange(UnistyleDependency.Theme);
++    }
    };
    getTheme = (themeName = this.themeName, CSSVars = false) => {
      const hasSomeThemes = this.services.state.themes.size > 0;
 diff --git a/node_modules/react-native-unistyles/src/web/runtime.ts b/node_modules/react-native-unistyles/src/web/runtime.ts
-index 6519858..9ccfbdc 100644
 --- a/node_modules/react-native-unistyles/src/web/runtime.ts
 +++ b/node_modules/react-native-unistyles/src/web/runtime.ts
-@@ -235,7 +235,6 @@ export class UnistylesRuntime {
+@@ -39,10 +39,18 @@
+     }
+
+     get colorScheme() {
++        // Read the scheme through fresh lists, never through lightMedia/darkMedia. Chromium defers
++        // MediaQueryList change events while the document is hidden and drops the pending event
++        // of any list whose `matches` was read before the document became visible again, which
++        // would silence the adaptive-theme listeners registered on those two lists.
++        if (isServer()) {
++            return ColorScheme.Unspecified
++        }
++
+         switch (true) {
+-            case this.getLightMedia()?.matches:
++            case window.matchMedia('(prefers-color-scheme: light)').matches:
+                 return ColorScheme.Light
+-            case this.getDarkMedia()?.matches:
++            case window.matchMedia('(prefers-color-scheme: dark)').matches:
+                 return ColorScheme.Dark
+             default:
+                 return ColorScheme.Unspecified
+@@ -227,7 +235,6 @@
          const newTheme = updater(oldTheme)
- 
+
          this.services.state.themes.set(themeName, newTheme)
 -        this.services.listener.emitChange(UnistyleDependency.Theme)
- 
+
          if (this.services.state.CSSVars) {
              this.services.state.cssThemes.set(
-@@ -249,6 +248,10 @@ export class UnistylesRuntime {
+@@ -241,6 +248,21 @@
              this.services.registry.css.addTheme(themeName, newTheme)
              this.services.registry.css.recreate()
          }
 +
 +        // Vorteo: announce after refreshing the CSS-variable copy, which restyling reads, so an
 +        // in-place update of the active theme restyles numeric tokens from the new values.
-+        this.services.listener.emitChange(UnistyleDependency.Theme)
++        // Skip subscriber restyling when updating an inactive theme — its CSS variables are
++        // already refreshed above and active views do not read it until setTheme switches to it.
++        const activeThemeName = this.services.state.themeName
++        const hasScopedTheme = this.services.shadowRegistry?.hasScopedTheme?.(themeName) ?? false
++        const affectsActiveTheme =
++            !activeThemeName ||
++            themeName === activeThemeName ||
++            hasScopedTheme ||
++            (this.services.state.hasAdaptiveThemes && (themeName === 'light' || themeName === 'dark'))
++        if (affectsActiveTheme) {
++            this.services.listener.emitChange(UnistyleDependency.Theme)
++        }
      }
- 
+
      getTheme = (themeName = this.themeName, CSSVars = false) => {
