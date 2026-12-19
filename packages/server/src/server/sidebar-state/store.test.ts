@@ -516,3 +516,85 @@ test("reconcileWithRegistries preserves remote:* project keys archived locally a
   ]);
   expect(cleaned.state?.childOrder?.[`project:${localDeletedHostKey}`]).toBeUndefined();
 });
+
+// The startup clean-up removes only keys it reads as this host's projects or workspaces. Entries
+// and containers added by later layout work, such as `thread:` rows and `tree` containers, pass
+// through untouched.
+test("reconcileWithRegistries leaves keys it does not know untouched", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-unknown-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const serverId = "srv_host";
+  const projectKey = `host:${serverId}:/projects/app`;
+  await writeFile(
+    file,
+    JSON.stringify({
+      revision: 1,
+      state: {
+        projectOrder: [projectKey],
+        pinnedWorkspaceOrder: [],
+        workspaceOrderByProject: { [projectKey]: [`${serverId}:wks_live`] },
+        collapsedProjects: {},
+        collapsedWorkspaceGroups: {},
+        collapsedPinned: false,
+        groupMode: "project" as const,
+        hostFilters: [],
+        projectFilters: [],
+        labelFilters: [],
+        sidebarFolders: {
+          fld_a: {
+            id: "fld_a",
+            name: "Kitchen",
+            scope: { kind: "project", projectKey },
+            parentId: null,
+            createdAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+        itemFolder: { "thread:thr_1": "fld_a" },
+        childOrder: {
+          root: [projectKey],
+          [`project:${projectKey}`]: ["folder:fld_a", `${serverId}:wks_live`, "thread:thr_2"],
+          "folder:fld_a": ["thread:thr_1"],
+          "tree:thr_2": ["thread:thr_3"],
+        },
+      },
+    }),
+  );
+  const store = new SidebarStateStore(file, { now: () => new Date("2026-12-19T01:00:00.000Z") });
+  const cleaned = await store.reconcileWithRegistries({
+    serverId,
+    projects: [
+      {
+        projectId: "prj_app",
+        rootPath: "/projects/app",
+        kind: "directory",
+        displayName: "app",
+        projectKey,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        archivedAt: null,
+      },
+    ],
+    workspaces: [
+      {
+        workspaceId: "wks_live",
+        projectId: "prj_app",
+        cwd: "/projects/app",
+        kind: "directory",
+        displayName: "main",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        pinnedAt: null,
+        archivedAt: null,
+      },
+    ],
+  });
+  expect(cleaned.state?.itemFolder).toEqual({ "thread:thr_1": "fld_a" });
+  expect(cleaned.state?.childOrder?.[`project:${projectKey}`]).toEqual([
+    "folder:fld_a",
+    `${serverId}:wks_live`,
+    "thread:thr_2",
+  ]);
+  expect(cleaned.state?.childOrder?.["folder:fld_a"]).toEqual(["thread:thr_1"]);
+  expect(cleaned.state?.childOrder?.["tree:thr_2"]).toEqual(["thread:thr_3"]);
+});
