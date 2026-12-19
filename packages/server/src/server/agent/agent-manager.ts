@@ -225,7 +225,6 @@ import {
   type ProfileSwitchRecord,
 } from "./profile-switch/history.js";
 import { restoreSwitchedGoal } from "./profile-switch/goal.js";
-import { SwitchHistoryTooLargeError } from "./profile-switch/history-store.js";
 import {
   needsVendorJudgement,
   resolveHistoryLookupAccess,
@@ -364,8 +363,6 @@ class ConcurrencyLimit {
  * keeps one thread well inside the daemon's heap.
  */
 const SWITCH_HISTORY_REPLAY_MAX_BYTES = 48 * 1024 * 1024;
-/** One switch's new history, in JSON bytes. A larger switch is refused before anything changes. */
-const SWITCH_SEGMENT_MAX_BYTES = 256 * 1024 * 1024;
 /** Saved transcripts read at once; each read holds one thread's history transiently. */
 const SAVED_TIMELINE_CONCURRENT_READS = 2;
 
@@ -6902,7 +6899,19 @@ export class AgentManager {
       const plan = planSwitch(false);
       const previousSwitchId =
         splitCarriedSwitches(source.profileSwitches).retained?.marker.switchId ?? null;
-      await this.writeProfileSwitchSegment(agentId, sourceRows, previousSwitchId, plan.record);
+      // No size refuses a switch: the rows a reload replays at full size are saved exactly,
+      // and older tool calls are shortened so the segment grows with the conversation, not
+      // its output.
+      await this.requireRegistry().switchHistory.writeSegment(agentId, {
+        switchId: plan.record.marker.switchId,
+        previousSwitchId,
+        events: selectSwitchSegmentEvents(
+          sourceRows,
+          previousSwitchId,
+          plan.record,
+          SWITCH_HISTORY_REPLAY_MAX_BYTES,
+        ),
+      });
       return plan;
     };
     // When a new session is the only plan, validate its history before closing the source.
@@ -7126,27 +7135,6 @@ export class AgentManager {
         "Could not carry the native session; switching with recorded context",
       );
       return null;
-    }
-  }
-
-  private async writeProfileSwitchSegment(
-    agentId: string,
-    sourceRows: AgentTimelineRow[],
-    previousSwitchId: string | null,
-    record: ProfileSwitchRecord,
-  ): Promise<void> {
-    try {
-      await this.requireRegistry().switchHistory.writeSegment(agentId, {
-        switchId: record.marker.switchId,
-        previousSwitchId,
-        events: selectSwitchSegmentEvents(sourceRows, previousSwitchId, record),
-        maxBytes: SWITCH_SEGMENT_MAX_BYTES,
-      });
-    } catch (error) {
-      if (!(error instanceof SwitchHistoryTooLargeError)) throw error;
-      throw new ProfileSwitchError(
-        "This thread's history since its last switch is too large to switch accounts safely. Start a new task instead; this thread has not changed.",
-      );
     }
   }
 

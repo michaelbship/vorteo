@@ -125,9 +125,8 @@ function cut(value: unknown, depth: number, state: CutState): unknown {
   return value;
 }
 
-/** Returns the item itself when it fits its budget; otherwise a copy with its largest strings cut. */
-export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTimelineItem {
-  const budget = item.type === "tool_call" ? TOOL_CALL_BUDGET : ITEM_BUDGET;
+/** Returns the item itself when it fits `budget`; otherwise a copy with its largest strings cut. */
+function limitToBudget(item: AgentTimelineItem, budget: number): AgentTimelineItem {
   const size: ItemSize = { nodeCost: 0, stringLengths: [], tooDeep: false };
   measure(item, 0, size);
   let stringTotal = 0;
@@ -142,4 +141,41 @@ export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTim
   const available = (budget * 15) / 16 - Math.min(size.nodeCost, budget / 2) - markerCost;
   const stringCap = Math.max(SHORT_STRING, findStringCap(size.stringLengths, available));
   return cut(item, 0, { stringCap, remaining: budget }) as AgentTimelineItem;
+}
+
+/**
+ * Bounds an item to the budget every stored item meets. It takes the item alone, so it is safe
+ * as an array callback: `items.map(limitAgentTimelineItemContent)`.
+ */
+export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTimelineItem {
+  return limitToBudget(item, item.type === "tool_call" ? TOOL_CALL_BUDGET : ITEM_BUDGET);
+}
+
+/** Shortens an item to a budget smaller than the stored one, for copies kept only as a record. */
+export function shortenAgentTimelineItem(
+  item: AgentTimelineItem,
+  budget: number,
+): AgentTimelineItem {
+  return limitToBudget(item, budget);
+}
+
+/**
+ * A floor on a value's JSON size in bytes: its strings and keys, which UTF-8 never encodes in
+ * fewer bytes than their UTF-16 length. Callers that must not overrun a byte budget count with
+ * this, since the true size is never smaller.
+ */
+export function jsonSizeFloor(value: unknown): number {
+  if (typeof value === "string") return value.length;
+  if (typeof value !== "object" || value === null) return 0;
+  if (Array.isArray(value)) {
+    let total = 0;
+    for (const element of value) total += jsonSizeFloor(element);
+    return total;
+  }
+  let total = 0;
+  for (const [key, child] of Object.entries(value)) {
+    // JSON leaves out a property whose value is undefined, key and all.
+    if (child !== undefined) total += key.length + jsonSizeFloor(child);
+  }
+  return total;
 }

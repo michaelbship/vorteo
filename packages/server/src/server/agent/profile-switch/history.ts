@@ -5,6 +5,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import type { AgentStreamEvent, AgentProvider, AgentTimelineItem } from "../agent-sdk-types.js";
 import { ownerCommandTimelineId } from "../agent-messages/index.js";
+import { jsonSizeFloor, shortenAgentTimelineItem } from "../agent-timeline-content.js";
 import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 
 export const ProfileSwitchRecordSchema = z.object({
@@ -59,17 +60,52 @@ export const SwitchHistoryEventSchema = z.object({
 export type SwitchHistoryEvent = z.infer<typeof SwitchHistoryEventSchema>;
 
 /**
+ * A tool call saved outside the replay window keeps what ran and how it ended: ids, names,
+ * paths and the start of its output. Nothing reads its full output again.
+ */
+const ARCHIVED_TOOL_CALL_BUDGET = 4 * 1024;
+
+/**
+ * The first row of the newest run that fits `budgetBytes`. Row sizes are counted by a floor on
+ * their JSON size, so this run is never shorter than the full-size rows `budgetBytes` holds.
+ */
+function replayWindowStart(rows: readonly AgentTimelineRow[], from: number, budgetBytes: number) {
+  let remaining = budgetBytes;
+  let index = rows.length;
+  while (index > from) {
+    remaining -= jsonSizeFloor(rows[index - 1].item);
+    if (remaining < 0) break;
+    index -= 1;
+  }
+  return index;
+}
+
+/** Messages, plans and every other row stay whole; only a tool call's bulk is shortened. */
+function archiveItem(item: AgentTimelineItem): AgentTimelineItem {
+  if (item.type !== "tool_call" || item.detail.type === "plan") return item;
+  return shortenAgentTimelineItem(item, ARCHIVED_TOOL_CALL_BUDGET);
+}
+
+/**
  * Provider history covers only the current native session, which lives in the current
  * account's home. Everything the thread showed before its latest switch, ending with that
  * switch's marker, is retained and replayed first. A switch that carried the native session
  * retains nothing: the session still holds that history, and the next retaining switch stores
  * the rows since the previous retaining one. Each switch retains only the rows after
  * the previous switch's marker; earlier rows already live in that switch's segment.
+ *
+ * A reload replays at most `replayBytes` from the newest end of the chain, and later switches
+ * only move that window forward. Every row the window could hold at full size is saved
+ * exactly, so a reload shows what it would have shown from an unshortened segment. Older rows
+ * are saved too, every one of them, with their tool calls shortened; a reload can reach the
+ * newest few of those now that they are small. That keeps a long thread's segment small
+ * enough that no switch is refused for its size.
  */
 export function* selectSwitchSegmentEvents(
   rows: readonly AgentTimelineRow[],
   previousSwitchId: string | null,
   record: ProfileSwitchRecord,
+  replayBytes = Number.POSITIVE_INFINITY,
 ): Generator<SwitchHistoryEvent> {
   let start = 0;
   if (previousSwitchId !== null) {
@@ -81,6 +117,7 @@ export function* selectSwitchSegmentEvents(
       }
     }
   }
+  const exactFrom = replayWindowStart(rows, start, replayBytes);
   for (let index = start; index < rows.length; index += 1) {
     const row = rows[index];
     const ownerCommand =
@@ -93,7 +130,7 @@ export function* selectSwitchSegmentEvents(
       timestamp: row.timestamp,
       ...(ownerCommand ? { origin: "owner-command" as const } : {}),
       ...(row.turnId ? { turnId: row.turnId } : {}),
-      item: row.item,
+      item: index < exactFrom ? archiveItem(row.item) : row.item,
     };
   }
   yield { timestamp: record.switchedAt, item: record.marker };
