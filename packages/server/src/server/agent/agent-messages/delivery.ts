@@ -96,7 +96,7 @@ interface Dependencies {
    * Throws when the recipient would certainly refuse an agent message now, such as a quota
    * pause, so the sender gets the refusal instead of a queued receipt.
    */
-  admit?(recipientId: string): void;
+  admit?(recipientId: string, source: AgentPromptSource): void;
   /**
    * Errors that mean the recipient refused the message at admission, such as a quota latch.
    * Only these are reported back to the sender; other failures keep their existing handling.
@@ -417,7 +417,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     enqueue(message) {
       if (replayRefusal && message.replayedAfterRestart) throw replayRefusal;
       if (closed) throw new Error("Agent message delivery is closed");
-      if (message.source.kind === "agent-message") dependencies.admit?.(message.recipientId);
+      if (message.source.kind === "agent-message")
+        dependencies.admit?.(message.recipientId, message.source);
       let resolve!: Admitted["resolve"];
       let reject!: Admitted["reject"];
       const dispatched = new Promise<PromptDispatchDisposition>((accepted, failed) => {

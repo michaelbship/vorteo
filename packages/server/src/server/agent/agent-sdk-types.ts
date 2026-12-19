@@ -715,6 +715,20 @@ export interface ImportHold {
   origin?: ImportOrigin;
   /** The asking mode it keeps while held, such as Claude's "default" (Always Ask). */
   modeId: string;
+  /** Senders whose messages were refused while held: who and how many, never the text. */
+  refused?: ImportHoldRefusal[];
+  /** Refusals from senders beyond the listed ones. */
+  refusedOthers?: number;
+}
+
+/** One sender whose messages a held thread refused, counted by its id. */
+export interface ImportHoldRefusal {
+  kind: "thread" | "schedule" | "worker";
+  /** The sending thread's or schedule's id; the count is kept per id. */
+  id: string;
+  /** Its title or name as of the latest refusal. */
+  from: string;
+  count: number;
 }
 
 /** What stays on the thread for good once the owner lifts its hold. */

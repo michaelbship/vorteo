@@ -871,6 +871,50 @@ export const ptBR: TranslationResources = {
         unconfirmed: "Não foi possível confirmar {{thread}} · {{reasons}}",
       },
       hold: {
+        refused: {
+          thread:
+            "{{count}} mensagens de {{from}} foram recusadas enquanto este tópico estava em espera.",
+          thread_one:
+            "{{count}} mensagem de {{from}} foi recusada enquanto este tópico estava em espera.",
+          thread_other:
+            "{{count}} mensagens de {{from}} foram recusadas enquanto este tópico estava em espera.",
+          schedule:
+            "{{count}} mensagens do agendamento {{from}} foram recusadas enquanto este tópico estava em espera.",
+          schedule_one:
+            "{{count}} mensagem do agendamento {{from}} foi recusada enquanto este tópico estava em espera.",
+          schedule_other:
+            "{{count}} mensagens do agendamento {{from}} foram recusadas enquanto este tópico estava em espera.",
+          worker:
+            "{{count}} relatórios de {{from}} foram recusados enquanto este tópico estava em espera.",
+          worker_one:
+            "{{count}} relatório de {{from}} foi recusado enquanto este tópico estava em espera.",
+          worker_other:
+            "{{count}} relatórios de {{from}} foram recusados enquanto este tópico estava em espera.",
+          others:
+            "{{count}} mensagens de outros remetentes foram recusadas enquanto este tópico estava em espera.",
+          others_one:
+            "{{count}} mensagem de outros remetentes foi recusada enquanto este tópico estava em espera.",
+          others_other:
+            "{{count}} mensagens de outros remetentes foram recusadas enquanto este tópico estava em espera.",
+          untitledThread:
+            "{{count}} mensagens de um tópico sem título foram recusadas enquanto este tópico estava em espera.",
+          untitledThread_one:
+            "{{count}} mensagem de um tópico sem título foi recusada enquanto este tópico estava em espera.",
+          untitledThread_other:
+            "{{count}} mensagens de um tópico sem título foram recusadas enquanto este tópico estava em espera.",
+          untitledSchedule:
+            "{{count}} mensagens de um agendamento sem título foram recusadas enquanto este tópico estava em espera.",
+          untitledSchedule_one:
+            "{{count}} mensagem de um agendamento sem título foi recusada enquanto este tópico estava em espera.",
+          untitledSchedule_other:
+            "{{count}} mensagens de um agendamento sem título foram recusadas enquanto este tópico estava em espera.",
+          untitledWorker:
+            "{{count}} relatórios de um subagente sem título foram recusados enquanto este tópico estava em espera.",
+          untitledWorker_one:
+            "{{count}} relatório de um subagente sem título foi recusado enquanto este tópico estava em espera.",
+          untitledWorker_other:
+            "{{count}} relatórios de um subagente sem título foram recusados enquanto este tópico estava em espera.",
+        },
         lift: "Suspender a espera",
         liftAll: "Suspender a espera de todos ({{count}})",
         liftAllTitle: "Suspender a espera destes tópicos ({{count}})?",

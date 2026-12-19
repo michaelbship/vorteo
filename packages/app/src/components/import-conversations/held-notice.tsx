@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/shallow";
+import { heldRefusalRows } from "@/components/import-conversations/folder-model";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useReportActionError } from "@/hooks/use-action-error";
@@ -16,12 +17,13 @@ import { confirmDialog } from "@/utils/confirm-dialog";
  */
 export function ImportHeldNotice({ serverId, agentId }: { serverId: string; agentId: string }) {
   const { t, i18n } = useTranslation(undefined, { keyPrefix: "importSession.folder.hold" });
-  const { supported, hold, archived } = useSessionStore(
+  const { supported, supportsRefusals, hold, archived } = useSessionStore(
     useShallow((state) => {
       const session = state.sessions?.[serverId];
       const agent = session?.agentDetails?.get?.(agentId) ?? session?.agents?.get?.(agentId);
       return {
         supported: session?.serverInfo?.features?.agentImportHold === true,
+        supportsRefusals: session?.serverInfo?.features?.heldRefusalNotice === true,
         hold: agent?.importHold,
         archived: agent?.archivedAt != null,
       };
@@ -53,13 +55,11 @@ export function ImportHeldNotice({ serverId, agentId }: { serverId: string; agen
   const imported = hold.source
     ? t("importedFrom", { source: hold.source, day })
     : t("imported", { day });
+  const refusals = heldRefusalRows({ supported: supportsRefusals, hold });
+  const lines = refusals.map(({ kind, from, count }) => t(`refused.${kind}`, { from, count }));
+  const description = [`${imported} ${t("notice")}`, ...lines].join("\n");
   return (
-    <Alert
-      variant="warning"
-      size="sm"
-      description={`${imported} ${t("notice")}`}
-      testID="import-held-notice"
-    >
+    <Alert variant="warning" size="sm" description={description} testID="import-held-notice">
       <Button
         variant="outline"
         size="sm"

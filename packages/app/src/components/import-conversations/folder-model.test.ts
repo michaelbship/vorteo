@@ -7,6 +7,7 @@ import {
   checkSummary,
   chosenDestinations,
   folderImportOutcome,
+  heldRefusalRows,
   omissionCounts,
   planSummary,
   requestForBringIn,
@@ -197,4 +198,33 @@ it("counts a left-out kind named like an object's own key as a number", () => {
     { id: "a", title: "A", sourceCwd: "/x", outcome: "will_import", leftOut: { constructor: 2 } },
   ]);
   expect(summary.leftOutKinds.constructor).toBe(2);
+});
+
+it("shows one refusal line per entry only while the host supports it and the thread is held", () => {
+  const hold = {
+    since: "2026-12-01",
+    refused: [
+      { kind: "future_kind", from: "Notes", count: 1 },
+      { kind: "schedule", from: "Daily summary", count: 3 },
+      { kind: "worker", from: "Research", count: 1 },
+      { kind: "thread", from: "", count: 2 },
+      { kind: "schedule", from: "", count: 3 },
+      { kind: "worker", from: " \n ", count: 1 },
+      { kind: "others", from: "", count: 8 },
+    ],
+  };
+  expect(heldRefusalRows({ supported: false, hold })).toEqual([]);
+  expect(heldRefusalRows({ supported: true, hold: { since: hold.since } })).toEqual([]);
+  expect(heldRefusalRows({ supported: true, hold: { ...hold, liftedAt: "2026-12-02" } })).toEqual(
+    [],
+  );
+  expect(heldRefusalRows({ supported: true, hold })).toEqual([
+    { kind: "thread", from: "Notes", count: 1 },
+    { kind: "schedule", from: "Daily summary", count: 3 },
+    { kind: "worker", from: "Research", count: 1 },
+    { kind: "untitledThread", from: "", count: 2 },
+    { kind: "untitledSchedule", from: "", count: 3 },
+    { kind: "untitledWorker", from: "", count: 1 },
+    { kind: "others", from: "", count: 8 },
+  ]);
 });

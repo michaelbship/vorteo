@@ -60,6 +60,7 @@ import type {
   QuestionAskedCallback,
 } from "./agent/agent-manager.js";
 import { isQuotaAdmissionRefusal } from "./agent/agent-manager.js";
+import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "./agent/import-hold.js";
 import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 import { createTranscriptFileResolver } from "./agent/transcript-search/transcript-file-resolver.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -981,11 +982,34 @@ export class VoiceAssistantWebSocketServer {
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
       },
-      admit: (recipientId) => {
+      admit: (recipientId, source) => {
+        // A held thread refuses another thread's message before anything is prepared; its owner
+        // sees who sent it and how often, never the message.
+        const held =
+          agentManager.getAgent(recipientId)?.config.importHold ??
+          agentStorage.getLoadedRecord(recipientId)?.config?.importHold;
+        if (held) {
+          if (source.kind === "agent-message") {
+            void agentManager
+              .noteHeldRefusal(recipientId, {
+                kind: "thread",
+                id: source.agentId,
+                from: source.title ?? "",
+              })
+              .catch((error: unknown) => {
+                this.logger.warn(
+                  { err: error, agentId: recipientId },
+                  "A held refusal was not counted",
+                );
+              });
+          }
+          throw new ImportHoldError(HELD_MESSAGE_REFUSAL);
+        }
         agentManager.assertNoQuotaLatch(recipientId);
         agentManager.assertAgentAccountSignedIn(recipientId);
       },
       isRefusal: (error) =>
+        error instanceof ImportHoldError ||
         isQuotaAdmissionRefusal(error) ||
         isWorkspaceArchivedError(error) ||
         isAgentArchivedError(error),
@@ -3163,6 +3187,8 @@ export class VoiceAssistantWebSocketServer {
         agentImportHold: true,
         // COMPAT(hostConversationSources): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
         hostConversationSources: true,
+        // COMPAT(heldRefusalNotice): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
+        heldRefusalNotice: true,
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; retain until the client floor includes it.
         agentQuestions: true,
         // COMPAT(agentQuestionInputs): added November 2026; retain until the client floor includes it.

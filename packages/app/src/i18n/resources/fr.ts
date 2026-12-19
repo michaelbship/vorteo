@@ -847,6 +847,50 @@ export const fr: TranslationResources = {
         unconfirmed: "Impossible de confirmer {{thread}} · {{reasons}}",
       },
       hold: {
+        refused: {
+          thread:
+            "{{count}} messages de {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          thread_one:
+            "{{count}} message de {{from}} a été refusé pendant la mise en attente de ce fil.",
+          thread_other:
+            "{{count}} messages de {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          schedule:
+            "{{count}} messages de la tâche planifiée {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          schedule_one:
+            "{{count}} message de la tâche planifiée {{from}} a été refusé pendant la mise en attente de ce fil.",
+          schedule_other:
+            "{{count}} messages de la tâche planifiée {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          worker:
+            "{{count}} rapports de {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          worker_one:
+            "{{count}} rapport de {{from}} a été refusé pendant la mise en attente de ce fil.",
+          worker_other:
+            "{{count}} rapports de {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          others:
+            "{{count}} messages d’autres expéditeurs ont été refusés pendant la mise en attente de ce fil.",
+          others_one:
+            "{{count}} message d’autres expéditeurs a été refusé pendant la mise en attente de ce fil.",
+          others_other:
+            "{{count}} messages d’autres expéditeurs ont été refusés pendant la mise en attente de ce fil.",
+          untitledThread:
+            "{{count}} messages d’un fil sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledThread_one:
+            "{{count}} message d’un fil sans titre a été refusé pendant la mise en attente de ce fil.",
+          untitledThread_other:
+            "{{count}} messages d’un fil sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledSchedule:
+            "{{count}} messages d’une tâche planifiée sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledSchedule_one:
+            "{{count}} message d’une tâche planifiée sans titre a été refusé pendant la mise en attente de ce fil.",
+          untitledSchedule_other:
+            "{{count}} messages d’une tâche planifiée sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledWorker:
+            "{{count}} rapports d’un sous-agent sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledWorker_one:
+            "{{count}} rapport d’un sous-agent sans titre a été refusé pendant la mise en attente de ce fil.",
+          untitledWorker_other:
+            "{{count}} rapports d’un sous-agent sans titre ont été refusés pendant la mise en attente de ce fil.",
+        },
         lift: "Lever la mise en attente",
         liftAll: "Lever la mise en attente de tous les fils ({{count}})",
         liftAllTitle: "Lever la mise en attente de ces fils ({{count}}) ?",

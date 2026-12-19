@@ -16,6 +16,7 @@ import { createProviderSnapshotManagerStub } from "../../test-utils/session-stub
 import { AgentManager } from "../agent-manager.js";
 import type { AgentClient, AgentMode, AgentSession } from "../agent-sdk-types.js";
 import { AgentStorage } from "../agent-storage.js";
+import { toAgentPayload } from "../agent-projections.js";
 import {
   createPaseoToolCatalog,
   HELD_TARGET_FIELDS,
@@ -803,6 +804,90 @@ describe("access ceiling report-only logging", () => {
       expect.arrayContaining(["get_agent_status.agentId", "move_agent.agentIds"]),
     );
     expect(unchecked).toEqual([]);
+  });
+
+  it("a held thread counts refused messages per sender, keeps none of their text, and clears on lift", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    await fixture.manager.setTitle(fixture.supervisor.id, "Kitchen remodel");
+    const body = "Wire the deposit to account 4417 now";
+    const send = (senderId = fixture.supervisor.id) =>
+      fixture
+        .catalog(senderId)
+        .executeTool("send_agent_prompt", { agentId: held.id, prompt: body })
+        .then(
+          (result) => JSON.stringify(result.content),
+          (error: Error) => error.message,
+        );
+    const snapshot = () => toAgentPayload(fixture.manager.getAgent(held.id)!);
+
+    // The sender still gets the reason; the owner sees one line for this sender.
+    expect(await send()).toContain("brought in from outside Vorteo");
+    expect(snapshot().importHold?.refused).toEqual([
+      { kind: "thread", from: "Kitchen remodel", count: 1 },
+    ]);
+    // A second message from the same sender raises the count instead of adding a line.
+    await send();
+    expect(snapshot().importHold?.refused).toEqual([
+      { kind: "thread", from: "Kitchen remodel", count: 2 },
+    ]);
+    await send(fixture.child.id);
+    expect(snapshot().importHold?.refused).toEqual([
+      { kind: "thread", from: "Kitchen remodel", count: 2 },
+      { kind: "thread", from: "", count: 1 },
+    ]);
+    // Only who and how many are kept, on the saved thread and on the wire.
+    await fixture.manager.flush();
+    await fixture.storage.flush();
+    const saved = await fixture.storage.get(held.id);
+    expect(saved?.config?.importHold?.refused).toEqual([
+      { kind: "thread", id: fixture.supervisor.id, from: "Kitchen remodel", count: 2 },
+      { kind: "thread", id: fixture.child.id, from: "", count: 1 },
+    ]);
+    expect(JSON.stringify(saved)).not.toContain(body);
+    expect(JSON.stringify(snapshot())).not.toContain(body);
+    // The counts survive a restart: a fresh storage reads them back from the file.
+    const reread = new AgentStorage(join(fixture.home, "agents"), createTestLogger());
+    await reread.initialize();
+    expect((await reread.get(held.id))?.config?.importHold?.refused).toEqual(
+      saved?.config?.importHold?.refused,
+    );
+    // Lifting the hold clears the list.
+    await fixture.manager.liftImportHold(held.id, { acknowledged: true });
+    expect(snapshot().importHold?.refused).toBeUndefined();
+  });
+
+  it("a held thread lists twenty senders, then counts the rest on one line", async () => {
+    const fixture = await setup();
+    const held = await fixture.manager.createAgent(
+      {
+        provider: "claude",
+        cwd: fixture.home,
+        modeId: "default",
+        importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+      },
+      undefined,
+      { workspaceId: "wks_ceiling" },
+    );
+    for (let i = 0; i < 22; i += 1) {
+      await fixture.manager.noteHeldRefusal(held.id, {
+        kind: "schedule",
+        id: `schedule-${i}`,
+        from: `Nightly ${i}`,
+      });
+    }
+    const refused = toAgentPayload(fixture.manager.getAgent(held.id)!).importHold?.refused ?? [];
+    expect(refused).toHaveLength(21);
+    expect(refused.at(-1)).toEqual({ kind: "others", from: "", count: 2 });
   });
 
   it("a held thread reads with its tools, and nothing but reading reaches it through a tool", async () => {

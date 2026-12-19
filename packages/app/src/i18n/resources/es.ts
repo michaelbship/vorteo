@@ -952,6 +952,50 @@ export const es: TranslationResources = {
         unconfirmed: "No se pudo confirmar {{thread}} · {{reasons}}",
       },
       hold: {
+        refused: {
+          thread:
+            "Se rechazaron {{count}} mensajes de {{from}} mientras este hilo estaba en pausa.",
+          thread_one:
+            "Se rechazó {{count}} mensaje de {{from}} mientras este hilo estaba en pausa.",
+          thread_other:
+            "Se rechazaron {{count}} mensajes de {{from}} mientras este hilo estaba en pausa.",
+          schedule:
+            "Se rechazaron {{count}} mensajes de la programación {{from}} mientras este hilo estaba en pausa.",
+          schedule_one:
+            "Se rechazó {{count}} mensaje de la programación {{from}} mientras este hilo estaba en pausa.",
+          schedule_other:
+            "Se rechazaron {{count}} mensajes de la programación {{from}} mientras este hilo estaba en pausa.",
+          worker:
+            "Se rechazaron {{count}} informes de {{from}} mientras este hilo estaba en pausa.",
+          worker_one:
+            "Se rechazó {{count}} informe de {{from}} mientras este hilo estaba en pausa.",
+          worker_other:
+            "Se rechazaron {{count}} informes de {{from}} mientras este hilo estaba en pausa.",
+          others:
+            "Se rechazaron {{count}} mensajes de otros remitentes mientras este hilo estaba en pausa.",
+          others_one:
+            "Se rechazó {{count}} mensaje de otros remitentes mientras este hilo estaba en pausa.",
+          others_other:
+            "Se rechazaron {{count}} mensajes de otros remitentes mientras este hilo estaba en pausa.",
+          untitledThread:
+            "Se rechazaron {{count}} mensajes de un hilo sin título mientras este hilo estaba en pausa.",
+          untitledThread_one:
+            "Se rechazó {{count}} mensaje de un hilo sin título mientras este hilo estaba en pausa.",
+          untitledThread_other:
+            "Se rechazaron {{count}} mensajes de un hilo sin título mientras este hilo estaba en pausa.",
+          untitledSchedule:
+            "Se rechazaron {{count}} mensajes de una programación sin título mientras este hilo estaba en pausa.",
+          untitledSchedule_one:
+            "Se rechazó {{count}} mensaje de una programación sin título mientras este hilo estaba en pausa.",
+          untitledSchedule_other:
+            "Se rechazaron {{count}} mensajes de una programación sin título mientras este hilo estaba en pausa.",
+          untitledWorker:
+            "Se rechazaron {{count}} informes de un subagente sin título mientras este hilo estaba en pausa.",
+          untitledWorker_one:
+            "Se rechazó {{count}} informe de un subagente sin título mientras este hilo estaba en pausa.",
+          untitledWorker_other:
+            "Se rechazaron {{count}} informes de un subagente sin título mientras este hilo estaba en pausa.",
+        },
         lift: "Levantar la pausa",
         liftAll: "Levantar la pausa de todos ({{count}})",
         liftAllTitle: "¿Levantar la pausa de estos hilos ({{count}})?",

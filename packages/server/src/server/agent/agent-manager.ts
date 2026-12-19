@@ -186,6 +186,7 @@ import {
   type ImportedTimelineEntry,
   type ImportableProviderSession,
   type ImportHoldLifted,
+  type ImportHoldRefusal,
   type ListImportableSessionsOptions,
   type ConversationSettings,
   type ConversationSettingsReading,
@@ -228,6 +229,7 @@ import {
   heldPermissionAnswer,
   ImportHoldError,
   importedFromFolder,
+  withHeldRefusal,
 } from "./import-hold.js";
 import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import {
@@ -10269,6 +10271,28 @@ export class AgentManager {
     }
     this.touchUpdatedAt(agent);
     this.emitState(agent);
+  }
+
+  /**
+   * Counts a message a held thread refused, for the owner's notice on that thread. Only the
+   * sender and a count are kept, never the message. An unloaded thread is not started.
+   */
+  async noteHeldRefusal(agentId: string, sender: Omit<ImportHoldRefusal, "count">): Promise<void> {
+    await this.runLifecycleMutation(agentId, async () => {
+      const live = this.agents.get(agentId);
+      if (live) {
+        const hold = live.config.importHold;
+        if (!hold) return;
+        live.config.importHold = withHeldRefusal(hold, sender);
+        await this.persistSnapshot(live);
+        this.emitState(live, { persist: false });
+        return;
+      }
+      const registry = this.requireRegistry();
+      if (!(await registry.recordHeldRefusal(agentId, sender))) return;
+      const record = await registry.get(agentId);
+      if (record) this.dispatchStoredAgentState(record);
+    });
   }
 
   async clearAgentAttention(agentId: string): Promise<void> {

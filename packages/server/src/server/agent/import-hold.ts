@@ -1,4 +1,9 @@
-import type { AgentPermissionResponse, AgentSessionConfig } from "./agent-sdk-types.js";
+import type {
+  AgentPermissionResponse,
+  AgentSessionConfig,
+  ImportHold,
+  ImportHoldRefusal,
+} from "./agent-sdk-types.js";
 
 /**
  * The trust hold on a thread brought in from a folder outside Vorteo's own accounts. Earlier messages in such a thread, and instructions its program recorded, were not written
@@ -174,4 +179,34 @@ export function heldRequestClassOf(type: string): HeldRequestClass {
 /** Whether a request type has a decision in one of the lists. */
 export function isListedHeldRequest(type: string): boolean {
   return Object.values(HELD_REQUEST_CLASSES).some((types) => types.has(type));
+}
+
+/** A held thread lists at most this many senders; refusals from any further sender are summed. */
+export const HELD_REFUSAL_SENDERS = 20;
+
+export const HELD_MESSAGE_REFUSAL =
+  "That thread was brought in from outside Vorteo and is held; until the owner lifts the hold, only the owner's own app can send it messages.";
+
+/**
+ * Counts one refused message on the hold, per sender id. Only who sent it and how many are kept:
+ * the message itself is never passed in.
+ */
+export function withHeldRefusal(
+  hold: ImportHold,
+  sender: Omit<ImportHoldRefusal, "count">,
+): ImportHold {
+  const refused = hold.refused ?? [];
+  const index = refused.findIndex((entry) => entry.kind === sender.kind && entry.id === sender.id);
+  if (index >= 0) {
+    return {
+      ...hold,
+      refused: refused.map((entry, i) =>
+        i === index ? { ...entry, from: sender.from, count: entry.count + 1 } : entry,
+      ),
+    };
+  }
+  if (refused.length < HELD_REFUSAL_SENDERS) {
+    return { ...hold, refused: [...refused, { ...sender, count: 1 }] };
+  }
+  return { ...hold, refusedOthers: (hold.refusedOthers ?? 0) + 1 };
 }

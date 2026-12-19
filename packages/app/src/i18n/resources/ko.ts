@@ -826,6 +826,44 @@ export const ko: TranslationResources = {
         unconfirmed: "{{thread}} 확인 실패 · {{reasons}}",
       },
       hold: {
+        refused: {
+          thread: "이 스레드가 보류 중인 동안 {{from}}의 메시지 {{count}}개가 거부되었습니다.",
+          thread_one: "이 스레드가 보류 중인 동안 {{from}}의 메시지 {{count}}개가 거부되었습니다.",
+          thread_other:
+            "이 스레드가 보류 중인 동안 {{from}}의 메시지 {{count}}개가 거부되었습니다.",
+          schedule:
+            "이 스레드가 보류 중인 동안 예약 {{from}}의 메시지 {{count}}개가 거부되었습니다.",
+          schedule_one:
+            "이 스레드가 보류 중인 동안 예약 {{from}}의 메시지 {{count}}개가 거부되었습니다.",
+          schedule_other:
+            "이 스레드가 보류 중인 동안 예약 {{from}}의 메시지 {{count}}개가 거부되었습니다.",
+          worker: "이 스레드가 보류 중인 동안 {{from}}의 보고 {{count}}개가 거부되었습니다.",
+          worker_one: "이 스레드가 보류 중인 동안 {{from}}의 보고 {{count}}개가 거부되었습니다.",
+          worker_other: "이 스레드가 보류 중인 동안 {{from}}의 보고 {{count}}개가 거부되었습니다.",
+          others: "이 스레드가 보류 중인 동안 다른 발신자의 메시지 {{count}}개가 거부되었습니다.",
+          others_one:
+            "이 스레드가 보류 중인 동안 다른 발신자의 메시지 {{count}}개가 거부되었습니다.",
+          others_other:
+            "이 스레드가 보류 중인 동안 다른 발신자의 메시지 {{count}}개가 거부되었습니다.",
+          untitledThread:
+            "이 스레드가 보류 중인 동안 제목 없는 스레드의 메시지 {{count}}개가 거부되었습니다.",
+          untitledThread_one:
+            "이 스레드가 보류 중인 동안 제목 없는 스레드의 메시지 {{count}}개가 거부되었습니다.",
+          untitledThread_other:
+            "이 스레드가 보류 중인 동안 제목 없는 스레드의 메시지 {{count}}개가 거부되었습니다.",
+          untitledSchedule:
+            "이 스레드가 보류 중인 동안 제목 없는 예약의 메시지 {{count}}개가 거부되었습니다.",
+          untitledSchedule_one:
+            "이 스레드가 보류 중인 동안 제목 없는 예약의 메시지 {{count}}개가 거부되었습니다.",
+          untitledSchedule_other:
+            "이 스레드가 보류 중인 동안 제목 없는 예약의 메시지 {{count}}개가 거부되었습니다.",
+          untitledWorker:
+            "이 스레드가 보류 중인 동안 제목 없는 하위 에이전트의 보고 {{count}}개가 거부되었습니다.",
+          untitledWorker_one:
+            "이 스레드가 보류 중인 동안 제목 없는 하위 에이전트의 보고 {{count}}개가 거부되었습니다.",
+          untitledWorker_other:
+            "이 스레드가 보류 중인 동안 제목 없는 하위 에이전트의 보고 {{count}}개가 거부되었습니다.",
+        },
         lift: "보류 해제",
         liftAll: "{{count}}개 모두 보류 해제",
         liftAllTitle: "이 스레드 {{count}}개의 보류를 해제할까요?",

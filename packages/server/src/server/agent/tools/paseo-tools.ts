@@ -1012,6 +1012,21 @@ function createToolCatalog(
   const importHoldOf = async (agentId: string) =>
     (agentManager.getAgent(agentId)?.config ?? (await agentStorage.get(agentId))?.config)
       ?.importHold;
+  /** The held thread's owner sees who was refused and how often; the message is not kept. */
+  const noteRefusedMessage = async (heldAgentId: string, senderId: string): Promise<void> => {
+    const title =
+      agentManager.getAgent(senderId)?.config.title ??
+      (await agentStorage.get(senderId))?.title ??
+      null;
+    await agentManager
+      .noteHeldRefusal(heldAgentId, { kind: "thread", id: senderId, from: title ?? "" })
+      .catch((error: unknown) => {
+        childLogger.warn(
+          { err: error, agentId: heldAgentId },
+          "A held thread's refusal was not counted",
+        );
+      });
+  };
   const assertImportHoldAllows = async (name: string, input: unknown): Promise<void> => {
     const heldCallerMayUse = HELD_TOOL_CLASSES.read.has(name) || HELD_TOOL_CLASSES.self.has(name);
     if (callerAgentId && !heldCallerMayUse && (await importHoldOf(callerAgentId))) {
@@ -1023,6 +1038,9 @@ function createToolCatalog(
     if (!HELD_TOOL_CLASSES.read.has(name) && !HELD_PER_TARGET_TOOLS.has(name)) {
       for (const target of targets) {
         if (await importHoldOf(target)) {
+          if (name === "send_agent_prompt" && callerAgentId) {
+            await noteRefusedMessage(target, callerAgentId);
+          }
           throw new ImportHoldError(
             "That thread was brought in from outside Vorteo and is held; until the owner lifts the hold, tools can only read it and only the owner's own app can send it messages or change it.",
           );

@@ -2892,6 +2892,18 @@ export async function createPaseoDaemon(
         agentManager.getAgent(agentId)?.config.quotaPausedAt ??
         (await agentStorage.get(agentId))?.config?.quotaPausedAt,
       ),
+    refuseReportToHeldCaller: async (agentId, worker) => {
+      const held =
+        agentManager.getAgent(agentId)?.config.importHold ??
+        (await agentStorage.get(agentId))?.config?.importHold;
+      if (!held) return false;
+      await agentManager
+        .noteHeldRefusal(agentId, { kind: "worker", id: worker.id, from: worker.title })
+        .catch((error: unknown) => {
+          logger.warn({ err: error, agentId }, "A held thread's refusal was not counted");
+        });
+      return true;
+    },
     ...createFinishObservation({
       agentManager,
       agentStorage,

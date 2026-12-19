@@ -836,6 +836,46 @@ export const ja: TranslationResources = {
         unconfirmed: "{{thread}} を確認できませんでした · {{reasons}}",
       },
       hold: {
+        refused: {
+          thread: "このスレッドの保留中に {{from}} からのメッセージを {{count}} 件拒否しました。",
+          thread_one:
+            "このスレッドの保留中に {{from}} からのメッセージを {{count}} 件拒否しました。",
+          thread_other:
+            "このスレッドの保留中に {{from}} からのメッセージを {{count}} 件拒否しました。",
+          schedule:
+            "このスレッドの保留中にスケジュール {{from}} からのメッセージを {{count}} 件拒否しました。",
+          schedule_one:
+            "このスレッドの保留中にスケジュール {{from}} からのメッセージを {{count}} 件拒否しました。",
+          schedule_other:
+            "このスレッドの保留中にスケジュール {{from}} からのメッセージを {{count}} 件拒否しました。",
+          worker: "このスレッドの保留中に {{from}} からの報告を {{count}} 件拒否しました。",
+          worker_one: "このスレッドの保留中に {{from}} からの報告を {{count}} 件拒否しました。",
+          worker_other: "このスレッドの保留中に {{from}} からの報告を {{count}} 件拒否しました。",
+          others:
+            "このスレッドの保留中にその他の送信元からのメッセージを {{count}} 件拒否しました。",
+          others_one:
+            "このスレッドの保留中にその他の送信元からのメッセージを {{count}} 件拒否しました。",
+          others_other:
+            "このスレッドの保留中にその他の送信元からのメッセージを {{count}} 件拒否しました。",
+          untitledThread:
+            "このスレッドの保留中に 無題のスレッド からのメッセージを {{count}} 件拒否しました。",
+          untitledThread_one:
+            "このスレッドの保留中に 無題のスレッド からのメッセージを {{count}} 件拒否しました。",
+          untitledThread_other:
+            "このスレッドの保留中に 無題のスレッド からのメッセージを {{count}} 件拒否しました。",
+          untitledSchedule:
+            "このスレッドの保留中に無題のスケジュール からのメッセージを {{count}} 件拒否しました。",
+          untitledSchedule_one:
+            "このスレッドの保留中に無題のスケジュール からのメッセージを {{count}} 件拒否しました。",
+          untitledSchedule_other:
+            "このスレッドの保留中に無題のスケジュール からのメッセージを {{count}} 件拒否しました。",
+          untitledWorker:
+            "このスレッドの保留中に 無題のサブエージェント からの報告を {{count}} 件拒否しました。",
+          untitledWorker_one:
+            "このスレッドの保留中に 無題のサブエージェント からの報告を {{count}} 件拒否しました。",
+          untitledWorker_other:
+            "このスレッドの保留中に 無題のサブエージェント からの報告を {{count}} 件拒否しました。",
+        },
         lift: "保留を解除",
         liftAll: "{{count}} 件すべての保留を解除",
         liftAllTitle: "これらのスレッド（{{count}} 件）の保留を解除しますか？",

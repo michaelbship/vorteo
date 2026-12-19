@@ -64,7 +64,8 @@ import { writeFileAtomic, writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentFeatureSchema, AgentStatusSchema } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
-import type { AgentSessionConfig } from "./agent-sdk-types.js";
+import type { AgentSessionConfig, ImportHoldRefusal } from "./agent-sdk-types.js";
+import { withHeldRefusal } from "./import-hold.js";
 import { AgentProfileLaunchSchema } from "@getpaseo/protocol/messages";
 import {
   QuotaReserveConfigSchema,
@@ -110,7 +111,24 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     toolAccess: z.literal("none").optional(),
     factoryCodexBoundary: z.enum(["checkout-write", "no-tool-effects"]).optional(),
     importHold: z
-      .object({ since: z.string(), modeId: z.string(), origin: IMPORT_ORIGIN_SCHEMA.optional() })
+      .object({
+        since: z.string(),
+        modeId: z.string(),
+        origin: IMPORT_ORIGIN_SCHEMA.optional(),
+        // The refusal counts must survive a restart. No length limit here: the writer caps the
+        // list, and a record that failed to parse would lose the whole thread, not just a line.
+        refused: z
+          .array(
+            z.object({
+              kind: z.enum(["thread", "schedule", "worker"]),
+              id: z.string(),
+              from: z.string(),
+              count: z.number().int().positive(),
+            }),
+          )
+          .optional(),
+        refusedOthers: z.number().int().nonnegative().optional(),
+      })
       .optional(),
     importHoldLifted: z
       .object({ since: z.string(), at: z.string(), origin: IMPORT_ORIGIN_SCHEMA.optional() })
@@ -576,6 +594,22 @@ export class AgentStorage {
     });
     if (!committed) throw new Error(`Agent not found: ${agentId}`);
     return structuredClone(committed);
+  }
+
+  /** Counts one refused message on a saved thread that is held; true when it was held. */
+  async recordHeldRefusal(
+    agentId: string,
+    sender: Omit<ImportHoldRefusal, "count">,
+  ): Promise<boolean> {
+    await this.load();
+    let held = false;
+    await this.queueRecordMutation(agentId, (record) => {
+      const hold = record?.config?.importHold;
+      if (!record?.config || !hold) return null;
+      held = true;
+      return { ...record, config: { ...record.config, importHold: withHeldRefusal(hold, sender) } };
+    });
+    return held;
   }
 
   async updateQueueGoalHold(

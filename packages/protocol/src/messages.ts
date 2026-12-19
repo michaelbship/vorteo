@@ -1329,12 +1329,34 @@ export interface AgentImportHoldSnapshot {
   liftedAt?: string;
   /** The named folder it was brought in from, such as "other-computer". */
   source?: string;
+  /**
+   * Messages refused while the thread is held, one entry per sender: who and how many, never
+   * their text. Cleared when the hold is lifted.
+   */
+  refused?: AgentImportHoldRefusal[];
 }
 
+/**
+ * One sender whose messages a held thread refused. At most 20 senders are listed; refusals from
+ * any further sender come as one last line of kind "others" with an empty `from`.
+ */
+export interface AgentImportHoldRefusal {
+  /** "thread", "schedule", "worker" or "others"; read a kind you do not know as "thread". */
+  kind: string;
+  /** The sending thread's title or the schedule's name, as of the latest refusal. */
+  from: string;
+  count: number;
+}
+
+// COMPAT(heldRefusalNotice): added 2026-12-19, advertised by server_info.features.heldRefusalNotice;
+// older daemons omit refused and older clients ignore it.
 const AgentImportHoldSnapshotSchema: z.ZodType<AgentImportHoldSnapshot> = z.object({
   since: z.string(),
   liftedAt: z.string().optional(),
   source: z.string().optional(),
+  refused: z
+    .array(z.object({ kind: z.string(), from: z.string(), count: z.number().int().min(1) }))
+    .optional(),
 });
 
 const agentSnapshotPayloadShape = {
@@ -5598,6 +5620,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentImportHold: z.boolean().optional(),
         // COMPAT(hostConversationSources): added 2026-12-19; remove the gate after 2027-06-19.
         hostConversationSources: z.boolean().optional(),
+        // COMPAT(heldRefusalNotice): added 2026-12-19; remove the gate after 2027-06-19.
+        heldRefusalNotice: z.boolean().optional(),
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; gate the Open questions card until the daemon floor includes it.
         agentQuestions: z.boolean().optional(),
         // COMPAT(agentQuestionInputs): added November 2026; send typed answer fields only when advertised.

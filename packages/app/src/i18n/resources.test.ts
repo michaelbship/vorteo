@@ -179,21 +179,33 @@ describe("translation resources", () => {
     expect(canonicalKeys(zhCN)).toEqual(englishKeys);
   });
 
-  it("covers the folder import recovery and omission labels in every locale", () => {
-    for (const resources of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
-      const folderKeys = flattenKeys(resources.importSession.folder);
-      expect(folderKeys).toEqual(
-        expect.arrayContaining([
-          "actions.lookAgain",
-          "refusal.listing_expired",
-          "refusal.interrupted",
-          "reason.changed",
-          "omission.otherBranch",
-          "omission.thinking",
-          "omission.other",
-          "hold.notice",
-        ]),
-      );
+  it("defines the English folder import recovery, omission and refusal labels", () => {
+    const folderKeys = flattenKeys(en.importSession.folder);
+    expect(folderKeys).toEqual(
+      expect.arrayContaining([
+        "actions.lookAgain",
+        "refusal.listing_expired",
+        "refusal.interrupted",
+        "reason.changed",
+        "omission.otherBranch",
+        "omission.thinking",
+        "omission.other",
+        "hold.notice",
+      ]),
+    );
+    const labels = en.importSession.folder.hold.refused;
+    const kinds = [
+      "thread",
+      "schedule",
+      "worker",
+      "others",
+      "untitledThread",
+      "untitledSchedule",
+      "untitledWorker",
+    ] as const;
+    for (const kind of kinds) {
+      expect(labels[`${kind}_one`]).toBeTypeOf("string");
+      expect(labels[`${kind}_other`]).toBeTypeOf("string");
     }
   });
 

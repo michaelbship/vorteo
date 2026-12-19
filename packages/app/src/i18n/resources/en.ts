@@ -1365,6 +1365,46 @@ export const en = {
         unconfirmed: "Could not confirm {{thread}} · {{reasons}}",
       },
       hold: {
+        refused: {
+          thread: "{{count}} messages from {{from}} were refused while this thread is on hold.",
+          thread_one: "{{count}} message from {{from}} was refused while this thread is on hold.",
+          thread_other:
+            "{{count}} messages from {{from}} were refused while this thread is on hold.",
+          schedule:
+            "{{count}} messages from the schedule {{from}} were refused while this thread is on hold.",
+          schedule_one:
+            "{{count}} message from the schedule {{from}} was refused while this thread is on hold.",
+          schedule_other:
+            "{{count}} messages from the schedule {{from}} were refused while this thread is on hold.",
+          worker: "{{count}} reports from {{from}} were refused while this thread is on hold.",
+          worker_one: "{{count}} report from {{from}} was refused while this thread is on hold.",
+          worker_other:
+            "{{count}} reports from {{from}} were refused while this thread is on hold.",
+          others:
+            "{{count}} messages from other senders were refused while this thread is on hold.",
+          others_one:
+            "{{count}} message from other senders was refused while this thread is on hold.",
+          others_other:
+            "{{count}} messages from other senders were refused while this thread is on hold.",
+          untitledThread:
+            "{{count}} messages from an untitled thread were refused while this thread is on hold.",
+          untitledThread_one:
+            "{{count}} message from an untitled thread was refused while this thread is on hold.",
+          untitledThread_other:
+            "{{count}} messages from an untitled thread were refused while this thread is on hold.",
+          untitledSchedule:
+            "{{count}} messages from an untitled schedule were refused while this thread is on hold.",
+          untitledSchedule_one:
+            "{{count}} message from an untitled schedule was refused while this thread is on hold.",
+          untitledSchedule_other:
+            "{{count}} messages from an untitled schedule were refused while this thread is on hold.",
+          untitledWorker:
+            "{{count}} reports from an untitled subagent were refused while this thread is on hold.",
+          untitledWorker_one:
+            "{{count}} report from an untitled subagent was refused while this thread is on hold.",
+          untitledWorker_other:
+            "{{count}} reports from an untitled subagent were refused while this thread is on hold.",
+        },
         lift: "Lift the hold",
         liftAll: "Lift the hold on all {{count}}",
         liftAllTitle: "Lift the hold on these threads ({{count}})?",
@@ -4817,11 +4857,28 @@ type WidenStringLeaves<T> = {
 type TranslationResourcesBase = WidenStringLeaves<typeof en>;
 type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 type DurationPluralKey = `${"days" | "hours" | "minutes"}_${PluralCategory}`;
+type RefusedSender =
+  | "thread"
+  | "schedule"
+  | "worker"
+  | "others"
+  | "untitledThread"
+  | "untitledSchedule"
+  | "untitledWorker";
+type RefusedPluralKey = `${RefusedSender}_${PluralCategory}`;
 type AgoPluralKey = `${"daysAgo" | "hoursAgo" | "minutesAgo"}_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
+  importSession: TranslationResourcesBase["importSession"] & {
+    folder: TranslationResourcesBase["importSession"]["folder"] & {
+      hold: TranslationResourcesBase["importSession"]["folder"]["hold"] & {
+        refused: TranslationResourcesBase["importSession"]["folder"]["hold"]["refused"] &
+          Partial<Record<RefusedPluralKey, string>>;
+      };
+    };
+  };
   providerUsage: TranslationResourcesBase["providerUsage"] & {
     duration: TranslationResourcesBase["providerUsage"]["duration"] &
       Partial<Record<DurationPluralKey, string>>;

@@ -21,6 +21,7 @@ import type {
   AgentRuntimeInfo,
   AgentUsage,
   ImportableProviderSession,
+  ImportHoldRefusal,
 } from "./agent-sdk-types.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { JsonValue } from "../json-utils.js";
@@ -602,6 +603,15 @@ function defaultModelField(config: { defaultModelId?: string } | null | undefine
   return config?.defaultModelId ? { defaultModelId: config.defaultModelId } : {};
 }
 
+/** One line per sender, then one for any senders beyond the listed ones. */
+function refusalLines(
+  refused: ImportHoldRefusal[] | undefined,
+  others: number | undefined,
+): Array<{ kind: string; from: string; count: number }> {
+  const lines = (refused ?? []).map(({ kind, from, count }) => ({ kind, from, count }));
+  return others ? [...lines, { kind: "others", from: "", count: others }] : lines;
+}
+
 /**
  * Sent for a thread brought in from a folder: when, for its marker, and once the owner lifts the
  * hold, when he did. Held while `liftedAt` is absent.
@@ -612,7 +622,17 @@ function importHoldField(
   const source = (origin: { source: string } | undefined) =>
     origin ? { source: origin.source } : {};
   if (config?.importHold) {
-    return { importHold: { since: config.importHold.since, ...source(config.importHold.origin) } };
+    const { since, origin, refused, refusedOthers } = config.importHold;
+    return {
+      importHold: {
+        since,
+        ...source(origin),
+        // Who and how many, never the text; the sender's id stays on the daemon.
+        ...(refused?.length || refusedOthers
+          ? { refused: refusalLines(refused, refusedOthers) }
+          : {}),
+      },
+    };
   }
   const lifted = config?.importHoldLifted;
   return lifted

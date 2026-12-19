@@ -1,3 +1,4 @@
+import type { AgentImportHoldSnapshot } from "@getpaseo/protocol/messages";
 import type {
   HostSourceFound,
   HostSourceImportInput,
@@ -275,4 +276,40 @@ export function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${bytes} B`;
+}
+
+interface HeldRefusalRow {
+  kind:
+    | "thread"
+    | "schedule"
+    | "worker"
+    | "others"
+    | "untitledThread"
+    | "untitledSchedule"
+    | "untitledWorker";
+  from: string;
+  count: number;
+}
+
+export function heldRefusalRows({
+  supported,
+  hold,
+}: {
+  supported: boolean;
+  hold: AgentImportHoldSnapshot | undefined;
+}): HeldRefusalRow[] {
+  if (!supported || !hold || hold.liftedAt || !hold.refused) return [];
+  return hold.refused.map(({ kind, from, count }) => {
+    const name = from.replace(/[\r\n]+/g, " ").trim();
+    switch (kind) {
+      case "schedule":
+        return { kind: name ? "schedule" : "untitledSchedule", from: name, count };
+      case "worker":
+        return { kind: name ? "worker" : "untitledWorker", from: name, count };
+      case "others":
+        return { kind, from: "", count };
+      default:
+        return { kind: name ? "thread" : "untitledThread", from: name, count };
+    }
+  });
 }
