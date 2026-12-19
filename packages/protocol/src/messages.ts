@@ -1566,6 +1566,9 @@ export const ArchiveAgentRequestMessageSchema = z.object({
   agentId: z.string(),
   requestId: z.string(),
   ifFinishedWorkerOf: z.object({ serverId: z.string(), agentId: z.string() }).optional(),
+  // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19. Refuse
+  // (`working` or `subagents`) when the thread or a worker below it is running or starting.
+  refuseIfBusy: z.boolean().optional(),
 });
 
 export const CloseItemsRequestMessageSchema = z.object({
@@ -5542,6 +5545,8 @@ export const ServerInfoStatusPayloadSchema = z
         // judges workers by the shared finish rule (`worker-finish.ts`), released (`closed`) ones
         // included. Without it, clients group workers as main does and use main's plain archive.
         finishedWorkerArchive: z.boolean().optional(),
+        // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19.
+        archiveRefuseIfBusy: z.boolean().optional(),
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: z.boolean().optional(),
         agentGoals: z.boolean().optional(),

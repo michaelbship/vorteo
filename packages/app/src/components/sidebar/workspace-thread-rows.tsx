@@ -3,7 +3,14 @@ import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronDown, ChevronRight, MessageCircleQuestion, Pin, PinOff } from "lucide-react-native";
+import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  MessageCircleQuestion,
+  Pin,
+  PinOff,
+} from "lucide-react-native";
 import { StatusMark } from "@/components/status-mark";
 import {
   ContextMenu,
@@ -21,7 +28,23 @@ import {
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolveAgentLabel } from "@/agent-presentation";
-import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
+import { useQueryClient } from "@tanstack/react-query";
+import { useOptionalToast } from "@/contexts/toast-context";
+import {
+  setAgentArchiving,
+  useArchiveAgent,
+  usePendingArchiveAgentIds,
+} from "@/hooks/use-archive-agent";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import {
+  commitSidebarArchive,
+  pendingUndoArchiveTitles,
+  scheduleUndoableArchive,
+  undoAllPendingArchives,
+  UndoArchiveToastContent,
+  UNDO_ARCHIVE_TOAST_DURATION_MS,
+} from "./undoable-archive";
+import { toErrorMessage } from "@/utils/error-messages";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
@@ -81,10 +104,12 @@ const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedQuestion = withUnistyles(MessageCircleQuestion);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
+const ThemedArchive = withUnistyles(Archive);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
 const PIN_THREAD_ICON = <ThemedPin size={14} uniProps={mutedColor} />;
 const UNPIN_THREAD_ICON = <ThemedPinOff size={14} uniProps={mutedColor} />;
+const ARCHIVE_THREAD_ICON = <ThemedArchive size={14} uniProps={mutedColor} />;
 
 /**
  * The thread count with a caret on a workspace row ("3 ⌄"). Pressing it folds the threads out
@@ -172,6 +197,81 @@ export function WorkspaceThreadLines({
 }
 
 /**
+ * Archives a thread from its sidebar menu after a five-second Undo. The line leaves the sidebar at
+ * once; nothing is sent to the daemon until the Undo window ends. A running thread asks first.
+ */
+export function useSidebarArchiveThreadAction({
+  serverId,
+  agentId,
+  title,
+}: {
+  serverId: string;
+  agentId: string;
+  title: string;
+}): () => void {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const toast = useOptionalToast();
+  const { archiveAgent } = useArchiveAgent();
+
+  return useCallback(() => {
+    const isRunning = () =>
+      useSessionStore.getState().sessions[serverId]?.agents.get(agentId)?.status === "running";
+    const confirmInterrupt = () =>
+      confirmDialog({
+        title: t("workspace.tabs.confirmations.archiveRunningAgentTitle"),
+        message: t("workspace.tabs.confirmations.archiveRunningAgentMessage"),
+        confirmLabel: t("workspace.tabs.confirmations.archive"),
+        cancelLabel: t("workspace.tabs.confirmations.cancel"),
+        destructive: true,
+      });
+    const restore = () => setAgentArchiving({ queryClient, serverId, agentId, isArchiving: false });
+    void (async () => {
+      // Interrupting work needs the owner's yes.
+      const interruptConfirmed = isRunning();
+      if (interruptConfirmed && !(await confirmInterrupt())) return;
+
+      setAgentArchiving({ queryClient, serverId, agentId, isArchiving: true });
+      const commitArchive = () =>
+        commitSidebarArchive(
+          {
+            isRunning,
+            confirmInterrupt,
+            archive: (refuseIfBusy) => archiveAgent({ serverId, agentId, refuseIfBusy }),
+            restore,
+            showError: (error) =>
+              toast?.error(
+                t("sidebar.threads.notArchived", { title, reason: toErrorMessage(error) }),
+              ),
+          },
+          interruptConfirmed,
+        );
+      if (!toast) {
+        void commitArchive();
+        return;
+      }
+      let dismissToast: (() => void) | undefined;
+      scheduleUndoableArchive({
+        key: `${serverId}:${agentId}`,
+        title,
+        dismissToast: () => dismissToast?.(),
+        onCommit: () => void commitArchive(),
+        onUndo: restore,
+      });
+      const pending = pendingUndoArchiveTitles();
+      dismissToast = toast.show(
+        <UndoArchiveToastContent
+          title={title}
+          count={pending.length}
+          onUndo={undoAllPendingArchives}
+        />,
+        { durationMs: UNDO_ARCHIVE_TOAST_DURATION_MS, testID: "sidebar-archive-undo-toast" },
+      );
+    })();
+  }, [agentId, archiveAgent, queryClient, serverId, t, title, toast]);
+}
+
+/**
  * Pinned threads, listed in the Pinned section beside pinned workspaces. Each keeps its own state
  * and names its project in its tooltip, since it is shown away from its project.
  */
@@ -251,6 +351,11 @@ export function WorkspaceThreadLine({
   const handleTogglePin = useCallback(() => {
     toggleThreadPin({ serverId, agentId: row.agentId });
   }, [row.agentId, serverId, toggleThreadPin]);
+  const handleArchive = useSidebarArchiveThreadAction({
+    serverId,
+    agentId: row.agentId,
+    title: resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled"),
+  });
   return (
     <ContextMenu>
       <WorkspaceThreadLineBody
@@ -275,9 +380,57 @@ export function WorkspaceThreadLine({
             {isPinned ? t("sidebar.threads.unpin") : t("sidebar.threads.pin")}
           </ContextMenuItem>
         ) : null}
+        <ContextMenuItem
+          destructive
+          leading={ARCHIVE_THREAD_ICON}
+          onSelect={handleArchive}
+          testID={`sidebar-thread-context-archive-${row.agentId}`}
+        >
+          {t("sidebar.threads.archive")}
+        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );
+}
+
+function useThreadLineDescription({
+  serverId,
+  row,
+  title,
+  word,
+  migratedTooltip,
+  projectName,
+}: {
+  serverId: string;
+  row: WorkspaceThreadRow;
+  title: string;
+  word: string;
+  migratedTooltip: string;
+  projectName?: string;
+}) {
+  const { t } = useTranslation();
+  // A thread held at a usage limit names its account and when it continues.
+  const held = row.state === "quota_held";
+  const quotaSummary = useQuotaHoldSummary({
+    serverId,
+    quotaHold: held
+      ? { resetsAt: row.quotaResetsAt ?? undefined, provider: row.quotaProvider ?? undefined }
+      : null,
+    enabled: held,
+  });
+  const tooltipLabel = quotaSummary?.heading ?? word;
+  const a11yLabel = row.migratedFromDev
+    ? `${title}, ${migratedTooltip}, ${tooltipLabel}`
+    : `${title}, ${tooltipLabel}`;
+  const tipParts: string[] = [];
+  if (projectName) tipParts.push(projectName);
+  if (quotaSummary?.description) tipParts.push(quotaSummary.description);
+  if (row.migratedFromDev) tipParts.push(migratedTooltip);
+  if (row.openQuestions > 0) {
+    tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
+  }
+  const description = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
+  return { tooltipLabel, a11yLabel, description };
 }
 
 function WorkspaceThreadLineBody({
@@ -305,26 +458,14 @@ function WorkspaceThreadLineBody({
     row.state === "needs_input" || row.state === "failed" || row.state === "attention";
   const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
   const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
-  // A thread held at a usage limit names its account and when it continues.
-  const held = row.state === "quota_held";
-  const quotaSummary = useQuotaHoldSummary({
+  const { tooltipLabel, a11yLabel, description } = useThreadLineDescription({
     serverId,
-    quotaHold: held
-      ? { resetsAt: row.quotaResetsAt ?? undefined, provider: row.quotaProvider ?? undefined }
-      : null,
-    enabled: held,
+    row,
+    title,
+    word,
+    migratedTooltip,
+    projectName,
   });
-  const tooltipLabel = quotaSummary?.heading ?? word;
-  const a11yLabel = row.migratedFromDev
-    ? `${title}, ${migratedTooltip}, ${tooltipLabel}`
-    : `${title}, ${tooltipLabel}`;
-  const tipParts: string[] = [];
-  if (projectName) tipParts.push(projectName);
-  if (quotaSummary?.description) tipParts.push(quotaSummary.description);
-  if (row.migratedFromDev) tipParts.push(migratedTooltip);
-  if (row.openQuestions > 0) {
-    tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
-  }
   const handlePress = useCallback(() => {
     onBeforeNavigate?.();
     navigateToAgent({ serverId, agentId: row.agentId });
@@ -386,10 +527,7 @@ function WorkspaceThreadLineBody({
         <TooltipContent>
           <View style={styles.tip}>
             <StatusMark state={row.state} surface="popover" />
-            <TooltipText
-              label={tooltipLabel}
-              description={tipParts.length > 0 ? tipParts.join(" · ") : undefined}
-            />
+            <TooltipText label={tooltipLabel} description={description} />
           </View>
         </TooltipContent>
       </Tooltip>

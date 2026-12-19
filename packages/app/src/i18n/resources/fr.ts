@@ -1247,6 +1247,7 @@ export const fr: TranslationResources = {
         reloadAgentTooltip:
           "Rechargez l’agent pour mettre à jour les skills, les MCP ou l’état de connexion.",
         close: "Fermer",
+        closeKeepsThread: "Ferme l’onglet. Le fil reste dans la barre latérale.",
         renameTerminal: "Renommer le terminal",
         renameAgent: "Renommer le fil",
       },
@@ -1795,6 +1796,13 @@ export const fr: TranslationResources = {
       migratedFromDevTooltip: "Conversation importée",
       pin: "Épingler le fil",
       unpin: "Désépingler le fil",
+      archive: "Archiver le fil",
+      archivedTitled: "« {{title}} » archivé",
+      archived: "Fil archivé",
+      archivedCount: "{{count}} fils archivés",
+      notArchived: "« {{title}} » n’a pas été archivé : {{reason}}",
+      undo: "Annuler",
+      undoArchive: "Annuler l’archivage",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",

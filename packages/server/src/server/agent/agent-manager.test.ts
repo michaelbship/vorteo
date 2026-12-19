@@ -15007,6 +15007,52 @@ test.each<{
   expect((await storage.get(held.id))?.archivedAt ?? null).toBeNull();
 });
 
+test("a plain archive asked to refuse when busy keeps a running thread and its parent", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-refuse-busy-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class OpenTurnSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "open-turn";
+      setImmediate(() =>
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        }),
+      );
+      return { turnId };
+    }
+  }
+  class OpenTurnClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new OpenTurnSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new OpenTurnClient() },
+    registry: storage,
+    logger,
+  });
+  const thread = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const worker = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: thread.id },
+    workspaceId: undefined,
+  });
+  onTestFinished(async () => {
+    for (const agent of [thread, worker])
+      if (manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  await expect(manager.archiveBusyRefusal(thread.id)).resolves.toBeNull();
+  void manager.runAgent(worker.id, "Build it").catch(() => undefined);
+  await expect.poll(() => manager.getAgent(worker.id)?.lifecycle).toBe("running");
+  await expect(manager.archiveBusyRefusal(worker.id)).resolves.toBe("working");
+  await expect(manager.archiveBusyRefusal(thread.id)).resolves.toBe("subagents");
+});
+
 test("clearAgentAttention on errored agent stays cleared until a new error transition", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-attention-error-"));
   const storagePath = join(workdir, "agents");
