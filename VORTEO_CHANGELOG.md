@@ -1,5 +1,13 @@
 # Vorteo changelog
 
+## 26.12.1800 - 2026-12-18
+
+- Keep working in the same conversation when you switch accounts after extensive tool use.
+
+### Fixes
+
+- Remove the 256 MiB history limit that could block an account switch. Vorteo keeps every message and plan, and may shorten the details of older tool calls.
+
 ## 26.12.1707 - 2026-12-17
 
 - Open a group of related images from a conversation and move between them without closing the viewer.
