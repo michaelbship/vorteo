@@ -1,0 +1,149 @@
+import { getThreadFolderLabel } from "@getpaseo/protocol/agent-labels";
+import { useMemo, useRef } from "react";
+import { useStoreWithEqualityFn } from "zustand/traditional";
+import {
+  createFolderSidebarActions,
+  type FolderSidebarActions,
+} from "@/folders-view/model/actions";
+import { markDirectories, type DirectoryMarks } from "@/folders-view/model/directory-mark";
+import { rollUpFolders, type FolderRollup } from "@/folders-view/model/rollup";
+import {
+  buildFolderTree,
+  flattenFolderTree,
+  folderTreeEntries,
+  type FolderTree,
+  type FolderViewRow,
+} from "@/folders-view/model/rows";
+import { readTreeState, treeThreadEntry, type TreeState } from "@/folders-view/model/tree-wire";
+import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import { fileThreadInFolder } from "@/sidebar-folders/actions";
+import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { commitSidebarPatch } from "@/sidebar-state/local";
+import { useSessionStore, type Agent } from "@/stores/session-store";
+import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { toFolderSidebarThreads, type FolderSidebarThread } from "./folder-view-threads";
+
+interface FolderSidebarPresentation {
+  rows: FolderViewRow<FolderSidebarThread>[];
+  rollups: Map<string, FolderRollup<SidebarStatusKeyState>>;
+  marks: DirectoryMarks;
+}
+
+interface FolderSidebar extends FolderSidebarPresentation {
+  treeState: TreeState;
+  tree: FolderTree<FolderSidebarThread>;
+  actions: FolderSidebarActions;
+}
+
+export function presentFolderSidebar(
+  tree: FolderTree<FolderSidebarThread>,
+  preferredPlaceKey: (folderId: string) => string | null,
+): FolderSidebarPresentation {
+  return {
+    rows: flattenFolderTree(tree),
+    rollups: rollUpFolders(tree, {
+      stateOf: (thread) => thread.row.state,
+      rollUp(states) {
+        let rank = STATUS_KEY_ORDER.length - 1;
+        for (const state of states) rank = Math.min(rank, STATUS_KEY_ORDER.indexOf(state));
+        return STATUS_KEY_ORDER[rank] ?? "done";
+      },
+    }),
+    marks: markDirectories(tree, preferredPlaceKey),
+  };
+}
+
+function sameAgentMaps(
+  left: (ReadonlyMap<string, Agent> | undefined)[],
+  right: (ReadonlyMap<string, Agent> | undefined)[],
+): boolean {
+  return left.length === right.length && left.every((agents, index) => agents === right[index]);
+}
+
+export function useFolderSidebar({
+  workspaceEntries,
+}: {
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}): FolderSidebar {
+  const folderStore = useSidebarFolderStore();
+  const treeState = useMemo(() => readTreeState(folderStore), [folderStore]);
+  const serverIds = useMemo(
+    () => [...new Set(Array.from(workspaceEntries.values(), (entry) => entry.serverId))],
+    [workspaceEntries],
+  );
+  const agentMaps = useStoreWithEqualityFn(
+    useSessionStore,
+    (state) => serverIds.map((id) => state.sessions[id]?.agents),
+    sameAgentMaps,
+  );
+  const agentsByServer = useMemo(() => {
+    const byServer = new Map<string, ReadonlyMap<string, Agent>>();
+    serverIds.forEach((id, index) => {
+      const agents = agentMaps[index];
+      if (agents) byServer.set(id, agents);
+    });
+    return byServer;
+  }, [agentMaps, serverIds]);
+  const threads = useMemo(
+    () => toFolderSidebarThreads({ agentsByServer, workspaceEntries }),
+    [agentsByServer, workspaceEntries],
+  );
+  const tree = useMemo(() => buildFolderTree({ tree: treeState, threads }), [treeState, threads]);
+  const presentation = useMemo(
+    () =>
+      presentFolderSidebar(tree, (folderId) => {
+        const place = treeState.folderPlaces[folderId];
+        if (!place) return null;
+        for (const entry of workspaceEntries.values()) {
+          if (entry.serverId !== place.serverId) continue;
+          if (entry.workspaceDirectory === place.path || entry.projectRootPath === place.path) {
+            return entry.projectViewKey;
+          }
+        }
+        return null;
+      }),
+    [tree, treeState, workspaceEntries],
+  );
+
+  const latest = useRef({ tree, threads });
+  latest.current = { tree, threads };
+  const actions = useMemo(
+    () =>
+      createFolderSidebarActions({
+        tree: () => readTreeState(useSidebarFolderStore.getState()),
+        entries: (folderId) => folderTreeEntries(latest.current.tree, folderId),
+        folderOfThread: (ref) =>
+          latest.current.tree.folderOfThread.get(treeThreadEntry(ref.serverId, ref.threadId)) ??
+          null,
+        labelOfThread(ref) {
+          const agent = useSessionStore.getState().sessions[ref.serverId]?.agents.get(ref.threadId);
+          return getThreadFolderLabel(agent?.labels) ?? null;
+        },
+        commit: (patch) => commitSidebarPatch(patch),
+        fileThread(ref, folderId) {
+          const thread = latest.current.threads.find(
+            (candidate) => candidate.serverId === ref.serverId && candidate.id === ref.threadId,
+          );
+          if (!thread) return null;
+          return fileThreadInFolder({
+            thread: {
+              serverId: ref.serverId,
+              id: ref.threadId,
+              labels: thread.labels,
+              spaceId: thread.spaceId,
+              projectKey: thread.projectKey,
+            },
+            folderId,
+          });
+        },
+        newId: () =>
+          typeof globalThis.crypto?.randomUUID === "function"
+            ? globalThis.crypto.randomUUID()
+            : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+        now: () => new Date().toISOString(),
+      }),
+    [],
+  );
+
+  return { treeState, tree, ...presentation, actions };
+}
