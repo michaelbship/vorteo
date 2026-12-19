@@ -57,7 +57,7 @@ Every failure is written to `$PASEO_HOME/daemon.log` (`~/.paseo/daemon.log` by d
 
 ## Choose a model
 
-Open **Settings → Agents** and find **Metadata generation**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
+Open **Settings → Tools & Skills** and find **Metadata generation**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
 
 ## Configure a custom fallback order
 

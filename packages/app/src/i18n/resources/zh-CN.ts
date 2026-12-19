@@ -3061,7 +3061,10 @@ export const zhCN: TranslationResources = {
     title: "设置",
     loading: "正在加载设置...",
     groups: {
+      ai: "AI",
+      work: "工作",
       thisDevice: "此设备",
+      system: "系统",
       vorteo: "Vorteo",
       app: "应用",
       host: "主机",

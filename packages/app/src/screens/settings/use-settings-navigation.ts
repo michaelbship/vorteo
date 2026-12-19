@@ -70,6 +70,10 @@ function availableTarget<T extends { section: SettingsSectionId; pane: string | 
   target: T,
   sections: readonly SettingsPageSection[],
 ): T | { section: SettingsSectionId; pane: null } {
+  const hasSection = sections.some((section) => section.id === target.section);
+  if (!hasSection) {
+    return { section: sections[0]?.id ?? target.section, pane: null };
+  }
   if (!target.pane) return target;
   const rendered = sections.some((section) =>
     section.panes.some((pane) => pane.id === target.pane),
@@ -94,6 +98,12 @@ interface SettingsNavigationInput {
  * Sidebar choices scroll the continuous page on desktop and navigate on
  * compact layouts or from drill-in pages.
  */
+function detailSectionForView(view: SettingsView): SettingsSectionId | null {
+  if (view.kind === "project") return "projects";
+  if (view.kind === "plugin") return "tools";
+  return null;
+}
+
 export function useSettingsNavigation({
   view,
   preserveAddress = false,
@@ -111,11 +121,11 @@ export function useSettingsNavigation({
   const results = useMemo(() => searchSettings(entries, query), [entries, query]);
   const matchedPanes = useMemo(() => matchPanes(sections, query), [sections, query]);
 
-  const detailSection = view.kind === "project" || view.kind === "plugin" ? "projects" : null;
+  const detailSection = detailSectionForView(view);
   const routeSection = view.kind === "section" ? view.section : detailSection;
   const routeTarget = useMemo(() => {
     if (!routeSection) return null;
-    // Existing restart links reveal their review in System; installation links keep owner controls.
+    // Existing restart links reveal their review in Host & Updates; installation links keep owner controls.
     if (installationRequested && hasInstallation) {
       return {
         section: "system" as const,
@@ -131,9 +141,10 @@ export function useSettingsNavigation({
   const routeAnchorId = focusAnchorId(view, routeTarget?.pane ?? null);
   const routeFocus =
     routeEntry?.id === "maintenance.updates.status" || routeTarget?.pane === "system.health";
+  const defaultSection = sections[0]?.id ?? "profiles";
   const [request, setRequest] = useState<SettingsScrollRequest>(() =>
     scrollRequest(
-      routeTarget?.section ?? "general",
+      routeTarget?.section ?? defaultSection,
       routeTarget?.pane ?? null,
       null,
       false,
@@ -142,11 +153,12 @@ export function useSettingsNavigation({
     ),
   );
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    routeTarget?.section ?? "general",
+    routeTarget?.section ?? defaultSection,
   );
   const routeEntryId = routeEntry?.id ?? null;
   useEffect(() => {
     if (!routeTarget) return;
+    setActiveSection(routeEntry?.section ?? routeTarget.section);
     setRequest(
       scrollRequest(
         routeEntry?.section ?? routeTarget.section,
@@ -215,6 +227,8 @@ export function useSettingsNavigation({
       setQuery("");
       setSelectedResult(0);
       if (view.kind === "section") {
+        // The phone shows one section at a time, so the result's section must be the one shown.
+        setActiveSection(entry.section);
         setRequest(scrollRequest(entry.section, entry.pane, entry, false, null, true));
         return;
       }

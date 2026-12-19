@@ -3046,7 +3046,10 @@ export const ko: TranslationResources = {
     title: "설정",
     loading: "설정 불러오는 중...",
     groups: {
+      ai: "AI",
+      work: "작업",
       thisDevice: "이 기기",
+      system: "시스템",
       vorteo: "Vorteo",
       app: "앱",
       host: "호스트",

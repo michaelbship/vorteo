@@ -3121,7 +3121,10 @@ export const ru: TranslationResources = {
     title: "Настройки",
     loading: "Загрузка настроек...",
     groups: {
+      ai: "ИИ",
+      work: "Работа",
       thisDevice: "Это устройство",
+      system: "Система",
       vorteo: "Vorteo",
       app: "Приложение",
       host: "Хост",

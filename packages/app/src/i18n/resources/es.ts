@@ -3215,7 +3215,10 @@ export const es: TranslationResources = {
     title: "Ajustes",
     loading: "Cargando configuración...",
     groups: {
+      ai: "IA",
+      work: "Trabajo",
       thisDevice: "Este dispositivo",
+      system: "Sistema",
       vorteo: "Vorteo",
       app: "Aplicación",
       host: "Host",

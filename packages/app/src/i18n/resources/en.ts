@@ -3673,8 +3673,11 @@ export const en = {
     title: "Settings",
     loading: "Loading settings...",
     groups: {
-      /** Top-level settings groups: settings stored on this device, and installation-wide. */
+      /** Top-level settings groups: AI, Work, This device (local), and System. */
+      ai: "AI",
+      work: "Work",
       thisDevice: "This device",
+      system: "System",
       vorteo: "Vorteo",
       app: "App",
       host: "Host",
