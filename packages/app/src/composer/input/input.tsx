@@ -48,6 +48,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
+import { startRealtimeVoiceIfAvailable } from "../realtime-voice-start";
 import {
   collectImageFilesFromClipboardData,
   filesToImageAttachments,
@@ -1041,6 +1042,7 @@ interface ToggleRealtimeVoiceContext {
   isConnected: boolean;
   disabled: boolean;
   isAgentRunning: boolean;
+  voiceUnavailableMessage?: string | null;
   handleStopRealtimeVoice: () => Promise<unknown> | void;
   toast: { error: (msg: string) => void };
   interruptBeforeVoiceMessage: string;
@@ -1056,17 +1058,23 @@ function toggleRealtimeVoiceImpl(ctx: ToggleRealtimeVoiceContext): void {
     void ctx.handleStopRealtimeVoice();
     return;
   }
+  if (ctx.voiceUnavailableMessage) {
+    ctx.toast.error(ctx.voiceUnavailableMessage);
+    return;
+  }
   if (ctx.isAgentRunning) {
     ctx.toast.error(ctx.interruptBeforeVoiceMessage);
     return;
   }
-  ctx.exitFullscreen();
-  void ctx.voice.startVoice(ctx.voiceServerId, ctx.voiceAgentId).catch((error) => {
-    console.error("[MessageInput] Failed to start realtime voice", error);
-    const message = extractErrorMessage(error);
-    if (message && message.trim().length > 0) {
-      ctx.toast.error(message);
-    }
+  startRealtimeVoiceIfAvailable({
+    voice: ctx.voice,
+    serverId: ctx.voiceServerId,
+    agentId: ctx.voiceAgentId,
+    unavailableMessage: ctx.voiceUnavailableMessage,
+    logPrefix: "[MessageInput] Failed to start realtime voice",
+    formatError: extractErrorMessage,
+    onErrorToast: (message) => ctx.toast.error(message),
+    beforeStart: ctx.exitFullscreen,
   });
 }
 
@@ -1704,6 +1712,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       serverInfo,
       mode: "dictation",
     });
+    const voiceUnavailableMessage = resolveVoiceUnavailableMessage({
+      serverInfo,
+      mode: "voice",
+    });
 
     const canStartDictation = useCallback(
       () =>
@@ -1890,6 +1902,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isConnected,
         disabled,
         isAgentRunning,
+        voiceUnavailableMessage,
         handleStopRealtimeVoice,
         toast,
         interruptBeforeVoiceMessage: t("composer.voice.interruptBeforeVoice"),
@@ -1906,6 +1919,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voice,
       voiceAgentId,
       voiceServerId,
+      voiceUnavailableMessage,
     ]);
 
     const minimizeInputHeight = useCallback(() => {

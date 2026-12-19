@@ -116,6 +116,10 @@ it("reports a fixed bootstrap failure when React catches a render error", () => 
       ),
     );
     expect(events).toEqual(["render-failed"]);
+    expect(logger).toHaveBeenCalledWith(
+      "[RootErrorBoundary] Unhandled render error",
+      expect.stringContaining("private-render-details"),
+    );
     expect(document.querySelector('[data-testid="root-error-boundary"]')).not.toBeNull();
     const reload = document.querySelector('[data-testid="root-error-boundary-reload"]');
     act(() => {
