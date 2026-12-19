@@ -18,7 +18,24 @@ export interface SidebarSyncPorts {
   loadPending(): Promise<SidebarStatePatch[]>;
   savePending(patches: SidebarStatePatch[]): Promise<void>;
   status(status: SidebarSyncStatus, error?: string): void;
+  /**
+   * Splits what is about to be sent into what the Host can store now and what must wait, or
+   * `held: null` when all of it can go. Held edits stay queued and are never reported as saved.
+   */
+  hold?(patch: SidebarStatePatch): SidebarHeldPatch;
 }
+
+export interface SidebarHeldPatch {
+  send: SidebarStatePatch;
+  held: SidebarStatePatch | null;
+}
+
+/**
+ * Shown while folder edits wait for a sidebar host that does not file threads: one not yet
+ * updated, or one where the owner turned the feature off.
+ */
+export const SIDEBAR_HELD_EDITS_ERROR =
+  "Folder changes are saved when the sidebar host files threads again.";
 
 // React effects can remount while an earlier AsyncStorage write is still running.
 // Enqueue reads too: the next instance must load all pre-stop edits before saving.
@@ -144,21 +161,29 @@ export class SidebarSync {
       }
       this.accept(snapshot);
     }
+    let onlyHeldLeft = false;
     while (!this.stopped && this.pending.length > 0) {
       this.ports.status("syncing");
       await this.persistence;
       if (this.stopped) return;
       const count = this.pending.length;
-      const patch = this.pending.reduce(mergeSidebarStatePatch, {});
-      snapshot = await this.ports.change({ type: "patch", patch });
+      const merged = this.pending.reduce(mergeSidebarStatePatch, {});
+      const { send, held } = this.ports.hold?.(merged) ?? { send: merged, held: null };
+      if (held !== null && Object.keys(send).length === 0) {
+        onlyHeldLeft = true;
+        break;
+      }
+      snapshot = await this.ports.change({ type: "patch", patch: send });
       // The remote write may have succeeded. Keep its patch for replay rather
       // than letting an obsolete instance overwrite its successor's outbox.
       if (this.stopped) return;
-      this.pending.splice(0, count);
+      this.pending.splice(0, count, ...(held === null ? [] : [held]));
       this.persist();
       await this.persistence;
       this.accept(snapshot);
     }
-    if (!this.stopped) this.ports.status("synced");
+    if (this.stopped) return;
+    if (onlyHeldLeft) this.ports.status("pending", SIDEBAR_HELD_EDITS_ERROR);
+    else this.ports.status("synced");
   }
 }

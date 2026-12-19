@@ -15,6 +15,8 @@ interface Observer {
 const mocks = vi.hoisted(() => ({
   connected: false,
   sidebarStateEvents: true,
+  threadFolders: false,
+  stored: new Map<string, string>(),
   observer: null as Observer | null,
   observeEvents: vi.fn(),
   release: vi.fn(async () => undefined),
@@ -32,8 +34,10 @@ vi.mock("@/demo/preview", () => ({ isIsolatedDemoPreview: false }));
 vi.mock("@/execution-installation/policy", () => ({ readExecutionInstallation: () => null }));
 vi.mock("@/storage/app-storage", () => ({
   default: {
-    getItem: vi.fn(async () => null),
-    setItem: vi.fn(async () => undefined),
+    getItem: vi.fn(async (key: string) => mocks.stored.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => {
+      mocks.stored.set(key, value);
+    }),
   },
 }));
 vi.mock("@/stores/sidebar-order-store", () => ({
@@ -96,9 +100,9 @@ vi.mock("@/runtime/host-runtime", () => ({
   }),
 }));
 
-vi.mock("@/stores/session-store", () => ({
-  useSessionStore: (selector: (state: unknown) => unknown) =>
-    selector({
+vi.mock("@/stores/session-store", () => {
+  function state() {
+    return {
       sessions: {
         "host-1": {
           serverInfo: {
@@ -106,12 +110,19 @@ vi.mock("@/stores/session-store", () => ({
               sidebarState: true,
               sidebarStateEvents: mocks.sidebarStateEvents,
               sidebarStateConditionalRead: true,
+              threadFolders: mocks.threadFolders,
             },
           },
         },
       },
+    };
+  }
+  return {
+    useSessionStore: Object.assign((selector: (value: unknown) => unknown) => selector(state()), {
+      getState: state,
     }),
-}));
+  };
+});
 
 vi.mock("@/data/query", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/data/query")>();
@@ -136,6 +147,8 @@ describe("useSidebarSync", () => {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mocks.connected = false;
     mocks.sidebarStateEvents = true;
+    mocks.threadFolders = false;
+    mocks.stored.clear();
     mocks.observer = null;
     mocks.localState = emptySidebarState();
     mocks.lastQueryOptions = null;
@@ -211,6 +224,70 @@ describe("useSidebarSync", () => {
     });
     expect(mocks.localState?.projectOrder).toEqual(["pushed", "second", "first"]);
     expect(mocks.readSidebarState).toHaveBeenCalledTimes(2);
+  });
+
+  it("H1: a sidebar host with no state is not seeded with another host's places or folder tree", async () => {
+    // This device's cache was filled by an earlier sidebar host.
+    mocks.localState = {
+      ...emptySidebarState(),
+      projectOrder: ["project"],
+      folderPlaces: { shed: { serverId: "earlier-host", path: "/earlier/shed" } },
+      startingPlaces: { "earlier-host": { path: "/earlier" } },
+      folderForward: { attic: null },
+      treeFolders: {
+        shed: { id: "shed", name: "Shed", parentId: null, createdAt: "2026-12-19T00:00:00Z" },
+      },
+      treeOrder: { root: ["folder:shed"] },
+      treeCollapsed: { shed: true },
+      treePinned: { shed: true },
+      treeArchived: {},
+      treeSetup: { "earlier-host": { at: "2026-12-19T00:00:00Z" } },
+      sidebarViewMode: "directory",
+    };
+    mocks.connected = true;
+    mocks.readSidebarState.mockImplementation(async () => ({
+      requestId: "req",
+      snapshot: { revision: 0, state: null },
+    }));
+    mocks.changeSidebarState.mockImplementation(async (change: { state: SidebarState }) => ({
+      requestId: "req",
+      snapshot: { revision: 1, state: change.state },
+    }));
+
+    renderHook(() => useSidebarSync(), { wrapper });
+    await waitFor(() => expect(mocks.changeSidebarState).toHaveBeenCalledTimes(1));
+    // The seed keeps what a sidebar host has always been seeded with, and nothing else.
+    expect(mocks.changeSidebarState).toHaveBeenCalledWith({
+      type: "initialize",
+      state: { ...emptySidebarState(), projectOrder: ["project"] },
+    });
+  });
+
+  it("held folder edits are sent once the sidebar host says it files threads", async () => {
+    const held = { startingPlaces: { "host-1": { path: "/start" } } };
+    mocks.stored.set("sidebar-thread-folders-outbox:host-1", JSON.stringify([held]));
+    mocks.connected = true;
+    mocks.readSidebarState.mockImplementation(async () => ({
+      requestId: "req",
+      snapshot: { revision: 1, state: emptySidebarState() },
+    }));
+    mocks.changeSidebarState.mockImplementation(async () => ({
+      requestId: "req",
+      snapshot: { revision: 2, state: { ...emptySidebarState(), ...held } },
+    }));
+
+    // Online, but the host's server info has not said it files threads: the edit waits.
+    const { rerender } = renderHook(() => useSidebarSync(), { wrapper });
+    await waitFor(() => expect(useSidebarSyncStatus.getState().status).toBe("pending"));
+    expect(mocks.changeSidebarState).not.toHaveBeenCalled();
+
+    // The flag arrives. Nothing else changes: no new edit, no reconnect, no snapshot.
+    mocks.threadFolders = true;
+    rerender();
+    await waitFor(() =>
+      expect(mocks.changeSidebarState).toHaveBeenCalledWith({ type: "patch", patch: held }),
+    );
+    await waitFor(() => expect(useSidebarSyncStatus.getState().status).toBe("synced"));
   });
 
   it("reports Sidebar host is disconnected immediately on disconnect even after a transport error", async () => {
