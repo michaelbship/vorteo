@@ -42,6 +42,7 @@ import {
 import { PreviewsService } from "./previews/service.js";
 import { PreviewStore } from "./previews/store.js";
 import { resolveThreadExecutionNodeBinding, Session } from "./session.js";
+import { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
 import { OwnerCommandService } from "./owner-command/owner-command-service.js";
 import {
@@ -527,6 +528,7 @@ interface SessionForTestOptions {
   getDaemonTcpPort?: () => number | null;
   getDaemonTcpHost?: () => string | null;
   providerSnapshotManager?: ProviderSnapshotManager;
+  providerUsageService?: SessionOptions["providerUsageService"];
   hubExecutionAgents?: SessionOptions["hubExecutionAgents"];
   stt?: SessionOptions["stt"];
   voice?: SessionOptions["voice"];
@@ -673,6 +675,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     terminalManager: options.terminalManager ?? null,
     providerSnapshotManager:
       options.providerSnapshotManager ?? createProviderSnapshotManagerStub().manager,
+    providerUsageService: options.providerUsageService,
     hubExecutionAgents: options.hubExecutionAgents,
     serviceProxy: options.serviceProxy,
     scriptRuntimeStore: options.scriptRuntimeStore,
@@ -8047,4 +8050,64 @@ test("create-path node binding table stays fail-closed on absent field and block
   expect(resolveThreadExecutionNodeBinding({}, { attachedNodeIds: [] })).toEqual({
     attachedNodeIds: [],
   });
+});
+
+test("no-op provider.claude.upgrade_account.request preserves usage cache and provider snapshot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "paseo-session-upgrade-"));
+  try {
+    const creationId = "c9cb1157-4773-4c61-905a-3f4e8bbf30f3";
+    const providerId = `claude-account-${creationId}`;
+    const providers: Record<string, Record<string, unknown>> = {};
+    const messages: SessionOutboundMessage[] = [];
+    const usageService = new ProviderUsageService({
+      logger: pino({ level: "silent" }),
+      fetchers: [],
+    });
+    const invalidate = vi.spyOn(usageService, "invalidate");
+    const snapshotStub = createProviderSnapshotManagerStub();
+    const refreshSettingsSnapshot = vi.spyOn(snapshotStub.manager, "refreshSettingsSnapshot");
+
+    const session = createSessionForTest({
+      paseoHome: home,
+      messages,
+      providerSnapshotManager: snapshotStub.manager,
+      providerUsageService: usageService,
+      daemonConfigStore: {
+        get: () => ({ mcp: { injectIntoAgents: false }, providers }),
+        createProviderAccountBinding: async (id: string, binding: Record<string, unknown>) => {
+          providers[id] = binding;
+          return { mcp: { injectIntoAgents: false }, providers };
+        },
+      },
+    });
+
+    await session.handleMessage({
+      type: "provider.claude.upgrade_account.request",
+      requestId: "upgrade-1",
+      creationId,
+      name: "Claude 1",
+    });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith(providerId);
+    expect(refreshSettingsSnapshot).toHaveBeenCalledTimes(1);
+    expect(messages[0]).toEqual({
+      type: "provider.claude.upgrade_account.response",
+      payload: { requestId: "upgrade-1", providerId, name: "Claude 1" },
+    });
+
+    await session.handleMessage({
+      type: "provider.claude.upgrade_account.request",
+      requestId: "upgrade-2",
+      creationId,
+      name: "Claude 1",
+    });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(refreshSettingsSnapshot).toHaveBeenCalledTimes(1);
+    expect(messages[1]).toEqual({
+      type: "provider.claude.upgrade_account.response",
+      payload: { requestId: "upgrade-2", providerId, name: "Claude 1" },
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

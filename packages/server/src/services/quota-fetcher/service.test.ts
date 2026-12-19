@@ -257,6 +257,7 @@ describe("ProviderUsageService", () => {
           providerId: "glm",
           displayName: "GLM coding plan",
           status: "available",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
           planLabel: "GLM coding plan",
           windows: [
             {
@@ -538,6 +539,77 @@ describe("ProviderUsageService", () => {
     }
   });
 
+  it("respects back-off on automated forceRefresh calls and preserves reused reading timestamps", async () => {
+    let now = Date.parse("2026-06-19T00:00:00.000Z");
+    let calls = 0;
+    let rateLimited = false;
+    const firstAt = new Date(now).toISOString();
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      fetchers: [
+        {
+          providerId: "claude-one",
+          displayName: "Claude 1",
+          fetchUsage: async () => {
+            calls += 1;
+            if (rateLimited) {
+              return {
+                providerId: "claude-one",
+                displayName: "Claude 1",
+                status: "available",
+                fetchedAt: firstAt,
+                windows: [{ id: "weekly", label: "Weekly", usedPct: 20 }],
+                details: [
+                  {
+                    id: "claude-rate-limited",
+                    label: "Updates",
+                    value: "Claude is limiting usage checks. Retrying in 5m.",
+                  },
+                ],
+              };
+            }
+            return {
+              providerId: "claude-one",
+              displayName: "Claude 1",
+              status: "available",
+              fetchedAt: new Date(now).toISOString(),
+              windows: [{ id: "weekly", label: "Weekly", usedPct: 20 + calls }],
+            };
+          },
+        },
+      ],
+    });
+
+    const initial = await service.listUsage();
+    expect(initial.fetchedAt).toBe(firstAt);
+    expect(initial.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // Rate-limited response enters back-off while preserving the earlier reading's timestamp.
+    rateLimited = true;
+    now += 60_000;
+    const limited = await service.listUsage({ forceRefresh: true });
+    expect(calls).toBe(2);
+    expect(limited.fetchedAt).toBe(firstAt);
+    expect(limited.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // Automated forceRefresh calls (without userRefresh) must reuse the reading instead of polling.
+    now += 30_000;
+    const automated = await service.listUsage({ forceRefresh: true });
+    expect(calls).toBe(2);
+    expect(automated.fetchedAt).toBe(firstAt);
+    expect(automated.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // An explicit userRefresh still bypasses back-off and updates fetchedAt on success.
+    rateLimited = false;
+    now += 15_000;
+    const manual = await service.listUsage({ forceRefresh: true, userRefresh: true });
+    const manualAt = new Date(now).toISOString();
+    expect(calls).toBe(3);
+    expect(manual.fetchedAt).toBe(manualAt);
+    expect(manual.providers[0]?.fetchedAt).toBe(manualAt);
+  });
+
   it("serves cached usage for two minutes by default", async () => {
     let now = Date.parse("2026-06-19T00:00:00.000Z");
     let calls = 0;
@@ -690,6 +762,7 @@ describe("ProviderUsageService", () => {
           providerId: "codex",
           displayName: "Codex",
           status: "available",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
           planLabel: "Pro 20x",
           windows: [{ id: "weekly", label: "Weekly", usedPct: 29 }],
         },

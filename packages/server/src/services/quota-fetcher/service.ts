@@ -35,6 +35,20 @@ function failedReading(usage: ProviderUsage): "rate-limited" | "failed" | null {
   return null;
 }
 
+/**
+ * The newest reading time across available providers, falling back to `fallbackMs` when none
+ * reported one. Prevents a list rebuilt purely from reused readings from claiming to be fresh.
+ */
+function latestReadingAtMs(providers: readonly ProviderUsage[], fallbackMs: number): number {
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const provider of providers) {
+    if (provider.status !== "available" || !provider.fetchedAt) continue;
+    const at = Date.parse(provider.fetchedAt);
+    if (Number.isFinite(at) && at > latest) latest = at;
+  }
+  return Number.isFinite(latest) ? latest : fallbackMs;
+}
+
 export interface ProviderUsageServiceOptions {
   logger: Logger;
   fetchers?: ProviderUsageFetcher[];
@@ -216,9 +230,8 @@ export class ProviderUsageService {
   }
 
   /**
-   * `forceRefresh` bypasses the 2-minute list cache. A forced read from a client also skips
-   * back-off; the background sampler's never does. Only an explicit `userRefresh` bypasses a
-   * fetcher's `minPollIntervalMs` floor.
+   * `forceRefresh` bypasses the 2-minute list cache. Only an explicit `userRefresh` skips a
+   * provider's rate-limit back-off or a fetcher's `minPollIntervalMs` floor.
    */
   async listUsage(options?: {
     forceRefresh?: boolean;
@@ -239,8 +252,8 @@ export class ProviderUsageService {
       return this.inFlight;
     }
 
-    const respectBackoff = options?.background === true || options?.forceRefresh !== true;
     const userRefresh = options?.userRefresh === true;
+    const respectBackoff = !userRefresh;
     const request = this.fetchFreshUsage(nowMs, respectBackoff, userRefresh);
     this.inFlight = request;
     try {
@@ -319,6 +332,9 @@ export class ProviderUsageService {
           error: reason instanceof Error ? reason.message : String(reason),
         });
       }
+      if (usage.status === "available" && !usage.fetchedAt) {
+        usage = { ...usage, fetchedAt: new Date(nowMs).toISOString() };
+      }
       this.lastReading.set(fetcher.providerId, usage);
       this.lastFetchedAt.set(fetcher.providerId, nowMs);
       if (this.updateBackoff(fetcher.providerId, usage, nowMs)) fresh.push(usage);
@@ -331,8 +347,9 @@ export class ProviderUsageService {
     } catch (error) {
       this.logger.warn({ err: error }, "Could not record provider usage history");
     }
+    const listFetchedAtMs = latestReadingAtMs(providers, nowMs);
     const result = {
-      fetchedAt: new Date(nowMs).toISOString(),
+      fetchedAt: new Date(listFetchedAtMs).toISOString(),
       providers: this.history.attach(providers, nowMs),
     };
     if (generation === this.generation) this.cached = { fetchedAtMs: nowMs, result };
