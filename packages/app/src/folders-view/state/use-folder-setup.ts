@@ -16,7 +16,11 @@ import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { isDaemonFullyLoaded } from "./fully-loaded";
-import { isSetupAuthorityCurrent, refreshSetupDirectories } from "./setup-directory";
+import {
+  isSetupAuthorityCurrent,
+  refreshSetupDirectories,
+  runSetupForDaemons,
+} from "./setup-directory";
 import { setupInputForDaemon } from "./setup-input";
 
 interface SetupReadiness {
@@ -107,14 +111,16 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
 
     let cancelled = false;
     async function run(): Promise<void> {
+      const releases = [...connections.keys()].map((serverId) =>
+        runtime.acquireDirectoryDemand(serverId),
+      );
       const fresh = await refreshSetupDirectories(
         connections,
-        (serverId) => {
-          const release = runtime.acquireDirectoryDemand(serverId);
-          return runtime.refreshDirectories(serverId).finally(release);
-        },
+        (serverId) => runtime.refreshDirectories(serverId),
         readConnections,
-      );
+      ).finally(() => {
+        for (const release of releases) release();
+      });
       if (
         cancelled ||
         !fresh ||
@@ -141,35 +147,42 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
         ];
       });
 
-      for (const serverId of ready) {
-        const {
-          sidebarFolders,
-          itemFolder,
-          childOrder,
-          treeSetup = {},
-        } = useSidebarFolderStore.getState();
-        if (treeSetup[serverId] !== undefined) continue;
-        const input = setupInputForDaemon({ serverId, daemons, offlineServerIds });
-        if (!input) continue;
-        const { projectOrder, workspaceOrderByProject } = useSidebarOrderStore.getState();
-        const patch = planFolderSetup({
-          serverId,
-          at: new Date().toISOString(),
-          editId: newEditId(),
-          tree: { treeSetup },
-          existing: {
+      runSetupForDaemons({
+        serverIds: ready,
+        setup(serverId) {
+          const {
             sidebarFolders,
             itemFolder,
             childOrder,
-            projectOrder,
-            workspaceOrderByProject,
-          },
-          ...input,
-        });
-        if (patch && !commitFolderSetup(patch, commitSidebarPatch)) {
+            treeSetup = {},
+          } = useSidebarFolderStore.getState();
+          if (treeSetup[serverId] !== undefined) return;
+          const input = setupInputForDaemon({ serverId, daemons, offlineServerIds });
+          if (!input) return;
+          const { projectOrder, workspaceOrderByProject } = useSidebarOrderStore.getState();
+          const patch = planFolderSetup({
+            serverId,
+            at: new Date().toISOString(),
+            editId: newEditId(),
+            tree: { treeSetup },
+            existing: {
+              sidebarFolders,
+              itemFolder,
+              childOrder,
+              projectOrder,
+              workspaceOrderByProject,
+            },
+            ...input,
+          });
+          if (patch && !commitFolderSetup(patch, commitSidebarPatch)) {
+            toast.error(t("common.errors.unableToSave"));
+          }
+        },
+        onError(serverId, error) {
+          console.error("[FolderSidebar] set-up failed", { serverId, error });
           toast.error(t("common.errors.unableToSave"));
-        }
-      }
+        },
+      });
     }
     void run().catch((error: unknown) => {
       if (cancelled) return;

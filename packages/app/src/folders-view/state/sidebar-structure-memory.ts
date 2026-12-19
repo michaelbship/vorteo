@@ -32,10 +32,24 @@ export function createSidebarStructureMemory(storage: StateStorage) {
   );
   let hydrationPending = true;
   let answeredDuringHydration = false;
+  let writeGeneration = 0;
+  let writeFailed = false;
+
+  async function save(state: StructureMemory): Promise<void> {
+    const generation = ++writeGeneration;
+    writeFailed = false;
+    try {
+      await store.setState(state);
+    } catch (error) {
+      if (generation === writeGeneration) writeFailed = true;
+      throw error;
+    }
+  }
+
   async function hydrate(): Promise<void> {
     await store.persist.rehydrate();
     hydrationPending = false;
-    if (answeredDuringHydration) await store.setState(store.getState());
+    if (answeredDuringHydration) await save(store.getState());
   }
   const hydrated = hydrate();
 
@@ -43,9 +57,9 @@ export function createSidebarStructureMemory(storage: StateStorage) {
     if (authority.kind !== "answered") return;
     const { memory, authorityId } = store.getState();
     const next = rememberSidebarStructure(memory, serverId, authority);
-    if (next === memory && authorityId === serverId) return;
+    if (next === memory && authorityId === serverId && !writeFailed) return;
     if (hydrationPending) answeredDuringHydration = true;
-    await store.setState({ memory: next, authorityId: serverId });
+    await save({ memory: next, authorityId: serverId });
   }
 
   return { store, recordAnswer, hydrated };

@@ -7,7 +7,7 @@ import {
   type SidebarStructure,
 } from "@/folders-view/model/structure";
 import { readExecutionInstallation } from "@/execution-installation/policy";
-import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
+import { useHostRegistryLoaded, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSessionStore } from "@/stores/session-store";
 import { resolveSidebarAuthorityId } from "./sidebar-authority";
@@ -31,6 +31,11 @@ export function useSidebarStructure(): SidebarStructure {
   const serverInfo = useSessionStore((state) =>
     publishedHost ? state.sessions[publishedHost]?.serverInfo : undefined,
   );
+  const connection = useHostRuntimeSnapshot(serverId ?? "");
+  const onlineEpoch =
+    connection?.connectionStatus === "online"
+      ? `${connection.clientGeneration}:${connection.connectionEpoch}`
+      : null;
   const memory = useSidebarStructureMemory((state) => state.memory);
   let authority: SidebarAuthorityAnswer;
   if (!serverId && registryLoaded && hosts.length === 0) authority = { kind: "none" };
@@ -40,7 +45,7 @@ export function useSidebarStructure(): SidebarStructure {
   const threadFolders = serverInfo?.features?.threadFolders;
   const authorityKind = authority.kind;
   useEffect(() => {
-    if (serverId && authorityKind === "answered") {
+    if (onlineEpoch && serverId && authorityKind === "answered") {
       void recordSidebarAuthorityAnswer(serverId, {
         kind: "answered",
         features: { threadFolders },
@@ -48,7 +53,7 @@ export function useSidebarStructure(): SidebarStructure {
         console.error("[FolderSidebar] capability memory could not be saved", error);
       });
     }
-  }, [serverId, authorityKind, threadFolders]);
+  }, [serverId, authorityKind, threadFolders, onlineEpoch]);
 
   return sidebarStructure({ demo, authority, remembered: serverId ? memory[serverId] : undefined });
 }
