@@ -9,6 +9,7 @@ import { X } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { formatPrTabLabel } from "@/git/pull-request-panel";
 import {
+  resolveRequestedRightSidebarWidth,
   usePanelStore,
   selectIsCompactFileExplorerOpen,
   type ExplorerTab,
@@ -176,10 +177,12 @@ export function NativeExplorerSidebarDock({
   const insets = useSafeAreaInsets();
   const isOpen = usePanelStore(selectIsCompactFileExplorerOpen);
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
-  const storedWidth = useWorkspaceLayoutStore(
+  const globalRightSidebarWidth = usePanelStore((state) => state.rightSidebarWidth);
+  const setRightSidebarWidth = usePanelStore((state) => state.setRightSidebarWidth);
+  const legacyWidth = useWorkspaceLayoutStore(
     (state) => state.explorerSidebarWidthByWorkspace[persistenceKey],
   );
-  const resizeExplorerSidebar = useWorkspaceLayoutStore((state) => state.resizeExplorerSidebar);
+  const storedWidth = resolveRequestedRightSidebarWidth(globalRightSidebarWidth, legacyWidth);
   const visibleWidth = resolveExplorerSidebarWidth({
     requestedWidth: storedWidth,
     containerWidth,
@@ -200,8 +203,8 @@ export function NativeExplorerSidebarDock({
   const showResizeGrip = useCallback(() => setResizePressed(true), []);
   const hideResizeGrip = useCallback(() => setResizePressed(false), []);
   const commitWidth = useCallback(
-    (width: number) => resizeExplorerSidebar(persistenceKey, width),
-    [persistenceKey, resizeExplorerSidebar],
+    (width: number) => setRightSidebarWidth(width),
+    [setRightSidebarWidth],
   );
   const resizeGesture = useMemo(
     () =>

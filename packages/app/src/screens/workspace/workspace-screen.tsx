@@ -1309,7 +1309,8 @@ function WorkspaceScreenContent({
     isCompact: isMobile,
     workspaceKey: persistenceKey,
   });
-  const [supportingCardsCollapsed, setSupportingCardsCollapsed] = useState(false);
+  const supportingCardsCollapsed = usePanelStore((state) => state.rightSidebarCollapsed);
+  const setSupportingCardsCollapsed = usePanelStore((state) => state.setRightSidebarCollapsed);
   const {
     collapsed: responsiveCardsCollapsed,
     reveal: revealSupportingCards,
@@ -1328,7 +1329,7 @@ function WorkspaceScreenContent({
           revealSupportingCards();
         }
       }),
-    [persistenceKey, revealSupportingCards],
+    [persistenceKey, revealSupportingCards, setSupportingCardsCollapsed],
   );
   const hasPullRequest = useWorkspacePullRequestDiscovery({
     workspaceKey: persistenceKey,
@@ -1443,7 +1444,13 @@ function WorkspaceScreenContent({
       isCompact: isMobile,
       workspaceKey: persistenceKey,
     });
-  }, [isMobile, persistenceKey, supportingCardsVisible, revealSupportingCards]);
+  }, [
+    isMobile,
+    persistenceKey,
+    supportingCardsVisible,
+    revealSupportingCards,
+    setSupportingCardsCollapsed,
+  ]);
   const paneFocusSuppressedRef = useRef(false);
   const resizeWorkspaceSplit = useWorkspaceLayoutStore((state) => state.resizeSplit);
   const reorderWorkspaceTabsInPane = useWorkspaceLayoutStore((state) => state.reorderTabsInPane);

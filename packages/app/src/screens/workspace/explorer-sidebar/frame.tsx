@@ -9,6 +9,7 @@ import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
+import { resolveRequestedRightSidebarWidth, usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useExplorerGeometry } from "./geometry";
 import type { ExplorerFrameProps } from "./frame-props";
@@ -27,13 +28,15 @@ function ExplorerFrameBase({
   const active = isWorkspaceActive && (overlay ? settledOpen : isOpen);
   const resizeEnabled = isWorkspaceActive && !overlay && isOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
-  const storedWidth = useWorkspaceLayoutStore(
+  const globalRightSidebarWidth = usePanelStore((state) => state.rightSidebarWidth);
+  const setRightSidebarWidth = usePanelStore((state) => state.setRightSidebarWidth);
+  const legacyWidth = useWorkspaceLayoutStore(
     (state) => state.explorerSidebarWidthByWorkspace[persistenceKey],
   );
-  const resize = useWorkspaceLayoutStore((state) => state.resizeExplorerSidebar);
+  const storedWidth = resolveRequestedRightSidebarWidth(globalRightSidebarWidth, legacyWidth);
   const onResize = useCallback(
-    (width: number) => resize(persistenceKey, width),
-    [persistenceKey, resize],
+    (width: number) => setRightSidebarWidth(width),
+    [setRightSidebarWidth],
   );
   const geometry = useExplorerGeometry({
     width: resolveExplorerSidebarWidth({ requestedWidth: storedWidth, containerWidth }),
