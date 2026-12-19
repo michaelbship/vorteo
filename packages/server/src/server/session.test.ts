@@ -8483,3 +8483,132 @@ test("no-op provider.claude.upgrade_account.request preserves usage cache and pr
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("create_agent_request with an explicit Node list needs the owner's app, like a later change (N4)", async () => {
+  const cwd = tmpdir();
+  const registeredNodes = [{ nodeId: "node_m5", fingerprint: "fp_m5_n4" }];
+  const executionNodes = {
+    listNodes: vi.fn(async () => registeredNodes),
+  } as unknown as NonNullable<SessionOptions["executionNodes"]>;
+
+  const attempt = async (opts: {
+    principalId: string | null;
+    clientType: "browser" | "mobile" | "cli" | "mcp" | "hub";
+    credential: "password" | "local" | "service" | "open" | "plugin" | null;
+    routed?: boolean;
+    hostLinked?: boolean;
+    attachedNodeIds: string[];
+  }) => {
+    const messages: SessionOutboundMessage[] = [];
+    const createAgent = vi.fn(async (config: Record<string, unknown>) => ({
+      id: "created-n4",
+      provider: "codex",
+      cwd,
+      lifecycle: "idle",
+      config,
+      labels: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      availableModes: [],
+      currentModeId: null,
+      pendingPermissions: new Map(),
+      attention: {
+        requiresAttention: false,
+        attentionReason: null,
+        attentionTimestamp: new Date(),
+      },
+    }));
+    const session = createSessionForTest({
+      messages,
+      principalId: opts.principalId,
+      clientType: opts.clientType,
+      executionNodes,
+      agentManager: {
+        createAgent,
+        getAgent: () => null,
+        getRegisteredProviderIds: () => ["codex"],
+        countActiveProviderSubagents: () => 0,
+      },
+      workspaceRegistry: {
+        get: vi.fn(async () => ({ id: "ws-1", projectId: "proj-1", cwd, name: "work" })),
+        list: vi.fn(async () => []),
+      },
+    });
+    const source = {};
+    if (opts.credential !== null) session.setSourceCredential(source, opts.credential);
+    if (opts.routed) session.setSourceRouted(source, true);
+    if (opts.hostLinked) session.setSourceHostLink(source, { producerServerId: "srv_remote" });
+    await session.handleMessage(
+      {
+        type: "create_agent_request",
+        requestId: "req-n4",
+        workspaceId: "ws-1",
+        config: { provider: "codex", cwd },
+        attachedNodeIds: opts.attachedNodeIds,
+        labels: {},
+      },
+      source,
+    );
+    const failed =
+      messages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed") ??
+      findByType(messages, "rpc_error");
+    return { createAgent, failed };
+  };
+
+  for (const denied of [
+    { principalId: "owner", clientType: "cli" as const, credential: "local" as const },
+    { principalId: "owner", clientType: "cli" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "mcp" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "hub" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "open" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "plugin" as const },
+    {
+      principalId: "service:svc_1",
+      clientType: "browser" as const,
+      credential: "service" as const,
+    },
+    {
+      principalId: "owner",
+      clientType: "browser" as const,
+      credential: "password" as const,
+      routed: true,
+    },
+    {
+      principalId: "owner",
+      clientType: "browser" as const,
+      credential: "password" as const,
+      hostLinked: true,
+    },
+  ]) {
+    const res = await attempt({ ...denied, attachedNodeIds: ["node_m5"] });
+    expect(res.failed, JSON.stringify(denied)).toBeDefined();
+    expect(res.createAgent, JSON.stringify(denied)).not.toHaveBeenCalled();
+  }
+
+  // An empty list only narrows, so any caller may send it.
+  const empty = await attempt({
+    principalId: "owner",
+    clientType: "cli",
+    credential: "local",
+    attachedNodeIds: [],
+  });
+  expect(empty.failed).toBeUndefined();
+  expect(empty.createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ attachedNodeIds: [] }),
+    undefined,
+    expect.anything(),
+  );
+
+  const owner = await attempt({
+    principalId: "owner",
+    clientType: "browser",
+    credential: "password",
+    attachedNodeIds: ["node_m5"],
+  });
+  expect(owner.failed).toBeUndefined();
+  expect(owner.createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({ attachedNodeIds: ["node_m5"] }),
+    undefined,
+    expect.anything(),
+  );
+});

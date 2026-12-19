@@ -9891,11 +9891,25 @@ export class AgentManager {
       };
     }
     const stored = await this.registry?.get(agentId);
-    if (!stored?.config) return null;
+    if (!stored) return null;
+    // A parent stored without settings holds no Nodes; lifecycle-command reads it the same way.
     return {
-      attachedNodeIds: stored.config.attachedNodeIds ?? [],
+      attachedNodeIds: stored.config?.attachedNodeIds ?? [],
       nextParentId: nodeParent(stored),
     };
+  }
+
+  private narrowChildNodesAgainstLiveAncestors(child: ManagedAgent): void {
+    if (child.config.nodePolicy?.independent || !child.config.attachedNodeIds?.length) return;
+    const visited = new Set<string>([child.id]);
+    let cursor = nodeParent(child);
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const parent = this.agents.get(cursor);
+      if (!parent) return;
+      intersectChildNodeBindingWithParent(child.config, parent.config.attachedNodeIds ?? []);
+      cursor = nodeParent(parent);
+    }
   }
 
   private async narrowChildNodesAgainstAncestors(
@@ -12237,9 +12251,21 @@ export class AgentManager {
         await authorityWrite;
         this.assertRegistrationCanFinish();
       }
+      // A detach on an ancestor while this child's provider was starting is in no record the
+      // cascade reads yet, so narrow the child against its chain as it is now.
+      await this.narrowChildNodesAgainstAncestors(
+        resolvedAgentId,
+        managed.config,
+        nodeParent(managed) ?? undefined,
+        null,
+      );
+      this.assertRegistrationCanFinish();
       // Take the current grant immediately before publication so a detach during
       // provider startup cannot be undone by an earlier copy of the parent config.
       if (options?.inheritWorkerNodes) this.inheritWorkerNodes(managed);
+      // Live ancestors once more with no await before the child is listed: from here on the
+      // cascade sees the child.
+      this.narrowChildNodesAgainstLiveAncestors(managed);
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       void this.deliverPendingAnswers(resolvedAgentId).catch((error: unknown) => {

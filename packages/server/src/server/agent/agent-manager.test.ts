@@ -22664,3 +22664,186 @@ test("automatic recovery preserves a manual stop marker while ordinary manual pr
     await f.cleanup();
   }
 });
+
+function nodeScopeIds(
+  agent: { config?: { attachedNodeIds?: string[] } | null } | undefined | null,
+) {
+  return agent?.config?.attachedNodeIds ?? [];
+}
+
+test("a child resumed under a stored parent with no saved settings ends with zero Nodes (N9)", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-node-null-parent-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const parent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node_a"] },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const child = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node_a"] },
+      undefined,
+      {
+        workspaceId: undefined,
+        labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+        createdByAgentId: parent.id,
+      },
+    );
+    const handle = child.persistence!;
+    await manager.closeAgent(child.id);
+    await manager.closeAgent(parent.id);
+    await storage.flush();
+    const parentRecord = (await storage.get(parent.id))!;
+    await storage.upsert({ ...parentRecord, config: null });
+    await storage.flush();
+
+    const resumed = await manager.resumeAgentFromPersistence(handle, { cwd: workdir }, child.id, {
+      labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+      createdByAgentId: parent.id,
+    });
+    expect(nodeScopeIds(resumed)).toEqual([]);
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a parent detach while a child is still starting reaches the child (N12)", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-node-late-child-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let gateChild = false;
+  let reached!: () => void;
+  const reachedGate = new Promise<void>((resolve) => (reached = resolve));
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      if (gateChild) {
+        reached();
+        await released;
+      }
+      return super.createSession(config);
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const parent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node_a", "node_b"] },
+      undefined,
+      { workspaceId: undefined },
+    );
+    gateChild = true;
+    const starting = manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node_a"] },
+      undefined,
+      {
+        workspaceId: undefined,
+        labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+        createdByAgentId: parent.id,
+      },
+    );
+    await reachedGate;
+    await manager.updateAgentMetadata(parent.id, { attachedNodeIds: ["node_b"] });
+    release();
+    const child = await starting;
+    expect(nodeScopeIds(manager.getAgent(child.id))).toEqual([]);
+    await manager.flush();
+    expect(nodeScopeIds(await storage.get(child.id))).toEqual([]);
+  } finally {
+    release();
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a thread resumed with its provider session on a new manager keeps its stored Nodes (row 37)", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-node-resume-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const first = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const second = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const created = await first.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        attachedNodeIds: ["node_a", "node_b"],
+        primaryNodeId: "node_b",
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await first.closeAgent(created.id);
+    await storage.flush();
+    const handle = (await storage.get(created.id))?.persistence;
+    expect(handle).toBeTruthy();
+
+    const resumed = await second.resumeAgentFromPersistence(handle!, { cwd: workdir }, created.id);
+    expect(resumed.config).toMatchObject({
+      attachedNodeIds: ["node_a", "node_b"],
+      primaryNodeId: "node_b",
+    });
+  } finally {
+    for (const manager of [first, second])
+      for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a stored child with no provider session keeps a parent detach when opened (N13)", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-node-stored-child-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const parent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node_a", "node_b"] },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const child = await manager.createAgent(
+      { provider: "codex", cwd: workdir, attachedNodeIds: ["node_a", "node_b"] },
+      undefined,
+      {
+        workspaceId: undefined,
+        labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+        createdByAgentId: parent.id,
+      },
+    );
+    await manager.closeAgent(child.id);
+    await storage.flush();
+    const childRecord = (await storage.get(child.id))!;
+    await storage.upsert({ ...childRecord, persistence: null });
+    await storage.flush();
+
+    await manager.updateAgentMetadata(parent.id, { attachedNodeIds: ["node_b"] });
+    await storage.flush();
+    expect(nodeScopeIds(await storage.get(child.id))).toEqual(["node_b"]);
+
+    const deps = { agentManager: manager, agentStorage: storage, logger };
+    const opened = await ensureAgentLoaded(child.id, deps);
+    expect(nodeScopeIds(opened)).toEqual(["node_b"]);
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

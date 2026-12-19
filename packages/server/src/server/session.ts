@@ -5642,6 +5642,33 @@ export class Session {
     );
   }
 
+  /**
+   * Attaching Nodes when a thread is created is the same act as attaching them later, so it
+   * needs the same caller as update_agent_request. A thread started by another thread is held
+   * to that thread's Nodes instead (resolveThreadExecutionNodeBinding). An empty list only
+   * narrows, so any caller may send it.
+   */
+  private assertMayAttachExecutionNodesAtCreate(
+    request: {
+      callerAgentId?: string;
+      attachedNodeIds?: readonly string[];
+      primaryNodeId?: string;
+    },
+    source: object | undefined,
+  ): void {
+    if (request.callerAgentId) return;
+    const asksForNodes =
+      (request.attachedNodeIds?.length ?? 0) > 0 || Boolean(request.primaryNodeId?.trim());
+    if (!asksForNodes || this.canMutateExecutionNodes(source)) return;
+    this.sessionLogger.warn(
+      { clientType: this.clientType, nodeCount: request.attachedNodeIds?.length ?? 0 },
+      "Refused execution Nodes on thread create from a caller other than the owner's app",
+    );
+    throw new Error(
+      "Only a direct, password-authenticated owner app session can attach execution nodes to a thread.",
+    );
+  }
+
   private async handleUpdateAgentRequest(
     agentId: string,
     name: string | undefined,
@@ -7244,6 +7271,7 @@ export class Session {
       env,
     } = msg;
     this.assertMayRequestToolAccess(config);
+    this.assertMayAttachExecutionNodesAtCreate(msg, source);
     const forwardedGovernance = this.admitForwardedGovernance(msg, source);
     this.sessionLogger.info(
       { cwd: config.cwd, provider: config.provider, worktreeName },
