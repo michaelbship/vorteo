@@ -16,15 +16,13 @@ interface DirectoryThread {
 
 type RenderThread = (thread: DirectoryThread) => ReactNode;
 
-function DirectoryBranch({
-  node,
-  depth,
-  renderThread,
-}: {
+interface DirectoryBranchProps {
   node: DirectoryNode;
   depth: number;
   renderThread: RenderThread;
-}) {
+}
+
+function DirectoryBranch({ node, depth, renderThread }: DirectoryBranchProps) {
   return (
     <View>
       <View style={[sidebarContainerRowStyles.row, sidebarIndentStyle(depth)]}>
@@ -51,26 +49,24 @@ function DirectoryBranch({
   );
 }
 
-function DaemonDirectories({
-  serverId,
-  renderThread,
-}: {
+interface DaemonDirectoriesProps {
   serverId: string;
   renderThread: RenderThread;
-}) {
+}
+
+function DaemonDirectories({ serverId, renderThread }: DaemonDirectoriesProps) {
   const { nodes } = useDirectories(serverId);
   return nodes.map((node) => (
     <DirectoryBranch key={node.key} node={node} depth={0} renderThread={renderThread} />
   ));
 }
 
-export function ByDirectoryList({
-  serverIds,
-  renderThread,
-}: {
+interface ByDirectoryListProps {
   serverIds: readonly string[];
   renderThread: RenderThread;
-}) {
+}
+
+export function ByDirectoryList({ serverIds, renderThread }: ByDirectoryListProps) {
   return serverIds.map((serverId) => (
     <DaemonDirectories key={serverId} serverId={serverId} renderThread={renderThread} />
   ));

@@ -18,7 +18,7 @@ import { buildHostWorkspaceRoute, buildOpenProjectRoute } from "@/utils/host-rou
 
 import type { DirectoryNode } from "./by-directory";
 import { planDirectoryMerge, runDirectoryAction, type DirectoryAction } from "./directory-actions";
-import { mayArchiveEmptyRecord, planMerge } from "./merge-plan";
+import { mayArchiveEmptyRecord } from "./merge-plan";
 import { useDirectories } from "./use-directories";
 import { DIRECTORY_KIND_LABELS, DIRECTORY_WORDS as words, threadCount } from "./words";
 
@@ -27,7 +27,7 @@ interface DirectoryRowsProps {
   depth: number;
   busy: boolean;
   canReadEmptyRecords: boolean;
-  agents: readonly Agent[];
+  agents: ReadonlyMap<string, Agent> | undefined;
   occupiedRecords: ReadonlySet<string>;
   records: ReadonlyMap<string, WorkspaceDescriptor> | undefined;
   onAction: (action: DirectoryAction) => void;
@@ -42,6 +42,10 @@ function DirectoryRows({ nodes, depth, ...rowProps }: DirectoryRowsProps) {
   ));
 }
 
+interface DirectoryRowProps extends Omit<DirectoryRowsProps, "nodes"> {
+  node: DirectoryNode;
+}
+
 function DirectoryRow({
   node,
   depth,
@@ -51,17 +55,25 @@ function DirectoryRow({
   occupiedRecords,
   records,
   onAction,
-}: Omit<DirectoryRowsProps, "nodes"> & { node: DirectoryNode }) {
+}: DirectoryRowProps) {
   const showRecords = node.recordIds.length > 1;
-  const mayMerge = planMerge({ node, agents: [] }).kind === "plan";
+  const plan = useMemo(() => {
+    if (!agents || node.kind === "worktree" || node.recordIds.length < 2) return null;
+    const directoryAgents: Agent[] = [];
+    for (const id of node.threadIds) {
+      const agent = agents.get(id);
+      if (agent) directoryAgents.push(agent);
+    }
+    return planDirectoryMerge(node, directoryAgents);
+  }, [agents, node]);
+  const mergePlan = plan?.kind === "plan" && plan.moves.length > 0 ? plan : null;
   const emptyRecords = canReadEmptyRecords
     ? node.recordIds.slice(1).filter((id) => !occupiedRecords.has(id))
     : [];
 
   const merge = useCallback(() => {
-    const plan = planDirectoryMerge(node, agents);
-    if (plan.kind === "plan") onAction({ kind: "merge", node, plan });
-  }, [node, agents, onAction]);
+    if (mergePlan) onAction({ kind: "merge", node, plan: mergePlan });
+  }, [node, mergePlan, onAction]);
   const openDirectory = useCallback(() => {
     router.push(buildHostWorkspaceRoute(node.serverId, node.recordIds[0]));
   }, [node]);
@@ -86,7 +98,7 @@ function DirectoryRow({
             <Text style={styles.metadata}>
               {node.recordIds.length} {words.records}
             </Text>
-            {mayMerge && (
+            {mergePlan && (
               <Button variant="outline" disabled={busy} onPress={merge}>
                 {words.merge}
               </Button>
@@ -108,19 +120,15 @@ function DirectoryRow({
   );
 }
 
-function EmptyRecord({
-  node,
-  depth,
-  busy,
-  record,
-  onAction,
-}: {
+interface EmptyRecordProps {
   node: DirectoryNode;
   depth: number;
   busy: boolean;
   record: WorkspaceDescriptor | undefined;
   onAction: (action: DirectoryAction) => void;
-}) {
+}
+
+function EmptyRecord({ node, depth, busy, record, onAction }: EmptyRecordProps) {
   const archive = useCallback(() => {
     if (record) onAction({ kind: "archive", node, recordId: record.id });
   }, [node, record, onAction]);
@@ -152,14 +160,13 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
   const records = useSessionStore((state) => state.sessions[serverId]?.workspaces);
   const hydrated = useSessionStore((state) => state.sessions[serverId]?.hasHydratedWorkspaces);
   const directoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
-  const agentList = useMemo(() => [...(agents?.values() ?? [])], [agents]);
   const occupiedRecords = useMemo(() => {
     const occupied = new Set<string>();
-    for (const agent of agentList) {
+    for (const agent of agents?.values() ?? []) {
       if (!agent.archivedAt && agent.workspaceId !== undefined) occupied.add(agent.workspaceId);
     }
     return occupied;
-  }, [agentList]);
+  }, [agents]);
 
   const inFlight = useRef(false);
   const [feedback, setFeedback] = useState({ pending: false, message: "" });
@@ -207,7 +214,7 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
           depth={0}
           busy={feedback.pending}
           canReadEmptyRecords={hydrated === true && directoryStatus === "ready"}
-          agents={agentList}
+          agents={agents}
           occupiedRecords={occupiedRecords}
           records={records}
           onAction={submit}
