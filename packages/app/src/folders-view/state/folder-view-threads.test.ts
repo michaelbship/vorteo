@@ -1,0 +1,124 @@
+import { expect, it } from "vitest";
+import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import type { Agent } from "@/stores/session-store";
+import { toFolderSidebarThreads } from "./folder-view-threads";
+
+function space(
+  serverId: string,
+  workspaceKind: SidebarWorkspaceEntry["workspaceKind"],
+): SidebarWorkspaceEntry {
+  return {
+    serverId,
+    workspaceKey: `${serverId}:space`,
+    workspaceId: "space",
+    projectViewKey: `${serverId}:project`,
+    projectName: "Redwood Homes",
+    projectKind: "git",
+    workspaceKind,
+    workspaceDirectory: "/repo",
+    workspaceDirectoryLabel: "/repo",
+    name: "Oak St Kitchen",
+    title: null,
+    statusBucket: "done",
+    statusEnteredAt: null,
+    currentBranch: null,
+    archivingAt: null,
+    diffStat: null,
+    prHint: null,
+    archiveHasUncommittedChanges: null,
+    archiveUnpushedCommitCount: null,
+    scripts: [],
+    hasRunningScripts: false,
+  };
+}
+
+function thread(serverId: string): Agent {
+  const at = new Date("2026-01-01T00:00:00.000Z");
+  return {
+    serverId,
+    id: "thread",
+    workspaceId: "space",
+    provider: "codex",
+    status: "idle",
+    turn: { phase: "idle", cancellationRequestId: null },
+    createdAt: at,
+    updatedAt: at,
+    lastUserMessageAt: null,
+    lastActivityAt: at,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Cabinet measurements",
+    cwd: "/repo",
+    model: null,
+    parentAgentId: null,
+    labels: {},
+  };
+}
+
+it("uses the Project key for a thread in a worktree", () => {
+  const entry = space("host-a", "worktree");
+  const agent = thread(entry.serverId);
+  const threads = toFolderSidebarThreads({
+    agentsByServer: new Map([[entry.serverId, new Map([[agent.id, agent]])]]),
+    workspaceEntries: new Map([[entry.workspaceKey, entry]]),
+  });
+  expect(threads).toMatchObject([
+    {
+      id: agent.id,
+      spaceId: entry.workspaceId,
+      projectKey: entry.projectViewKey,
+      directoryKey: entry.projectViewKey,
+      worktree: true,
+      row: { agentId: agent.id },
+    },
+  ]);
+});
+
+it("keeps threads with the same ID on different daemons", () => {
+  const spaces = [space("host-a", "checkout"), space("host-b", "checkout")];
+  const agentsByServer = new Map(
+    spaces.map(({ serverId }) => {
+      const agent = thread(serverId);
+      return [serverId, new Map([[agent.id, agent]])];
+    }),
+  );
+  const threads = toFolderSidebarThreads({
+    agentsByServer,
+    workspaceEntries: new Map(spaces.map((entry) => [entry.workspaceKey, entry])),
+  });
+  expect(threads.map(({ serverId, id }) => [serverId, id])).toEqual([
+    ["host-a", "thread"],
+    ["host-b", "thread"],
+  ]);
+});
+
+it("skips a row whose agent cannot be looked up by its ID", () => {
+  const entry = space("host-a", "checkout");
+  const agent = thread(entry.serverId);
+  const threads = toFolderSidebarThreads({
+    agentsByServer: new Map([[entry.serverId, new Map([["stale-key", agent]])]]),
+    workspaceEntries: new Map([[entry.workspaceKey, entry]]),
+  });
+  expect(threads).toEqual([]);
+});
+
+it("files a thread in a managed Space under the visible Space", () => {
+  const entry = space("host-a", "checkout");
+  const agent = { ...thread(entry.serverId), workspaceId: "managed-space" };
+  const threads = toFolderSidebarThreads({
+    agentsByServer: new Map([[entry.serverId, new Map([[agent.id, agent]])]]),
+    workspaceEntries: new Map([[entry.workspaceKey, entry]]),
+    managedWorkspaceIdsByKey: new Map([[entry.workspaceKey, ["managed-space"]]]),
+  });
+  expect(threads).toMatchObject([{ id: agent.id, spaceId: entry.workspaceId }]);
+});
