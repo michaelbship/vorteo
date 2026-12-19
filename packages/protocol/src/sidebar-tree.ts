@@ -8,6 +8,7 @@ import type {
   SidebarState,
   SidebarStatePatch,
   SidebarTreeFolder,
+  SidebarTreeFolderEdit,
   SidebarTreeSetup,
 } from "./sidebar-state.js";
 
@@ -125,6 +126,8 @@ export function validateSidebarTreePatch(patch: SidebarStatePatch): void {
   assertWellFormed(patch.treeFolders);
   for (const setup of Object.values(patch.createIfAbsent ?? {}))
     assertWellFormed(setup.treeFolders);
+  for (const [id, edit] of Object.entries(patch.treeFolderEdits ?? {}))
+    if (edit.parentId === id) throw new SidebarFolderPatchError(id, "own_parent");
 }
 
 function containerKey(folderId: string | null): string {
@@ -135,7 +138,6 @@ function applyOneSetup(
   state: SidebarState,
   serverId: string,
   setup: SidebarTreeSetup,
-  removedInPatch: Record<string, unknown> | undefined,
 ): SidebarState {
   const treeFolders: TreeFolders = { ...state.treeFolders };
   const forward: Record<string, string | null> = { ...state.folderForward };
@@ -145,23 +147,12 @@ function applyOneSetup(
     return followed.kind === "folder" ? followed.id : null;
   }
   // A folder that exists keeps its record, and one that was folded away stays folded away.
-  const absent = Object.values(setup.treeFolders).filter(
+  const created = Object.values(setup.treeFolders).filter(
     (folder) => !has(treeFolders, folder.id) && !has(forward, folder.id),
   );
-  // One device can queue a set-up and then remove one of its folders before either is sent.
-  // The two reach the Host as one patch; the removal still wins.
-  function isRemoved(id: string): boolean {
-    return has(removedInPatch, id) && removedInPatch?.[id] === null;
-  }
-  const created = absent.filter((folder) => !isRemoved(folder.id));
   for (const folder of created) treeFolders[folder.id] = folder;
   for (const folder of created)
     treeFolders[folder.id] = { ...folder, parentId: landing(folder.parentId) };
-  let wroteForward = false;
-  for (const folder of absent.filter((entry) => isRemoved(entry.id))) {
-    forward[folder.id] = landing(folder.parentId);
-    wroteForward = true;
-  }
   const createdIds = new Set(created.map((folder) => folder.id));
   const createdEntries = new Set(created.map((folder) => sidebarFolderEntry(folder.id)));
 
@@ -192,7 +183,6 @@ function applyOneSetup(
     treeOrder,
     treePinned,
     folderPlaces,
-    ...(wroteForward ? { folderForward: forward } : {}),
     treeSetup: { ...state.treeSetup, [serverId]: { at: setup.at } },
   };
 }
@@ -204,27 +194,91 @@ function applyOneSetup(
 export function applySidebarTreeSetups(
   state: SidebarState,
   setups: Record<string, SidebarTreeSetup>,
-  removedInPatch?: Record<string, unknown>,
 ): SidebarState {
   let next = state;
   for (const serverId of Object.keys(setups).sort()) {
     if (has(next.treeSetup, serverId)) continue;
-    next = applyOneSetup(next, serverId, setups[serverId]!, removedInPatch);
+    next = applyOneSetup(next, serverId, setups[serverId]!);
   }
   return next;
 }
 
+/** What the Host knows a tree folder holds now: its child folders and its saved thread entries. */
+function knownContents(state: SidebarState, folderId: string): string[] {
+  const children = Object.values(state.treeFolders ?? {})
+    .filter((folder) => folder.parentId === folderId)
+    .map((folder) => sidebarFolderEntry(folder.id));
+  const threads = (state.treeOrder?.[sidebarFolderEntry(folderId)] ?? []).filter((entry) =>
+    entry.startsWith("thread:"),
+  );
+  return [...children, ...threads];
+}
+
+function isExpectedRemoval(state: SidebarState, patch: SidebarStatePatch, id: string): boolean {
+  if (!has(patch.removeExpecting, id)) return true;
+  const expected = new Set(patch.removeExpecting?.[id]?.entries);
+  return knownContents(state, id).every((entry) => expected.has(entry));
+}
+
 /**
- * True when applying the patch's set-ups to this state would write one. It judges the markers
- * as applying the patch does: the patch's own `treeSetup` edits come first.
+ * Decides which of a patch's whole-record tree writes the Host takes, against the state they
+ * arrive at. The rest of the patch is untouched.
+ *
+ * | Write                                                          | Taken? |
+ * | -------------------------------------------------------------- | ------ |
+ * | A record for an id that has a forward (the folder was removed) | Only when `restoreFolders` names the id |
+ * | A removal with `removeExpecting`, when the folder holds a child folder or a thread entry it does not name | No: the folder, its order, place and pin stay |
+ * | A removal with `removeExpecting` that names all the folder holds, or more | Yes |
+ * | Any other record or removal                                    | Yes, as before |
+ */
+export function admitSidebarTreeWrites(
+  state: SidebarState,
+  patch: SidebarStatePatch,
+): SidebarStatePatch {
+  if (!patch.treeFolders) return patch;
+  const restored = new Set(patch.restoreFolders);
+  const treeFolders: NonNullable<SidebarStatePatch["treeFolders"]> = {};
+  for (const [id, folder] of Object.entries(patch.treeFolders)) {
+    const taken =
+      folder === null
+        ? isExpectedRemoval(state, patch, id)
+        : !has(state.folderForward, id) || restored.has(id);
+    if (taken) treeFolders[id] = folder;
+  }
+  return { ...patch, treeFolders };
+}
+
+/** Sets only the fields each edit gives, on folders that exist. Other entries are ignored. */
+export function applySidebarTreeEdits(
+  state: SidebarState,
+  edits: Record<string, SidebarTreeFolderEdit>,
+): SidebarState {
+  const treeFolders: TreeFolders = { ...state.treeFolders };
+  let edited = false;
+  for (const [id, edit] of Object.entries(edits)) {
+    const folder = has(treeFolders, id) ? treeFolders[id] : undefined;
+    if (!folder) continue;
+    treeFolders[id] = {
+      ...folder,
+      ...(edit.name !== undefined ? { name: edit.name } : {}),
+      ...(edit.parentId !== undefined ? { parentId: edit.parentId } : {}),
+    };
+    edited = true;
+  }
+  return edited ? { ...state, treeFolders } : state;
+}
+
+/**
+ * True when applying the patch's set-ups to this state would write one. A set-up is applied
+ * before the rest of its patch, so only the stored markers decide, never the patch's own
+ * `treeSetup` edits.
  */
 export function sidebarPatchRunsTreeSetup(
   state: SidebarState | null,
   patch: SidebarStatePatch,
 ): boolean {
-  const markers: Record<string, unknown> = { ...state?.treeSetup, ...patch.treeSetup };
   return Object.keys(patch.createIfAbsent ?? {}).some(
-    (serverId) => !has(markers, serverId) || markers[serverId] === null,
+    (serverId) => !has(state?.treeSetup, serverId),
   );
 }
 
@@ -412,7 +466,13 @@ export function normalizeSidebarTree(input: {
     if (folder.parentId !== null && !has(repair.folders, folder.parentId))
       repair.folders[folder.id] = { ...folder, parentId: null };
   }
-  const changed = new Set(patched.filter(([, folder]) => folder !== null).map(([id]) => id));
+  // The move this patch made yields in a cycle, whether it came as a record or as an edit.
+  const changed = new Set([
+    ...patched.filter(([, folder]) => folder !== null).map(([id]) => id),
+    ...Object.entries(patch.treeFolderEdits ?? {})
+      .filter(([, edit]) => edit.parentId !== undefined)
+      .map(([id]) => id),
+  ]);
   breakTreeCycles(repair.folders, previousFolders, changed);
   pruneMissingTreeFolders(repair);
 

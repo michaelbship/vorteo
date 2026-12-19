@@ -678,11 +678,37 @@ order. A stored file that already holds a longer list is read with the list boun
 being refused. Applying a patch that changes nothing leaves the stored text unchanged, so a
 set-up sent again writes nothing.
 
-A set-up and the removal of one of its folders can reach the Host as one patch, when a device
-queued both before sending. The removal wins: the folder is not made and gets a forward to its
-planned parent. A folder created and removed again before either was sent reaches the Host only
-as a removal of an id it never knew, so no forward is written; a client that files a thread in
-a folder it has not yet saved must send the creation first.
+Applying a patch that carries `createIfAbsent` is exactly applying `{ createIfAbsent }` alone
+and then the rest of the patch to the result, on the Host and in a client's own preview alike.
+So a folder the set-up makes and the same patch removes is removed as an existing folder is: it
+leaves a forward and loses its place, pin and order. A `treeSetup` edit beside a set-up comes
+after it. A folder created and removed again before either was sent reaches the Host only as a
+removal of an id it never knew, so no forward is written; a client that files a thread in a
+folder it has not yet saved must send the creation first.
+
+Three more patch fields guard the tree against late and competing writes
+(`COMPAT(threadFolders)`, added 2026-12-19). They travel on a patch only, are never stored, and
+older Hosts strip them, so a client sends them only when the capability is advertised. Inside
+one patch the order is: the set-up; whole-record `treeFolders` writes and removals; field
+edits; then repair.
+
+- `restoreFolders`: folder ids. A whole-record `treeFolders` write for an id that has a forward
+  is dropped, and the rest of the patch applies, unless the same patch names the id here. Only
+  then is the folder made again and its forward removed. This stops a late write from bringing
+  a removed folder back by accident. It is owner-only on the Host, like `createIfAbsent`. Two
+  patches merge to the union, order kept.
+- `treeFolderEdits`: folder id to `{ name?, parentId? }`. For a folder that exists after the
+  whole-record writes, only the fields given are set; an entry for any other id is ignored and
+  creates nothing. A late rename therefore cannot undo a newer move. Two patches merge per id,
+  field by field, the later field winning; a later whole-record write or removal of the same id
+  discards the earlier edit. An edit obeys the same repair as a whole-record move, and one that
+  names the folder as its own parent is rejected. Anyone who may write `treeFolders` may edit.
+- `removeExpecting`: folder id to `{ entries }`, beside `treeFolders[id]: null`. The Host works
+  out what it knows the folder holds: `folder:<childId>` for each folder whose parent it is, and
+  each `thread:` entry of its saved order. If any of those is missing from `entries`, that one
+  removal is dropped (the folder, its order, place and pin stay) and the rest of the patch
+  applies. Naming more than the Host knows is fine. A removal without it behaves as before. Two
+  patches merge per id, the later winning.
 
 The folder label needs the owner principal as well as the app's kind of client, the same as a
 place. Both read the client kind of the socket that sent the request, so a resumed session's

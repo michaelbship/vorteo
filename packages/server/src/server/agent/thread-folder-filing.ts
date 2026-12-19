@@ -29,7 +29,8 @@ import { assertNoReservedLabels, isOwnerAppClient } from "./lead-launch/fence.js
  * | F10 | The folder id names no folder (removed, or its Host is off)           | Stored as given; readers follow forwards, and an id nobody knows leaves the thread filed by rule | not checked here |
  * | F11 | The owner files an archived or stored thread                          | Allow, as F1; the label reaches the stored record and survives restore | session |
  * | F12 | Anyone but the owner's app, as the owner, sets a place, runs the      | Those keys are dropped; the rest of the change applies | admitSidebarChange |
- * |     | folder sidebar's set-up, marks it run or archives a folder            |         |       |
+ * |     | folder sidebar's set-up, marks it run, archives a folder or brings a  |         |       |
+ * |     | removed folder back                                                   |         |       |
  * | F15 | Any client, the owner's app included, writes a removed folder's       | That key is dropped; only the Host's repair writes forwards | admitSidebarChange |
  * |     | forward                                                               |         |       |
  * | F16 | An agent names a folder for a thread it starts on another daemon      | Refuse, plainly; the thread is filed by rule there | assertFolderIdStaysLocal |
@@ -127,6 +128,7 @@ const OWNER_ONLY_SIDEBAR_KEYS = [
   "treeArchived",
   "treeSetup",
   "createIfAbsent",
+  "restoreFolders",
 ] as const;
 
 /** Row F12: the one owner check for sidebar writes. */

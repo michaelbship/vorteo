@@ -649,12 +649,20 @@ describe("what the Host derives can always be read back", () => {
     });
     const setup = { host: { at: createdAt, treeFolders: { f: node("f") } } };
     expect(sidebarPatchRunsTreeSetup(covered, { createIfAbsent: setup })).toBe(false);
+    // A set-up is applied before the rest of its patch, so a marker edit beside it comes after.
     const cleared = { treeSetup: { host: null }, createIfAbsent: setup };
-    expect(sidebarPatchRunsTreeSetup(covered, cleared)).toBe(true);
-    expect(applySidebarStatePatch(covered, cleared).treeFolders).toEqual({ f: node("f") });
-    const marked = { treeSetup: { host: { at: createdAt } }, createIfAbsent: setup };
-    expect(sidebarPatchRunsTreeSetup(emptySidebarState(), marked)).toBe(false);
-    expect(applySidebarStatePatch(emptySidebarState(), marked).treeFolders ?? {}).toEqual({});
+    expect(sidebarPatchRunsTreeSetup(covered, cleared)).toBe(false);
+    const afterClear = applySidebarStatePatch(covered, cleared);
+    expect(afterClear.treeFolders).toEqual({});
+    expect(afterClear.treeSetup).toEqual({});
+    const marked = {
+      treeSetup: { host: { at: "2027-01-01T00:00:00.000Z" } },
+      createIfAbsent: setup,
+    };
+    expect(sidebarPatchRunsTreeSetup(emptySidebarState(), marked)).toBe(true);
+    const afterMark = applySidebarStatePatch(emptySidebarState(), marked);
+    expect(afterMark.treeFolders).toEqual({ f: node("f") });
+    expect(afterMark.treeSetup).toEqual({ host: { at: "2027-01-01T00:00:00.000Z" } });
   });
 
   test("L3: a folder id made from a key with outer whitespace can still be named by a label", () => {
@@ -720,5 +728,208 @@ describe("what the Host derives can always be read back", () => {
       createIfAbsent: { dev: { at: createdAt, treeFolders: { s: node("s", "p") } } },
     });
     expect(Object.keys(later.treeFolders ?? {})).toEqual(["p"]);
+  });
+});
+
+// The planner's contract for late and competing writes to the folder sidebar's tree.
+describe("late writes, restores and expected removals", () => {
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const node = (id: string, parentId: string | null = null, name = id) => ({
+    id,
+    name,
+    parentId,
+    createdAt,
+  });
+  const place = { serverId: "host", path: "/work/site" };
+  const setup = {
+    host: {
+      at: createdAt,
+      treeFolders: { p: node("p"), f: node("f", "p") },
+      folderPlaces: { f: place },
+      treePinned: { f: true },
+    },
+  };
+  const tree = (...folders: ReturnType<typeof node>[]) =>
+    applySidebarStatePatch(emptySidebarState(), {
+      treeFolders: Object.fromEntries(folders.map((entry) => [entry.id, entry])),
+    });
+
+  test("M1a: a set-up and the removal of one of its folders in one patch remove it as an existing folder", () => {
+    const next = applySidebarStatePatch(emptySidebarState(), {
+      createIfAbsent: setup,
+      treeFolders: { f: null },
+    });
+    expect(Object.keys(next.treeFolders ?? {})).toEqual(["p"]);
+    expect(next.folderForward).toEqual({ f: "p" });
+    expect(next.folderPlaces).toEqual({});
+    expect(next.treePinned).toEqual({});
+  });
+
+  test("M1b: the same set-up and removal sent as two patches in order give the same state", () => {
+    const one = applySidebarStatePatch(emptySidebarState(), {
+      createIfAbsent: setup,
+      treeFolders: { f: null },
+    });
+    const two = applySidebarStatePatch(
+      applySidebarStatePatch(emptySidebarState(), { createIfAbsent: setup }),
+      { treeFolders: { f: null } },
+    );
+    expect(one).toEqual(two);
+  });
+
+  test("M3a: a whole-record write for a forwarded id without restoreFolders is dropped", () => {
+    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
+      treeFolders: { f: null },
+    });
+    const late = applySidebarStatePatch(removed, {
+      treeFolders: { f: node("f", "p", "Renamed late"), other: node("other") },
+    });
+    expect(Object.keys(late.treeFolders ?? {}).sort()).toEqual(["other", "p"]);
+    expect(late.folderForward).toEqual({ f: "p" });
+  });
+
+  test("M3b: with restoreFolders the folder is made again and its forward is gone", () => {
+    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
+      treeFolders: { f: null },
+    });
+    const restored = applySidebarStatePatch(removed, {
+      treeFolders: { f: node("f", "p") },
+      restoreFolders: ["f"],
+    });
+    expect(restored.treeFolders?.f).toEqual(node("f", "p"));
+    expect(restored.folderForward).toEqual({});
+    expect(restored).not.toHaveProperty("restoreFolders");
+  });
+
+  test("M3c: restoreFolders stripped from a non-owner's patch leaves the write dropped", () => {
+    const removed = applySidebarStatePatch(tree(node("f")), { treeFolders: { f: null } });
+    // The Host strips the field for anyone but the owner's app; what is left is M3a.
+    const { restoreFolders: _stripped, ...asAdmitted } = {
+      treeFolders: { f: node("f") },
+      restoreFolders: ["f"],
+    };
+    const late = applySidebarStatePatch(removed, asAdmitted);
+    expect(late.treeFolders).toEqual({});
+    expect(late.folderForward).toEqual({ f: null });
+    // Naming an id restores nothing by itself.
+    expect(applySidebarStatePatch(removed, { restoreFolders: ["f"] })).toEqual(removed);
+  });
+
+  test("M3d: an edit of name only keeps a newer parentId", () => {
+    const moved = applySidebarStatePatch(tree(node("a"), node("b"), node("f", "a")), {
+      treeFolders: { f: node("f", "b") },
+    });
+    const next = applySidebarStatePatch(moved, { treeFolderEdits: { f: { name: "Renamed" } } });
+    expect(next.treeFolders?.f).toEqual(node("f", "b", "Renamed"));
+  });
+
+  test("M3e: an edit of parentId only keeps a newer name", () => {
+    const renamed = applySidebarStatePatch(tree(node("a"), node("b"), node("f", "a")), {
+      treeFolders: { f: node("f", "a", "Newer name") },
+    });
+    const next = applySidebarStatePatch(renamed, { treeFolderEdits: { f: { parentId: "b" } } });
+    expect(next.treeFolders?.f).toEqual(node("f", "b", "Newer name"));
+    const top = applySidebarStatePatch(next, { treeFolderEdits: { f: { parentId: null } } });
+    expect(top.treeFolders?.f).toEqual(node("f", null, "Newer name"));
+    // An edit obeys the same repair as a whole-record move.
+    const loop = applySidebarStatePatch(tree(node("x"), node("y", "x")), {
+      treeFolderEdits: { x: { parentId: "y" } },
+    });
+    expect(loop.treeFolders?.x?.parentId).toBeNull();
+    expect(() =>
+      applySidebarStatePatch(tree(node("x")), { treeFolderEdits: { x: { parentId: "x" } } }),
+    ).toThrow(SidebarFolderPatchError);
+  });
+
+  test("M3f: an edit for an id that does not exist changes nothing and creates nothing", () => {
+    const state = tree(node("a"));
+    const next = applySidebarStatePatch(state, {
+      treeFolderEdits: { ghost: { name: "Ghost", parentId: "a" } },
+    });
+    expect(next).toEqual(state);
+    expect(next).not.toHaveProperty("treeFolderEdits");
+  });
+
+  test("M3g: two patches editing different fields of one id, merged, set both fields", () => {
+    const merged = mergeSidebarStatePatch(
+      { treeFolderEdits: { f: { name: "Renamed" } }, restoreFolders: ["a"] },
+      { treeFolderEdits: { f: { parentId: "b" }, g: { name: "G" } }, restoreFolders: ["b", "a"] },
+    );
+    expect(merged.treeFolderEdits).toEqual({
+      f: { name: "Renamed", parentId: "b" },
+      g: { name: "G" },
+    });
+    expect(merged.restoreFolders).toEqual(["a", "b"]);
+    const next = applySidebarStatePatch(tree(node("a"), node("b"), node("f", "a")), merged);
+    expect(next.treeFolders?.f).toEqual(node("f", "b", "Renamed"));
+    // A later whole-record write decides every field, so an earlier edit must not run after it.
+    const overwritten = mergeSidebarStatePatch(
+      { treeFolderEdits: { f: { name: "Earlier" } } },
+      { treeFolders: { f: node("f", "a", "Later") } },
+    );
+    expect(overwritten.treeFolderEdits).toEqual({});
+  });
+
+  describe("a removal that names what the folder is expected to hold", () => {
+    const thread = "thread:host:t1";
+    const holding = () =>
+      applySidebarStatePatch(tree(node("f"), node("child", "f")), {
+        treeOrder: { "folder:f": ["folder:child", thread] },
+        folderPlaces: { f: place },
+        treePinned: { f: true },
+      });
+    const remove = (state: SidebarState, entries?: string[]) =>
+      applySidebarStatePatch(state, {
+        treeFolders: { f: null, extra: node("extra") },
+        ...(entries ? { removeExpecting: { f: { entries } } } : {}),
+      });
+
+    test("H1a: with matching entries the folder is removed", () => {
+      const next = remove(holding(), ["folder:child", thread]);
+      expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra"]);
+      expect(next.folderForward).toEqual({ f: null });
+      expect(next).not.toHaveProperty("removeExpecting");
+    });
+
+    test("H1b: the folder gained a child folder not in entries, so it is kept", () => {
+      const next = remove(holding(), [thread]);
+      expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra", "f"]);
+      expect(next.treeOrder?.["folder:f"]).toEqual(["folder:child", thread]);
+      expect(next.folderPlaces).toEqual({ f: place });
+      expect(next.treePinned).toEqual({ f: true });
+      expect(next.folderForward ?? {}).toEqual({});
+    });
+
+    test("H1c: the folder's saved order gained a thread entry not in entries, so it is kept", () => {
+      const next = remove(holding(), ["folder:child"]);
+      expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra", "f"]);
+    });
+
+    test("H1d: entries names more than the Host knows, and the folder is removed", () => {
+      const next = remove(holding(), ["folder:child", thread, "thread:host:gone", "folder:gone"]);
+      expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra"]);
+    });
+
+    test("H1e: without removeExpecting the folder is removed as before", () => {
+      const next = remove(holding());
+      expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra"]);
+      expect(next.treeOrder?.root).toEqual(["folder:child", thread]);
+    });
+  });
+
+  test("an older app's patch with none of the new fields behaves exactly as before", () => {
+    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
+      treeFolders: { f: null },
+    });
+    expect(removed.treeFolders).toEqual({ p: node("p") });
+    expect(removed.folderForward).toEqual({ f: "p" });
+    const renamed = applySidebarStatePatch(removed, {
+      projectOrder: ["a"],
+      treeFolders: { p: node("p", null, "Renamed") },
+    });
+    expect(renamed.treeFolders).toEqual({ p: node("p", null, "Renamed") });
+    expect(renamed.projectOrder).toEqual(["a"]);
+    for (const field of ["restoreFolders", "treeFolderEdits", "removeExpecting"])
+      expect(Object.keys(renamed)).not.toContain(field);
   });
 });
