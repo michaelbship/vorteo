@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { parseGrokDeviceChallenge } from "./device-login.js";
+import { parseGrokDeviceChallenge, spawnGrokLogin } from "./device-login.js";
 import { createGrokProvider, grokTransformer } from "./provider.js";
 
 it("caches the version across inspection and status but reads sign-in on every check", async () => {
@@ -212,6 +212,38 @@ else setInterval(() => {}, 5000);
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(empty, { recursive: true, force: true });
+    }
+  },
+);
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A plugin that dies while its sign-in waits must
+// not leave the CLI polling, or an approval the app was told had failed could still sign in.
+it.skipIf(process.platform === "win32")(
+  "stops the sign-in CLI when the plugin that started it goes away",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "grok-login-"));
+    try {
+      const script = join(root, "cli.cjs");
+      await writeFile(script, "console.log(process.pid); setInterval(() => {}, 1000);");
+      const child = spawnGrokLogin(process.execPath, [script], process.env);
+      const pid = await new Promise<number>((resolve) =>
+        child.stdout.once("data", (data) => resolve(Number(String(data).trim()))),
+      );
+      expect(isRunning(pid)).toBe(true);
+      // The plugin's end of the pipe closes, as it does when the plugin process exits.
+      child.stdin.destroy();
+      await expect.poll(() => isRunning(pid), { timeout: 5000 }).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   },
 );

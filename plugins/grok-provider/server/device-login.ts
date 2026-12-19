@@ -44,6 +44,48 @@ export function parseGrokDeviceChallenge(text: string): ProviderAccountLoginChal
 let running: ChildProcessWithoutNullStreams | null = null;
 
 /**
+ * Runs the CLI under a small Node parent on POSIX. The parent leads its own process group, starts
+ * the CLI inside it, relays its output and exits with its code. It also holds a pipe from this
+ * plugin: when that pipe closes because the plugin exited, even by a crash or SIGKILL, it kills
+ * its whole group. A sign-in the app was told had failed can then never complete later.
+ */
+export const GROK_LOGIN_WATCHDOG = [
+  'const { spawn } = require("node:child_process");',
+  "const [command, ...args] = process.argv.slice(1);",
+  "const env = { ...process.env };",
+  "delete env.ELECTRON_RUN_AS_NODE;",
+  'const child = spawn(command, args, { env, stdio: ["ignore", "inherit", "inherit"] });',
+  'const stop = () => { try { process.kill(0, "SIGKILL"); } catch {} process.exit(1); };',
+  'process.stdin.on("end", stop);',
+  'process.stdin.on("close", stop);',
+  'process.stdin.on("error", stop);',
+  "process.stdin.resume();",
+  'child.on("error", () => process.exit(127));',
+  'child.on("exit", (code) => process.exit(code ?? 1));',
+].join("\n");
+
+/** Starts the login CLI, under the watchdog on POSIX. The caller kills it by process group. */
+export function spawnGrokLogin(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+): ChildProcessWithoutNullStreams {
+  if (process.platform === "win32") {
+    const child = spawnProcess(command, [...args], { env, shell: false, stdio: "pipe" });
+    child.stdin.end();
+    return child;
+  }
+  // The pipe to the watchdog stays open for the plugin's lifetime; it is the plugin's heartbeat.
+  return spawnProcess(command, [...args], {
+    env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+    shell: false,
+    stdio: "pipe",
+    detached: true,
+    wrap: [process.execPath, "-e", GROK_LOGIN_WATCHDOG, "--"],
+  });
+}
+
+/**
  * The Grok binary that provider detection resolved, so sign-in runs what the card reported.
  * Anything not named grok, such as a wrapper, falls back to `grok` on the launch PATH.
  */
@@ -83,7 +125,7 @@ export function grokDeviceLogin({
       if (process.platform === "win32") {
         await terminateProcess(target).catch(() => target.kill("SIGKILL"));
       } else {
-        // The CLI runs in its own process group, so its helpers stop with it.
+        // The watchdog leads its own process group with the CLI in it, so both stop together.
         try {
           process.kill(-target.pid, "SIGKILL");
         } catch {
@@ -111,15 +153,13 @@ export function grokDeviceLogin({
   function start(onComplete: (succeeded: boolean) => void): Promise<ProviderAccountLoginChallenge> {
     if (running || child || stopped) return Promise.reject(new Error(FAILURE));
     // The ACP command override and its arguments are never used here.
-    const spawned = spawnProcess(grokLoginCommand(launch), [...GROK_DEVICE_LOGIN_ARGS], {
-      env: { ...launch.env, NO_COLOR: "1", TERM: "dumb" },
-      shell: false,
-      stdio: "pipe",
-      detached: process.platform !== "win32",
+    const spawned = spawnGrokLogin(grokLoginCommand(launch), GROK_DEVICE_LOGIN_ARGS, {
+      ...launch.env,
+      NO_COLOR: "1",
+      TERM: "dumb",
     });
     child = spawned;
     running = spawned;
-    spawned.stdin.end();
     exited = new Promise((resolve) => spawned.once("exit", () => resolve()));
     let issued = false;
     let bytes = 0;
