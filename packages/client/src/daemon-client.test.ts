@@ -1313,6 +1313,7 @@ test("advertises client capabilities in hello", async () => {
       timeline_notifications: true,
       plugin_timeline_items: true,
       profile_switch_timeline: true,
+      profile_switch_stop_turn: true,
       checklist_review_status: true,
       checklist_blocked_status: true,
       plugin_binary_payloads: true,
