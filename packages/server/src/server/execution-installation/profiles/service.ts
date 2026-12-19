@@ -37,8 +37,10 @@ import {
   projectLibraryToProviders,
 } from "./library.js";
 import {
+  isLibraryOnlyProfile,
   migrateToProfileLibrary,
   reconcileProfileLibrary,
+  resolveProfileReference,
   type ProfileMigrationIssue,
 } from "@getpaseo/protocol/profile-library-migration";
 
@@ -49,8 +51,10 @@ function assertRetainedWorkflow(
   type: string,
   id: string,
   reference: string,
+  library?: ProfileLibrary | null,
 ): void {
   if (state.providers[type]?.workflows.some((workflow) => workflow.id === id)) return;
+  if (library && resolveProfileReference(library, sharedProfileId(type, id))) return;
   throw new ProfileSaveRefused(`Keep the ${type} profile "${id}": ${reference} still uses it.`);
 }
 
@@ -58,8 +62,10 @@ function assertWorkerReference(
   state: ProfileSharingState,
   reference: string | undefined,
   owner: string,
+  library?: ProfileLibrary | null,
 ): void {
   if (!reference) return;
+  if (library && resolveProfileReference(library, reference)) return;
   const parts = reference.split("/");
   if (parts.length !== 3 || !isSharedWorkflowProfile(reference)) return;
   let type: string;
@@ -70,7 +76,41 @@ function assertWorkerReference(
   } catch {
     return;
   }
-  assertRetainedWorkflow(state, type, id, owner);
+  assertRetainedWorkflow(state, type, id, owner, library);
+}
+
+/**
+ * Strips legacy-binding entries whose target workflow moved to library-only before pushing
+ * the legacy `SharedProviderPreferences` projection to a daemon's `config.json`. The
+ * coordinator keeps the full bindings in `source.projection` so `profileLibrary(serverId)`
+ * preserves every earlier alias and deletion checks stay enforced.
+ */
+function legacyProjectionForDaemon(target: SharedProviderPreferences): SharedProviderPreferences {
+  const hasWorkflow = (type: string, workflowId: string) =>
+    Boolean(target.providers[type]?.workflows.some((workflow) => workflow.id === workflowId));
+  const legacyProfiles = Object.fromEntries(
+    Object.entries(target.legacyProfiles).filter(([, binding]) =>
+      hasWorkflow(binding.providerType, binding.workflowId),
+    ),
+  );
+  let workflowAliases: SharedProviderPreferences["workflowAliases"];
+  if (target.workflowAliases) {
+    const kept: Record<string, Record<string, string>> = {};
+    for (const [type, aliases] of Object.entries(target.workflowAliases)) {
+      const filtered = Object.fromEntries(
+        Object.entries(aliases).filter(([, workflowId]) => hasWorkflow(type, workflowId)),
+      );
+      if (Object.keys(filtered).length > 0) kept[type] = filtered;
+    }
+    if (Object.keys(kept).length > 0) workflowAliases = kept;
+  }
+  const outgoing: SharedProviderPreferences = {
+    ...structuredClone(target),
+    legacyProfiles,
+  };
+  if (workflowAliases) outgoing.workflowAliases = workflowAliases;
+  else delete outgoing.workflowAliases;
+  return outgoing;
 }
 
 /**
@@ -501,7 +541,13 @@ export class InstallationProfiles {
     const state = this.state;
     if (!this.snapshot() || !state || state.revision !== input.expectedRevision)
       throw new ProfileSharingConflict(["revision"]);
-    const next = this.validatedProviders(state, input.providers);
+    const libraryOnly: ProfileLibrary | null = this.library
+      ? {
+          ...this.library,
+          profiles: this.library.profiles.filter(isLibraryOnlyProfile),
+        }
+      : null;
+    const next = this.validatedProviders(state, input.providers, libraryOnly);
     if (!isDeepStrictEqual(state.providers, next.providers)) {
       this.assertNoUnfinishedSave(state);
       this.commit(next);
@@ -536,6 +582,7 @@ export class InstallationProfiles {
     const next = this.validatedProviders(
       state,
       projectLibraryToProviders(submitted, state.providers),
+      submitted,
     );
     assertNoConsolidation(submitted, state.providers, next.providers);
     const { library } = reconcileProfileLibrary(submitted, {
@@ -691,6 +738,7 @@ export class InstallationProfiles {
   private validatedProviders(
     state: ProfileSharingState,
     providers: InstallationProfilesPatch["providers"],
+    library?: ProfileLibrary | null,
   ): ProfileSharingState {
     const next = structuredClone(state);
     next.providers = ProvidersSchema.parse(providers);
@@ -722,7 +770,12 @@ export class InstallationProfiles {
       throw new ProfileSaveRefused("Update the Host before selecting uncapped workers.");
     }
     this.validateWorkerEdits(state, next);
-    this.validateRetainedWorkflows(next);
+    this.validateDefinitions(next, library);
+    return next;
+  }
+
+  private validateDefinitions(next: ProfileSharingState, library?: ProfileLibrary | null): void {
+    this.validateRetainedWorkflows(next, library);
     validateProviderPreferences({
       preferences: {
         version: 1,
@@ -732,8 +785,8 @@ export class InstallationProfiles {
       },
       providers: {},
       legacyProfiles: [],
+      ...(library ? { libraryProfiles: library.profiles } : {}),
     });
-    return next;
   }
 
   admission(serverId: string): SharedProviderPreferences {
@@ -794,7 +847,10 @@ export class InstallationProfiles {
     }
   }
 
-  private validateRetainedWorkflows(state: ProfileSharingState): void {
+  private validateRetainedWorkflows(
+    state: ProfileSharingState,
+    library?: ProfileLibrary | null,
+  ): void {
     for (const source of Object.values(state.sources)) {
       const projection = source.projection;
       if (!projection) throw new ProfileSharingConflict(["migration"]);
@@ -804,20 +860,39 @@ export class InstallationProfiles {
           binding.providerType,
           binding.workflowId,
           `the earlier profile id ${id}`,
+          library,
         );
       for (const [type, aliases] of Object.entries(projection.workflowAliases ?? {})) {
         for (const [id, target] of Object.entries(aliases))
-          assertRetainedWorkflow(state, type, target, `the earlier workflow id ${id}`);
+          assertRetainedWorkflow(state, type, target, `the earlier workflow id ${id}`, library);
       }
     }
     for (const [type, group] of Object.entries(state.providers)) {
-      assertWorkerReference(state, group.defaults.workerProfileId, `the ${type} default worker`);
+      assertWorkerReference(
+        state,
+        group.defaults.workerProfileId,
+        `the ${type} default worker`,
+        library,
+      );
       for (const workflow of group.workflows)
         assertWorkerReference(
           state,
           workflow.workerProfileId,
           `the worker setting of "${workflow.id}"`,
+          library,
         );
+    }
+    if (library) {
+      for (const profile of library.profiles) {
+        if (!isLibraryOnlyProfile(profile)) continue;
+        const refs = [
+          ...(profile.workerProfileId ? [profile.workerProfileId] : []),
+          ...(profile.workerProfileIds ?? []),
+        ];
+        for (const ref of refs) {
+          assertWorkerReference(state, ref, `the worker setting of "${profile.name}"`, library);
+        }
+      }
     }
   }
 
@@ -1093,9 +1168,10 @@ export class InstallationProfiles {
       };
       source.projection = structuredClone(target);
       if (!isDeepStrictEqual(state, next)) this.commit(next, false);
-      if (isDeepStrictEqual(target, preferences)) return;
+      const outgoing = legacyProjectionForDaemon(target);
+      if (isDeepStrictEqual(outgoing, preferences)) return;
       const saved = await environment.patch({
-        sharedProviderPreferences: target,
+        sharedProviderPreferences: outgoing,
         expectedProviderPreferencesRevision: preferences.revision,
       });
       if (!saved.sharedProviderPreferences)

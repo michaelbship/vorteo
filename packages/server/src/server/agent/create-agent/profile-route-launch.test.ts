@@ -100,15 +100,20 @@ function world(input: {
   /** null: the usage cache is empty, as in the first minute after a restart. */
   readings: unknown[] | null;
   overrides?: Record<string, unknown>;
+  /** Accounts this Host does not have at all. */
+  without?: string[];
 }): AccountOrderTurnOptions {
+  const configured: Record<string, unknown> = {
+    "claude-work": { extends: "claude", label: "Work" },
+    "claude-home": { extends: "claude", label: "Home" },
+    "codex-work": { extends: "codex", label: "Codex" },
+    "gateway-account-studio": { extends: "claude", label: "Studio", gateway: { id: "studio" } },
+    ...input.overrides,
+  };
   const settings = {
-    providers: {
-      "claude-work": { extends: "claude", label: "Work" },
-      "claude-home": { extends: "claude", label: "Home" },
-      "codex-work": { extends: "codex", label: "Codex" },
-      "gateway-account-studio": { extends: "claude", label: "Studio", gateway: { id: "studio" } },
-      ...input.overrides,
-    },
+    providers: Object.fromEntries(
+      Object.entries(configured).filter(([id]) => !input.without?.includes(id)),
+    ),
   };
   return {
     store: {
@@ -869,14 +874,33 @@ describe("N5: the hold's reset time names its zone", () => {
 });
 
 describe("N4: a profile that crosses provider type runs the chosen entry", () => {
+  const reviewer = withProfileModels(
+    { id: "shared-profile/claude/reviewer", name: "Reviewer", provider: "claude" },
+    [
+      { provider: "claude", model: OPUS, thinkingOptionId: "high", modeId: "plan" },
+      { provider: "codex", model: "astra", thinkingOptionId: "xhigh", modeId: "full-access" },
+    ],
+  );
+
+  it("a Host with no Claude account at all starts the Codex entry (row 21)", async () => {
+    const options = world({
+      order: ["codex-work"],
+      providers: [entry("codex-work", ["astra"])],
+      readings: [codexReading("codex-work", 10)],
+      without: ["claude-work", "claude-home", "gateway-account-studio"],
+    });
+    const created = await createThroughCommand({
+      options,
+      provider: "codex-work",
+      routeProfile: true,
+      workflow: { id: "reviewer", name: "Reviewer", model: OPUS },
+      profile: reviewer,
+    });
+    expect(created).toMatchObject({ provider: "codex-work", model: "astra" });
+    expect(created.profileLaunch?.profile.id).toBe(reviewer.id);
+  });
+
   it("the Claude entry is out, so the Codex entry runs with its own settings and metadata", async () => {
-    const reviewer = withProfileModels(
-      { id: "shared-profile/claude/reviewer", name: "Reviewer", provider: "claude" },
-      [
-        { provider: "claude", model: OPUS, thinkingOptionId: "high", modeId: "plan" },
-        { provider: "codex", model: "astra", thinkingOptionId: "xhigh", modeId: "full-access" },
-      ],
-    );
     const options = world({
       order: ["claude-work", "codex-work"],
       providers: [entry("claude-work", [OPUS]), entry("codex-work", ["astra"])],

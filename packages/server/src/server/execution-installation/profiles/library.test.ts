@@ -344,18 +344,189 @@ describe("saving the list from a client that reads it", () => {
     ]);
   });
 
-  test("refuses a profile older readers could not launch", async () => {
+  test("moves a profile wholly off its original provider, preserves default & alias launches, and still blocks deletion", async () => {
     const journal = new Journal();
     const service = restart(journal);
     const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
     library.profiles[0] = withProfileModels(library.profiles[0], [
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+    ]);
+    const revision = journal.state.revision;
+    const saved = await service.patchLibrary({ expectedRevision: revision, library });
+    expect(saved.revision).toBe(revision + 1);
+    // Legacy Claude group drops Planner because older readers cannot run a Codex model under Claude.
+    expect(journal.state.providers.claude.workflows.map((w) => w.id)).toEqual(["fast-worker"]);
+    expect(journal.state.providers.claude.defaultWorkflowId).toBe("fast-worker");
+
+    // Library retains Planner with its moved Codex model and keeps it as overall default across restarts.
+    const reloaded = restart(journal).ownerProfileLibrary();
+    const moved = reloaded?.profiles.find((p) => p.id === "shared-profile/claude/planner");
+    expect(moved && profileModels(moved)).toEqual([
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+    ]);
+    expect(reloaded?.defaultProfileId).toBe("shared-profile/claude/planner");
+
+    // An older app editing another provider does not drop or clobber the moved library-only profile.
+    const olderGroups = structuredClone(journal.state.providers);
+    olderGroups.codex.workflows[0].name = "Coder 2";
+    await service.patch({ expectedRevision: journal.state.revision, providers: olderGroups });
+    expect(
+      service.ownerProfileLibrary()?.profiles.find((p) => p.id === "shared-profile/claude/planner"),
+    ).toBeDefined();
+    expect(service.ownerProfileLibrary()?.defaultProfileId).toBe("shared-profile/claude/planner");
+
+    // Daemon launches the moved profile by canonical ID and by its legacy alias on Codex, and refuses Claude.
+    const admitted = {
+      mcp: { injectIntoAgents: false },
+      providers: {
+        "codex-work": { extends: "codex" },
+        "claude-work": { extends: "claude" },
+      },
+      sharedProviderPreferences: service.admission("host"),
+      profileLibrary: service.profileLibrary("host"),
+    };
+    for (const profileId of ["shared-profile/claude/planner", "planner-on-work-account"]) {
+      const resolved = resolveProfileLaunch(
+        { provider: "codex-work", profileId, cwd: "/work" },
+        [],
+        0,
+        admitted as never,
+        "host",
+      );
+      expect(resolved.model).toBe("gpt-6.2-sol");
+      expect(resolved.modeId).toBe("auto");
+    }
+    expect(() =>
+      resolveProfileLaunch(
+        { provider: "claude-work", profileId: "shared-profile/claude/planner", cwd: "/work" },
+        [],
+        0,
+        admitted as never,
+        "host",
+      ),
+    ).toThrow("The selected workflow belongs to another account.");
+
+    // Deleting the moved profile is still refused while legacy profile id `planner-on-work-account` needs it.
+    const withoutPlanner = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    withoutPlanner.profiles = withoutPlanner.profiles.filter(
+      (p) => p.id !== "shared-profile/claude/planner",
+    );
+    withoutPlanner.defaultProfileId = "shared-profile/claude/fast-worker";
+    await expect(
+      service.patchLibrary({ expectedRevision: journal.state.revision, library: withoutPlanner }),
+    ).rejects.toMatchObject({ code: "profile_sharing_refused" });
+
+    // Adding a Claude model back re-projects Planner into the legacy Claude group seamlessly.
+    const restoredClaude = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    restoredClaude.profiles[0] = withProfileModels(restoredClaude.profiles[0], [
+      { provider: "codex", model: "gpt-6.2-sol", modeId: "auto" },
+      { provider: "claude", model: "claude-opus-5-5" },
+    ]);
+    await service.patchLibrary({
+      expectedRevision: journal.state.revision,
+      library: restoredClaude,
+    });
+    expect(journal.state.providers.claude.workflows.map((w) => w.id)).toContain("planner");
+  });
+
+  test("creates, launches, preserves, and deletes a provider-neutral gateway-only profile", async () => {
+    const journal = new Journal();
+    const service = restart(journal);
+    const gatewayProfile = withProfileModels(
+      {
+        id: "shared-profile/any/framing-estimator",
+        name: "Framing Estimator",
+        provider: "litellm-openrouter",
+      },
+      [{ provider: "litellm-openrouter", model: "deepseek-r1" }],
+    );
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles.push(gatewayProfile);
+    library.defaultProfileId = gatewayProfile.id;
+
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    // Never creates a bogus "any" group in legacy per-provider preferences.
+    expect(journal.state.providers).not.toHaveProperty("any");
+    expect(restart(journal).ownerProfileLibrary()?.defaultProfileId).toBe(gatewayProfile.id);
+
+    // Launches on the exact gateway account and refuses unrelated Claude subscriptions.
+    const admitted = {
+      mcp: { injectIntoAgents: false },
+      providers: {
+        "litellm-openrouter": { extends: "claude", billingMode: "pay-per-use" },
+        "claude-work": { extends: "claude" },
+      },
+      sharedProviderPreferences: service.admission("host"),
+      profileLibrary: service.profileLibrary("host"),
+    };
+    const launched = resolveProfileLaunch(
+      { provider: "litellm-openrouter", profileId: gatewayProfile.id, cwd: "/work" },
+      [],
+      0,
+      admitted as never,
+      "host",
+    );
+    expect(launched.model).toBe("deepseek-r1");
+    expect(() =>
+      resolveProfileLaunch(
+        { provider: "claude-work", profileId: gatewayProfile.id, cwd: "/work" },
+        [],
+        0,
+        admitted as never,
+        "host",
+      ),
+    ).toThrow("The selected workflow belongs to another account.");
+
+    // Deleting the gateway-only profile succeeds cleanly via patchLibrary.
+    const deleted = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    deleted.profiles = deleted.profiles.filter((p) => p.id !== gatewayProfile.id);
+    deleted.defaultProfileId = "shared-profile/claude/planner";
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library: deleted });
+    expect(
+      restart(journal)
+        .ownerProfileLibrary()
+        ?.profiles.some((p) => p.id === gatewayProfile.id),
+    ).toBe(false);
+  });
+
+  test("reconcileEnvironment strips moved legacy bindings from daemon projection while keeping coordinator aliases", async () => {
+    const journal = new Journal();
+    const patched: SharedProviderPreferences[] = [];
+    const env: ProfileEnvironment = {
+      serverId: "host",
+      kind: "host",
+      read: async () =>
+        ({
+          mcp: { injectIntoAgents: false },
+          providers: {},
+          sharedProviderPreferences: journal.state.sources.host.projection,
+        }) as never,
+      patch: async (patch) => {
+        if (patch.sharedProviderPreferences) {
+          patched.push(structuredClone(patch.sharedProviderPreferences));
+        }
+        return {
+          mcp: { injectIntoAgents: false },
+          providers: {},
+          sharedProviderPreferences: patch.sharedProviderPreferences,
+        } as never;
+      },
+    };
+    const service = new InstallationProfiles(journal, [env], installation.installationId);
+    const library = structuredClone(service.ownerProfileLibrary() as ProfileLibrary);
+    library.profiles[0] = withProfileModels(library.profiles[0], [
       { provider: "codex", model: "gpt-6.2-sol" },
     ]);
-    const before = structuredClone(journal.state);
-    await expect(
-      service.patchLibrary({ expectedRevision: before.revision, library }),
-    ).rejects.toBeInstanceOf(ProfileLibraryInvalid);
-    expect(journal.state).toEqual(before);
+    await service.patchLibrary({ expectedRevision: journal.state.revision, library });
+    await service.synchronize();
+
+    expect(patched).toHaveLength(1);
+    // Outgoing legacy daemon projection omits the legacy binding whose workflow moved off Claude.
+    expect(patched[0].legacyProfiles).not.toHaveProperty("planner-on-work-account");
+    // Coordinator still preserves the alias in the admitted profileLibrary for v2 daemons!
+    expect(service.profileLibrary("host")?.aliases["planner-on-work-account"]).toBe(
+      "shared-profile/claude/planner",
+    );
   });
 });
 

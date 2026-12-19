@@ -1,4 +1,5 @@
 import { managedWorkerLimit } from "../worker-limit.js";
+import { profileModels, type ProfileModelEntry } from "@getpaseo/protocol/agent-profile";
 import type {
   AgentProfile,
   MutableDaemonConfig,
@@ -33,25 +34,31 @@ export class ProfileLaunchError extends Error {
   }
 }
 
+function lookupWorkerProfile(
+  workerId: string,
+  profiles: readonly AgentProfile[],
+  settings?: MutableDaemonConfig,
+): AgentProfile | undefined {
+  const direct = profiles.find((entry) => entry.id === workerId);
+  if (direct) return direct;
+  if (settings && isSharedWorkflowProfile(workerId)) {
+    try {
+      return resolveSharedReference(workerId, decodeURIComponent(workerId.split("/")[1]), settings);
+    } catch (error) {
+      if (!(error instanceof ProfileLaunchError)) throw error;
+    }
+  }
+  const library = (settings as AdmittedProfileConfig | undefined)?.profileLibrary;
+  return library ? resolveProfileReference(library, workerId, settings?.providers) : undefined;
+}
+
 function resolveWorkerProfile(
   profile: AgentProfile,
   workerId: string,
   profiles: readonly AgentProfile[],
   settings?: MutableDaemonConfig,
 ): AgentProfile {
-  let worker = profiles.find((entry) => entry.id === workerId);
-  if (!worker && settings && isSharedWorkflowProfile(workerId)) {
-    try {
-      worker = resolveSharedReference(
-        workerId,
-        decodeURIComponent(workerId.split("/")[1]),
-        settings,
-      );
-    } catch (error) {
-      if (!(error instanceof ProfileLaunchError)) throw error;
-      throw new ProfileLaunchError(workerId, "Worker profile not found.");
-    }
-  }
+  const worker = lookupWorkerProfile(workerId, profiles, settings);
   if (!worker) {
     throw new ProfileLaunchError(workerId, "Worker profile not found.");
   }
@@ -138,9 +145,77 @@ function resolveProfileSelection(
   return { profile, candidates, provenance, shared };
 }
 
+function findMatchingLibraryModelEntry(
+  target: AgentProfile,
+  provider: string,
+  providers: MutableDaemonConfig["providers"] | undefined,
+): ProfileModelEntry | undefined {
+  const entries = profileModels(target);
+  const exact = entries.find((entry) => entry.provider === provider);
+  if (exact) return exact;
+  const providerMap = providers ?? {};
+  const targetType = resolveProviderType(provider, providerMap);
+  return entries.find((entry) => {
+    const entryType = resolveProviderType(entry.provider, providerMap);
+    // An entry naming a specific account or gateway only matches that exact account.
+    if (entry.provider !== entryType) return false;
+    return entryType === targetType;
+  });
+}
+
+function buildLibrarySelection(
+  target: AgentProfile,
+  config: ProfileSelectionConfig,
+  profiles: readonly AgentProfile[],
+  settings: AdmittedProfileConfig,
+) {
+  const entry = findMatchingLibraryModelEntry(target, config.provider, settings.providers);
+  if (!entry) {
+    throw new ProfileLaunchError(
+      target.id,
+      "The selected workflow belongs to another account.",
+      "another-account",
+    );
+  }
+  const profile: AgentProfile = {
+    ...structuredClone(target),
+    provider: config.provider,
+  };
+  delete profile.model;
+  delete profile.modeId;
+  delete profile.thinkingOptionId;
+  delete profile.featureValues;
+  if (entry.model !== undefined) profile.model = entry.model;
+  if (entry.modeId !== undefined) profile.modeId = entry.modeId;
+  if (entry.thinkingOptionId !== undefined) profile.thinkingOptionId = entry.thinkingOptionId;
+  if (entry.featureValues !== undefined)
+    profile.featureValues = structuredClone(entry.featureValues);
+  const preferences = settings.sharedProviderPreferences;
+  applySharedSelection(profile, config, preferences);
+  const candidates = legacyProfileCandidates(profiles, settings);
+  for (const libraryProfile of settings.profileLibrary?.profiles ?? []) {
+    if (!candidates.some((candidate) => candidate.id === libraryProfile.id)) {
+      candidates.push(structuredClone(libraryProfile));
+    }
+  }
+  if (!candidates.some((candidate) => candidate.id === profile.id)) candidates.push(profile);
+  const workflowId = isSharedWorkflowProfile(target.id)
+    ? decodeURIComponent(target.id.split("/")[2] ?? "")
+    : undefined;
+  const provenance = preferences
+    ? {
+        configurationRevision: preferences.revision,
+        providerType: resolveProviderType(config.provider, settings.providers),
+        ...(workflowId ? { workflowId } : {}),
+      }
+    : {};
+  return { profile, candidates, provenance, shared: true };
+}
+
 /**
- * COMPAT(profileLibrary): added 2026-12-09. An id the per-provider lookup no longer knows (an
- * earlier id recorded by an old thread or caller) resolves through the admitted profile list.
+ * COMPAT(profileLibrary): added 2026-12-09. Resolves earlier ids, moved profiles whose models
+ * no longer include the provider in their id, and provider-neutral (`shared-profile/any/...`)
+ * profiles through the admitted version 2 profile list.
  */
 function resolveProfileSelectionWithLibrary(
   config: ProfileSelectionConfig,
@@ -163,13 +238,31 @@ function resolveProfileSelectionWithLibrary(
     return resolveProfileSelection(config, profiles, settings);
   } catch (error) {
     const library = settings?.profileLibrary;
-    if (!(error instanceof ProfileLaunchError) || error.code !== "not-found" || !library)
+    if (
+      !(error instanceof ProfileLaunchError) ||
+      (error.code !== "not-found" && error.code !== "another-account") ||
+      !library ||
+      !settings
+    ) {
       throw error;
+    }
     const target = config.profileId
       ? resolveProfileReference(library, config.profileId, settings.providers)
       : undefined;
-    if (!target || target.id === config.profileId) throw error;
-    return resolveProfileSelection({ ...config, profileId: target.id }, profiles, settings);
+    if (!target) throw error;
+    if (target.id !== config.profileId && error.code === "not-found") {
+      try {
+        return resolveProfileSelection({ ...config, profileId: target.id }, profiles, settings);
+      } catch (inner) {
+        if (
+          !(inner instanceof ProfileLaunchError) ||
+          (inner.code !== "not-found" && inner.code !== "another-account")
+        ) {
+          throw inner;
+        }
+      }
+    }
+    return buildLibrarySelection(target, config, profiles, settings);
   }
 }
 

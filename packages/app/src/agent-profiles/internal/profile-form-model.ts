@@ -185,15 +185,49 @@ function findEntry(
   return entries.find((entry) => entry.provider === provider) ?? null;
 }
 
-function resolveModels(
-  entries: readonly ProviderSnapshotEntry[],
-  provider: string,
-): AgentModelDefinition[] {
-  return filterSelectableModels(findEntry(entries, provider)?.models ?? null) ?? [];
+/**
+ * Resolves the live provider snapshot entry that supplies models, modes, thinking options, and
+ * features for a form. Shared profiles persist the provider type (`"claude"`, `"codex"`), while
+ * multi-account installations keep that base entry disabled and supply the active account ID via
+ * `environmentCatalogs[].provider`.
+ */
+function resolveCatalogSource(input: {
+  entries: readonly ProviderSnapshotEntry[];
+  provider: string;
+  environmentCatalogs: readonly ProfileEnvironmentCatalog[] | undefined;
+  excludedEnvironments: readonly InstallationEnvironment["kind"][];
+}): { entry: ProviderSnapshotEntry | null; featureProvider: string } {
+  const { entries, provider, environmentCatalogs, excludedEnvironments } = input;
+  if (!provider) {
+    return { entry: null, featureProvider: provider };
+  }
+  if (environmentCatalogs) {
+    const included = environmentCatalogs.filter(
+      (catalog) => !excludedEnvironments.includes(catalog.kind),
+    );
+    for (const list of [included, environmentCatalogs]) {
+      for (const catalog of list) {
+        if (!catalog.provider) continue;
+        const localMatch = findEntry(entries, catalog.provider);
+        if (localMatch) {
+          return { entry: localMatch, featureProvider: localMatch.provider };
+        }
+        const envMatch = catalog.entries ? findEntry(catalog.entries, catalog.provider) : null;
+        if (envMatch) {
+          return { entry: envMatch, featureProvider: provider };
+        }
+      }
+    }
+  }
+  return { entry: findEntry(entries, provider), featureProvider: provider };
 }
 
-function resolveModes(entries: readonly ProviderSnapshotEntry[], provider: string): AgentMode[] {
-  return findEntry(entries, provider)?.modes ?? [];
+function resolveModels(entry: ProviderSnapshotEntry | null): AgentModelDefinition[] {
+  return filterSelectableModels(entry?.models ?? null) ?? [];
+}
+
+function resolveModes(entry: ProviderSnapshotEntry | null): AgentMode[] {
+  return entry?.modes ?? [];
 }
 
 /**
@@ -213,11 +247,10 @@ function resolveEffectiveModel(
 }
 
 function resolveThinkingOptions(
-  entries: readonly ProviderSnapshotEntry[],
-  provider: string,
+  models: readonly AgentModelDefinition[],
   modelId: string,
 ): AgentSelectOption[] {
-  return resolveEffectiveModel(resolveModels(entries, provider), modelId)?.thinkingOptions ?? [];
+  return resolveEffectiveModel(models, modelId)?.thinkingOptions ?? [];
 }
 
 /** Every real option is selected by its own id; only the unset row differs. */
@@ -413,12 +446,15 @@ function refineDisplay(
   return current ?? { label: selectedId };
 }
 
-function buildFeatureRequest(state: AgentProfileFormState): AgentProfileFeatureRequest | null {
-  if (!state.provider) {
+function buildFeatureRequest(
+  state: AgentProfileFormState,
+  featureProvider = state.provider,
+): AgentProfileFeatureRequest | null {
+  if (!state.provider || !featureProvider) {
     return null;
   }
   return {
-    provider: state.provider,
+    provider: featureProvider,
     ...(state.modelId ? { model: state.modelId } : {}),
     ...(state.modeId ? { modeId: state.modeId } : {}),
     ...(state.thinkingOptionId ? { thinkingOptionId: state.thinkingOptionId } : {}),
@@ -646,8 +682,14 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
   let hasModelSelection = Boolean(buildInitialState(snapshot).modelId);
 
   function derive(incoming: AgentProfileFormState): AgentProfileFormState {
-    const models = resolveModels(entries, incoming.provider);
-    const modes = resolveModes(entries, incoming.provider);
+    const catalog = resolveCatalogSource({
+      entries,
+      provider: incoming.provider,
+      environmentCatalogs,
+      excludedEnvironments: incoming.excludedEnvironments,
+    });
+    const models = resolveModels(catalog.entry);
+    const modes = resolveModes(catalog.entry);
     const selection = resolveSharedModelSelection({
       state: incoming,
       models,
@@ -655,19 +697,19 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       hasModelSelection,
     });
     const next = seedSelections(selection.seed, {
-      entry: findEntry(entries, incoming.provider),
+      entry: catalog.entry,
       models: selection.models,
       modes,
       inheritThinking: snapshot.inheritThinking,
     });
-    const thinking = resolveThinkingOptions(entries, next.provider, next.modelId);
+    const thinking = resolveThinkingOptions(models, next.modelId);
     const thinkingFields = deriveThinkingFields({
       state: next,
       thinking,
       models,
       inheritThinking: snapshot.inheritThinking,
     });
-    const featureRequest = buildFeatureRequest(next);
+    const featureRequest = buildFeatureRequest(next, catalog.featureProvider);
     const featureRequestKey = buildFeatureRequestKey(featureRequest);
     const featuresAreCurrent =
       featureRequestKey !== null && featureRequestKey === resolvedFeatureKey;
@@ -842,7 +884,13 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         }
         // Thinking options are a property of the model, so a level the new model
         // does not offer has to go.
-        const nextThinking = resolveThinkingOptions(entries, current.provider, modelId);
+        const catalog = resolveCatalogSource({
+          entries,
+          provider: current.provider,
+          environmentCatalogs,
+          excludedEnvironments: current.excludedEnvironments,
+        });
+        const nextThinking = resolveThinkingOptions(resolveModels(catalog.entry), modelId);
         const keepsThinking =
           current.thinkingOptionId.length > 0 &&
           nextThinking.some((option) => option.id === current.thinkingOptionId);
