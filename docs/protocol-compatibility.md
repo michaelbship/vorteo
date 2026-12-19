@@ -594,6 +594,17 @@ their patches leave them stored. They ignore the label and the `thread:` entries
 showing each thread under its workspace. An older Host strips the three records and still keeps
 any label it is given, so turning the capability off leaves only inert data.
 
+The label is reserved. The owner's app sets or clears it with `update_agent_request`; an empty
+value means the top level, because label writes merge by key and cannot remove one. Every other
+client, and an agent that sends it in `labels`, is refused. Agents use the optional `folderId`
+argument of `create_agent` and `update_agent` instead: a new thread takes its starter's folder
+unless one is named, and an agent files only itself or a thread whose recorded creator it is. A
+folder id that names no folder is stored as given. A `sidebar.state.change.request` from anyone
+but the owner's app, as the owner, loses its `folderPlaces` and `startingPlaces` and otherwise
+applies. A `create_agent` call forwarded to another daemon passes `folderId` through unchanged,
+and the receiving daemon does not know the caller's folder, so nothing is inherited across
+daemons.
+
 ### The folder sidebar's tree
 
 The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders

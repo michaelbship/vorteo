@@ -217,6 +217,8 @@ export interface CreateAgentFromMcpInput {
   thinking?: string;
   features?: Record<string, unknown>;
   labels?: Record<string, string>;
+  /** The sidebar folder an agent named; checked by thread-folder-filing.ts. */
+  folderId?: string;
   mode?: string;
   unattended?: boolean;
   promptFailure?: CreateAgentPromptFailureMode;
@@ -1817,9 +1819,15 @@ async function resolveMcpWorkspaceIntent(params: {
   const intent = await resolveCreateAgentIntent({
     explicitWorkspaceId: createdWorkspaceId ?? input.workspaceId,
     caller: parentAgent
-      ? { id: parentAgent.id, cwd: parentAgent.cwd, workspaceId: parentAgent.workspaceId }
+      ? {
+          id: parentAgent.id,
+          cwd: parentAgent.cwd,
+          workspaceId: parentAgent.workspaceId,
+          labels: parentAgent.labels,
+        }
       : null,
     labels: input.labels,
+    folderId: input.folderId,
     childAgentDefaultLabels: input.callerContext?.childAgentDefaultLabels,
     legacyDetached: input.detached ?? false,
     resolveWorkspace: async (workspaceId) => {

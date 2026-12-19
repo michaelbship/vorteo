@@ -295,6 +295,10 @@ import { normalizeClientMessageId } from "./client-message-id.js";
 import { createAgentForMessage, AgentCreationRequestError } from "./agent/create-agent/requests.js";
 import { resolveCreateAgentIntent, type CreateAgentIntent } from "./agent/create-agent/intent.js";
 import {
+  mayWriteSidebarPlaces,
+  withoutUnpermittedSidebarPlaces,
+} from "./agent/thread-folder-filing.js";
+import {
   archiveAgentCommand,
   cancelAgentRunCommand,
   closeAgentCommand,
@@ -3509,7 +3513,12 @@ export class Session {
       }
       case "sidebar.state.change.request": {
         if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
-        return this.sidebarState.change(msg.change).then((snapshot) => {
+        // Only the owner's app, as the owner, says where threads start (thread-folder-filing.ts).
+        const change = withoutUnpermittedSidebarPlaces(
+          msg.change,
+          mayWriteSidebarPlaces({ clientType: this.clientType, principalId: this.principalId }),
+        );
+        return this.sidebarState.change(change).then((snapshot) => {
           return this.emit({
             type: "sidebar.state.change.response",
             payload: { requestId: msg.requestId, snapshot },
@@ -8014,7 +8023,12 @@ export class Session {
     const intent = await resolveCreateAgentIntent({
       explicitWorkspaceId: createdWorktree?.workspace.workspaceId ?? request.workspaceId,
       caller: callerAgent
-        ? { id: callerAgent.id, cwd: callerAgent.cwd, workspaceId: callerAgent.workspaceId }
+        ? {
+            id: callerAgent.id,
+            cwd: callerAgent.cwd,
+            workspaceId: callerAgent.workspaceId,
+            labels: callerAgent.labels,
+          }
         : null,
       labels: request.labels,
       resolveWorkspace: async (workspaceId) => {

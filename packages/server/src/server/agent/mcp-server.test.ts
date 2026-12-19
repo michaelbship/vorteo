@@ -7308,6 +7308,118 @@ describe("preset fence (#360)", () => {
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 
+  // Rows F3 and F6 to F9 of the filing table in thread-folder-filing.ts.
+  it.each([
+    [
+      "F3: an agent sends the folder label in labels",
+      "supervisor",
+      { agentId: "supervisor", labels: { "vorteo.folder-id": "f1" } },
+      "set only by the daemon",
+    ],
+    ["F6: an agent files itself", "supervisor", { agentId: "supervisor", folderId: "f1" }, null],
+    [
+      "F6: an agent files a thread it created",
+      "supervisor",
+      { agentId: "helper", folderId: "f1" },
+      null,
+    ],
+    [
+      "F6: an agent moves itself to the top",
+      "supervisor",
+      { agentId: "supervisor", folderId: "" },
+      null,
+    ],
+    [
+      "F7: an agent files a thread it did not create",
+      "supervisor",
+      { agentId: "other", folderId: "f1" },
+      "only yourself or a thread you created",
+    ],
+    [
+      "F7: an agent files a thread only a label calls its child",
+      "supervisor",
+      { agentId: "child", folderId: "f1" },
+      "only yourself or a thread you created",
+    ],
+    [
+      "F7: an agent files a thread that does not exist",
+      "supervisor",
+      { agentId: "missing", folderId: "f1" },
+      "only yourself or a thread you created",
+    ],
+    [
+      "F8: the caller is not a loaded thread",
+      "ghost",
+      { agentId: "ghost", folderId: "f1" },
+      "is not running",
+    ],
+    [
+      "F9: folderId is longer than 200 characters",
+      "supervisor",
+      { agentId: "supervisor", folderId: "f".repeat(201) },
+      "200 characters",
+    ],
+    [
+      "F9: folderId is not a string",
+      "supervisor",
+      { agentId: "supervisor", folderId: 7 },
+      // The tool's input schema refuses it before the filing check runs.
+      /string/,
+    ],
+  ] as const)("%s", async (_name, caller, args, refusal) => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const all: Record<string, ManagedAgent> = {
+      ...agents,
+      helper: {
+        ...thread("helper", {}),
+        createdByAgentId: "supervisor",
+      } as unknown as ManagedAgent,
+    };
+    spies.agentManager.getAgent.mockImplementation((id: string) => all[id] ?? null);
+    spies.agentManager.updateAgentMetadata.mockResolvedValue({ labelWriteSkipped: false });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: caller,
+    });
+    const call = registeredTool(server, "update_agent").handler(args);
+    if (refusal) {
+      await expect(call).rejects.toThrow(refusal);
+      expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
+      return;
+    }
+    await call;
+    expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalledWith(
+      args.agentId,
+      expect.objectContaining({ labels: { "vorteo.folder-id": args.folderId } }),
+    );
+  });
+
+  it("F3: an agent sends the folder label in labels on create_agent", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    // A caller with a workspace, so nothing but the label can stop the create.
+    const caller = { ...thread("other", {}), cwd: REPO_CWD, workspaceId: "wks_other" };
+    spies.agentManager.getAgent.mockReturnValue(caller as unknown as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: "other",
+    });
+    await expect(
+      registeredTool(server, "create_agent").handler({
+        title: "Helper",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+        labels: { "vorteo.folder-id": "f1" },
+      }),
+    ).rejects.toThrow("set only by the daemon");
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+  });
+
   it("logs a would-refuse decision from update_agent and still applies the change", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockImplementation((id: string) => agents[id] ?? null);

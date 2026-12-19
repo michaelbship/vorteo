@@ -4,6 +4,7 @@ import {
   MIGRATED_FROM_DEV_LABEL,
   PARENT_AGENT_ID_LABEL,
   PARENT_SERVER_ID_LABEL,
+  THREAD_FOLDER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { ForwardedGovernance, PresetFencePolicy } from "@getpaseo/protocol/messages";
 import { effectivePresetFencePolicy, type PresetFencePath } from "./fence-policy.js";
@@ -70,7 +71,8 @@ const GOVERNANCE_LABELS = [
  * Labels only daemon code may set. Agent tool calls that set, change or clear one are refused at
  * once, not just logged. The parent label is not here: workspace splits still clear it (D6).
  * Factory's issue labels (`factory.role`, `factory.issue`) are not here either: the Foreman's
- * charter sets them through create_agent.
+ * charter sets them through create_agent. An agent names a thread's folder with the `folderId`
+ * tool argument, which thread-folder-filing.ts checks; the label itself is the owner app's.
  */
 export const RESERVED_AGENT_LABELS = [
   LEAD_LAUNCH_REQUESTED_BY_LABEL,
@@ -78,6 +80,7 @@ export const RESERVED_AGENT_LABELS = [
   FACTORY_ROLE_LABEL,
   MIGRATED_FROM_DEV_LABEL,
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
+  THREAD_FOLDER_ID_LABEL,
 ] as const;
 
 /** Refuses an agent's attempt to set a reserved label on any thread. */

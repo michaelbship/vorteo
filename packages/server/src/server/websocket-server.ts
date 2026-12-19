@@ -3179,6 +3179,8 @@ export class VoiceAssistantWebSocketServer {
         sidebarFolders: this.supportsSidebarState(),
         // COMPAT(sidebarPlacement): added 2026-11-03; retain until the client floor includes it.
         sidebarPlacement: this.supportsSidebarState(),
+        // COMPAT(threadFolders): added 2026-12-19; retain until the client floor includes it.
+        threadFolders: this.supportsSidebarState(),
         // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
         scheduleEvents: true,
         checklistReviewStatus: true,

@@ -598,3 +598,31 @@ test("reconcileWithRegistries leaves keys it does not know untouched", async () 
   expect(cleaned.state?.childOrder?.["folder:fld_a"]).toEqual(["thread:thr_1"]);
   expect(cleaned.state?.childOrder?.["tree:thr_2"]).toEqual(["thread:thr_3"]);
 });
+
+test("a file written with places and forwards is read back whole", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const store = new SidebarStateStore(file);
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const root = { kind: "root" } as const;
+  await store.change({
+    type: "initialize",
+    state: {
+      sidebarFolders: {
+        kept: { id: "kept", name: "Kept", parentId: null, scope: root, createdAt },
+        gone: { id: "gone", name: "Gone", parentId: "kept", scope: root, createdAt },
+      },
+      childOrder: { "folder:gone": ["thread:srv:t1"] },
+      folderPlaces: { kept: { serverId: "srv", path: "/work/site" } },
+      startingPlaces: { srv: { path: "/work" } },
+    },
+  });
+  await store.change({ type: "patch", patch: { sidebarFolders: { gone: null } } });
+  const saved = await new SidebarStateStore(file).read();
+  expect(saved.state?.folderPlaces).toEqual({ kept: { serverId: "srv", path: "/work/site" } });
+  expect(saved.state?.startingPlaces).toEqual({ srv: { path: "/work" } });
+  expect(saved.state?.folderForward).toEqual({ gone: "kept" });
+  expect(saved.state?.childOrder).toEqual({ "folder:kept": ["thread:srv:t1"] });
+  expect(JSON.parse(await readFile(file, "utf8"))).toEqual(saved);
+});

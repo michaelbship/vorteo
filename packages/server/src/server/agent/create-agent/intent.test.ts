@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { PARENT_AGENT_ID_LABEL, THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { resolveCreateAgentIntent } from "./intent.js";
 
 describe("resolveCreateAgentIntent", () => {
@@ -70,5 +70,56 @@ describe("resolveCreateAgentIntent", () => {
       parentAgentId: null,
       labels: {},
     });
+  });
+
+  // Rows F4 and F5 of the filing table in thread-folder-filing.ts. Both create paths end here.
+  it.each([
+    ["F4: no folderId takes the caller's folder", { callerFolder: "f-caller" }, "f-caller"],
+    ["F4: no folderId and an unfiled caller stays at the top", {}, undefined],
+    [
+      "F4: a detached thread still takes the caller's folder",
+      { callerFolder: "f-caller", detached: true },
+      "f-caller",
+    ],
+    [
+      "F5: a folderId wins over the caller's folder",
+      { callerFolder: "f-caller", folderId: "f-new" },
+      "f-new",
+    ],
+    [
+      "F5: an empty folderId files at the top, not with the caller",
+      { callerFolder: "f-caller", folderId: "" },
+      undefined,
+    ],
+    ["F5: a folderId needs no caller", { folderId: "f-new", noCaller: true }, "f-new"],
+    [
+      "F1: the owner's app label is kept as sent",
+      { callerFolder: "f-caller", label: "f-owner" },
+      "f-owner",
+    ],
+  ] as const)("%s", async (_name, given, expected) => {
+    const input: {
+      callerFolder?: string;
+      folderId?: string;
+      label?: string;
+      detached?: boolean;
+      noCaller?: boolean;
+    } = given;
+    const intent = await resolveCreateAgentIntent({
+      caller: input.noCaller
+        ? null
+        : {
+            id: "parent-agent",
+            cwd: "/parent",
+            workspaceId: "workspace-parent",
+            labels: input.callerFolder ? { [THREAD_FOLDER_ID_LABEL]: input.callerFolder } : {},
+          },
+      ...(input.folderId !== undefined ? { folderId: input.folderId } : {}),
+      ...(input.label ? { labels: { [THREAD_FOLDER_ID_LABEL]: input.label } } : {}),
+      legacyDetached: input.detached,
+      resolveWorkspace: async (workspaceId) => ({ workspaceId, cwd: "/unused" }),
+      createWorkspace: async () => ({ workspaceId: "workspace-created", cwd: "/created" }),
+    });
+    expect(intent.labels[THREAD_FOLDER_ID_LABEL]).toBe(expected);
   });
 });
