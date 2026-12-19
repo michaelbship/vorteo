@@ -59,7 +59,12 @@ import {
 } from "./folder-import.js";
 import { ImportHoldError } from "./import-hold.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
-import { copyClaudeConversation, removeUncreatedCopy } from "./host-source/claude-folder-copier.js";
+import {
+  copyClaudeConversation,
+  publishCopy,
+  removeUncreatedCopy,
+} from "./host-source/claude-folder-copier.js";
+import { ClaudeTranscriptRebuilder } from "./host-source/claude-transcript-rebuild.js";
 import { listClaudeFolder, type ClaudeFolderListing } from "./host-source/claude-folder-reader.js";
 import { searchedFolder, type SearchedFolder } from "./host-source/verified-file.js";
 import { WorkingFolderChecker } from "./host-source/working-folder-check.js";
@@ -3065,6 +3070,87 @@ test("a queued folder import checks its listing and the installation again when 
       items: 0,
     });
     expect((await harness.storage.list()).length).toBe(threadsBefore);
+  }
+});
+
+// The rebuild follows the conversation's own chain, not the file's order, refuses a chain that
+// loops or repeats an id, and counts any record kind, even one named like an object's own key.
+test("a rebuilt transcript keeps its chain order and refuses a broken chain", () => {
+  const id = inventedId(41);
+  const bodyFor = (type: string, text: string): object => {
+    if (type === "user") return { message: { role: "user", content: text } };
+    if (type !== "assistant") return {};
+    return {
+      requestedModel: FOLDER_MODEL,
+      message: { model: FOLDER_MODEL, role: "assistant", content: [{ type: "text", text }] },
+    };
+  };
+  const line = (uuid: string, parentUuid: string | null, type: string, text: string) =>
+    Buffer.from(
+      JSON.stringify({
+        parentUuid,
+        uuid,
+        isSidechain: false,
+        sessionId: id,
+        cwd: "/work/x",
+        version: "2.1.330",
+        type,
+        ...bodyFor(type, text),
+      }),
+    );
+  const rebuild = (lines: Buffer[]) => {
+    const rebuilder = new ClaudeTranscriptRebuilder({ sessionId: id, cwd: "/work/x" });
+    for (const each of lines) rebuilder.add(each);
+    return rebuilder.finish();
+  };
+  const [a, b, c] = [inventedId(51), inventedId(52), inventedId(53)];
+  // File order B, A, C; chain A, B, C.
+  const ordered = rebuild([
+    line(b, a, "assistant", "Second"),
+    line(a, null, "user", "First"),
+    line(c, b, "user", "Third"),
+  ]);
+  const texts = (ordered?.lines ?? [])
+    .slice(1)
+    .map((each) => JSON.stringify(JSON.parse(each).message.content));
+  expect(texts).toEqual([
+    JSON.stringify("First"),
+    JSON.stringify([{ type: "text", text: "Second" }]),
+    JSON.stringify("Third"),
+  ]);
+  // A loop, and a repeated id, are refused rather than chained.
+  expect(() => rebuild([line(a, b, "user", "One"), line(b, a, "assistant", "Two")])).toThrow();
+  expect(() =>
+    rebuild([
+      line(a, null, "user", "One"),
+      line(a, null, "user", "Again"),
+      line(b, a, "assistant", "Two"),
+    ]),
+  ).toThrow();
+  // Any record kind is counted as a number.
+  const counted = rebuild([line(a, null, "user", "One"), line(b, a, "constructor", "")]);
+  expect(counted?.leftOut.constructor).toBe(1);
+});
+
+// Another writer can create the final file between the last check and publishing: the copy never
+// replaces it.
+test("publishing a copy never replaces a file another writer made", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "folder-copy-publish-"));
+  try {
+    const staged = path.join(folder, ".staged");
+    const target = path.join(folder, "final.jsonl");
+    writeFileSync(staged, "copy\n");
+    writeFileSync(target, "already here\n");
+    const outcome = await publishCopy(staged, target).then(
+      () => "published",
+      (error: Error) => error.message,
+    );
+    expect({ outcome, target: readFileSync(target, "utf8") }).toEqual({
+      outcome: "already-there",
+      target: "already here\n",
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });
 

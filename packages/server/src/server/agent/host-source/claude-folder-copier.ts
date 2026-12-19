@@ -1,15 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  open,
-  rename,
-  rmdir,
-  statfs,
-  unlink,
-  type FileHandle,
-} from "node:fs/promises";
+import { lstat, mkdir, open, link, rmdir, statfs, unlink, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
 import { claudeProjectFolderName } from "../providers/claude/project-dir.js";
@@ -18,6 +9,7 @@ import {
   ClaudeTranscriptRebuilder,
   isFolderImportFirstLine,
   isRebuiltRecord,
+  BrokenChainError,
   UnreadableTranscriptError,
   type RebuiltTranscript,
 } from "./claude-transcript-rebuild.js";
@@ -37,7 +29,7 @@ import {
  * rebuilt by `ClaudeTranscriptRebuilder`, which keeps only allow-listed user and assistant records
  * and fields and counts everything else by kind. The side folder (sub-agent transcripts and stored
  * tool output) and rewind checkpoints are never read or copied. The copy is written owner-only
- * under a staged name, read back and checked, and renamed into place last.
+ * under a staged name, read back and checked, and linked into place last, never over an existing file.
  */
 
 export const CLAUDE_COPY_LIMITS = {
@@ -55,6 +47,7 @@ export type CopyRefusal =
   | "too-large"
   | "long-line"
   | "unreadable-record"
+  | "broken-chain"
   | "no-conversation"
   | "no-space"
   | "already-there"
@@ -179,7 +172,13 @@ async function rebuildFrom(
   if (Number(after.size) !== source.size || Number(after.mtimeMs) !== source.mtimeMs) {
     throw new Refused("changed");
   }
-  const rebuilt = rebuilder.finish();
+  let rebuilt: ReturnType<ClaudeTranscriptRebuilder["finish"]>;
+  try {
+    rebuilt = rebuilder.finish();
+  } catch (error) {
+    if (error instanceof BrokenChainError) throw new Refused("broken-chain");
+    throw error;
+  }
   if (!rebuilt) throw new Refused("no-conversation");
   return { rebuilt, sourceSha256: hash.digest("hex") };
 }
@@ -264,6 +263,22 @@ async function writeAndCheck(
   }
 }
 
+/**
+ * Publishes a staged copy at its final name. Refuses with "already-there" when that name exists,
+ * whoever wrote it.
+ */
+export async function publishCopy(staged: string, target: string): Promise<void> {
+  // A hard link never replaces an existing name, unlike rename.
+  try {
+    await link(staged, target);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+      throw new Refused("already-there");
+    }
+    throw error;
+  }
+  await unlink(staged);
+}
 export async function copyClaudeConversation(
   input: CopyClaudeConversationInput,
 ): Promise<ClaudeCopyResult> {
@@ -290,7 +305,7 @@ export async function copyClaudeConversation(
     staged = path.join(targetProject, `.${input.id}.jsonl.vorteo-stage-${randomUUID()}`);
     await writeAndCheck(staged, rebuilt.lines, target);
     if (await exists(targetTranscript)) throw new Refused("already-there");
-    await rename(staged, targetTranscript);
+    await publishCopy(staged, targetTranscript);
     staged = null;
     return {
       copied: {

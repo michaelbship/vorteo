@@ -191,3 +191,10 @@ describe("folder import, what the dry run says", () => {
     ]);
   });
 });
+
+it("counts a left-out kind named like an object's own key as a number", () => {
+  const summary = planSummary([
+    { id: "a", title: "A", sourceCwd: "/x", outcome: "will_import", leftOut: { constructor: 2 } },
+  ]);
+  expect(summary.leftOutKinds.constructor).toBe(2);
+});

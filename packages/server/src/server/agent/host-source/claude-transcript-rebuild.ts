@@ -34,6 +34,14 @@ export class UnreadableTranscriptError extends Error {
   }
 }
 
+/** A chain that loops or repeats an id cannot be followed, so the conversation is not brought in. */
+export class BrokenChainError extends Error {
+  constructor(readonly reason: "loop" | "repeated-id") {
+    super(reason === "loop" ? "The conversation's chain loops" : "Two records share one id");
+    this.name = "BrokenChainError";
+  }
+}
+
 export interface RebuiltTranscript {
   /** The copy's lines, each with its newline. */
   lines: string[];
@@ -228,7 +236,8 @@ function stringOr<T>(value: JsonValue | undefined, fallback: T): string | T {
 
 export class ClaudeTranscriptRebuilder {
   private readonly records: SourceRecord[] = [];
-  private readonly leftOut: Record<string, number> = {};
+  // No prototype: a record kind named like an object's own key is counted like any other.
+  private readonly leftOut: Record<string, number> = Object.create(null);
   private lineNumber = 0;
 
   constructor(
@@ -431,43 +440,52 @@ export class ClaudeTranscriptRebuilder {
     return keep(input) as JsonObject;
   }
 
-  /** The records Claude Code would walk back from the last main-thread message. */
-  private path(): Set<number> {
+  /**
+   * The records Claude Code would walk back from the last main-thread message, oldest first. A
+   * transcript written without ids is read in file order. A loop or a repeated id is refused.
+   */
+  private path(): number[] {
     let leaf = -1;
     for (let index = this.records.length - 1; index >= 0 && leaf < 0; index -= 1) {
       const kind = this.records[index]!.kind;
       if (kind === "user" || kind === "assistant") leaf = index;
     }
-    const onPath = new Set<number>();
-    if (leaf < 0) return onPath;
-    // A transcript written without ids is read in file order.
-    if (this.records[leaf]!.uuid === null) {
-      this.records.forEach((_, index) => onPath.add(index));
-      return onPath;
-    }
+    if (leaf < 0) return [];
+    if (this.records[leaf]!.uuid === null) return this.records.map((_, index) => index);
     const byUuid = new Map<string, number>();
     this.records.forEach((record, index) => {
-      if (record.uuid !== null && !byUuid.has(record.uuid)) byUuid.set(record.uuid, index);
+      if (record.uuid === null) return;
+      if (byUuid.has(record.uuid)) throw new BrokenChainError("repeated-id");
+      byUuid.set(record.uuid, index);
     });
-    for (let index: number | undefined = leaf; index !== undefined && !onPath.has(index); ) {
-      onPath.add(index);
+    const walk: number[] = [];
+    const seen = new Set<number>();
+    for (let index: number | undefined = leaf; index !== undefined; ) {
+      if (seen.has(index)) throw new BrokenChainError("loop");
+      seen.add(index);
+      walk.push(index);
       const parent: string | null = this.records[index]!.parentUuid;
       index = parent === null ? undefined : byUuid.get(parent);
     }
-    return onPath;
+    return walk.toReversed();
   }
 
   /** The rebuilt copy, oldest first, on one fresh chain. Null when no message is left. */
   finish(): RebuiltTranscript | null {
-    const onPath = this.path();
-    const kept: JsonObject[] = [];
+    const walk = this.path();
+    const onPath = new Set(walk);
     this.records.forEach((record, index) => {
-      if (record.kept === COUNTED) return;
-      if (record.kept && onPath.has(index)) kept.push(record.kept);
-      else if (record.kind === "user" || record.kind === "assistant") {
+      if (record.kept === COUNTED || (record.kept && onPath.has(index))) return;
+      if (record.kind === "user" || record.kind === "assistant") {
         this.count(record.kept ? "off-path" : `${record.kind}:not-kept`);
       } else this.count(record.kind);
     });
+    // Written in the chain's own order, which an edited or merged file may not follow.
+    const kept: JsonObject[] = [];
+    for (const index of walk) {
+      const record = this.records[index]!.kept;
+      if (record && record !== COUNTED) kept.push(record);
+    }
     if (kept.length === 0) return null;
     const newId = this.target.newId ?? randomUUID;
     let parent: string | null = null;

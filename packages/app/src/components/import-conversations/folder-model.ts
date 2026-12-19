@@ -96,7 +96,13 @@ export interface PlanSummary {
 
 /** What the Check screen shows from the host's own dry run. */
 export function planSummary(items: readonly HostSourceImportItem[]): PlanSummary {
-  const summary: PlanSummary = { coming: [], perAccount: {}, notComing: [], leftOutKinds: {} };
+  // No prototype: a kind or account named like an object's own key is counted like any other.
+  const summary: PlanSummary = {
+    coming: [],
+    perAccount: Object.create(null),
+    notComing: [],
+    leftOutKinds: Object.create(null),
+  };
   for (const item of items) {
     if (item.outcome !== "will_import") {
       summary.notComing.push({ id: item.id, reason: item.reason ?? item.outcome });
