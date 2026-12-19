@@ -21,12 +21,17 @@ import {
   resolveResponsiveSidebar,
   clampTreeRailWidth,
   clampSidebarWidth,
+  clampRightSidebarWidth,
+  resolveRequestedRightSidebarWidth,
   DEFAULT_TREE_RAIL_WIDTH,
   DEFAULT_SIDEBAR_WIDTH,
+  DEFAULT_RIGHT_SIDEBAR_WIDTH,
   MAX_TREE_RAIL_WIDTH,
   MAX_SIDEBAR_WIDTH,
+  MAX_RIGHT_SIDEBAR_WIDTH,
   MIN_TREE_RAIL_WIDTH,
   MIN_SIDEBAR_WIDTH,
+  MIN_RIGHT_SIDEBAR_WIDTH,
   migratePanelState,
   PanelPersistedStateSchema,
   selectIsAgentListOpen,
@@ -52,11 +57,16 @@ export type {
 export {
   DEFAULT_TREE_RAIL_WIDTH,
   DEFAULT_SIDEBAR_WIDTH,
+  DEFAULT_RIGHT_SIDEBAR_WIDTH,
   MAX_TREE_RAIL_WIDTH,
   MAX_SIDEBAR_WIDTH,
+  MAX_RIGHT_SIDEBAR_WIDTH,
   MIN_TREE_RAIL_WIDTH,
   MIN_SIDEBAR_WIDTH,
+  MIN_RIGHT_SIDEBAR_WIDTH,
   clampTreeRailWidth,
+  clampRightSidebarWidth,
+  resolveRequestedRightSidebarWidth,
   selectIsAgentListOpen,
   selectIsCompactFileExplorerOpen,
 };
@@ -105,6 +115,10 @@ export interface PanelState {
   // File panel's tree rail. The changes panel keeps its own flag in
   // `useChangesPreferences`; the two rails open and close independently.
   fileTreeVisible: boolean;
+  /** Global preferred right-sidebar width shared across all workspaces (null falls back to the legacy per-workspace width). */
+  rightSidebarWidth: number | null;
+  /** Global preferred right-sidebar collapsed state shared across all workspaces and reloads. */
+  rightSidebarCollapsed: boolean;
 
   // Actions
   showMobileAgent: () => void;
@@ -133,6 +147,8 @@ export interface PanelState {
   toggleExplorerShowHiddenFiles: () => void;
   setTreeRailWidth: (width: number) => void;
   toggleFileTreeVisible: () => void;
+  setRightSidebarWidth: (width: number) => void;
+  setRightSidebarCollapsed: (collapsed: boolean) => void;
 }
 
 const DEFAULT_DESKTOP_OPEN = isWeb;
@@ -199,6 +215,8 @@ export const usePanelStore = create<PanelState>()(
       explorerShowHiddenFiles: true,
       treeRailWidth: DEFAULT_TREE_RAIL_WIDTH,
       fileTreeVisible: true,
+      rightSidebarWidth: null,
+      rightSidebarCollapsed: false,
 
       showMobileAgent: () => set((state) => setMobilePanelTargetPatch(state, "agent")),
 
@@ -348,10 +366,12 @@ export const usePanelStore = create<PanelState>()(
         set((state) => ({ explorerShowHiddenFiles: !state.explorerShowHiddenFiles })),
       setTreeRailWidth: (width) => set({ treeRailWidth: clampTreeRailWidth(width) }),
       toggleFileTreeVisible: () => set((state) => ({ fileTreeVisible: !state.fileTreeVisible })),
+      setRightSidebarWidth: (width) => set({ rightSidebarWidth: clampRightSidebarWidth(width) }),
+      setRightSidebarCollapsed: (rightSidebarCollapsed) => set({ rightSidebarCollapsed }),
     }),
     {
       name: "panel-state",
-      version: 20,
+      version: 21,
       storage: createValidatedPersistStorage(AsyncStorage, PanelPersistedStateSchema),
       migrate: (persistedState, version) => migratePanelState(persistedState, version),
       partialize: (state) => ({
@@ -372,6 +392,8 @@ export const usePanelStore = create<PanelState>()(
         explorerShowHiddenFiles: state.explorerShowHiddenFiles,
         treeRailWidth: state.treeRailWidth,
         fileTreeVisible: state.fileTreeVisible,
+        rightSidebarWidth: state.rightSidebarWidth,
+        rightSidebarCollapsed: state.rightSidebarCollapsed,
       }),
     },
   ),
