@@ -9,6 +9,7 @@ import { ChecklistCard } from "@/task-checklist/card";
 import { JournalCard } from "@/journal/card";
 import { OpenQuestionsCard } from "@/open-questions/card";
 import { PreviewsCard } from "@/previews/card";
+import { SetupSkillsCard } from "@/agent-skills/setup-skills-card";
 import { ContextCard } from "@/components/context-breakdown/card";
 import { BuildQueueCard } from "@/build-queue/card";
 import { BackgroundWorkCard } from "@/background-work/card";
@@ -134,6 +135,7 @@ export const AgentTracks = memo(function AgentTracks({
       <JournalCard key={agentId} serverId={serverId} agentId={agentId} />
       <BuildQueueCard key={`build-queue:${agentId}`} serverId={serverId} agentId={agentId} />
       <ContextCard key={`context:${agentId}`} serverId={serverId} agentId={agentId} />
+      <SetupSkillsCard key={`setup-skills:${agentId}`} serverId={serverId} agentId={agentId} />
       <SubagentsTrack
         inline
         serverId={serverId}

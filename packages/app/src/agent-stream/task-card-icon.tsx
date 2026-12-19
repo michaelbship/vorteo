@@ -14,6 +14,7 @@ import {
   ChartPie,
   Globe,
   Images,
+  Layers,
   TriangleAlert,
 } from "lucide-react-native";
 import { View } from "react-native";
@@ -37,6 +38,7 @@ const icons = {
   question: withUnistyles(MessageCircleQuestion),
   permission: withUnistyles(ShieldCheck),
   context: withUnistyles(ChartPie),
+  setupSkills: withUnistyles(Layers),
   previews: withUnistyles(Images),
   livePreviews: withUnistyles(Globe),
   systemAttention: withUnistyles(TriangleAlert),
