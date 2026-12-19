@@ -28,3 +28,28 @@ it("persists a live answer that arrives during hydration and keeps other saved a
   expect(store.getState()).toEqual(state);
   expect(writes).toEqual([JSON.stringify({ state, version: 1 })]);
 });
+
+it("retries a failed capability save when the same Host answers again", async () => {
+  const writes: string[] = [];
+  const unavailable = new Error("Storage unavailable");
+  let writable = false;
+  const { hydrated, recordAnswer } = createSidebarStructureMemory({
+    getItem: () => null,
+    setItem: async (_key, value) => {
+      if (!writable) throw unavailable;
+      writes.push(value);
+    },
+    removeItem: () => undefined,
+  });
+  await hydrated;
+  const answer = { kind: "answered", features: { threadFolders: true } } as const;
+  await expect(recordAnswer("host-a", answer)).rejects.toBe(unavailable);
+
+  writable = true;
+  await recordAnswer("host-a", answer);
+  await recordAnswer("host-a", answer);
+
+  expect(writes).toEqual([
+    JSON.stringify({ state: { memory: { "host-a": true }, authorityId: "host-a" }, version: 1 }),
+  ]);
+});
