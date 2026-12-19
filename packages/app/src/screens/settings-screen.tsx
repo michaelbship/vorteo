@@ -1,3 +1,4 @@
+import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { OwnerLockBadge } from "@/components/settings/owner-lock";
 import { SettingsCloseGesture } from "./settings/close-gesture";
 import {
@@ -140,6 +141,8 @@ import {
   type SettingsSearchControls,
 } from "@/screens/settings/settings-scroll-page";
 import { useSettingsNavigation } from "@/screens/settings/use-settings-navigation";
+import { CombinedSettingsContext, type CombinedLayout } from "@/screens/settings/combined-layout";
+import { visibleSettingsSections } from "@/screens/settings/navigation-model";
 import { useSettingsSearchShortcut } from "@/screens/settings/use-settings-search-shortcut";
 
 // ---------------------------------------------------------------------------
@@ -1326,6 +1329,7 @@ function SettingsDetailPane({
   view,
   activeToolsDrillIn,
   isCompactLayout,
+  hasBackHeader,
   bottomInset,
   searching,
   activeLabel,
@@ -1336,12 +1340,14 @@ function SettingsDetailPane({
   onCloseToolsDrillIn,
   onCloseShortcuts,
   onBackFromDetail,
+  onBackFromSection,
   onBackToWorkspace,
   onAddHost,
 }: {
   view: SettingsView;
   activeToolsDrillIn: ToolsDrillIn | null;
   isCompactLayout: boolean;
+  hasBackHeader: boolean;
   bottomInset: number;
   searching: boolean;
   activeLabel: string | undefined;
@@ -1352,46 +1358,62 @@ function SettingsDetailPane({
   onCloseToolsDrillIn: () => void;
   onCloseShortcuts: () => void;
   onBackFromDetail: () => void;
+  onBackFromSection: () => void;
   onBackToWorkspace: () => void;
   onAddHost: () => void;
 }) {
+  const [bounds, setBounds] = useState<Omit<CombinedLayout, "hasBackHeader"> | null>(null);
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    if (width > 0 && height > 0) {
+      setBounds((current) =>
+        current?.width === width && current.height === height ? current : { width, height },
+      );
+    }
+  }, []);
+  const layout = useMemo(
+    () => (bounds ? { ...bounds, hasBackHeader } : null),
+    [bounds, hasBackHeader],
+  );
   return (
-    <View style={styles.container}>
-      {activeToolsDrillIn ? (
-        <ToolsDrillInView
-          target={activeToolsDrillIn}
-          isCompactLayout={isCompactLayout}
-          bottomInset={bottomInset}
-          headerSearch={headerSearch}
-          onBack={onCloseToolsDrillIn}
-          onAddHost={onAddHost}
+    <CombinedSettingsContext.Provider value={layout}>
+      <View style={styles.container} onLayout={handleLayout}>
+        {activeToolsDrillIn ? (
+          <ToolsDrillInView
+            target={activeToolsDrillIn}
+            isCompactLayout={isCompactLayout}
+            bottomInset={bottomInset}
+            headerSearch={headerSearch}
+            onBack={onCloseToolsDrillIn}
+            onAddHost={onAddHost}
+          />
+        ) : (
+          <>
+            {hasBackHeader ? (
+              <BackHeader
+                title={view.kind === "section" && !searching ? activeLabel : settingsTitle}
+                onBack={view.kind === "section" ? onBackFromSection : onBackToWorkspace}
+                rightContent={headerSearch}
+              />
+            ) : (
+              // The sidebar owns the top-left corner, so a desktop header would hold nothing but
+              // height. Reserve space only where window controls overlap the page, and keep the drag
+              // region over that space.
+              <View style={desktopStyles.chrome}>
+                <TitlebarDragRegion />
+                <WindowChromeSafeArea placement="below" />
+              </View>
+            )}
+            {children}
+          </>
+        )}
+        <SettingsDetailOverlay
+          view={view}
+          shortcutsOpen={shortcutsOpen}
+          onClose={shortcutsOpen ? onCloseShortcuts : onBackFromDetail}
         />
-      ) : (
-        <>
-          {isCompactLayout ? (
-            <BackHeader
-              title={view.kind === "section" && !searching ? activeLabel : settingsTitle}
-              onBack={view.kind === "section" ? onBackFromDetail : onBackToWorkspace}
-              rightContent={headerSearch}
-            />
-          ) : (
-            // The sidebar owns the top-left corner, so a desktop header would hold nothing but
-            // height. Reserve space only where window controls overlap the page, and keep the drag
-            // region over that space.
-            <View style={desktopStyles.chrome}>
-              <TitlebarDragRegion />
-              <WindowChromeSafeArea placement="below" />
-            </View>
-          )}
-          {children}
-        </>
-      )}
-      <SettingsDetailOverlay
-        view={view}
-        shortcutsOpen={shortcutsOpen}
-        onClose={shortcutsOpen ? onCloseShortcuts : onBackFromDetail}
-      />
-    </View>
+      </View>
+    </CombinedSettingsContext.Provider>
   );
 }
 
@@ -1444,16 +1466,35 @@ function useToolsDrillIn(view: SettingsView) {
   return { toolsDrillIn, openToolsDrillIn, closeToolsDrillIn };
 }
 
-function visibleSettingsSections(
-  sections: SettingsPageSection[],
-  activeSection: SettingsSectionId,
-  isCompactLayout: boolean,
+const EDITOR_MIN = 520;
+
+function useSettingsLayout(
   view: SettingsView,
-  searching: boolean,
-): SettingsPageSection[] {
-  if (!isCompactLayout || view.kind !== "section" || searching) return sections;
-  const current = sections.filter((section) => section.id === activeSection);
-  return current.length > 0 ? current : sections;
+  navigation: ReturnType<typeof useSettingsNavigation>,
+  isCompactLayout: boolean,
+) {
+  const { query, request } = navigation;
+  const { width } = useWindowDimensions();
+  const foldMenu =
+    view.kind === "section" &&
+    !isCompactLayout &&
+    width < SETTINGS_DESKTOP_SIDEBAR_WIDTH + EDITOR_MIN;
+  const [menuRequest, setMenuRequest] = useState<typeof request | null>(null);
+  if (menuRequest && (!foldMenu || menuRequest !== request)) setMenuRequest(null);
+  const menuOpen = foldMenu && menuRequest === request;
+  const openMenu = useCallback(() => setMenuRequest(request), [request]);
+  const back = (leave: () => void, standard: () => void) => {
+    if (menuOpen) return leave;
+    return foldMenu ? openMenu : standard;
+  };
+
+  return {
+    foldMenu,
+    hasBackHeader: isCompactLayout || foldMenu,
+    showIndex: menuOpen && !query.trim(),
+    menuOpen,
+    back,
+  };
 }
 
 export default function SettingsScreen({
@@ -1494,12 +1535,16 @@ export default function SettingsScreen({
     sections,
     entries,
   });
+  const { foldMenu, hasBackHeader, showIndex, menuOpen, back } = useSettingsLayout(
+    view,
+    navigation,
+    isCompactLayout,
+  );
   const {
     query,
     search: navigationSearch,
     results,
     request,
-    activeSection,
     handleSelectSection,
     handleSelectResult,
   } = navigation;
@@ -1567,12 +1612,12 @@ export default function SettingsScreen({
   );
   const headerSearch = useMemo(
     () =>
-      isCompactLayout ? (
+      hasBackHeader ? (
         <View style={styles.headerSearch} testID="settings-header-search">
           <SettingsSearchBox search={search} fitPlaceholder />
         </View>
       ) : undefined,
-    [isCompactLayout, search],
+    [hasBackHeader, search],
   );
   useSettingsSearchShortcut();
   const searching = query.trim().length > 0;
@@ -1714,11 +1759,11 @@ export default function SettingsScreen({
   const focus = view.kind === "section" ? (view.focus ?? null) : null;
   const activeToolsDrillIn = !searching && view.kind === "section" ? toolsDrillIn : null;
 
-  // On phone (<500px), render one clean single-scroll section at a time instead of stacking all
-  // 10 sections; keep all sections searchable and keep full 2-pane scroll-spy on foldable/desktop.
+  // A jump can name a section whose panes have yet to mount.
+  const pageSection = request.section;
   const displayedSections = useMemo(
-    () => visibleSettingsSections(sections, activeSection, isCompactLayout, view, searching),
-    [activeSection, isCompactLayout, searching, sections, view],
+    () => visibleSettingsSections(sections, pageSection, view, searching),
+    [pageSection, searching, sections, view],
   );
 
   if (settingsLoading) {
@@ -1729,9 +1774,23 @@ export default function SettingsScreen({
     );
   }
 
+  const sectionIndex = (
+    <ScrollView style={styles.scrollView} keyboardShouldPersistTaps="handled">
+      <SettingsSidebar
+        sections={sections}
+        selectedSection={null}
+        onSelectSection={selectSection}
+        onAddHost={handleAddHost}
+        onBackToWorkspace={handleBackToWorkspace}
+        search={search}
+        layout="mobile"
+      />
+    </ScrollView>
+  );
   const scrollPage = (
     <SettingsFocusContext.Provider value={focus}>
       <SettingsScrollPage
+        hidden={showIndex}
         sections={displayedSections}
         renderPane={renderPane}
         request={request}
@@ -1748,12 +1807,15 @@ export default function SettingsScreen({
     </SettingsFocusContext.Provider>
   );
 
-  const activeLabel = sections.find((section) => section.id === activeSection)?.label;
+  const activeLabel = menuOpen
+    ? t("settings.title")
+    : sections.find((section) => section.id === pageSection)?.label;
   const detailPage = (
     <SettingsDetailPane
       view={view}
       activeToolsDrillIn={activeToolsDrillIn}
       isCompactLayout={isCompactLayout}
+      hasBackHeader={hasBackHeader}
       bottomInset={insets.bottom}
       searching={searching}
       activeLabel={activeLabel}
@@ -1763,9 +1825,11 @@ export default function SettingsScreen({
       onCloseToolsDrillIn={closeToolsDrillIn}
       onCloseShortcuts={closeShortcuts}
       onBackFromDetail={handleBackFromDetail}
+      onBackFromSection={back(handleBackToWorkspace, handleBackFromDetail)}
       onBackToWorkspace={handleBackToWorkspace}
       onAddHost={handleAddHost}
     >
+      {showIndex ? sectionIndex : null}
       {scrollPage}
     </SettingsDetailPane>
   );
@@ -1773,7 +1837,7 @@ export default function SettingsScreen({
   const selectedSection = selectedSidebarSection(
     view,
     searching,
-    activeToolsDrillIn ? "tools" : activeSection,
+    activeToolsDrillIn ? "tools" : pageSection,
   );
 
   // Keep the phone header mounted while results replace the index, preserving input focus.
@@ -1789,21 +1853,7 @@ export default function SettingsScreen({
                 onBack={handleBackToWorkspace}
                 rightContent={headerSearch}
               />
-              {searching ? (
-                scrollPage
-              ) : (
-                <ScrollView style={styles.scrollView} keyboardShouldPersistTaps="handled">
-                  <SettingsSidebar
-                    sections={sections}
-                    selectedSection={null}
-                    onSelectSection={selectSection}
-                    onAddHost={handleAddHost}
-                    onBackToWorkspace={handleBackToWorkspace}
-                    search={search}
-                    layout="mobile"
-                  />
-                </ScrollView>
-              )}
+              {searching ? scrollPage : sectionIndex}
             </>
           ) : (
             detailPage
@@ -1820,18 +1870,20 @@ export default function SettingsScreen({
   return (
     <View style={styles.container}>
       <View style={desktopStyles.row}>
-        <WindowChromeRegion corners="top-left">
-          <SettingsSidebar
-            sections={sections}
-            selectedSection={selectedSection}
-            onSelectSection={selectSection}
-            onAddHost={handleAddHost}
-            onBackToWorkspace={handleBackToWorkspace}
-            search={search}
-            layout="desktop"
-          />
-        </WindowChromeRegion>
-        <WindowChromeRegion corners="top-right">
+        {!foldMenu ? (
+          <WindowChromeRegion corners="top-left">
+            <SettingsSidebar
+              sections={sections}
+              selectedSection={selectedSection}
+              onSelectSection={selectSection}
+              onAddHost={handleAddHost}
+              onBackToWorkspace={handleBackToWorkspace}
+              search={search}
+              layout="desktop"
+            />
+          </WindowChromeRegion>
+        ) : null}
+        <WindowChromeRegion corners={foldMenu ? "both" : "top-right"}>
           <View
             {...mainLandmarkProps}
             style={desktopStyles.contentPane}

@@ -82,7 +82,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 - **Continue related active workspaces.** New workspace suggests related active workspaces and carries your draft, attachments, and model straight over. Configure suggestions in **Settings > New workspace**.
 
-- **Find any setting fast.** Settings is one scrolling page of ten sections in four groups: **AI**, **Work**, **This device** and **System**. **Host & Updates** opens with a Health list and Fix buttons for anything needing attention, and typo-tolerant search jumps directly to any row.
+- **Find any setting fast.** Settings has ten sections in four groups: **AI**, **Work**, **This device** and **System**, each opening on its own page. **Host & Updates** opens with a Health list and Fix buttons for anything needing attention, and typo-tolerant search covers all sections and jumps directly to the matching row.
 
 - **Explore with Demo mode.** Choose **Demo** on the browser welcome page to explore simulated projects, tasks, conversations, files, and changes across six Vorton themes (Dark Star by default) with a persistent zoom slider (`Cmd/Ctrl +`/`-`). Demo edits stay inside the current browser tab.
 

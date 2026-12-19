@@ -93,11 +93,6 @@ interface SettingsNavigationInput {
   entries: readonly ResolvedSettingsEntry[];
 }
 
-/**
- * Search, the section in view, and scroll requests for the settings page.
- * Sidebar choices scroll the continuous page on desktop and navigate on
- * compact layouts or from drill-in pages.
- */
 function detailSectionForView(view: SettingsView): SettingsSectionId | null {
   if (view.kind === "project") return "projects";
   if (view.kind === "plugin") return "tools";
@@ -152,13 +147,9 @@ export function useSettingsNavigation({
       routeFocus,
     ),
   );
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    routeTarget?.section ?? defaultSection,
-  );
   const routeEntryId = routeEntry?.id ?? null;
   useEffect(() => {
     if (!routeTarget) return;
-    setActiveSection(routeEntry?.section ?? routeTarget.section);
     setRequest(
       scrollRequest(
         routeEntry?.section ?? routeTarget.section,
@@ -176,7 +167,6 @@ export function useSettingsNavigation({
 
   const handleActiveSectionChange = useCallback(
     (section: SettingsSectionId) => {
-      setActiveSection(section);
       // Keep the address on the section being read, so a reload or a copied
       // link returns here, without adding a history entry per section.
       if (!preserveAddress && isWeb && view.kind === "section" && typeof window !== "undefined") {
@@ -212,8 +202,7 @@ export function useSettingsNavigation({
     (section: SettingsSectionId) => {
       setQuery("");
       if (view.kind === "section" && !isCompactLayout) {
-        setActiveSection(section);
-        // Focus follows the jump, so keyboard and screen reader users land on the section.
+        // Focus follows the page change so keyboard and screen reader users land on its title.
         setRequest(scrollRequest(section, null, null, true, null, true));
         return;
       }
@@ -227,8 +216,6 @@ export function useSettingsNavigation({
       setQuery("");
       setSelectedResult(0);
       if (view.kind === "section") {
-        // The phone shows one section at a time, so the result's section must be the one shown.
-        setActiveSection(entry.section);
         setRequest(scrollRequest(entry.section, entry.pane, entry, false, null, true));
         return;
       }
@@ -251,7 +238,6 @@ export function useSettingsNavigation({
         ? (entries.find((candidate) => candidate.id === target.settingId) ?? null)
         : null;
       setQuery("");
-      setActiveSection(entry?.section ?? pane.section);
       setRequest(
         scrollRequest(
           entry?.section ?? pane.section,
@@ -311,7 +297,6 @@ export function useSettingsNavigation({
     matchedPanes,
     selectedResult,
     request,
-    activeSection,
     handleActiveSectionChange,
     handleSelectSection,
     handleSelectResult,
