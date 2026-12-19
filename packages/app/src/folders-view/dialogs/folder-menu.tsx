@@ -1,0 +1,142 @@
+import { useCallback, useState } from "react";
+import { MoreVertical } from "lucide-react-native";
+import { useTranslation } from "react-i18next";
+import { withUnistyles } from "react-native-unistyles";
+import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
+import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import type { FolderSidebarActions } from "@/folders-view/model/actions";
+import type { FolderTreeFolderNode, FolderViewThread } from "@/folders-view/model/rows";
+import type { Theme } from "@/styles/theme";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import { folderMenuItems, type FolderMenuItemId } from "./folder-menu-model";
+import {
+  CLEAR_PREFERRED_PLACE_LABEL,
+  PIN_LABEL,
+  SET_PREFERRED_PLACE_LABEL,
+  UNPIN_LABEL,
+} from "./words";
+
+const ThemedMoreVertical = withUnistyles(MoreVertical);
+const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+export interface FolderMenuRequest {
+  kind: "rename" | "move" | "set-place";
+  folderId: string;
+}
+
+interface FolderMenuProps {
+  node: FolderTreeFolderNode<FolderViewThread>;
+  hasPlace: boolean;
+  actions: FolderSidebarActions;
+  onRequest: (request: FolderMenuRequest) => void;
+  onFailed?: (item: FolderMenuItemId) => void;
+}
+
+export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: FolderMenuProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const actionSize = useSidebarActionSize();
+  const { id, name } = node.folder;
+  const menuLabel = t("sidebar.folders.actions.menu");
+  const labels: Record<FolderMenuItemId, string> = {
+    rename: t("sidebar.folders.dialogs.rename"),
+    move: t("sidebar.folders.actions.moveToFolder"),
+    pin: PIN_LABEL,
+    unpin: UNPIN_LABEL,
+    "set-place": SET_PREFERRED_PLACE_LABEL,
+    "clear-place": CLEAR_PREFERRED_PLACE_LABEL,
+    remove: t("sidebar.folders.actions.delete"),
+  };
+
+  const removeFolder = useCallback(async () => {
+    const confirmed = await confirmDialog({
+      title: t("sidebar.folders.confirmations.deleteTitle"),
+      message: t("sidebar.folders.confirmations.deleteMessage", { folderName: name }),
+      confirmLabel: t("sidebar.folders.confirmations.deleteConfirm"),
+      cancelLabel: t("sidebar.folders.dialogs.cancel"),
+      destructive: true,
+    }).catch(() => {
+      onFailed?.("remove");
+      return false;
+    });
+    if (confirmed && !actions.removeFolder(id)) onFailed?.("remove");
+  }, [actions, id, name, onFailed, t]);
+
+  const select = useCallback(
+    (kind: FolderMenuItemId) => {
+      switch (kind) {
+        case "pin":
+        case "unpin":
+          if (!actions.setFolderPinned({ folderId: id, pinned: kind === "pin" })) onFailed?.(kind);
+          break;
+        case "clear-place":
+          if (!actions.setFolderPlace(id, null)) onFailed?.(kind);
+          break;
+        case "remove":
+          void removeFolder();
+          break;
+        default:
+          onRequest({ kind, folderId: id });
+      }
+    },
+    [actions, id, onFailed, onRequest, removeFolder],
+  );
+
+  return (
+    <DropdownMenu compactMode="sheet" open={open} onOpenChange={setOpen}>
+      <Tooltip delayDuration={300} enabledOnDesktop={!open}>
+        <TooltipTrigger asChild passive>
+          <DropdownMenuTrigger
+            style={[sidebarTrailingActionStyles.kebab, actionSize]}
+            accessibilityRole="button"
+            accessibilityLabel={menuLabel}
+            testID={`folder-sidebar-menu-${id}`}
+          >
+            <ThemedMoreVertical size={14} uniProps={mutedColorMapping} />
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          <TooltipText label={menuLabel} />
+        </TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end" width={220} sheetTitle={menuLabel}>
+        {folderMenuItems({ pinned: node.pinned, hasPlace }).map((kind) => (
+          <FolderMenuRow
+            key={kind}
+            kind={kind}
+            select={select}
+            folderId={id}
+            label={labels[kind]}
+          />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+interface FolderMenuRowProps {
+  kind: FolderMenuItemId;
+  select: (kind: FolderMenuItemId) => void;
+  folderId: string;
+  label: string;
+}
+
+function FolderMenuRow({ kind, select, folderId, label }: FolderMenuRowProps) {
+  const onSelect = useCallback(() => select(kind), [kind, select]);
+  return (
+    <DropdownMenuItem
+      onSelect={onSelect}
+      destructive={kind === "remove"}
+      testID={`folder-sidebar-menu-${folderId}-${kind}`}
+    >
+      {label}
+    </DropdownMenuItem>
+  );
+}
