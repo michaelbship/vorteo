@@ -162,6 +162,7 @@ export class WorkspaceDirectoryReplica {
         projectDisplayName: project.projectDisplayName,
         projectCustomName: project.projectCustomName,
         projectCustomIconRevision: project.projectCustomIconRevision,
+        projectColor: project.projectColor,
         projectRootPath: project.projectRootPath,
         projectKind: project.projectKind,
       };

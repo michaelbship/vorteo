@@ -1,9 +1,13 @@
 import { useMemo } from "react";
 import { type StyleProp, Text, type TextStyle, View } from "react-native";
 import { ProjectIconImage } from "@/components/project-icon-image";
-import { deriveIdentityColorName, identityColor } from "@/styles/identity-colors";
+import {
+  resolveProjectBadgeAppearance,
+  useProjectColorName,
+  useThemeColorScheme,
+  type ProjectBadgePaintName,
+} from "@/styles/project-colors";
 
-const WHITE_TEXT = { color: "#ffffff" } as const;
 const FALLBACK_LAYOUT = { alignItems: "center", justifyContent: "center" } as const;
 
 /**
@@ -23,26 +27,34 @@ export function projectIconRadius(size: number): number {
 }
 
 /**
- * A project's icon: its chosen image, or a colored square carrying its initial.
+ * A project's icon: its chosen image, or a rounded lettered square carrying its saved 20-colour
+ * project identity.
  *
  * Geometry lives here, not at the call site. It used to be five copies of the same
  * width/height/radius/centering block, which is how the radius drifted apart in the first
  * place — pass a `size` and the shape follows.
  */
-
 export function ProjectIconView({
   iconDataUri,
   initial,
   projectViewKey,
   size,
   textStyle,
+  colorNameOverride,
 }: {
   iconDataUri: string | null;
   initial: string;
   projectViewKey: string;
   size: number;
   textStyle: StyleProp<TextStyle>;
+  /** Preview override used in Edit project before saving a new colour swatch. */
+  colorNameOverride?: ProjectBadgePaintName | null;
 }) {
+  const assignedColor = useProjectColorName(projectViewKey);
+  const colorScheme = useThemeColorScheme();
+  const paintName = colorNameOverride ?? assignedColor;
+  const appearance = resolveProjectBadgeAppearance(paintName, colorScheme);
+
   // The uploaded image is sized but never clipped — see projectIconRadius.
   const box = useMemo(() => ({ width: size, height: size }), [size]);
   const fallbackStyles = useMemo(
@@ -50,11 +62,19 @@ export function ProjectIconView({
       box,
       { borderRadius: projectIconRadius(size) },
       FALLBACK_LAYOUT,
-      { backgroundColor: identityColor(deriveIdentityColorName(projectViewKey)) },
+      {
+        backgroundColor: appearance.fill,
+        ...(appearance.borderColor
+          ? { borderWidth: 1, borderColor: appearance.borderColor }
+          : null),
+      },
     ],
-    [box, size, projectViewKey],
+    [appearance.borderColor, appearance.fill, box, size],
   );
-  const textStyles = useMemo(() => [textStyle, WHITE_TEXT], [textStyle]);
+  const textStyles = useMemo(
+    () => [textStyle, { color: appearance.letter, fontWeight: "600" as const }],
+    [appearance.letter, textStyle],
+  );
 
   const fallback = useMemo(
     () => (

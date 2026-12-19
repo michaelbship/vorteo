@@ -167,6 +167,7 @@ export interface WorkspaceDescriptor {
   projectDisplayName: string;
   projectCustomName?: string | null;
   projectCustomIconRevision?: string | null;
+  projectColor?: WorkspaceDescriptorPayload["projectColor"];
   projectRootPath: string;
   workspaceDirectory: string;
   worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
@@ -193,23 +194,23 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
 }
 
+function parseIsoDateOrNull(value: string | null | undefined): Date | null {
+  return typeof value === "string" && value.length > 0 ? new Date(value) : null;
+}
+
 export function normalizeWorkspaceDescriptor(
   payload: WorkspaceDescriptorPayload,
 ): WorkspaceDescriptor {
-  const statusEnteredAtRaw = payload.statusEnteredAt;
-  const statusEnteredAt: Date | null =
-    typeof statusEnteredAtRaw === "string" && statusEnteredAtRaw.length > 0
-      ? new Date(statusEnteredAtRaw)
-      : null;
   return {
     // COMPAT(workspaceSortTimes): added in v0.13.0, remove after 2027-04-22.
-    createdAt: payload.createdAt ? new Date(payload.createdAt) : null,
-    lastUserMessageAt: payload.lastUserMessageAt ? new Date(payload.lastUserMessageAt) : null,
+    createdAt: parseIsoDateOrNull(payload.createdAt),
+    lastUserMessageAt: parseIsoDateOrNull(payload.lastUserMessageAt),
     id: normalizeWorkspaceOpaqueId(payload.id) ?? payload.id,
     projectId: payload.projectId,
     projectDisplayName: payload.projectDisplayName,
     projectCustomName: payload.projectCustomName ?? null,
     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
+    projectColor: payload.projectColor ?? null,
     projectRootPath: payload.projectRootPath,
     projectMembership: payload.projectMembership,
     factoryMembership: payload.factoryMembership,
@@ -233,7 +234,7 @@ export function normalizeWorkspaceDescriptor(
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
     status: payload.status,
-    statusEnteredAt,
+    statusEnteredAt: parseIsoDateOrNull(payload.statusEnteredAt),
     quotaHold: payload.quotaHold ?? null,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
@@ -251,6 +252,7 @@ export interface ProjectDescriptor {
   projectDisplayName: string;
   projectCustomName: string | null;
   projectCustomIconRevision?: string | null;
+  projectColor?: WorkspaceProjectDescriptorPayload["projectColor"];
   projectIconRevision?: string;
   projectRootPath: string;
   projectKind: WorkspaceDescriptorPayload["projectKind"];
@@ -265,6 +267,8 @@ export function normalizeProjectDescriptor(
     projectDisplayName: payload.projectDisplayName,
     projectCustomName: payload.projectCustomName ?? null,
     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
+    // COMPAT(projectColors): no colour (null, or none from an older host) leaves no colour key.
+    ...(payload.projectColor ? { projectColor: payload.projectColor } : {}),
     projectIconRevision: payload.projectIconRevision,
     projectRootPath: payload.projectRootPath,
     projectKind: payload.projectKind,
