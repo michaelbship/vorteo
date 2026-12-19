@@ -2966,7 +2966,7 @@ export class Session {
   }
 
   private isOwnerAccountOrderSend(): boolean {
-    return isOwnerAppClient(this.clientType) && !this.isServicePrincipal();
+    return isOwnerAppClient(this.currentClientType()) && !this.isServicePrincipal();
   }
 
   /**
@@ -3002,6 +3002,32 @@ export class Session {
 
   public setSourceCredential(source: object, credential: SessionCredentialKind | null): void {
     this.sourceCredentials.set(source, credential);
+  }
+
+  /**
+   * The client type the socket that sent a request declared in its own hello. Kept per socket for
+   * the reason credentialFor is: a resume adds a socket to a session that another client type
+   * opened, so the session-wide type would let a command-line socket pass as the owner's app, or
+   * refuse the app on a session a CLI opened. The WebSocket server records it for every socket it
+   * attaches; a source it never saw falls back to the type the session was opened with, and no
+   * source (an internal call) has none.
+   */
+  private readonly sourceClientTypes = new WeakMap<object, SessionOptions["clientType"]>();
+
+  public setSourceClientType(source: object, clientType: SessionOptions["clientType"]): void {
+    this.sourceClientTypes.set(source, clientType);
+  }
+
+  clientTypeFor(source: object | undefined): SessionOptions["clientType"] | undefined {
+    if (!source) return undefined;
+    if (this.sourceClientTypes.has(source)) return this.sourceClientTypes.get(source);
+    return this.clientType;
+  }
+
+  /** The client type the socket handling this request declared; the session's own without one. */
+  private currentClientType(): SessionOptions["clientType"] {
+    const source = this.delivery.currentSource;
+    return source ? this.clientTypeFor(source) : this.clientType;
   }
 
   public setPermissions(permissions: readonly DaemonPermission[]): void {
@@ -3681,12 +3707,12 @@ export class Session {
   ): boolean {
     if (msg.pluginId !== "factory") return false;
     const fields = factoryOwnerOnlyFields(msg.method, msg.input);
-    if (fields.length === 0 || isOwnerAppClient(this.clientType)) return false;
+    if (fields.length === 0 || isOwnerAppClient(this.currentClientType())) return false;
     const request = (msg.input ?? {}) as { projectId?: unknown; role?: unknown };
     this.sessionLogger.warn(
       {
         code: FACTORY_OWNER_ONLY_CODE,
-        writer: `${this.clientType ?? "unknown"}:${this.clientId}`,
+        writer: `${this.currentClientType() ?? "unknown"}:${this.clientId}`,
         method: msg.method,
         fields,
         projectId: typeof request.projectId === "string" ? request.projectId : null,
@@ -4897,7 +4923,7 @@ export class Session {
   canManageWebPush(source: object | undefined): boolean {
     return (
       this.webPush !== undefined &&
-      isOwnerAppClient(this.clientType) &&
+      isOwnerAppClient(this.clientTypeFor(source)) &&
       this.principalId === "owner" &&
       this.credentialFor(source) === "password" &&
       this.hostLinkFor(source) === null &&
@@ -5577,7 +5603,7 @@ export class Session {
    */
   canMutateExecutionNodes(source: object | undefined): boolean {
     return (
-      isOwnerAppClient(this.clientType) &&
+      isOwnerAppClient(this.clientTypeFor(source)) &&
       this.principalId === "owner" &&
       this.credentialFor(source) === "password" &&
       this.hostLinkFor(source) === null &&
@@ -5615,7 +5641,7 @@ export class Session {
     source?: object,
   ): Promise<void> {
     // Only daemon code sets reserved labels; a CLI or other non-app client cannot (#360).
-    if (!isOwnerAppClient(this.clientType)) assertNoReservedLabels(labels);
+    if (!isOwnerAppClient(this.currentClientType())) assertNoReservedLabels(labels);
     const cleanedNodeUpdates = extractDefinedNodeUpdates(nodeUpdates);
     if (cleanedNodeUpdates && !this.canMutateExecutionNodes(source)) {
       this.emit({
@@ -7376,7 +7402,7 @@ export class Session {
         {
           code: "forwarded_governance",
           reason: decision.refused,
-          clientType: this.clientType ?? null,
+          clientType: this.currentClientType() ?? null,
           claimed: msg.forwardedGovernance,
         },
         "Forwarded governance ignored",
@@ -7412,7 +7438,8 @@ export class Session {
     resolved: { config: { profileId?: string }; intent: { parentAgentId: string | null } },
     labels: Record<string, string> | undefined,
   ): Promise<void> {
-    if (callerAgentId || !isOwnerAppClient(this.clientType)) assertNoReservedLabels(labels);
+    if (callerAgentId || !isOwnerAppClient(this.currentClientType()))
+      assertNoReservedLabels(labels);
     return this.sessionPresetFence("session_create_agent", callerAgentId, {
       kind: "launch",
       profileId: resolved.config.profileId ?? null,
@@ -7461,7 +7488,7 @@ export class Session {
     // be what turns them on, so the check is on the result, not on one field. Lowering, or
     // sending the choice unchanged, needs only the owner's app below.
     this.refuseUnfencedPaidMoves(rest.usageRollover, source);
-    if (!isOwnerAppClient(this.clientType)) {
+    if (!isOwnerAppClient(this.clientTypeFor(source) ?? this.currentClientType())) {
       if (Object.hasOwn(rest, "accountQuotaPolicy"))
         throw new Error("Only the owner's app can change the account quota policy.");
       // An agent or a command-line client must never switch model moves or gateway spending on.
@@ -7510,12 +7537,12 @@ export class Session {
     const stored = await readPresetFencePolicyFile(this.paseoHome);
     const fields = {
       code: "preset_fence_setting",
-      writer: `${this.clientType ?? "unknown"}:${this.clientId}`,
+      writer: `${this.currentClientType() ?? "unknown"}:${this.clientId}`,
       inForce: effectivePresetFencePolicy() ?? null,
       before: stored.policy ?? null,
       requested,
     };
-    if (!isOwnerAppClient(this.clientType)) {
+    if (!isOwnerAppClient(this.currentClientType())) {
       this.sessionLogger.warn(fields, "Preset fence setting change refused");
       throw new Error("Only the owner's app can change the preset fence setting.");
     }
@@ -7740,7 +7767,7 @@ export class Session {
   private async handleImportAgentRequest(
     msg: Extract<SessionInboundMessage, { type: "import_agent_request" }>,
   ): Promise<void> {
-    if (!isOwnerAppClient(this.clientType)) assertNoReservedLabels(msg.labels);
+    if (!isOwnerAppClient(this.currentClientType())) assertNoReservedLabels(msg.labels);
     const normalized = normalizeImportAgentRequest(msg);
     if ("error" in normalized) {
       this.emit({
@@ -8416,7 +8443,7 @@ export class Session {
   /** Per-request authenticated owner check on the exact socket that sent the message. */
   private isAuthenticatedOwnerRequest(source: object | undefined): boolean {
     return (
-      isOwnerAppClient(this.clientType) &&
+      isOwnerAppClient(this.clientTypeFor(source)) &&
       this.principalId === "owner" &&
       this.credentialFor(source) === "password"
     );
@@ -8500,7 +8527,7 @@ export class Session {
       }
       // Ratings, picks and pairing tickets are the owner's. Agent bridges, tools and hubs
       // share the daemon credential but never speak for the owner.
-      if (!isOwnerAppClient(this.clientType))
+      if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Rate and review previews from the Vorteo app.");
       const ownerAuthorized = this.isAuthenticatedOwnerRequest(source);
       if (msg.scope === "global") {
@@ -8564,7 +8591,7 @@ export class Session {
       const answer = msg.answer.trim();
       if (!answer) throw new Error("Write an answer before sending it.");
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
-      if (this.clientType !== "mobile" && this.clientType !== "browser")
+      if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Answer open questions from the Vorteo app.");
       await ensureUnarchivedAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,
@@ -8575,7 +8602,7 @@ export class Session {
         await this.agentManager.answerQuestion(msg.agentId, {
           questionId: msg.questionId,
           answer,
-          answeredBy: `${this.clientType}:${this.clientId}`,
+          answeredBy: `${this.currentClientType()}:${this.clientId}`,
           ...(msg.optionIds?.length ? { optionIds: msg.optionIds } : {}),
           ...(msg.note?.trim() ? { note: msg.note } : {}),
           ...(msg.source ? { source: msg.source } : {}),
@@ -8597,7 +8624,7 @@ export class Session {
       });
     try {
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
-      if (this.clientType !== "mobile" && this.clientType !== "browser")
+      if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Delete open questions from the Vorteo app.");
       await ensureUnarchivedAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,

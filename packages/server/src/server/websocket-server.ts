@@ -2232,6 +2232,7 @@ export class VoiceAssistantWebSocketServer {
       principalLabel: admission.principalLabel,
     });
     session.setSourceCredential(ws, admission.credential ?? null);
+    session.setSourceClientType(ws, params.clientType);
 
     const base: SessionConnectionBase = {
       session,
@@ -2651,6 +2652,8 @@ export class VoiceAssistantWebSocketServer {
     existing.session.setAgentGrants(pending.admission!.agentGrants);
     // Per socket: sockets already on the session keep the kind their own hello proved.
     existing.session.setSourceCredential(ws, pending.admission!.credential ?? null);
+    // The resuming socket's own declared type, not the type of the socket that opened the session.
+    existing.session.setSourceClientType(ws, message.clientType);
     existing.session.setSourceRouted(ws, message.routed === true);
     existing.session.setSourceHostLink(ws, hostLinkOf(ws, message));
     this.assignHostSource(existing, message, pending.admission!.principalId);

@@ -8018,6 +8018,114 @@ test("a plugin CLI's own login starts only from the fenced owner app on a bound 
   expect(open).toHaveBeenCalledTimes(1);
 });
 
+// Sockets that resume one session are
+// each judged by the client type they declared, in both orders.
+test("a resumed socket is judged by its own client type, not the session's first", async () => {
+  const start = async (session: ReturnType<typeof createSessionForTest>, socket: object) => {
+    await session.handleMessage(
+      { type: "provider.login.start.request", requestId: "start", providerId: "codex" },
+      socket,
+    );
+  };
+  const refusals = (messages: SessionOutboundMessage[]) =>
+    messages.filter(
+      (message) =>
+        message.type === "rpc_error" &&
+        (message.payload as { code?: string }).code === "owner_app_required",
+    ).length;
+  for (const order of [
+    { opened: "browser" as const, resumed: "cli" as const },
+    { opened: "cli" as const, resumed: "browser" as const },
+  ]) {
+    const open = vi.fn(async () => ({
+      scope: "codex:account",
+      start: async () => ({
+        verificationUrl: "https://auth.example.test/device",
+        userCode: "AB12",
+      }),
+      cancel: async () => {},
+      dispose: async () => {},
+    }));
+    const login = new ProviderLoginService({
+      getClient: () => ({ openAccountLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: "owner",
+      clientType: order.opened,
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+    });
+    // Both sockets hold the password, as a CLI that read the password file would.
+    const first = {};
+    const second = {};
+    for (const [socket, type] of [
+      [first, order.opened],
+      [second, order.resumed],
+    ] as const) {
+      session.setSourceCredential(socket, "password");
+      session.setSourceClientType(socket, type);
+    }
+    const appSocket = order.opened === "browser" ? first : second;
+    const cliSocket = order.opened === "browser" ? second : first;
+    await start(session, cliSocket);
+    expect(refusals(messages), JSON.stringify(order)).toBe(1);
+    await start(session, appSocket);
+    expect(refusals(messages), JSON.stringify(order)).toBe(1);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(session.canMutateExecutionNodes(cliSocket)).toBe(false);
+    expect(session.canMutateExecutionNodes(appSocket)).toBe(true);
+    await login.dispose();
+    await session.cleanup();
+  }
+});
+
+test("owner-only requests on a resumed socket follow that socket's own client type", async () => {
+  const questionId = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  for (const order of [
+    { opened: "browser" as const, resumed: "cli" as const },
+    { opened: "cli" as const, resumed: "browser" as const },
+  ]) {
+    const read = vi.fn(async () => null);
+    const session = createSessionForTest({
+      principalId: "owner",
+      clientType: order.opened,
+      agentStorage: { get: read },
+    });
+    const first = {};
+    const second = {};
+    for (const [socket, type] of [
+      [first, order.opened],
+      [second, order.resumed],
+    ] as const) {
+      session.setSourceCredential(socket, "password");
+      session.setSourceClientType(socket, type);
+    }
+    const appSocket = order.opened === "browser" ? first : second;
+    const cliSocket = order.opened === "browser" ? second : first;
+    for (const request of [
+      { type: "agent.questions.answer.request" as const, answer: "Yes" },
+      { type: "agent.questions.withdraw.request" as const },
+    ]) {
+      // Refused before the thread is read: the command-line socket never reaches storage.
+      await session.handleMessage(
+        { ...request, agentId: "agent-1", requestId: "cli", questionId },
+        cliSocket,
+      );
+      expect(read, JSON.stringify(order)).not.toHaveBeenCalled();
+      await session.handleMessage(
+        { ...request, agentId: "agent-1", requestId: "app", questionId },
+        appSocket,
+      );
+      expect(read, JSON.stringify(order)).toHaveBeenCalled();
+      read.mockClear();
+    }
+    await session.cleanup();
+  }
+});
+
 test("every provider sign-in request is refused unless it comes from the fenced owner app", async () => {
   const open = vi.fn(async () => ({
     scope: "codex:account",
