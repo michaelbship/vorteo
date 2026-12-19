@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentTimelineEntryPayloadSchema } from "@getpaseo/protocol/messages";
+import { AgentTimelineEntryPayloadSchema } from "@getpaseo/protocol/validation/client";
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
 
 const TurnSchema = z.object({

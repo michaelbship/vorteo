@@ -1,24 +1,12 @@
-import { ZodRealError } from "zod";
+import { ValidationError } from "./compiled.js";
 import type { z } from "zod";
 import {
   SessionOutboundMessageValidators,
   WSOutboundEnvelope,
 } from "../generated/validation/ws-outbound.aot.js";
-import type { SessionOutboundMessage, WSOutboundMessage } from "../messages.js";
+import type { WSOutboundMessage } from "../messages.js";
 
 type ValidationResult<T> = { success: true; data: T } | { success: false; error: z.ZodError };
-
-interface GeneratedValidator<T> {
-  safeParse(input: unknown): ValidationResult<T>;
-}
-
-// zod-aot emits runtime JavaScript from the envelope and message schemas but not its TypeScript surface.
-// Protocol regression tests cover the patched compiler cases behind this boundary.
-const envelopeValidator = WSOutboundEnvelope as GeneratedValidator<WSOutboundMessage>;
-const sessionMessageValidators = SessionOutboundMessageValidators as Record<
-  SessionOutboundMessage["type"],
-  GeneratedValidator<SessionOutboundMessage>
->;
 
 // The message validator reports paths relative to the message, nested issues included.
 function underMessage(issue: z.core.$ZodIssue): z.core.$ZodIssue {
@@ -37,14 +25,14 @@ function underMessage(issue: z.core.$ZodIssue): z.core.$ZodIssue {
 }
 
 export function validateWSOutboundMessage(input: unknown): ValidationResult<WSOutboundMessage> {
-  const envelope = envelopeValidator.safeParse(input);
+  const envelope = WSOutboundEnvelope.safeParse(input);
   if (!envelope.success || envelope.data.type !== "session") {
     return envelope;
   }
   const message = envelope.data.message;
-  const result = sessionMessageValidators[message.type].safeParse(message);
+  const result = SessionOutboundMessageValidators[message.type].safeParse(message);
   if (!result.success) {
-    return { success: false, error: new ZodRealError(result.error.issues.map(underMessage)) };
+    return { success: false, error: new ValidationError(result.error.issues.map(underMessage)) };
   }
   // Message validators return a new object when they apply defaults.
   if (result.data === message) {

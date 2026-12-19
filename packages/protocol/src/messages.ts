@@ -5867,14 +5867,8 @@ export const WorkspaceDescriptorPayloadSchema = z
     background: z.boolean().optional(),
     archivingAt: z.string().nullable().optional().default(null),
     status: WorkspaceStateBucketSchema,
-    // Best-effort workspace status entry timestamp. Old daemons omit the
-    // field; old clients treat missing and null equivalently. The transform
-    // coerces a missing field to `null` so downstream code never has to
-    // handle `undefined`.
-    statusEnteredAt: z
-      .string()
-      .nullish()
-      .transform((value) => value ?? null),
+    // Older daemons omit this timestamp. Missing and explicit null have the same meaning.
+    statusEnteredAt: z.string().nullable().optional().default(null),
     activityAt: z.string().nullable(),
     createdAt: z.string().optional(),
     lastUserMessageAt: z.string().nullable().optional(),

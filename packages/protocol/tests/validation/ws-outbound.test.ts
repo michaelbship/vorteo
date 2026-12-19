@@ -1,15 +1,26 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkDefaults, compilerFor, generate } from "../../scripts/generate-validation-aot.mjs";
 import { createJiti } from "jiti";
-import type { z } from "zod";
-import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   PluginRpcInvokeResponseSchema,
+  parseServerInfoStatusPayload,
+  SessionOutboundMessageSchema,
+  WorkspaceDescriptorPayloadSchema,
   WSInboundMessageSchema,
   WSOutboundMessageSchema,
 } from "../../src/messages.js";
+import {
+  SessionOutboundMessageValidators,
+  WSInboundMessageSchema as compiledInbound,
+} from "../../src/generated/validation/ws-outbound.aot.js";
+import {
+  MutableDaemonConfigSchema,
+  parseServerInfoStatusPayload as parseCompiledStatus,
+} from "../../src/validation/client.js";
 import { UsageLimitHoldSchema } from "../../src/usage-limit.js";
 import { validateWSOutboundMessage } from "../../src/validation/ws-outbound.js";
 
@@ -22,55 +33,39 @@ const generatedWSOutboundPath = resolve(
   protocolRoot,
   "src/generated/validation/ws-outbound.aot.ts",
 );
-const require = createRequire(import.meta.url);
-
-async function compileInlineSchema(sourceSchema: string): Promise<GeneratedSchema> {
-  const scratchRoot = resolve(protocolRoot, "../../.tmp");
-  await mkdir(scratchRoot, { recursive: true });
-  const tempDir = await mkdtemp(join(scratchRoot, "paseo-zod-aot-"));
-
-  try {
-    const sourcePath = join(tempDir, "schema.source.js");
-    const outputPath = join(tempDir, "schema.generated.ts");
-    await writeFile(join(tempDir, "package.json"), '{"type":"module"}\n');
-    await writeFile(
-      sourcePath,
-      [
-        'import { z } from "zod";',
-        'import { compile } from "zod-aot";',
-        sourceSchema,
-        "export const Schema = compile(SourceSchema);",
-        "",
-      ].join("\n"),
-    );
-
-    const zodAotEntry = require.resolve("zod-aot");
-    const zodAotRoot = resolve(dirname(zodAotEntry), "..");
-    const [{ discoverSchemas }, { compileSchemas }, { generateCompiledFileContent }] =
-      await Promise.all([
-        import(pathToFileURL(resolve(zodAotRoot, "dist/discovery.js")).href),
-        import(pathToFileURL(resolve(zodAotRoot, "dist/core/pipeline.js")).href),
-        import(pathToFileURL(resolve(zodAotRoot, "dist/cli/emitter.js")).href),
-      ]);
-
-    const schemas = await discoverSchemas(sourcePath, { cacheBust: true });
-    const compiled = compileSchemas(schemas, { mode: "inline" });
-    const content = generateCompiledFileContent(compiled, "./schema.source.js", {
-      zodCompat: false,
-    });
-    await writeFile(outputPath, content);
-
-    const jiti = createJiti(import.meta.url, { moduleCache: false });
-    const generated = await jiti.import(outputPath);
-    return generated.Schema as GeneratedSchema;
-  } finally {
-    await rm(tempDir, { recursive: true, force: true });
-  }
+function compileInlineSchema(sourceSchema: string): GeneratedSchema {
+  const jiti = createJiti(import.meta.url, { moduleCache: false });
+  checkDefaults("fixture.ts", sourceSchema);
+  const { SourceSchema } = jiti.evalModule(
+    `import { z } from "zod";
+${sourceSchema}
+export { SourceSchema };`,
+    { filename: fileURLToPath(import.meta.url) },
+  ) as { SourceSchema: z.ZodType };
+  const { visit, lines } = compilerFor();
+  const id = visit(SourceSchema);
+  const generated = jiti.evalModule(
+    `
+    import * as v from "../../src/validation/compiled.js";
+    ${lines.join("\n")}
+    export const Schema = v.validator(${id});
+  `,
+    { filename: fileURLToPath(import.meta.url) },
+  ) as { Schema: GeneratedSchema };
+  return generated.Schema;
 }
 
 describe("WS outbound zod-aot validation", () => {
-  it("applies defaults inside discriminated-union branches", async () => {
-    const schema = await compileInlineSchema(`
+  it("validates recursive JSON inside provider login messages", () => {
+    const schema = compileInlineSchema("const SourceSchema = z.json();");
+    const valid = { nested: [null, { active: true, label: "a", count: 1 }] };
+    expect(schema.safeParse(valid)).toEqual({ success: true, data: valid });
+    expect(schema.safeParse({ nested: [{ count: Number.NaN }] }).success).toBe(false);
+    expect(schema.safeParse({ nested: [new Map()] }).success).toBe(false);
+  });
+
+  it("applies defaults inside discriminated-union branches", () => {
+    const schema = compileInlineSchema(`
 const SourceSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("with_default"),
@@ -89,8 +84,8 @@ const SourceSchema = z.discriminatedUnion("type", [
     });
   });
 
-  it("routes tool-call-like status unions through the current sequential item union", async () => {
-    const schema = await compileInlineSchema(`
+  it("routes tool-call-like status unions through the current sequential item union", () => {
+    const schema = compileInlineSchema(`
 const ToolCallItemSchema = z.discriminatedUnion("status", [
   z.object({ type: z.literal("tool_call"), status: z.literal("running"), callId: z.string() }),
   z.object({ type: z.literal("tool_call"), status: z.literal("completed"), callId: z.string(), output: z.string() }),
@@ -255,6 +250,8 @@ const SourceSchema = z.object({
       success: true,
       data: envelope,
     });
+    envelope.message.payload.compactSnapshot.entries[0].models[0].thinkingSet = -1;
+    expect(validateWSOutboundMessage(envelope).success).toBe(false);
   });
 
   it.each([
@@ -316,9 +313,122 @@ const SourceSchema = z.object({
     });
   });
 
-  it("emits runtime imports with .js extensions", async () => {
+  it("ships compact ESM without schema imports and matches every session tag", async () => {
     const generated = await readFile(generatedWSOutboundPath, "utf8");
-    expect(generated).toContain('from "./ws-outbound-schema-metadata.js"');
+    expect(Buffer.byteLength(generated)).toBeLessThan(800_000);
+    const imports = [...generated.matchAll(/^import (?!type ).*from "([^"]+)"/gm)].map(
+      (match) => match[1],
+    );
+    expect(imports.every((path) => path.startsWith(".") && path.endsWith(".js"))).toBe(true);
+    expect(Object.keys(SessionOutboundMessageValidators)).toEqual(
+      SessionOutboundMessageSchema.options.map((option) => option.shape.type.value),
+    );
+    for (const type of ["unknown", "constructor", "__proto__", "toString"]) {
+      expect(validateWSOutboundMessage({ type: "session", message: { type } }).success).toBe(false);
+    }
+  });
+
+  it("allocates fresh list and nested object defaults without changing the input", () => {
+    const payload = {
+      requestId: "workspaces",
+      entries: [],
+      pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+    };
+    const wire = { type: "session", message: { type: "fetch_workspaces_response", payload } };
+    const first = validateWSOutboundMessage(wire);
+    const second = validateWSOutboundMessage(wire);
+    expect(first).toEqual(WSOutboundMessageSchema.safeParse(wire));
+    expect(second).toEqual(first);
+    expect(payload).not.toHaveProperty("emptyProjects");
+    function defaults(result: typeof first) {
+      if (
+        !result.success ||
+        result.data.type !== "session" ||
+        result.data.message.type !== "fetch_workspaces_response"
+      )
+        throw new Error("Expected workspaces");
+      return result.data.message.payload.emptyProjects;
+    }
+    expect(defaults(first)).not.toBe(defaults(second));
+
+    const config = { mcp: { injectIntoAgents: false } };
+    const a = MutableDaemonConfigSchema.parse(config);
+    const b = MutableDaemonConfigSchema.parse(config);
+    expect(a.metadataGeneration).not.toBe(b.metadataGeneration);
+    expect(a.metadataGeneration.providers).not.toBe(b.metadataGeneration.providers);
+    a.browserTools.enabled = true;
+    expect(b.browserTools.enabled).toBe(false);
+  });
+
+  it("matches request validation, attachment filtering and server information normalization", () => {
+    const request = {
+      type: "send_agent_message_request",
+      agentId: "agent",
+      requestId: "request",
+      text: "hello",
+      attachments: [
+        { type: "future" },
+        { type: "text", mimeType: "text/plain", text: "body", contextKind: "future" },
+      ],
+      unknownField: true,
+    };
+    for (const message of [request, { ...request, agentId: null }]) {
+      const wire = { type: "session", message };
+      const expected = WSInboundMessageSchema.safeParse(wire);
+      const actual = compiledInbound.safeParse(wire);
+      expect(expected.success).toBe(message === request);
+      expect(actual.success && actual.data).toEqual(expected.success && expected.data);
+    }
+    const info = { status: "server_info", serverId: " id ", hostname: 42, version: " v " };
+    for (const payload of [
+      info,
+      { ...info, capabilities: { voice: false } },
+      { ...info, serverId: " " },
+    ]) {
+      expect(parseCompiledStatus(payload)).toEqual(parseServerInfoStatusPayload(payload));
+    }
+  });
+
+  it("matches Zod at the browser URL, project port and timeline compatibility boundaries", () => {
+    const browser = (url: string) => ({
+      type: "browser.automation.execute.request",
+      requestId: "browser",
+      command: { command: "new_tab", args: { url } },
+    });
+    const project = (range: string) => ({
+      type: "read_project_config_response",
+      payload: {
+        requestId: "project",
+        repoRoot: "/repo",
+        ok: true,
+        config: { worktree: { servicePorts: { range } } },
+        revision: null,
+      },
+    });
+    expect(validateWSOutboundMessage({ type: "session", message: browser("bad") }).success).toBe(
+      false,
+    );
+    for (const message of [
+      browser("https://example.org"),
+      browser("file:///tmp"),
+      project(" 1-65535 "),
+      project("90-80"),
+      project("1-65536"),
+      { type: "pull_request_timeline_response" },
+      {
+        type: "pull_request_timeline_response",
+        payload: {
+          items: [{ kind: "future", reviewState: "approved" }],
+          error: { kind: "future" },
+        },
+      },
+      { type: "pull_request_timeline_response", payload: { items: [null] } },
+    ]) {
+      const wire = { type: "session", message };
+      const expected = WSOutboundMessageSchema.safeParse(wire);
+      const actual = validateWSOutboundMessage(wire);
+      expect(actual.success && actual.data).toEqual(expected.success && expected.data);
+    }
   });
 
   it("accepts a forge.search.response envelope", () => {
@@ -465,14 +575,44 @@ const SourceSchema = z.object({
     expect(result.success).toBe(true);
   });
 
-  it("keeps each generated validator function small", async () => {
-    // A single function for the whole protocol made V8's Maglev tier spend ~800 MB and seconds compiling it.
-    const generated = await readFile(generatedWSOutboundPath, "utf8");
-    const starts = [...generated.matchAll(/function safeParse_\w+\(/g)].map((match) => match.index);
-    const sizes = starts.map((start, index) => (starts[index + 1] ?? generated.length) - start);
+  it("keeps generated parsers small and both outputs deterministic and fresh", async () => {
+    const generated = await generate();
+    for (const [name, source] of Object.entries(generated)) {
+      const existing = await readFile(resolve(dirname(generatedWSOutboundPath), name), "utf8");
+      expect(existing === source, name).toBe(true);
+    }
+    const lines = generated["ws-outbound.aot.ts"].split("\n");
+    const functions = lines.filter((line) => line.startsWith("const s"));
+    expect(Math.max(...functions.map((line) => line.length))).toBeLessThan(1_000_000);
+    expect(functions.length).toBeGreaterThan(1);
+  });
 
-    expect(Math.max(...sizes)).toBeLessThan(1_000_000);
-    expect(sizes.length).toBeGreaterThan(1);
+  it("rejects dynamic defaults and unregistered transforms at generation", () => {
+    for (const value of ["() => false", "Date.now()", "undefined", "{ key: new Date() }"]) {
+      expect(() => checkDefaults("fixture.ts", `z.unknown().default(${value})`)).toThrow(
+        /JSON literal/,
+      );
+    }
+    expect(() => checkDefaults("fixture.ts", 'z.string()["default"](() => "x")')).toThrow(
+      /JSON literal/,
+    );
+    const unsupported = z.string().transform((x) => x);
+    expect(() => compilerFor().visit(unsupported)).toThrow(/Unsupported wire transform/);
+  });
+
+  it("keeps the workspace timestamp input and output contract", () => {
+    const field = WorkspaceDescriptorPayloadSchema.in.shape.statusEnteredAt;
+    const legacy = z
+      .string()
+      .nullish()
+      .transform((value) => value ?? null);
+    expectTypeOf<z.input<typeof field>>().toEqualTypeOf<z.input<typeof legacy>>();
+    expectTypeOf<z.output<typeof field>>().toEqualTypeOf<z.output<typeof legacy>>();
+    for (const value of [undefined, null, "2026-01-01", 42]) {
+      const actual = field.safeParse(value);
+      const expected = legacy.safeParse(value);
+      expect(actual.success && actual.data).toEqual(expected.success && expected.data);
+    }
   });
 
   it("keeps nested union issue paths rooted at the envelope", () => {
@@ -494,6 +634,7 @@ const SourceSchema = z.object({
 
     expect(result.success).toBe(false);
     if (result.success) return;
+    expect(result.error).toBeInstanceOf(z.ZodError);
     expect(paths(result.error.issues)).toEqual([
       ["message", "payload"],
       ["message", "payload", "requestId"],

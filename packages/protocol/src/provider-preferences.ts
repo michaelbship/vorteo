@@ -1,3 +1,4 @@
+import { isSharedWorkflowProfile } from "./workflow-profile-id.js";
 import { z } from "zod";
 import { AgentProfileSchema, type AgentProfile } from "./agent-profile.js";
 import { localInstallationProvider } from "./installation-settings.js";
@@ -63,9 +64,7 @@ export function sharedWorkflowProfileId(provider: string, workflowId: string): s
   return `shared-workflow/${encodeURIComponent(provider)}/${encodeURIComponent(workflowId)}`;
 }
 
-export function isSharedWorkflowProfile(id: string): boolean {
-  return id.startsWith("shared-workflow/") || id.startsWith("shared-profile/");
-}
+export { isSharedWorkflowProfile };
 
 /**
  * A profile's identity in every environment: shared workflows by workflow id, because their

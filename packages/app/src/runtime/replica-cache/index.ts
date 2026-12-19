@@ -3,9 +3,9 @@ import { AgentQuestionSchema } from "@getpaseo/protocol/agent-questions";
 import { AgentGoalStateSchema } from "@getpaseo/protocol/agent-goals";
 import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
+import { AgentTaskItemSchema } from "@getpaseo/protocol/task-checklist";
 import {
   AgentStatusSchema,
-  AgentTaskItemSchema,
   CompactionInspectionSchema,
   AgentTimelineItemPayloadSchema,
   WorkspaceGitHubRuntimePayloadSchema,
@@ -13,7 +13,7 @@ import {
   WorkspaceFactoryMembershipSchema,
   ProjectSystemMarkerSchema,
   WorkspaceSystemMembershipSchema,
-} from "@getpaseo/protocol/messages";
+} from "@getpaseo/protocol/validation/embedded";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import type { PluginTimelineData } from "@getpaseo/plugin";
 import {

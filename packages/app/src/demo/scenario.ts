@@ -5,7 +5,7 @@ import {
   ProjectPlacementPayloadSchema,
   WorkspaceDescriptorPayloadSchema,
   WorkspaceProjectDescriptorPayloadSchema,
-} from "@getpaseo/protocol/messages";
+} from "@getpaseo/protocol/validation/client";
 
 export const DEMO_SERVER_ID = "vorteo-demo";
 export const DEMO_TIMESTAMP = "2026-10-01T12:00:00.000Z";

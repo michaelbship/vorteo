@@ -41,9 +41,24 @@ async function collectSourceFiles(dir, protocolSrcDir) {
   return files;
 }
 
+async function generatorInputs(root) {
+  const src = join(root, "src");
+  const files = await collectSourceFiles(src, src);
+  for (const name of ["codegen/schemas.ts", "scripts/generate-validation-aot.mjs"]) {
+    const file = join(root, name);
+    try {
+      await stat(file);
+      files.push(file);
+    } catch (error) {
+      // Isolated test fixtures can omit the compiler and schema entry point.
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  return files;
+}
+
 async function fingerprintSources(root = packageRoot) {
-  const protocolSrcDir = join(root, "src");
-  const files = await collectSourceFiles(protocolSrcDir, protocolSrcDir);
+  const files = await generatorInputs(root);
   const stats = await Promise.all(
     files.sort().map(async (file) => {
       const fileStat = await stat(file);
@@ -56,7 +71,7 @@ async function fingerprintSources(root = packageRoot) {
 
 /**
  * True when any generated AOT validator file is missing or older than a non-generated protocol
- * source file (or the generator script itself). Ensures startup after git pull/merge/checkout
+ * source file, schema entry point or generator script. Ensures startup after git pull/merge/checkout
  * never leaves ws-outbound.aot.ts out of sync with ws-outbound-schema-metadata.ts.
  */
 export async function isGeneratedAotStale(root = packageRoot) {
@@ -71,17 +86,7 @@ export async function isGeneratedAotStale(root = packageRoot) {
   }
   const oldestOutputMtime = Math.min(...outputMtimes);
 
-  const protocolSrcDir = join(root, "src");
-  const sourceFiles = await collectSourceFiles(protocolSrcDir, protocolSrcDir);
-  const generatorScript = join(root, "scripts/generate-validation-aot.mjs");
-  try {
-    await stat(generatorScript);
-    sourceFiles.push(generatorScript);
-  } catch {
-    // Optional in isolated test fixtures.
-  }
-
-  for (const file of sourceFiles) {
+  for (const file of await generatorInputs(root)) {
     const info = await stat(file);
     if (info.mtimeMs > oldestOutputMtime) {
       return true;

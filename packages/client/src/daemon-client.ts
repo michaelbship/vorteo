@@ -1,12 +1,9 @@
 import type { GatewayListResult } from "@getpaseo/protocol/provider-gateway-test";
 import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
-import {
-  WORKSPACE_MATCH_DRAFT_MAX_LENGTH,
-  type HeldRestart,
-  type SendAgentMessageResponseMessage,
-  type WorkspaceMatch,
-} from "@getpaseo/protocol/messages";
 import type {
+  HeldRestart,
+  SendAgentMessageResponseMessage,
+  WorkspaceMatch,
   DashboardGetScopedRequest,
   DashboardGetScopedResponse,
 } from "@getpaseo/protocol/messages";
@@ -20,7 +17,6 @@ import type {
   BootstrapClaimedRecoveryPreparation,
   BootstrapClaimedRecoveryRequestView as BootstrapClaimedRecoveryRequest,
 } from "@getpaseo/protocol/coordinator-bootstrap";
-import { REVIEWED_CONFIGURATION_SETTING_NAMES } from "@getpaseo/protocol/coordinator-configuration-settings";
 import type {
   PluginDirectoryBinding,
   ResolvedPluginSource,
@@ -39,7 +35,7 @@ import {
   encodeHostRouteFrame,
   decodeHostRouteFrame,
   type HostRouteFrame,
-} from "@getpaseo/protocol/binary-frames/index";
+} from "@getpaseo/protocol/binary-frames/client";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
@@ -66,7 +62,7 @@ import type {
   ProjectDirectoryBrowseRequest,
   ProjectDirectoryBrowsePayload,
 } from "@getpaseo/protocol/messages";
-import { isSharedWorkflowProfile } from "@getpaseo/protocol/provider-preferences";
+import { isSharedWorkflowProfile } from "@getpaseo/protocol/workflow-profile-id";
 import type { QuotaGovernorPolicy } from "@getpaseo/protocol/quota-governor";
 import type { GatewayAccountCreateInput } from "@getpaseo/protocol/provider-login";
 import type { z } from "zod";
@@ -76,22 +72,26 @@ import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-ca
 import type { AgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import {
+  WORKSPACE_MATCH_DRAFT_MAX_LENGTH,
+  REVIEWED_CONFIGURATION_SETTING_NAMES,
   AgentCreateFailedStatusPayloadSchema,
   AgentCreatedStatusPayloadSchema,
   AgentRefreshedStatusPayloadSchema,
   AgentResumedStatusPayloadSchema,
-  CheckoutRenameBranchResponseSchema,
   parseServerInfoStatusPayload,
-  RenameTerminalResponseSchema,
   RestartRequestedStatusPayloadSchema,
   ShutdownRequestedStatusPayloadSchema,
   DaemonUpdateResponseSchema,
   DaemonOriginAdmissionRequestSchema,
-  DaemonOriginAdmissionInputSchema,
   DaemonOriginAdmissionInspectRequestSchema,
   SessionInboundMessageSchema,
-  type ActiveTurnBehavior,
-  type ServerInfoStatusPayload,
+} from "@getpaseo/protocol/validation/client";
+import type {
+  CheckoutRenameBranchResponseSchema,
+  RenameTerminalResponseSchema,
+  DaemonOriginAdmissionInputSchema,
+  ActiveTurnBehavior,
+  ServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
 import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 import type {
@@ -231,7 +231,7 @@ import {
   encodePluginInputFrame,
   isPluginFrameOpcode,
   PluginFrameOpcode,
-} from "@getpaseo/protocol/binary-frames/index";
+} from "@getpaseo/protocol/binary-frames/client";
 import {
   createRelayE2eeTransportFactory,
   createRelayUpgradeTransportFactory,
@@ -899,9 +899,9 @@ export interface AgentForkContextOptions {
   requestId?: string;
 }
 
-type AgentRefreshedStatusPayload = z.infer<typeof AgentRefreshedStatusPayloadSchema>;
-type RestartRequestedStatusPayload = z.infer<typeof RestartRequestedStatusPayloadSchema>;
-type ShutdownRequestedStatusPayload = z.infer<typeof ShutdownRequestedStatusPayloadSchema>;
+type AgentRefreshedStatusPayload = ReturnType<typeof AgentRefreshedStatusPayloadSchema.parse>;
+type RestartRequestedStatusPayload = ReturnType<typeof RestartRequestedStatusPayloadSchema.parse>;
+type ShutdownRequestedStatusPayload = ReturnType<typeof ShutdownRequestedStatusPayloadSchema.parse>;
 export interface RestartServerOptions {
   timeout?: number;
   idleMode?: "inspect" | "restart" | "drain" | "cancel-drain" | "stop-drain";
@@ -938,7 +938,7 @@ export interface ShutdownServerOptions {
   keepTerminals?: boolean;
 }
 export interface OriginAdmissionOptions extends Omit<
-  z.infer<typeof DaemonOriginAdmissionInspectRequestSchema>,
+  ReturnType<typeof DaemonOriginAdmissionInspectRequestSchema.parse>,
   "type" | "requestId"
 > {
   requestId?: string;
@@ -955,7 +955,7 @@ export interface DaemonPairingOfferOptions {
   requestId?: string;
   timeout?: number;
 }
-type DaemonUpdateResponse = z.infer<typeof DaemonUpdateResponseSchema>;
+type DaemonUpdateResponse = ReturnType<typeof DaemonUpdateResponseSchema.parse>;
 type FetchAgentsPayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_agents_response" }
