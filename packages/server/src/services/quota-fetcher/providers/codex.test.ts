@@ -192,14 +192,17 @@ it("a late failure from a turn on the old sign-in never marks a completed reconn
     JSON.stringify({ tokens: { access_token: "reconnected" } }),
   );
   expect(await recordCodexRefreshRejection(home, oldTurn)).toBe(false);
+  const now = Date.parse("2026-06-19T12:34:56.000Z");
   const usage = await new CodexQuotaProvider({
     logger: pino({ level: "silent" }),
     codexHome: home,
     strictCodexHome: true,
+    now: () => now,
     fetch: async () =>
       new Response(JSON.stringify({ rate_limit: { primary_window: { used_percent: 1 } } }), {
         status: 200,
       }),
   }).fetchUsage();
   expect(usage.authRecovery).toBeUndefined();
+  expect(usage.fetchedAt).toBe("2026-06-19T12:34:56.000Z");
 });

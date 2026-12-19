@@ -67,6 +67,12 @@ interface ClaudeAccountUpgradeInput extends AccountCreationInput {
   >;
 }
 
+export interface ClaudeAccountUpgradeResult {
+  providerId: string;
+  name: string;
+  changed: boolean;
+}
+
 /**
  * Switches a managed setup-token binding to full sign-in in place: same provider ID, same
  * CLAUDE_CONFIG_DIR and history, other env entries kept. It runs only after the installation
@@ -75,12 +81,15 @@ interface ClaudeAccountUpgradeInput extends AccountCreationInput {
  */
 export async function upgradeClaudeAccount(
   input: ClaudeAccountUpgradeInput,
-): Promise<{ providerId: string; name: string }> {
+): Promise<ClaudeAccountUpgradeResult> {
   const creationId = z.string().uuid().parse(input.creationId);
   const providerId = `claude-account-${creationId}`;
   const home = path.join(input.paseoHome, "claude-accounts", providerId);
   const existing = input.store.get().providers[providerId];
-  if (!existing) return createClaudeAccount({ ...input, signIn: "full" });
+  if (!existing) {
+    const created = await createClaudeAccount({ ...input, signIn: "full" });
+    return { ...created, changed: true };
+  }
   if (existing.removed)
     throw new AccountCreationError(
       "This local connection was removed. Restore it in Settings before signing in.",
@@ -91,7 +100,7 @@ export async function upgradeClaudeAccount(
   if (typeof existing.label !== "string")
     throw new AccountCreationError("The account configuration has no name.");
   const result = { providerId, name: existing.label };
-  if (claudeSignInMode(env.data) === "full") return result;
+  if (claudeSignInMode(env.data) === "full") return { ...result, changed: false };
   const admission = await input.store.readInstallationSettingsAuthority();
   const definition = admission?.settings.providerDefinitions?.find(
     (item) => item.bindings[admission.serverId] === providerId,
@@ -111,7 +120,7 @@ export async function upgradeClaudeAccount(
     ...env.data,
     ...claudeAccountEnvironment(home, "full"),
   });
-  return result;
+  return { ...result, changed: true };
 }
 
 /** A retry uses the same provider ID and home, including after a lost response or restart. */
