@@ -847,7 +847,13 @@ the built-in status mark colours, which a plugin theme cannot set yet), `project
 drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
 app's. `shape` sets the desktop [shape tokens](design.md#1-character): each field may only shrink its
 default, within 24px and the default height, with a header of at least 28px that fits its controls;
-undefined fields keep their defaults. Every field defaults to the value the palette derived before,
+undefined fields keep their defaults. `chrome: "docked"` sits the panels flush, separated by 1px
+lines, with the tab row and headers in the sidebar tone; only the frame changes, never which
+controls exist or where. `affordance: "hairline"` gives clickable controls a quiet 1px frame at
+rest and flattens passive counts and badges; the shared controls read their resting colours from
+derived tokens (`buttonOutlineBorder`, `countBadgeBackground` and the like) whose stock values are
+what they painted before. Layout code reads both through `useIsDockedChrome()` and
+`useIsHairlineAffordance()`. Every field defaults to the value the palette derived before,
 so existing plugins render unchanged. The parser drops fields it does not know at every level, so a
 theme that only adds fields still loads with the fields this version supports; a new option for an
 existing field or a value outside this version's bounds still fails it. Every installed theme is

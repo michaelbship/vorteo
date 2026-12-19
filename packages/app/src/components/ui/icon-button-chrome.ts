@@ -3,6 +3,7 @@ import type { StyleProp, ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import { ICON_SIZE } from "@/styles/theme";
+import { readThemeAffordance, useIsHairlineAffordance } from "@/appearance/shape";
 import { hoverStyle } from "@/styles/hover";
 
 export { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -43,6 +44,11 @@ interface IconButtonChromeOptions {
    * page uses their selected fill, instead of the brighter shared highlight.
    */
   sidebar?: boolean;
+  /**
+   * A quiet resting frame for hairline themes. Defaults to the active theme's affordance; the hook
+   * passes it reactively.
+   */
+  hairline?: boolean;
 }
 
 /** "sidebar" gives icon actions the sidebar rows' calmer hover and selected fills. */
@@ -63,6 +69,7 @@ export function useIconButtonChromeStyle({
   active,
 }: Omit<IconButtonChromeOptions, "state"> & { active?: boolean }) {
   const scope = useContext(IconButtonChromeContext);
+  const hairline = useIsHairlineAffordance();
   return useCallback(
     (state: IconButtonChromeState) =>
       iconButtonChromeStyle({
@@ -72,9 +79,10 @@ export function useIconButtonChromeStyle({
         round: scope === "header-island" || round,
         style,
         sidebar: scope === "sidebar",
+        hairline,
         state: { ...state, active: active || state.active },
       }),
-    [scope, size, compact, disabled, round, style, active],
+    [scope, size, compact, disabled, round, style, active, hairline],
   );
 }
 
@@ -87,9 +95,11 @@ export function iconButtonChromeStyle({
   round = false,
   style,
   sidebar = false,
+  hairline = readThemeAffordance() === "hairline",
 }: IconButtonChromeOptions): StyleProp<ViewStyle> {
   return [
     resolveIconButtonFrame(size, compact),
+    hairline ? styles.hairlineResting : null,
     round ? styles.round : null,
     style,
     highlightStyle(state, sidebar, disabled),
@@ -176,6 +186,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   round: {
     borderRadius: theme.borderRadius.full,
+  },
+  // Interactive buttons only; the frame-only placeholders never draw it.
+  hairlineResting: {
+    backgroundColor: theme.colors.iconButtonRestingBackground,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.iconButtonRestingBorder,
   },
   highlighted: {
     backgroundColor: theme.colors.interactionHighlight,

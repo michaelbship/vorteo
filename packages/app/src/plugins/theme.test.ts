@@ -202,6 +202,29 @@ describe("plugin theme palettes", () => {
     expect(theme.colors.surfacePanel).toBe("#26283a");
   });
 
+  it("keeps the floating frame and stock controls unless a theme asks for docked or hairline", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect([plain.chrome, plain.affordance]).toEqual(["floating", "stock"]);
+    // What each shared control painted before the tokens existed.
+    expect(plain.colors).toMatchObject({
+      countBadgeBackground: plain.colors.surface2,
+      buttonOutlineBackground: plain.colors.surface2,
+      buttonOutlineBorder: "transparent",
+      statusBadgeBackground: plain.colors.surface3,
+      statusBadgeBorder: plain.colors.border,
+      dropdownTriggerBackground: "transparent",
+      iconButtonRestingBorder: "transparent",
+      toolbarTriggerRestingBorder: "transparent",
+    });
+
+    const framed: PluginThemeContribution = { ...MOCHA, chrome: "docked", affordance: "hairline" };
+    const theme = collectPluginThemes([installed("host-a", [framed])], hosts)[0].theme;
+    expect([theme.chrome, theme.affordance]).toEqual(["docked", "hairline"]);
+    expect(theme.colors.iconButtonRestingBorder).toBe(theme.colors.border);
+    expect(theme.colors.countBadgeBackground).toBe("transparent");
+  });
+
   // Every installed theme is built while the app renders, selected or not, so a theme that
   // cannot build must not take the interface down with it.
   it("builds every hex form the schema accepts, and a theme that cannot build fails only itself", () => {
@@ -291,6 +314,9 @@ describe("plugin theme palettes", () => {
     expect(parsed).not.toHaveProperty("futureField");
     expect(parsed.colors).not.toHaveProperty("futureTone");
     expect(parsed.status).not.toHaveProperty("info");
+    // A word this version does not know still fails the theme.
+    expect(() => parsePluginThemeContribution({ ...MOCHA, chrome: "sunken" })).toThrow();
+    expect(() => parsePluginThemeContribution({ ...MOCHA, affordance: "outlined" })).toThrow();
   });
 
   it("derives a complete light theme from the same palette contract", () => {

@@ -110,6 +110,8 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
   projectIcons: z.enum(["monochrome", "color"]).optional(),
   font: z.enum(["app", "system"]).optional(),
   shape: shapeSchema.optional(),
+  chrome: z.enum(["floating", "docked"]).optional(),
+  affordance: z.enum(["stock", "hairline"]).optional(),
 });
 
 export interface PluginThemeOption {
@@ -210,7 +212,8 @@ function buildLightPluginTheme(contribution: PluginThemeContribution): BaseTheme
 
 /**
  * The optional refinements over the expanded palette: a status family, colored status marks,
- * project icon color, typeface and desktop sizes. Each defaults to what the palette had before.
+ * project icon color, typeface, desktop sizes, frame and control style. Each defaults to what the
+ * palette had before.
  */
 function refinePluginTheme(base: BaseTheme, contribution: PluginThemeContribution): BaseTheme {
   const light = contribution.appearance === "light";
@@ -247,6 +250,8 @@ function refinePluginTheme(base: BaseTheme, contribution: PluginThemeContributio
         ? base.fontFamily
         : { ...base.fontFamily, ui: appFont.ui, display: appFont.display },
     shape: resolveShape(contribution.shape),
+    chrome: contribution.chrome ?? base.chrome,
+    affordance: contribution.affordance ?? base.affordance,
   };
 }
 

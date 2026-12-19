@@ -669,6 +669,20 @@ export function resolveThemeShape({
   };
 }
 
+/**
+ * How the panels sit in the window. `floating`: panels float on the window background with a gap
+ * and rounded corners. `docked`: panels sit flush, separated by 1px lines, and the tab row and
+ * headers take the sidebar tone. Frame only: every control is present, in the same order, either
+ * way.
+ */
+export type ThemeChrome = "floating" | "docked";
+
+/**
+ * How clickable controls look at rest. `stock`: borderless until hovered. `hairline`: a quiet 1px
+ * frame at rest, and passive counts and badges go flat so they do not read as buttons.
+ */
+export type ThemeAffordance = "stock" | "hairline";
+
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 
@@ -681,6 +695,8 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string; display: string };
   appearance: AppearanceDefinition | null;
+  chrome: ThemeChrome;
+  affordance: ThemeAffordance;
   shape: ThemeShape;
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
   contentMaxWidth: number;
@@ -700,6 +716,8 @@ const commonTheme: CommonTheme = {
     display: DEFAULT_UI_FONT_STACK,
   },
   appearance: null,
+  chrome: "floating",
+  affordance: "stock",
   shape: VORTON_SHAPE,
   lineHeight: LINE_HEIGHT,
   contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
@@ -977,6 +995,43 @@ export function statusFamilyColors(status: typeof lightStatusColors, light: bool
 }
 
 /**
+ * Resting fills and borders of the shared controls. `stock` gives each control exactly what it
+ * painted before these tokens existed; `hairline` frames clickable controls and flattens passive
+ * counts and badges.
+ */
+function affordanceColors(base: BaseTheme) {
+  const { colors } = base;
+  if (base.affordance !== "hairline") {
+    return {
+      statusBadgeBackground: colors.surface3,
+      statusBadgeBorder: colors.border,
+      countBadgeBackground: colors.surface2,
+      buttonOutlineBackground: colors.surface2,
+      buttonOutlineBorder: "transparent",
+      iconButtonRestingBackground: "transparent",
+      iconButtonRestingBorder: "transparent",
+      toolbarTriggerRestingBackground: "transparent",
+      toolbarTriggerRestingBorder: "transparent",
+      dropdownTriggerBackground: "transparent",
+    };
+  }
+  const light = base.colorScheme === "light";
+  const foreground = opaqueHexColor(colors.foreground);
+  return {
+    statusBadgeBackground: hexColorWithAlpha(foreground, light ? 0.05 : 0.06),
+    statusBadgeBorder: "transparent",
+    countBadgeBackground: "transparent",
+    buttonOutlineBackground: hexColorWithAlpha(foreground, light ? 0.03 : 0.04),
+    buttonOutlineBorder: colors.borderAccent,
+    iconButtonRestingBackground: hexColorWithAlpha(foreground, light ? 0.03 : 0.035),
+    iconButtonRestingBorder: colors.border,
+    toolbarTriggerRestingBackground: hexColorWithAlpha(foreground, light ? 0.035 : 0.04),
+    toolbarTriggerRestingBorder: colors.borderAccent,
+    dropdownTriggerBackground: hexColorWithAlpha(foreground, light ? 0.035 : 0.04),
+  };
+}
+
+/**
  * Adds the tokens derived from the final palette, after built-in or plugin overrides. Web
  * stylesheets receive CSS variables in place of colour strings, so a stylesheet cannot parse a
  * colour or append alpha digits to it; anything that needs real channels is computed here and
@@ -988,6 +1043,7 @@ export function finishTheme<T extends BaseTheme>(base: T) {
     ...base,
     colors: {
       ...colors,
+      ...affordanceColors(base),
       // Blockquote text: the foreground at 80%.
       markdownQuote: `${opaqueHexColor(colors.foreground)}cc`,
       // Busy overlay over a sidebar row: the thread surface at 80%.

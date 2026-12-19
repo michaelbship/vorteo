@@ -155,6 +155,17 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
   /** Vorteo's own typeface or the platform's interface font. Default `app`. */
   font?: "app" | "system";
   shape?: PluginThemeShape;
+  /**
+   * How panels sit in the window. Default `floating`: panels float with a gap and rounded corners.
+   * `docked`: panels sit flush, separated by 1px lines, and the tab row and headers take the
+   * sidebar tone. Only the frame changes; every control stays where it is.
+   */
+  chrome?: "floating" | "docked";
+  /**
+   * How clickable controls look at rest. Default `stock`: borderless until hovered. `hairline`:
+   * a quiet 1px frame at rest, and passive counts and badges go flat.
+   */
+  affordance?: "stock" | "hairline";
 }
 
 export interface PluginAttachmentSourceContribution<Text extends PluginText = string> {

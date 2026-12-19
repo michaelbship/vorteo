@@ -44,7 +44,7 @@ export function CountBadge({
 }
 const styles = StyleSheet.create((theme) => ({
   badge: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.countBadgeBackground,
     borderRadius: theme.borderRadius.md,
     minWidth: 20,
     paddingHorizontal: theme.spacing[1],
