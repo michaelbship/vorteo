@@ -153,13 +153,14 @@ describe("resolveAgentPresentation durable workspace boundary", () => {
     ]);
     const before = new Map([
       ["wks_coord", makeWorkspace("wks_coord")],
-      ["wks_builds", makeWorkspace("wks_builds")],
+      ["wks_builds", makeWorkspace("wks_builds", { workspaceKind: "worktree" })],
     ]);
     const after = new Map([
       ["wks_coord", makeWorkspace("wks_coord")],
       [
         "wks_builds",
         makeWorkspace("wks_builds", {
+          workspaceKind: "worktree",
           standing: true,
           protected: true,
           systemMembership: { role: "builds-runner" },
@@ -174,6 +175,110 @@ describe("resolveAgentPresentation durable workspace boundary", () => {
     expect(getAgentPresentationIndex(agents, after).get("builds")).toEqual({
       rootAgentId: "builds",
       workspaceId: "wks_builds",
+    });
+  });
+
+  it.each(["local_checkout", "directory"] as const)(
+    "stops climbing across same-project %s workspaces so moved threads stay in their destination workspace",
+    (workspaceKind) => {
+      const coord = makeAgent({ id: "coord", workspaceId: "wks_redwood_office" });
+      const movedThread = makeAgent({
+        id: "tile_grout",
+        workspaceId: "wks_kitchen_remodel",
+        parentAgentId: "coord",
+      });
+      const intraHelper = makeAgent({
+        id: "grout_calc",
+        workspaceId: "wks_kitchen_remodel",
+        parentAgentId: "tile_grout",
+      });
+      const agents = new Map([
+        [coord.id, coord],
+        [movedThread.id, movedThread],
+        [intraHelper.id, intraHelper],
+      ]);
+      const workspaces = new Map([
+        [
+          "wks_redwood_office",
+          makeWorkspace("wks_redwood_office", { projectId: "prj_redwood", workspaceKind }),
+        ],
+        [
+          "wks_kitchen_remodel",
+          makeWorkspace("wks_kitchen_remodel", { projectId: "prj_redwood", workspaceKind }),
+        ],
+      ]);
+
+      expect(resolveAgentPresentation({ agent: movedThread, agents, workspaces })).toEqual({
+        rootAgentId: "tile_grout",
+        workspaceId: "wks_kitchen_remodel",
+      });
+      expect(resolveAgentPresentation({ agent: intraHelper, agents, workspaces })).toEqual({
+        rootAgentId: "tile_grout",
+        workspaceId: "wks_kitchen_remodel",
+      });
+    },
+  );
+
+  it("stops climbing across a Project boundary so cross-project threads stay visible in their target workspace", () => {
+    const setupCoord = makeAgent({ id: "setup", workspaceId: "wks_redwood_office" });
+    const targetLead = makeAgent({
+      id: "lead_01",
+      workspaceId: "wks_oak_remodel",
+      parentAgentId: "setup",
+    });
+    const targetHelper = makeAgent({
+      id: "helper_01",
+      workspaceId: "wks_oak_remodel",
+      parentAgentId: "lead_01",
+    });
+    const agents = new Map([
+      [setupCoord.id, setupCoord],
+      [targetLead.id, targetLead],
+      [targetHelper.id, targetHelper],
+    ]);
+    const workspaces = new Map([
+      ["wks_redwood_office", makeWorkspace("wks_redwood_office", { projectId: "prj_redwood" })],
+      ["wks_oak_remodel", makeWorkspace("wks_oak_remodel", { projectId: "prj_oak_remodel" })],
+    ]);
+
+    expect(resolveAgentPresentation({ agent: targetLead, agents, workspaces })).toEqual({
+      rootAgentId: "lead_01",
+      workspaceId: "wks_oak_remodel",
+    });
+    // Helpers inside one workspace still roll up to its root thread without escaping to another project.
+    expect(resolveAgentPresentation({ agent: targetHelper, agents, workspaces })).toEqual({
+      rootAgentId: "lead_01",
+      workspaceId: "wks_oak_remodel",
+    });
+  });
+
+  it("stops climbing when workspaces belong to different explicit project memberships", () => {
+    const setupCoord = makeAgent({ id: "setup", workspaceId: "wks_a" });
+    const child = makeAgent({ id: "child", workspaceId: "wks_b", parentAgentId: "setup" });
+    const agents = new Map([
+      [setupCoord.id, setupCoord],
+      [child.id, child],
+    ]);
+    const workspaces = new Map([
+      [
+        "wks_a",
+        makeWorkspace("wks_a", {
+          projectId: "prj_shared",
+          projectMembership: { key: "proj:alpha", name: "Redwood Homes" },
+        }),
+      ],
+      [
+        "wks_b",
+        makeWorkspace("wks_b", {
+          projectId: "prj_shared",
+          projectMembership: { key: "proj:beta", name: "Cedar Remodel" },
+        }),
+      ],
+    ]);
+
+    expect(resolveAgentPresentation({ agent: child, agents, workspaces })).toEqual({
+      rootAgentId: "child",
+      workspaceId: "wks_b",
     });
   });
 });
