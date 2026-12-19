@@ -24817,6 +24817,44 @@ test("a Rewind stopped while it prepares leaves the queue as it was", async () =
   expect(queueChanges).toEqual([]);
 });
 
+// Row C5-1: files are never rewound in a thread brought in from a folder, held or lifted, on any
+// provider that can revert files, not only Claude.
+test("file Rewind is refused for a thread brought in from a folder on any provider", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-rewind-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const lifted = { since: "2026-12-10T00:00:00.000Z", at: "2026-12-11T00:00:00.000Z" };
+  const start = async (id: string, importHoldLifted?: typeof lifted) => {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, ...(importHoldLifted ? { importHoldLifted } : {}) },
+      id,
+      { workspaceId: undefined },
+    );
+    const revertFiles = vi.fn(async () => {});
+    const session = manager.getAgent(agent.id)!.session!;
+    Object.assign(session, {
+      capabilities: { ...session.capabilities, supportsRewindFiles: true },
+      revertFiles,
+    });
+    return { id: agent.id, revertFiles };
+  };
+  const ordinary = await start("00000000-0000-4000-8000-000000000904");
+  await manager.rewind(ordinary.id, "message-1", "files");
+  expect(ordinary.revertFiles).toHaveBeenCalledOnce();
+
+  const imported = await start("00000000-0000-4000-8000-000000000905", lifted);
+  const refusal = await manager.rewind(imported.id, "message-1", "files").then(
+    () => "",
+    (error: Error) => error.message,
+  );
+  expect(refusal).toContain("brought in from outside Vorteo");
+  expect(imported.revertFiles).not.toHaveBeenCalled();
+});
+
 /**
  * Every call site that starts or steers a turn, with what it means for a held thread. All of
  * them pass the manager's hand-off, which lets a held thread's turn through only inside the

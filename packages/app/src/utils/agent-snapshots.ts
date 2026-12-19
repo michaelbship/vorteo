@@ -54,6 +54,14 @@ function historyLookupField(agent: Pick<Agent, "historyLookup">) {
 }
 
 /** Brought in from a folder outside Vorteo, when the host reports it. */
+/** A thread brought in from a folder never rewinds files, held or lifted: never offer it. */
+function rewindableCapabilities(
+  snapshot: Pick<AgentSnapshotPayload, "capabilities" | "importHold">,
+): AgentSnapshotPayload["capabilities"] {
+  if (!snapshot.importHold) return snapshot.capabilities;
+  return { ...snapshot.capabilities, supportsRewindFiles: false };
+}
+
 function importHoldField(agent: { importHold?: Agent["importHold"] }) {
   return agent.importHold ? { importHold: agent.importHold } : {};
 }
@@ -219,7 +227,7 @@ export function normalizeAgentSnapshot(
     updatedAt,
     lastUserMessageAt,
     lastActivityAt: updatedAt,
-    capabilities: snapshot.capabilities,
+    capabilities: rewindableCapabilities(snapshot),
     currentModeId: snapshot.currentModeId,
     availableModes: snapshot.availableModes ?? [],
     pendingPermissions: snapshot.pendingPermissions ?? [],

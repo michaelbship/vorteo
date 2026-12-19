@@ -227,6 +227,7 @@ import {
   carryImportHold,
   heldPermissionAnswer,
   ImportHoldError,
+  importedFromFolder,
 } from "./import-hold.js";
 import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import {
@@ -1714,6 +1715,18 @@ function assertProfileUpdateKeepsHold(
 interface OwnerAppPermit {
   agentId: string;
   turnUsed: boolean;
+}
+
+/**
+ * Files are never rewound in a thread brought in from a folder, held or lifted, whatever provider
+ * it runs on now. Checked before a Rewind cancels or queues anything.
+ */
+function assertRewindModeAllowed(config: AgentSessionConfig, mode: RewindMode): void {
+  if (mode !== "conversation" && importedFromFolder(config)) {
+    throw new ImportHoldError(
+      "This thread was brought in from outside Vorteo, so its files are never rewound. Rewind the conversation only.",
+    );
+  }
 }
 
 /** The kind of caller a turn came from, for the log line of a refused held turn. Never text. */
@@ -13453,6 +13466,7 @@ export class AgentManager {
 
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     const agent = this.requireSessionAgent(agentId);
+    assertRewindModeAllowed(agent.config, mode);
     // Rewind cancels any reservation, so it must not run while an idle release is closing.
     this.assertNotAutomaticallyClosing(agentId);
     const providerMessageId = this.resolveRewindMessage(agentId, messageId);
