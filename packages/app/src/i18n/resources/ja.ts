@@ -1760,6 +1760,8 @@ export const ja: TranslationResources = {
       openQuestions: "未回答の質問 {{count}} 件",
       migratedFromDevBadge: "インポート済み",
       migratedFromDevTooltip: "インポートした会話",
+      pin: "スレッドをピン留め",
+      unpin: "スレッドのピン留めを解除",
     },
     display: {
       showBackground: "バックグラウンドを表示",

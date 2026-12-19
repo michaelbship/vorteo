@@ -1766,6 +1766,8 @@ export const ar: TranslationResources = {
       openQuestions: "{{count}} من الأسئلة المفتوحة",
       migratedFromDevBadge: "مستوردة",
       migratedFromDevTooltip: "محادثة مستوردة",
+      pin: "تثبيت المحادثة",
+      unpin: "إلغاء تثبيت المحادثة",
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",

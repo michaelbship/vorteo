@@ -2347,6 +2347,8 @@ export const en = {
       openQuestions: "{{count}} open questions",
       migratedFromDevBadge: "Imported",
       migratedFromDevTooltip: "Imported conversation",
+      pin: "Pin thread",
+      unpin: "Unpin thread",
     },
     display: {
       showBackground: "Show background",

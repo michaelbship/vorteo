@@ -39,7 +39,12 @@ import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-densi
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
 import { DiffStat } from "@/components/diff-stat";
 import { aggregateProjectTasks, type ProjectTaskSummary } from "./sidebar/project-task-summary";
-import { WorkspaceThreadFoldToggle, WorkspaceThreadLines } from "./sidebar/workspace-thread-rows";
+import {
+  PinnedThreadLines,
+  WorkspaceThreadFoldToggle,
+  WorkspaceThreadLines,
+} from "./sidebar/workspace-thread-rows";
+import { usePinnedSidebarThreads } from "@/hooks/use-sidebar-thread-pins";
 import { useVortonTouch, VORTON_ACTION_SLOT } from "@/vorton-touch";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
@@ -3453,6 +3458,8 @@ function ProjectModeListContent({
   );
   // A filter narrows what is listed, so folders it leaves empty would be noise.
   const hideEmptyFolders = hasActiveHostFilter || hasActiveProjectFilter || hasActiveLabelFilter;
+  // Pinned threads join pinned workspaces in the Pinned section.
+  const pinnedThreads = usePinnedSidebarThreads(workspaceEntriesByKey);
 
   const {
     pinnedFactoryCards,
@@ -3472,7 +3479,7 @@ function ProjectModeListContent({
     rootFolders,
     collapsedProjectKeys,
     onFocusElsewhere,
-    hasPinned: pinnedGroups.pinnedChats.length > 0,
+    hasPinned: pinnedGroups.pinnedChats.length + pinnedThreads.length > 0,
   });
   const pinnedFocused = focus?.kind === "pinned";
 
@@ -3964,6 +3971,11 @@ function ProjectModeListContent({
           testID="sidebar-pinned-show-more"
         />
       ) : null}
+      <PinnedThreadLines
+        threads={pinnedThreads}
+        pinnedFocused={pinnedFocused}
+        onBeforeNavigate={onWorkspacePress}
+      />
     </>
   );
   const listBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
@@ -3976,10 +3988,11 @@ function ProjectModeListContent({
         focused={focus !== null}
         onBeforeNavigate={onWorkspacePress}
       />
-      {pinnedChats.length + pinnedFactoryCards.length > 0 && focus === null ? (
+      {pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length > 0 &&
+      focus === null ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
           <PinnedSectionRow
-            count={pinnedChats.length + pinnedFactoryCards.length}
+            count={pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length}
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
           />

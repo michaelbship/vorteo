@@ -3,8 +3,21 @@ import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronDown, ChevronRight, MessageCircleQuestion } from "lucide-react-native";
+import { ChevronDown, ChevronRight, MessageCircleQuestion, Pin, PinOff } from "lucide-react-native";
 import { StatusMark } from "@/components/status-mark";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+  useContextMenu,
+} from "@/components/ui/context-menu";
+import { isWeb } from "@/constants/platform";
+import {
+  useSidebarThreadPinController,
+  useThreadPinState,
+  type PinnedSidebarThread,
+} from "@/hooks/use-sidebar-thread-pins";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolveAgentLabel } from "@/agent-presentation";
@@ -66,8 +79,12 @@ export function useWorkspaceThreadCount(serverId: string, workspaceId: string): 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedQuestion = withUnistyles(MessageCircleQuestion);
+const ThemedPin = withUnistyles(Pin);
+const ThemedPinOff = withUnistyles(PinOff);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
+const PIN_THREAD_ICON = <ThemedPin size={14} uniProps={mutedColor} />;
+const UNPIN_THREAD_ICON = <ThemedPinOff size={14} uniProps={mutedColor} />;
 
 /**
  * The thread count with a caret on a workspace row ("3 ⌄"). Pressing it folds the threads out
@@ -154,17 +171,132 @@ export function WorkspaceThreadLines({
   );
 }
 
-function WorkspaceThreadLine({
+/**
+ * Pinned threads, listed in the Pinned section beside pinned workspaces. Each keeps its own state
+ * and names its project in its tooltip, since it is shown away from its project.
+ */
+export function PinnedThreadLines({
+  threads,
+  pinnedFocused,
+  onBeforeNavigate,
+}: {
+  threads: readonly PinnedSidebarThread[];
+  /** Focused on Pinned, the lines sit at the top level; under the Pinned row, one level in. */
+  pinnedFocused: boolean;
+  onBeforeNavigate?: () => void;
+}) {
+  if (threads.length === 0) return null;
+  const indentLevel = pinnedFocused ? 0 : 1;
+  return (
+    <View testID="sidebar-pinned-threads">
+      {threads.map((thread) => (
+        <PinnedThreadLine
+          key={thread.key}
+          thread={thread}
+          indentLevel={indentLevel}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      ))}
+    </View>
+  );
+}
+
+function PinnedThreadLine({
+  thread,
+  indentLevel,
+  onBeforeNavigate,
+}: {
+  thread: PinnedSidebarThread;
+  indentLevel: number;
+  onBeforeNavigate?: () => void;
+}) {
+  const row = useMemo<WorkspaceThreadRow>(
+    () => ({
+      agentId: thread.agentId,
+      title: thread.title,
+      state: thread.state,
+      openQuestions: thread.openQuestions,
+      enteredAt: new Date(thread.pinnedAt),
+    }),
+    [thread.agentId, thread.openQuestions, thread.pinnedAt, thread.state, thread.title],
+  );
+  return (
+    <WorkspaceThreadLine
+      serverId={thread.serverId}
+      row={row}
+      indentLevel={indentLevel}
+      onBeforeNavigate={onBeforeNavigate}
+      projectName={thread.projectName}
+    />
+  );
+}
+
+export function WorkspaceThreadLine({
   serverId,
   row,
   indentLevel,
   onBeforeNavigate,
+  projectName,
 }: {
   serverId: string;
   row: WorkspaceThreadRow;
   indentLevel: number;
   onBeforeNavigate?: () => void;
+  /** Set where the line is listed away from its project, as under Pinned. */
+  projectName?: string;
 }) {
+  const { t } = useTranslation();
+  const { canPin, isPinned } = useThreadPinState(serverId, row.agentId);
+  const toggleThreadPin = useSidebarThreadPinController();
+  const handleTogglePin = useCallback(() => {
+    toggleThreadPin({ serverId, agentId: row.agentId });
+  }, [row.agentId, serverId, toggleThreadPin]);
+  return (
+    <ContextMenu>
+      <WorkspaceThreadLineBody
+        serverId={serverId}
+        row={row}
+        indentLevel={indentLevel}
+        onBeforeNavigate={onBeforeNavigate}
+        projectName={projectName}
+        showPinMarker={isPinned && !projectName}
+      />
+      <ContextMenuContent
+        align="start"
+        width={200}
+        testID={`sidebar-thread-context-${row.agentId}`}
+      >
+        {canPin ? (
+          <ContextMenuItem
+            leading={isPinned ? UNPIN_THREAD_ICON : PIN_THREAD_ICON}
+            onSelect={handleTogglePin}
+            testID={`sidebar-thread-context-pin-${row.agentId}`}
+          >
+            {isPinned ? t("sidebar.threads.unpin") : t("sidebar.threads.pin")}
+          </ContextMenuItem>
+        ) : null}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+function WorkspaceThreadLineBody({
+  serverId,
+  row,
+  indentLevel,
+  onBeforeNavigate,
+  projectName,
+  showPinMarker,
+}: {
+  serverId: string;
+  row: WorkspaceThreadRow;
+  indentLevel: number;
+  onBeforeNavigate?: () => void;
+  projectName?: string;
+  showPinMarker: boolean;
+}) {
+  // Right click on the web and a long press on touch open the line's menu.
+  const menu = useContextMenu();
   const { t } = useTranslation();
   const touch = useVortonTouch();
   const word = agentStateWord(row.state, t);
@@ -187,6 +319,7 @@ function WorkspaceThreadLine({
     ? `${title}, ${migratedTooltip}, ${tooltipLabel}`
     : `${title}, ${tooltipLabel}`;
   const tipParts: string[] = [];
+  if (projectName) tipParts.push(projectName);
   if (quotaSummary?.description) tipParts.push(quotaSummary.description);
   if (row.migratedFromDev) tipParts.push(migratedTooltip);
   if (row.openQuestions > 0) {
@@ -196,58 +329,71 @@ function WorkspaceThreadLine({
     onBeforeNavigate?.();
     navigateToAgent({ serverId, agentId: row.agentId });
   }, [onBeforeNavigate, row.agentId, serverId]);
+  const handleLongPress = useCallback(() => {
+    if (!isWeb) menu.setOpen(true);
+  }, [menu]);
   return (
-    <Tooltip enabledOnMobile={false}>
-      <TooltipTrigger asChild>
-        <PressHighlight
-          accessibilityRole="button"
-          accessibilityLabel={a11yLabel}
-          onPress={handlePress}
-          style={[styles.line, touch && styles.lineTouch, sidebarIndentStyle(indentLevel)]}
-          highlightStyle={styles.linePressed}
-          testID={`sidebar-workspace-thread-${row.agentId}`}
-        >
-          <View style={styles.markSlot}>
-            <StatusMark
-              state={row.state}
-              surface="surfaceSidebar"
-              tone={wantsYou ? "lit" : "calm"}
-              testID={`sidebar-workspace-thread-mark-${row.state}`}
+    <ContextMenuTrigger contextOnly>
+      <Tooltip enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <PressHighlight
+            accessibilityRole="button"
+            accessibilityLabel={a11yLabel}
+            onPress={handlePress}
+            onLongPress={handleLongPress}
+            style={[styles.line, touch && styles.lineTouch, sidebarIndentStyle(indentLevel)]}
+            highlightStyle={styles.linePressed}
+            testID={`sidebar-workspace-thread-${row.agentId}`}
+          >
+            <View style={styles.markSlot}>
+              <StatusMark
+                state={row.state}
+                surface="surfaceSidebar"
+                tone={wantsYou ? "lit" : "calm"}
+                testID={`sidebar-workspace-thread-mark-${row.state}`}
+              />
+            </View>
+            <Text style={[styles.title, wantsYou && styles.titleLit]} numberOfLines={1}>
+              {title}
+            </Text>
+            {row.migratedFromDev ? (
+              <View
+                style={styles.migratedBadge}
+                testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
+              >
+                <Text style={styles.migratedText}>{migratedBadge}</Text>
+              </View>
+            ) : null}
+            {row.openQuestions > 0 ? (
+              <View style={styles.questionBadge}>
+                <ThemedQuestion size={12} uniProps={warningColor} />
+                <Text style={styles.questionText}>{row.openQuestions}</Text>
+              </View>
+            ) : null}
+            {showPinMarker ? (
+              <ThemedPin
+                size={12}
+                uniProps={mutedColor}
+                testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
+              />
+            ) : null}
+            <Text style={styles.word} numberOfLines={1}>
+              {word}
+            </Text>
+          </PressHighlight>
+        </TooltipTrigger>
+        {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
+        <TooltipContent>
+          <View style={styles.tip}>
+            <StatusMark state={row.state} surface="popover" />
+            <TooltipText
+              label={tooltipLabel}
+              description={tipParts.length > 0 ? tipParts.join(" · ") : undefined}
             />
           </View>
-          <Text style={[styles.title, wantsYou && styles.titleLit]} numberOfLines={1}>
-            {title}
-          </Text>
-          {row.migratedFromDev ? (
-            <View
-              style={styles.migratedBadge}
-              testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
-            >
-              <Text style={styles.migratedText}>{migratedBadge}</Text>
-            </View>
-          ) : null}
-          {row.openQuestions > 0 ? (
-            <View style={styles.questionBadge}>
-              <ThemedQuestion size={12} uniProps={warningColor} />
-              <Text style={styles.questionText}>{row.openQuestions}</Text>
-            </View>
-          ) : null}
-          <Text style={styles.word} numberOfLines={1}>
-            {word}
-          </Text>
-        </PressHighlight>
-      </TooltipTrigger>
-      {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
-      <TooltipContent>
-        <View style={styles.tip}>
-          <StatusMark state={row.state} surface="popover" />
-          <TooltipText
-            label={tooltipLabel}
-            description={tipParts.length > 0 ? tipParts.join(" · ") : undefined}
-          />
-        </View>
-      </TooltipContent>
-    </Tooltip>
+        </TooltipContent>
+      </Tooltip>
+    </ContextMenuTrigger>
   );
 }
 

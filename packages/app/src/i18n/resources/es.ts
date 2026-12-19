@@ -1902,6 +1902,8 @@ export const es: TranslationResources = {
       openQuestions: "{{count}} preguntas abiertas",
       migratedFromDevBadge: "Importado",
       migratedFromDevTooltip: "Conversación importada",
+      pin: "Fijar hilo",
+      unpin: "Desfijar hilo",
     },
     display: {
       showBackground: "Mostrar espacios en segundo plano",

@@ -1802,6 +1802,8 @@ export const ru: TranslationResources = {
       openQuestions: "Открытых вопросов: {{count}}",
       migratedFromDevBadge: "Импортировано",
       migratedFromDevTooltip: "Импортированный диалог",
+      pin: "Закрепить поток",
+      unpin: "Открепить поток",
     },
     display: {
       showBackground: "Показать фоновые пространства",
