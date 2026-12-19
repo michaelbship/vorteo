@@ -179,6 +179,23 @@ Buttons are pills (`borderRadius.full`) with medium-weight labels; an icon-only 
 
 A `<Pressable>` wrapping a `<Text>` is a sixth variant. It is wrong. `<Button>` accepts `style`, `textStyle`, `leftIcon`, `disabled`, `size`, and `variant`.
 
+### Honest chevrons and split buttons
+
+A down chevron (`⌄`) inside a control promises a second, separate action. When the whole control opens one menu and has no primary action of its own, such as a Scripts button with several scripts, draw one button with no chevron. Use a split button (`Commit | ⌄`, `Open | ⌄`) only when the left half runs a distinct primary action and the chevron opens a separate menu.
+
+Chevron direction means one thing everywhere:
+
+- A down chevron (`⌄`) opens a separate dropdown menu, such as the menu half of a split button.
+- A side chevron (`▸`, turning down when open) folds a whole row or control open and closed in place.
+
+### One control grammar per surface
+
+Use one toggle mechanism per kind of surface, and never mix two on the same bar. A segmented switch on one side of a header and an on/off icon button on the other read as two different kinds of choice.
+
+- Compact headers and toolbars: icon toggle buttons of one size, with the same active fill for On.
+- Settings and preference forms: `<Switch>`.
+- An explicit choice between three or more options: `<SegmentedControl>`.
+
 ---
 
 ## 5. Borders
