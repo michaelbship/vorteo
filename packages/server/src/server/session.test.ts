@@ -1,3 +1,4 @@
+import { ScheduleNotFoundError } from "./schedule/service.js";
 import { FactoryRefusal } from "./factory/project/owner-writes.js";
 import {
   createWorkspaceRuntimeStore,
@@ -643,6 +644,8 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
       subscribe: vi.fn(() => () => {}),
+      // The import hold reads a named thread before owner-only requests; none is loaded here.
+      getAgent: vi.fn(() => undefined),
       ...options.agentManager,
     }),
     agentStorage: asAgentStorage({
@@ -6532,7 +6535,15 @@ describe("schedule dispatch routing", () => {
 
   test.each(routingCases)("routes $msg.type to its domain handler", async ({ msg, code }) => {
     const messages: SessionOutboundMessage[] = [];
-    const session = createSessionForTest({ messages });
+    // The import hold looks a schedule up first; "not found" lets the request reach its handler.
+    const session = createSessionForTest({
+      messages,
+      scheduleService: {
+        inspect: vi.fn(async (id: string) => {
+          throw new ScheduleNotFoundError(id);
+        }),
+      },
+    });
 
     await session.handleMessage(msg);
 
@@ -9270,4 +9281,27 @@ test("a held thread refuses a fork for everyone, and settings, naming and timeli
   // Reading stays open to every caller (owner decision, 17 Dec 2026).
   const read = { type: "fetch_agent_request", requestId: "read", agentId: "agent-held" };
   expect(await refused(read, commandLine)).toBe(false);
+});
+
+// A hold check that cannot read its target refuses: only "no such thread or schedule" admits.
+test("a schedule lookup that fails stops a request before it reaches a possibly held thread", async () => {
+  const runOnce = vi.fn();
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    scheduleService: {
+      inspect: vi.fn().mockRejectedValue(new Error("schedule store unavailable")),
+      runOnce,
+    },
+  });
+  const commandLine = {};
+  session.updateClientCapabilities(null, commandLine);
+  session.setSourceCredential(commandLine, "local");
+  await session.handleMessage(
+    { type: "schedule/run-once", requestId: "run", scheduleId: "s-1" } as SessionInboundMessage,
+    commandLine,
+  );
+  expect(runOnce).not.toHaveBeenCalled();
 });

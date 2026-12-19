@@ -431,7 +431,7 @@ import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { Resolvable } from "./speech/provider-resolver.js";
 import type { SpeechReadinessSnapshot } from "./speech/speech-runtime.js";
 import type pino from "pino";
-import { ScheduleService } from "./schedule/service.js";
+import { ScheduleNotFoundError, ScheduleService } from "./schedule/service.js";
 import {
   createGitHubService,
   GitHubAuthenticationError,
@@ -1483,9 +1483,10 @@ export class Session {
       try {
         const { target } = await scheduleService.inspect(scheduleId);
         return target.type === "agent" ? target.agentId : null;
-      } catch {
-        // No such schedule: its own handler reports that.
-        return null;
+      } catch (error) {
+        // No such schedule: its own handler reports that. Any other failure refuses.
+        if (error instanceof ScheduleNotFoundError) return null;
+        throw error;
       }
     };
     this.assertProviderCanBeRemoved = (providerId) => {
@@ -9364,18 +9365,15 @@ export class Session {
 
   /** A named thread's config, loaded or stored; null when no such thread can be found. */
   private async storedConfigOf(identifier: string) {
-    try {
-      const resolved = await this.resolveAgentIdentifier(identifier);
-      if (!resolved.ok) return null;
-      return (
-        this.agentManager.getAgent(resolved.agentId)?.config ??
-        (await this.agentStorage.get(resolved.agentId))?.config ??
-        null
-      );
-    } catch {
-      // A thread that cannot be found cannot be prompted; the request's own handler says so.
-      return null;
-    }
+    // A thread that cannot be found cannot be prompted; the request's own handler says so. A read
+    // that fails is not "not found": it throws, and the request is refused.
+    const resolved = await this.resolveAgentIdentifier(identifier);
+    if (!resolved.ok) return null;
+    return (
+      this.agentManager.getAgent(resolved.agentId)?.config ??
+      (await this.agentStorage.get(resolved.agentId))?.config ??
+      null
+    );
   }
 
   /** The thread a schedule prompts, when it targets an existing thread; null otherwise. */

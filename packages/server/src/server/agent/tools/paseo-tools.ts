@@ -869,55 +869,100 @@ function toolSwitchRefusal(
   return result;
 }
 
-/** Tools a held thread may not use: each makes or drives another thread, terminal or schedule. */
-const HELD_CALLER_REFUSED_TOOLS: ReadonlySet<string> = new Set([
-  "send_agent_prompt",
-  "update_agent",
-  "set_agent_mode",
-  "respond_to_permission",
-  "switch_agent_profile",
-  "reopen_worker_after_usage_limit",
-  "create_agent",
-  "move_agent",
-  "cancel_agent",
-  "kill_agent",
-  "archive_agent",
-  "request_lead_launch",
-  "create_schedule",
-  "update_schedule",
-  "run_schedule_once",
-  "resume_schedule",
-  "pause_schedule",
-  "delete_schedule",
-  "create_heartbeat",
-  "delete_heartbeat",
-  "create_terminal",
-  "send_terminal_keys",
-  "kill_terminal",
-  "start_workspace_script",
-  "stop_workspace_script",
-  "create_workspace",
-  "rename_workspace",
-  "archive_workspace",
-  "factory_lean_call",
-]);
+/**
+ * How each agent tool treats a held thread. Refuse by default: a held
+ * thread may use only `read` and `self` tools, a tool that names a held thread may only `read` it,
+ * and a tool in no list, such as a plugin's, is refused for both. A test fails on any tool in the
+ * catalog that is in no list.
+ * - `read`: reads threads, schedules, terminals, accounts or hosts.
+ * - `self`: writes only the calling thread's own journal, checklist or questions to the owner.
+ * - `acting`: makes, prompts, steers, answers, stops, moves or archives a thread, or drives a
+ *   terminal, schedule, workspace or goal.
+ */
+export const HELD_TOOL_CLASSES = {
+  read: new Set([
+    "list_agents",
+    "get_agent_status",
+    "get_agent_activity",
+    "get_thread_history",
+    "list_pending_permissions",
+    "get_journal",
+    "get_checklist",
+    "get_questions",
+    "get_thread_goal",
+    "list_hosts",
+    "list_workspaces",
+    "list_workspace_scripts",
+    "list_terminals",
+    "capture_terminal",
+    "list_schedules",
+    "inspect_schedule",
+    "schedule_logs",
+    "list_providers",
+    "list_models",
+    "list_profiles",
+    "inspect_provider",
+    "read_task_owner_evidence",
+  ]),
+  self: new Set(["append_journal", "update_checklist", "update_questions"]),
+  acting: new Set([
+    "send_agent_prompt",
+    "update_agent",
+    "set_agent_mode",
+    "respond_to_permission",
+    "switch_agent_profile",
+    "reopen_worker_after_usage_limit",
+    "create_agent",
+    "move_agent",
+    "cancel_agent",
+    "kill_agent",
+    "archive_agent",
+    "request_lead_launch",
+    "create_schedule",
+    "update_schedule",
+    "run_schedule_once",
+    "resume_schedule",
+    "pause_schedule",
+    "delete_schedule",
+    "create_heartbeat",
+    "delete_heartbeat",
+    "create_terminal",
+    "send_terminal_keys",
+    "kill_terminal",
+    "start_workspace_script",
+    "stop_workspace_script",
+    "create_workspace",
+    "rename_workspace",
+    "archive_workspace",
+    "factory_lean_call",
+    "update_thread_goal",
+    "pause_goal",
+    "speak",
+  ]),
+} satisfies Record<string, ReadonlySet<string>>;
 
-/** Tools that change or run a schedule; refused when the schedule prompts a held thread. */
-const HELD_SCHEDULE_TOOLS: ReadonlySet<string> = new Set([
-  "update_schedule",
-  "run_schedule_once",
-  "resume_schedule",
-]);
+/**
+ * Tools that report per thread check each thread's hold there: a held thread, or one whose hold
+ * cannot be read, is refused on its own line while the others go ahead.
+ */
+const HELD_PER_TARGET_TOOLS: ReadonlySet<string> = new Set(["move_agent"]);
 
-/** Tools that would prompt, steer or answer the thread they name; a held thread refuses them. */
-const HELD_TARGET_REFUSED_TOOLS: ReadonlySet<string> = new Set([
-  "send_agent_prompt",
-  "update_agent",
-  "set_agent_mode",
-  "respond_to_permission",
-  "switch_agent_profile",
-  "reopen_worker_after_usage_limit",
-]);
+/** Tool input fields that name a thread, checked for the hold. */
+export const HELD_TARGET_FIELDS: readonly string[] = ["agentId", "agentIds"];
+
+/** Every thread a tool's raw input names, from each field in HELD_TARGET_FIELDS. */
+function heldTargetsOf(input: unknown): string[] {
+  if (typeof input !== "object" || input === null) return [];
+  const targets: string[] = [];
+  for (const field of HELD_TARGET_FIELDS) {
+    const value: unknown = Reflect.get(input, field);
+    if (typeof value === "string") targets.push(value);
+    if (Array.isArray(value)) {
+      for (const item of value) if (typeof item === "string") targets.push(item);
+    }
+  }
+  return targets;
+}
 
 function createToolCatalog(
   options: PaseoToolHostDependencies,
@@ -960,50 +1005,28 @@ function createToolCatalog(
     );
 
   /**
-   * The trust hold on a thread brought in from a folder, as agent tools see it. While a thread is held, no tool caller may prompt, steer or answer it, and
-   * the held thread itself may use no tool that makes or drives another thread, a terminal, a
-   * schedule or a workspace. Only the owner's own app reaches a held thread, never through tools.
+   * The trust hold on a thread brought in from a folder, as agent tools see it. While a thread is held, a tool that names it may only read it, and the held
+   * thread itself may only read and write its own records (HELD_TOOL_CLASSES). Only the owner's own
+   * app reaches a held thread, never through tools.
    */
   const importHoldOf = async (agentId: string) =>
     (agentManager.getAgent(agentId)?.config ?? (await agentStorage.get(agentId))?.config)
       ?.importHold;
   const assertImportHoldAllows = async (name: string, input: unknown): Promise<void> => {
-    if (
-      callerAgentId &&
-      HELD_CALLER_REFUSED_TOOLS.has(name) &&
-      (await importHoldOf(callerAgentId))
-    ) {
+    const heldCallerMayUse = HELD_TOOL_CLASSES.read.has(name) || HELD_TOOL_CLASSES.self.has(name);
+    if (callerAgentId && !heldCallerMayUse && (await importHoldOf(callerAgentId))) {
       throw new ImportHoldError(
         `This thread was brought in from outside Vorteo and is held; it cannot use ${name} until the owner lifts the hold.`,
       );
     }
-    const target =
-      typeof input === "object" && input !== null && "agentId" in input
-        ? (input as { agentId?: unknown }).agentId
-        : undefined;
-    if (HELD_SCHEDULE_TOOLS.has(name)) {
-      const scheduleId =
-        typeof input === "object" && input !== null && "id" in input
-          ? (input as { id?: unknown }).id
-          : undefined;
-      const scheduled =
-        typeof scheduleId === "string" && options.scheduleService
-          ? await options.scheduleService
-              .inspect(scheduleId)
-              .then((schedule) => schedule.target)
-              .catch(() => null)
-          : null;
-      if (scheduled?.type === "agent" && (await importHoldOf(scheduled.agentId))) {
-        throw new ImportHoldError(
-          "That schedule prompts a thread brought in from outside Vorteo that is held; only the owner's own app can change or run it until the owner lifts the hold.",
-        );
-      }
-    }
-    if (typeof target === "string" && HELD_TARGET_REFUSED_TOOLS.has(name)) {
-      if (await importHoldOf(target)) {
-        throw new ImportHoldError(
-          "That thread was brought in from outside Vorteo and is held; only the owner's own app can send it messages or change it until the owner lifts the hold.",
-        );
+    const targets = heldTargetsOf(input);
+    if (!HELD_TOOL_CLASSES.read.has(name) && !HELD_PER_TARGET_TOOLS.has(name)) {
+      for (const target of targets) {
+        if (await importHoldOf(target)) {
+          throw new ImportHoldError(
+            "That thread was brought in from outside Vorteo and is held; until the owner lifts the hold, tools can only read it and only the owner's own app can send it messages or change it.",
+          );
+        }
       }
     }
   };
@@ -2295,6 +2318,18 @@ function createToolCatalog(
           );
       };
       if (onlyIfEmpty) await assertEmpty();
+      // No tool archives a held thread, also not through its workspace.
+      const contents = await listWorkspaceContents(
+        { agentManager, agentStorage, terminalManager: terminalManager ?? null },
+        workspace.workspaceId,
+      );
+      for (const agentId of contents.agentIds) {
+        if (await importHoldOf(agentId)) {
+          throw new ImportHoldError(
+            `Workspace ${workspaceId} holds a thread brought in from outside Vorteo that is held; only the owner's own app can archive it until the owner lifts the hold.`,
+          );
+        }
+      }
       const result = await archiveByScope(
         archiveWorktreeDependencies(options, {
           agentManager,
@@ -3617,7 +3652,41 @@ function createToolCatalog(
       const requester: AgentMoveRequester = callerAgentId
         ? { kind: "agent", agentId: callerAgentId }
         : { kind: "owner" };
-      const results = await moveEachForTool(dependencies, agentIds, { workspaceId, requester });
+      const checked = await Promise.all(
+        agentIds.map(async (agentId: string) => {
+          try {
+            return { agentId, held: Boolean(await importHoldOf(agentId)), error: null };
+          } catch (error) {
+            return {
+              agentId,
+              held: false,
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }
+        }),
+      );
+      const movable = checked
+        .filter((item) => !item.held && !item.error)
+        .map((item) => item.agentId);
+      const moved = new Map(
+        (movable.length > 0
+          ? await moveEachForTool(dependencies, movable, { workspaceId, requester })
+          : []
+        ).map((result) => [result.agentId, result]),
+      );
+      const results = checked.map((item) => {
+        if (item.error) return { agentId: item.agentId, moved: false, error: item.error };
+        if (item.held) {
+          return {
+            agentId: item.agentId,
+            moved: false,
+            refusal: "held",
+            error:
+              "That thread was brought in from outside Vorteo and is held; only the owner's own app can move it until the owner lifts the hold.",
+          };
+        }
+        return moved.get(item.agentId) ?? { agentId: item.agentId, moved: false };
+      });
       return {
         content: [],
         structuredContent: ensureValidJson({ results }),
