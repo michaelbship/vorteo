@@ -22,6 +22,10 @@ import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agen
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 
 const projectIconFallbackText = { fontSize: 9 };
+const projectNameSegmenter =
+  typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
 
 export function FolderPlaceIcon({
   placeKey,
@@ -32,10 +36,13 @@ export function FolderPlaceIcon({
   placeName: string;
   size: 12 | 16;
 }) {
+  const name = placeName.trimStart();
+  const firstGrapheme = projectNameSegmenter?.segment(name).containing(0)?.segment;
+  const initial = firstGrapheme ?? name[Symbol.iterator]().next().value ?? "";
   return (
     <ProjectIconView
       iconDataUri={null}
-      initial={placeName.charAt(0).toUpperCase()}
+      initial={initial.toUpperCase()}
       projectViewKey={placeKey}
       size={size}
       textStyle={projectIconFallbackText}
