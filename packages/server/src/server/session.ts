@@ -4209,7 +4209,12 @@ export class Session {
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
-        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, msg.ifFinishedWorkerOf);
+        return this.handleArchiveAgentRequest(
+          msg.agentId,
+          msg.requestId,
+          msg.ifFinishedWorkerOf,
+          msg.refuseIfBusy === true,
+        );
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
@@ -5390,14 +5395,15 @@ export class Session {
     agentId: string,
     requestId: string,
     ifFinishedWorkerOf?: { serverId: string; agentId: string },
+    refuseIfBusy = false,
   ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
-    const result = ifFinishedWorkerOf
-      ? await this.agentManager.archiveAgent(agentId, {
-          parent: ifFinishedWorkerOf,
-          workerServerId: this.serverId ?? "",
-        })
-      : await this.archiveAgentForClose(agentId);
+    // Decided here, just before the archive, so work that started after the app asked (for
+    // example during an Undo window) is never cancelled by it.
+    const busy = refuseIfBusy ? await this.agentManager.archiveBusyRefusal(agentId) : null;
+    const result = busy
+      ? { refused: busy }
+      : await this.archiveRequested(agentId, ifFinishedWorkerOf);
     if ("refused" in result) {
       this.emit({
         type: "rpc_error",
@@ -5416,6 +5422,18 @@ export class Session {
       type: "agent_archived",
       payload: { agentId, archivedAt: result.archivedAt, requestId },
     });
+  }
+
+  private archiveRequested(
+    agentId: string,
+    ifFinishedWorkerOf?: { serverId: string; agentId: string },
+  ) {
+    return ifFinishedWorkerOf
+      ? this.agentManager.archiveAgent(agentId, {
+          parent: ifFinishedWorkerOf,
+          workerServerId: this.serverId ?? "",
+        })
+      : this.archiveAgentForClose(agentId);
   }
 
   private async archiveAgentForClose(

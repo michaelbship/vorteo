@@ -1349,6 +1349,7 @@ export const es: TranslationResources = {
         reloadAgentTooltip:
           "Vuelva a cargar el agente para actualizar habilidades, MCP o estado de inicio de sesión.",
         close: "Cerrar",
+        closeKeepsThread: "Cierra la pestaña. El hilo sigue en la barra lateral.",
         renameTerminal: "Cambiar nombre de terminal",
         renameAgent: "Cambiar nombre del hilo",
       },
@@ -1904,6 +1905,13 @@ export const es: TranslationResources = {
       migratedFromDevTooltip: "Conversación importada",
       pin: "Fijar hilo",
       unpin: "Desfijar hilo",
+      archive: "Archivar hilo",
+      archivedTitled: "Se archivó “{{title}}”",
+      archived: "Hilo archivado",
+      archivedCount: "Se archivaron {{count}} hilos",
+      notArchived: "No se archivó “{{title}}”: {{reason}}",
+      undo: "Deshacer",
+      undoArchive: "Deshacer archivado",
     },
     display: {
       showBackground: "Mostrar espacios en segundo plano",

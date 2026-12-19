@@ -1213,6 +1213,7 @@ export const ko: TranslationResources = {
         reloadAgentTooltip:
           "스킬, MCP 또는 로그인 상태를 업데이트하려면 에이전트를 다시 로드하세요.",
         close: "닫기",
+        closeKeepsThread: "탭을 닫습니다. 스레드는 사이드바에 남습니다.",
         renameTerminal: "터미널 이름 변경",
         renameAgent: "스레드 이름 변경",
       },
@@ -1748,6 +1749,13 @@ export const ko: TranslationResources = {
       migratedFromDevTooltip: "가져온 대화",
       pin: "스레드 고정",
       unpin: "스레드 고정 해제",
+      archive: "스레드 보관",
+      archivedTitled: "“{{title}}” 보관됨",
+      archived: "스레드 보관됨",
+      archivedCount: "스레드 {{count}}개 보관됨",
+      notArchived: "“{{title}}”이(가) 보관되지 않았습니다: {{reason}}",
+      undo: "실행 취소",
+      undoArchive: "보관 취소",
     },
     display: {
       showBackground: "백그라운드 표시",

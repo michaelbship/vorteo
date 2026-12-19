@@ -4417,8 +4417,19 @@ export class DaemonClient {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
-    return this.requestAgentArchive(agentId);
+  /**
+   * `refuseIfBusy` asks the host to refuse (code `archive_worker_working` or
+   * `archive_worker_subagents`) rather than interrupt work; sent only to hosts that advertise
+   * `archiveRefuseIfBusy`, so an older host archives as before.
+   */
+  async archiveAgent(
+    agentId: string,
+    options?: { refuseIfBusy?: boolean },
+  ): Promise<{ archivedAt: string }> {
+    const refuseIfBusy =
+      options?.refuseIfBusy === true &&
+      this.lastServerInfoMessage?.features?.archiveRefuseIfBusy === true;
+    return this.requestAgentArchive(agentId, undefined, refuseIfBusy);
   }
 
   /**
@@ -4446,6 +4457,7 @@ export class DaemonClient {
   private async requestAgentArchive(
     agentId: string,
     ifFinishedWorkerOf?: { serverId: string; agentId: string },
+    refuseIfBusy = false,
   ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -4453,6 +4465,7 @@ export class DaemonClient {
       agentId,
       requestId,
       ...(ifFinishedWorkerOf ? { ifFinishedWorkerOf } : {}),
+      ...(refuseIfBusy ? { refuseIfBusy: true } : {}),
     });
     const result = await this.sendRequest({
       requestId,

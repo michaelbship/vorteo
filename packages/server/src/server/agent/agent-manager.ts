@@ -9597,6 +9597,25 @@ export class AgentManager {
   }
 
   /**
+   * Why a plain archive would interrupt work, or null: the thread itself, or a worker the archive
+   * would take with it, is running or starting a turn.
+   */
+  async archiveBusyRefusal(agentId: string): Promise<"working" | "subagents" | null> {
+    const busy = (id: string) => {
+      const live = this.agents.get(id);
+      return (
+        Boolean(live && (live.lifecycle === "running" || live.activeTurnId)) ||
+        this.runs.hasRun(id) ||
+        this.hasInFlightRun(id)
+      );
+    };
+    const root = this.agents.get(agentId) ?? (await this.registry?.get(agentId));
+    if (!root) return null;
+    if (busy(agentId)) return "working";
+    return (await this.someWorkerBelow(agentId, root, (id) => busy(id))) ? "subagents" : null;
+  }
+
+  /**
    * True when a worker that archiving this one would take, at any depth, is not finished. It
    * follows the cascade: a child in another workspace or with an open tab is detached, not
    * archived, so it and the workers below it are left out. Internal children never reach the
@@ -9605,6 +9624,19 @@ export class AgentManager {
   private async hasUnfinishedWorkerBelow(
     agentId: string,
     root: Pick<StoredAgentRecord, "workspaceId">,
+  ): Promise<boolean> {
+    return this.someWorkerBelow(
+      agentId,
+      root,
+      (id, record) => !this.isFinishedWorker(id, this.agents.get(id), record),
+    );
+  }
+
+  /** Whether any worker an archive of `agentId` would take with it matches `matches`. */
+  private async someWorkerBelow(
+    agentId: string,
+    root: Pick<StoredAgentRecord, "workspaceId">,
+    matches: (id: string, record: StoredAgentRecord | null) => boolean,
   ): Promise<boolean> {
     const records = (await this.requireRegistry().list()).filter((record) => !record.archivedAt);
     const childrenOf = (parentId: string, parent: Pick<StoredAgentRecord, "workspaceId">) =>
@@ -9625,7 +9657,7 @@ export class AgentManager {
       const { id, record } = pending.pop()!;
       if (seen.has(id)) continue;
       seen.add(id);
-      if (!this.isFinishedWorker(id, this.agents.get(id), record)) return true;
+      if (matches(id, record)) return true;
       pending.push(...below(id, record ?? { workspaceId: this.agents.get(id)?.workspaceId }));
     }
     return false;

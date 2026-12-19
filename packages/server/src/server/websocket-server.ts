@@ -3131,6 +3131,8 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         guardedWorkerArchive: true,
         finishedWorkerArchive: true,
+        // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19.
+        archiveRefuseIfBusy: true,
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: true,
         agentGoals: true,

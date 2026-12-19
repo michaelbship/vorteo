@@ -17,6 +17,8 @@ const EMPTY_PENDING_ARCHIVE_AGENT_IDS = new Set<string>();
 export interface ArchiveAgentInput {
   serverId: string;
   agentId: string;
+  /** Ask the host to refuse rather than interrupt work that started since the request. */
+  refuseIfBusy?: boolean;
 }
 
 export type ArchiveAgentPendingState = Record<string, true>;
@@ -399,7 +401,10 @@ export function useArchiveAgent() {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      return await client.archiveAgent(input.agentId);
+      return await client.archiveAgent(
+        input.agentId,
+        input.refuseIfBusy ? { refuseIfBusy: true } : undefined,
+      );
     },
     onMutate: (input) => {
       const context: ArchiveAgentMutationContext = {

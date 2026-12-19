@@ -1228,6 +1228,7 @@ export const ja: TranslationResources = {
         reloadAgentTooltip:
           "スキル、MCP、ログイン状態を更新するためにエージェントを再読み込みします。",
         close: "閉じる",
+        closeKeepsThread: "タブを閉じます。スレッドはサイドバーに残ります。",
         renameTerminal: "ターミナルの名前を変更",
         renameAgent: "スレッドの名前を変更",
       },
@@ -1762,6 +1763,13 @@ export const ja: TranslationResources = {
       migratedFromDevTooltip: "インポートした会話",
       pin: "スレッドをピン留め",
       unpin: "スレッドのピン留めを解除",
+      archive: "スレッドをアーカイブ",
+      archivedTitled: "「{{title}}」をアーカイブしました",
+      archived: "スレッドをアーカイブしました",
+      archivedCount: "{{count}} 件のスレッドをアーカイブしました",
+      notArchived: "「{{title}}」はアーカイブされませんでした: {{reason}}",
+      undo: "元に戻す",
+      undoArchive: "アーカイブを取り消す",
     },
     display: {
       showBackground: "バックグラウンドを表示",

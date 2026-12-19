@@ -25,6 +25,7 @@ import React, {
   useRef,
   useState,
   type Dispatch,
+  type ReactElement,
   type SetStateAction,
 } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent, type ScrollView } from "react-native";
@@ -61,7 +62,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useThemeDimension } from "@/appearance/shape";
@@ -758,6 +759,26 @@ function useSelectedWorkspaceName(active: boolean) {
   return active ? name : null;
 }
 
+/**
+ * Says what closing a thread's tab does: the tab closes and the thread stays in the sidebar.
+ * Archiving a thread lives in its sidebar menu.
+ */
+function CloseTabHint({ agentTab, children }: { agentTab: boolean; children: ReactElement }) {
+  const { t } = useTranslation();
+  if (!agentTab) return children;
+  return (
+    <Tooltip delayDuration={400} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="bottom" align="center" offset={6}>
+        <TooltipText
+          label={t("workspace.tabs.menu.close")}
+          description={t("workspace.tabs.menu.closeKeepsThread")}
+        />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function TabChip({
   serverId,
   workspaceId,
@@ -935,36 +956,38 @@ function TabChip({
             style={trailingOverlayStyle(closeAlwaysShown, closeRevealedOnHover)}
           >
             <TrailingActionScrim backdrop={scrimBackdrop} />
-            <Pressable
-              {...(closeButtonDragBlockers as object | undefined)}
-              testID={closeButtonTestId}
-              accessibilityRole="button"
-              accessibilityLabel={t("workspace.tabs.menu.close")}
-              disabled={isClosingTab}
-              onPressIn={handleCloseButtonPressIn}
-              onPress={handleCloseButtonPress}
-              style={closeButtonStyle(closeRevealedOnHover)}
-            >
-              {({ pressed }) => {
-                // On web the glyph draws in currentColor, lifted by the button's CSS hover.
-                if (CAN_HOVER && !isClosingTab) return <X size={12} color="currentColor" />;
-                const highlighted = pressed;
-                if (isClosingTab) {
+            <CloseTabHint agentTab={tab.target.kind === "agent"}>
+              <Pressable
+                {...(closeButtonDragBlockers as object | undefined)}
+                testID={closeButtonTestId}
+                accessibilityRole="button"
+                accessibilityLabel={t("workspace.tabs.menu.close")}
+                disabled={isClosingTab}
+                onPressIn={handleCloseButtonPressIn}
+                onPress={handleCloseButtonPress}
+                style={closeButtonStyle(closeRevealedOnHover)}
+              >
+                {({ pressed }) => {
+                  // On web the glyph draws in currentColor, lifted by the button's CSS hover.
+                  if (CAN_HOVER && !isClosingTab) return <X size={12} color="currentColor" />;
+                  const highlighted = pressed;
+                  if (isClosingTab) {
+                    return (
+                      <ThemedLoadingSpinner
+                        size={12}
+                        uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
+                      />
+                    );
+                  }
                   return (
-                    <ThemedLoadingSpinner
+                    <ThemedX
                       size={12}
                       uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
                     />
                   );
-                }
-                return (
-                  <ThemedX
-                    size={12}
-                    uniProps={highlighted ? foregroundColorMapping : mutedColorMapping}
-                  />
-                );
-              }}
-            </Pressable>
+                }}
+              </Pressable>
+            </CloseTabHint>
           </View>
         ) : null}
 
