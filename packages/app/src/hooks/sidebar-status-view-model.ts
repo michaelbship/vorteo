@@ -1,12 +1,16 @@
 import type { TFunction } from "i18next";
-import { agentStateWord, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
+import {
+  agentStateWord,
+  STATUS_BUCKET_ORDER,
+  type SidebarStatusKeyState,
+} from "@/utils/sidebar-agent-state";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 
 export type StatusBucket = SidebarWorkspaceEntry["statusBucket"];
 
 export { STATUS_BUCKET_ORDER };
 
-export function getStatusBucketLabel(bucket: StatusBucket, t: TFunction): string {
+export function getStatusBucketLabel(bucket: SidebarStatusKeyState, t: TFunction): string {
   return agentStateWord(bucket, t);
 }
 

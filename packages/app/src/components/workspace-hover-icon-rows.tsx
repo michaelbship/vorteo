@@ -38,8 +38,8 @@ import {
   ChecklistProgressFlower,
   formatChecklistProgressDetail,
 } from "@/task-checklist/progress-flower";
-import { reviewWaitSummary, showsReviewWait } from "@/task-checklist/review-wait";
-import { useWorkspaceReviewTasks } from "@/task-checklist/use-workspace-review-tasks";
+import { reviewWaitSummary } from "@/task-checklist/review-wait";
+import { useWorkspaceStatusState } from "@/workspace-status/use-workspace-status-state";
 import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
 import { resolveWorkspaceScriptLink } from "@/utils/workspace-script-links";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
@@ -328,10 +328,13 @@ export function WorkspaceHoverIconRows({
   hasFactoryReview?: boolean;
 }) {
   const { t } = useTranslation();
-  const reviewTasks = useWorkspaceReviewTasks(workspace.serverId, workspace.workspaceId);
-  const bucket = loading ? "running" : workspace.statusBucket;
-  const waitsForReview = !showProjectIcon && showsReviewWait(bucket, reviewTasks.length);
-  const current = waitsForReview ? "waiting" : bucket;
+  const { state, reviewTasks } = useWorkspaceStatusState({
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
+    bucket: loading ? "running" : workspace.statusBucket,
+  });
+  // A row shown with its project icon reports the workspace's own status, without the wait.
+  const current = showProjectIcon && state === "waiting" ? workspace.statusBucket : state;
   return (
     <>
       <StatusIconRow state={current} reviewTasks={reviewTasks} />

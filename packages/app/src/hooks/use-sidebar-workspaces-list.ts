@@ -24,7 +24,7 @@ import {
   type SidebarWorkspaceEntry,
   type SidebarWorkspacePlacement,
 } from "./sidebar-workspaces-view-model";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStateBucket, SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { commitSidebarPatch } from "@/sidebar-state/local";
 import { computeSidebarPlacement, sidebarPlacementPatch } from "@/sidebar-state/placement";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
@@ -65,7 +65,7 @@ export {
 export function useSidebarProjectStatusBucket(input: {
   workspaces: readonly SidebarWorkspacePlacement[];
   enabled: boolean;
-}): SidebarStateBucket | null {
+}): SidebarStatusKeyState | null {
   const { workspaces, enabled } = input;
   const pendingCreateAttempts = useStoreWithEqualityFn(
     useCreateFlowStore,

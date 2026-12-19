@@ -11,7 +11,14 @@ import type {
   WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
-import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
+import {
+  aggregateSidebarStateBuckets,
+  aggregateSidebarStatusKeyStates,
+  resolveWorkspaceStatusState,
+  type SidebarStatusKeyState,
+} from "@/utils/sidebar-agent-state";
+import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
+import { workspaceReviewTasks } from "@/task-checklist/review-wait";
 import { shortenPath } from "@/utils/shorten-path";
 import type {
   WorkspaceAgentActivity,
@@ -235,7 +242,11 @@ const EMPTY_WORKSPACE_LABELS: string[] = [];
 export interface ProjectStatusSession {
   workspaces: Map<string, WorkspaceDescriptor>;
   workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
+  /** The host's agents, so a folded project reads each workspace the way its row does. */
+  agents?: ReadonlyMap<string, Agent>;
 }
+
+const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
 
 /**
  * Most urgent status among a project's workspaces. Backs the status dot on a collapsed
@@ -250,7 +261,7 @@ export function deriveProjectStatusBucket(input: {
   workspaces: readonly SidebarWorkspacePlacement[];
   sessions: Record<string, ProjectStatusSession | undefined>;
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
-}): SidebarStateBucket {
+}): SidebarStatusKeyState {
   const workspaceIdsByServer = new Map<string, string[]>();
   for (const placement of input.workspaces) {
     const existing = workspaceIdsByServer.get(placement.serverId);
@@ -278,7 +289,7 @@ export function deriveProjectStatusBucket(input: {
     }
   }
 
-  const buckets: SidebarStateBucket[] = [];
+  const states: SidebarStatusKeyState[] = [];
   for (const [serverId, workspaceIds] of workspaceIdsByServer) {
     const session = input.sessions[serverId];
     if (!session) continue;
@@ -289,18 +300,34 @@ export function deriveProjectStatusBucket(input: {
       });
       const workspace = workspaceKey ? session.workspaces.get(workspaceKey) : undefined;
       if (!workspace) continue;
-      buckets.push(
-        deriveEffectiveWorkspaceStatus({
-          serverId,
-          workspace,
-          pendingCreateAttempts: input.pendingCreateAttempts,
-          workspaceAgentActivity: session.workspaceAgentActivity,
-        }).status,
+      const bucket = deriveEffectiveWorkspaceStatus({
+        serverId,
+        workspace,
+        pendingCreateAttempts: input.pendingCreateAttempts,
+        workspaceAgentActivity: session.workspaceAgentActivity,
+      }).status;
+      // The same rule the workspace's own row uses, so a project folded over workspaces that
+      // only wait on a review shows Waiting, never Ready to review.
+      const agents = session.agents;
+      states.push(
+        agents
+          ? resolveWorkspaceStatusState({
+              bucket,
+              threadStates: buildWorkspaceThreadRows(agents, workspace.id).map(
+                (thread) => thread.state,
+              ),
+              reviewTaskCount: workspaceReviewTasks(
+                agents.values(),
+                workspace.id,
+                NO_PENDING_ARCHIVE,
+              ).length,
+            })
+          : bucket,
       );
     }
   }
 
-  return aggregateSidebarStateBuckets(buckets);
+  return aggregateSidebarStatusKeyStates(states);
 }
 
 export interface SidebarHierarchySession {
