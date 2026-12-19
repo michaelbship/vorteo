@@ -2423,6 +2423,7 @@ export const ja: TranslationResources = {
     pillLabelOne: "スレッド 1 件",
     pillLabelMany: "スレッド {{count}} 件",
     pillLabelWorking: "{{count}} 件実行中",
+    pillLabelUsageLimit: "{{count}} 件利用上限",
     pillLabelFailed: "{{count}} 件失敗",
     finishedCount: "{{count}} 件完了",
     pillLabelNeedsInputOne: "1 件が入力待ち",
@@ -2720,6 +2721,11 @@ export const ja: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "この接続は Host のパスワードを持つオーナーのアプリではないため、サインインできません。代わりに Host でプロバイダーのサインインコマンドを実行してください。",
+    hostSignIn: {
+      hint: "ワンタイムコードで Host 上の {{name}} にサインインします。ブラウザで承認してください。",
+    },
     codexSignOut: {
       action: "すべての環境でサインアウト",
       title: "すべての環境で Codex からサインアウトしますか？",
@@ -3614,6 +3620,19 @@ export const ja: TranslationResources = {
     providers: {
       title: "プロバイダー",
       addProvider: "プロバイダーを追加",
+      setup: {
+        ready: "ホストにインストール済み",
+        remaining: "未インストール",
+        installed: "インストール済み · 未接続",
+        notConnected: "未接続",
+        add: "追加",
+        signIn: "サインイン",
+        remove: "削除",
+        run: "ホストでこのコマンドを実行し、もう一度確認してください。",
+        manual: "ホストで {{name}} にサインインし、もう一度確認してください。",
+        check: "再確認",
+        checked: "確認しました",
+      },
       providerDetails: "{{name}}プロバイダーの詳細",
       enableProvider: "{{name}}を有効にする",
       unavailable: "プロバイダーを見るにはこのホストに接続してください",

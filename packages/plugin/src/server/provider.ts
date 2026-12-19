@@ -133,6 +133,14 @@ export interface ProviderRegistration {
   /** How users install the provider's CLI and which version they run. Every member is optional. */
   installation?: ProviderInstallation;
   accounts?: ProviderAccountSupport;
+  /**
+   * Signs the provider's default CLI in on the Host, showing a link and code in the app. Run a
+   * fixed command and arguments written in the plugin, never built from settings, prompts or
+   * output, with no shell. The daemon calls it only when the owner's app asks, and cancels it on
+   * Cancel, expiry, disconnect and shutdown. Return only the link and code, never CLI output.
+   * A provider declares either this or `accounts`, not both.
+   */
+  openDeviceLoginSession?: ProviderAccountSupport["openLoginSession"];
   connect(request: ProviderConnectRequest): Promise<ProviderConnection>;
 }
 

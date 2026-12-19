@@ -20,7 +20,50 @@ export class ProviderLoginRefusal extends Error {}
 
 type AnyProviderLoginSession = ProviderLoginSession | ProviderAccountLoginSession;
 
+/**
+ * Why a provider sign-in request was refused: it did not come from the owner's app. Names the
+ * fallback, so agents, MCP tools and the CLI can tell the owner what to run instead.
+ */
+export const PROVIDER_LOGIN_OWNER_APP_REQUIRED =
+  "Provider sign-in is only available from the owner's app. On the Host, run the provider's sign-in command instead (for example `claude`, `codex login`, `grok login --device-auth`).";
+
+/** Who asks for a sign-in. Only the owner's own app may sign a provider in. */
+export interface ProviderLoginRequester {
+  /** The requesting client connection. Its cleanup cancels the default logins it started. */
+  connection: object;
+  /**
+   * The requesting socket passes the owner fence (Session.canMutateExecutionNodes): the owner's
+   * app, admitted with the daemon password its owner unlock installed, neither routed nor a host
+   * link. Every provider sign-in request needs it.
+   */
+  ownerApp: boolean;
+  /**
+   * The requesting socket passes the owner fence (Session.canRunHostDeviceLogin): fenced until
+   * #525 like the other owner gates, and refused for everyone on a passwordless daemon.
+   */
+  ownerAppOnHost: boolean;
+}
+
+/**
+ * Whether this daemon may run a CLI's own login: it is bound as the installation's Host and
+ * runs outside a container. A daemon without that binding fails closed.
+ */
+export function runsHostDeviceLogin(
+  installationEnvironment: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return installationEnvironment === "host" && !env.PASEO_NETWORK_MODE;
+}
+
+/** Refused before any process starts: the caller is not the owner's app on the Host. */
+export class ProviderLoginAccessError extends Error {
+  constructor() {
+    super("Sign in to this provider from the owner's app connected to the Host.");
+  }
+}
+
 interface LoginClient {
+  openDeviceLoginSession?(): Promise<AnyProviderLoginSession>;
   openAccountLoginSession?(): Promise<AnyProviderLoginSession>;
   startFailureMessage?: string;
   accounts?: { startFailureMessage?: string };
@@ -40,6 +83,8 @@ interface LoginServiceOptions {
   logger?: { warn(details: object, message: string): void };
 }
 interface Attempt {
+  /** The connection that started a default CLI login; only it may read or cancel the attempt. */
+  owner?: object;
   providerId: string;
   state: ProviderLoginState;
   session: AnyProviderLoginSession | null;
@@ -48,6 +93,29 @@ interface Attempt {
   task: Promise<void>;
 }
 const SIGN_IN_LIFETIME_MS = 15 * 60_000;
+async function openLoginSession(
+  client: LoginClient | null,
+  attempt: Attempt,
+): Promise<AnyProviderLoginSession> {
+  if (client?.openDeviceLoginSession) {
+    // Checked again here: the provider may have gained its own login since start.
+    if (!attempt.owner) throw new ProviderLoginAccessError();
+    return client.openDeviceLoginSession();
+  }
+  if (!client?.openAccountLoginSession) throw new Error("Provider does not support device sign-in");
+  return client.openAccountLoginSession();
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 function isActive(state: ProviderLoginState): boolean {
   return state.status === "starting" || state.status === "waiting" || state.status === "verifying";
 }
@@ -73,11 +141,41 @@ export class ProviderLoginService {
     return this.attempts.get(providerId)?.state ?? { status: "idle" };
   }
 
-  start(providerId: string): ProviderLoginState {
+  /**
+   * Whether this requester may read, start or cancel the provider's sign-in. A CLI's default
+   * login runs a process on the Host, so it is open only to the owner's app there, and an
+   * active attempt only to the connection that started it.
+   */
+  canAccess(providerId: string, requester?: ProviderLoginRequester): boolean {
+    const attempt = this.attempts.get(providerId);
+    if (attempt?.owner && isActive(attempt.state))
+      return attempt.owner === requester?.connection && requester.ownerAppOnHost;
+    if (!this.options.getClient(providerId)?.openDeviceLoginSession) return true;
+    return requester?.ownerAppOnHost === true;
+  }
+
+  /** Cancels the default logins a client connection started, once that connection is gone. */
+  async disconnect(connection: object): Promise<void> {
+    const owned = [...this.attempts.values()].filter(
+      (attempt) => attempt.owner === connection && isActive(attempt.state),
+    );
+    await Promise.all(
+      owned.map((attempt) =>
+        attempt.state.status === "idle"
+          ? undefined
+          : this.cancel(attempt.providerId, attempt.state.attemptId),
+      ),
+    );
+  }
+
+  start(providerId: string, requester?: ProviderLoginRequester): ProviderLoginState {
+    if (!this.canAccess(providerId, requester)) throw new ProviderLoginAccessError();
     const current = this.attempts.get(providerId);
     if (current && isActive(current.state)) return current.state;
     const attemptId = randomUUID();
+    const deviceLogin = Boolean(this.options.getClient(providerId)?.openDeviceLoginSession);
     const attempt: Attempt = {
+      ...(deviceLogin && requester ? { owner: requester.connection } : {}),
       providerId,
       state: { status: "starting", attemptId },
       expiresAt: new Date(this.now() + SIGN_IN_LIFETIME_MS).toISOString(),
@@ -111,9 +209,7 @@ export class ProviderLoginService {
     let client: LoginClient | null = null;
     try {
       client = this.options.getClient(attempt.providerId);
-      if (!client?.openAccountLoginSession)
-        throw new Error("Provider does not support device sign-in");
-      const session = await client.openAccountLoginSession();
+      const session = await openLoginSession(client, attempt);
       if (!isActive(attempt.state)) {
         await session.dispose();
         return;
@@ -130,6 +226,9 @@ export class ProviderLoginService {
       const challenge = await session.start((success) => {
         void this.complete(attempt, attemptId, success);
       });
+      // A plugin's own login hands the app a link to open; only an https page is accepted.
+      if (attempt.owner && !isHttpsUrl(challenge.verificationUrl))
+        throw new Error("The sign-in link is not an https address");
       if (attempt.state.status === "starting") {
         attempt.state = {
           status: "waiting",
@@ -139,23 +238,32 @@ export class ProviderLoginService {
         };
       }
     } catch (error) {
+      // A CLI's own login can fail with its output, which may hold tokens: log only the error's
+      // class for those. Account sign-ins keep their full error, as before.
       this.options.logger?.warn(
-        { err: error, providerId: attempt.providerId },
+        attempt.owner
+          ? { providerId: attempt.providerId, errorName: errorName(error) }
+          : { err: error, providerId: attempt.providerId },
         "Account sign-in could not start",
       );
       if (isActive(attempt.state)) {
         attempt.state = {
           status: "failed",
           attemptId,
-          message:
-            this.options.startFailureMessage?.(attempt.providerId) ??
-            client?.startFailureMessage ??
-            client?.accounts?.startFailureMessage ??
-            START_FAILURE,
+          message: this.startFailure(attempt, client),
         };
       }
       await this.release(attempt);
     }
+  }
+
+  private startFailure(attempt: Attempt, client: LoginClient | null): string {
+    return (
+      this.options.startFailureMessage?.(attempt.providerId) ??
+      client?.startFailureMessage ??
+      client?.accounts?.startFailureMessage ??
+      START_FAILURE
+    );
   }
 
   private async complete(attempt: Attempt, attemptId: string, success: boolean): Promise<void> {

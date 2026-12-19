@@ -2462,6 +2462,7 @@ export const fr: TranslationResources = {
     pillLabelOne: "1 fil",
     pillLabelMany: "{{count}} fils",
     pillLabelWorking: "{{count}} en cours",
+    pillLabelUsageLimit: "{{count}} limite d'utilisation",
     pillLabelFailed: "{{count}} en échec",
     finishedCount: "{{count}} terminés",
     pillLabelNeedsInputOne: "1 attend une réponse",
@@ -2759,6 +2760,11 @@ export const fr: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "La connexion est désactivée ici, car ce n’est pas l’app du propriétaire avec le mot de passe du Host. Exécutez plutôt la commande de connexion du fournisseur sur le Host.",
+    hostSignIn: {
+      hint: "Connectez-vous à {{name}} sur le Host avec un code à usage unique. Vous l’approuvez dans votre navigateur.",
+    },
     codexSignOut: {
       action: "Se déconnecter sur tous les environnements",
       title: "Se déconnecter de Codex sur tous les environnements ?",
@@ -3666,6 +3672,19 @@ export const fr: TranslationResources = {
     providers: {
       title: "Fournisseurs",
       addProvider: "Ajouter un fournisseur",
+      setup: {
+        ready: "Prêts sur l’hôte",
+        remaining: "Pas encore installés",
+        installed: "Installé · Non connecté",
+        notConnected: "Non connecté",
+        add: "Ajouter",
+        signIn: "Se connecter",
+        remove: "Retirer",
+        run: "Exécutez cette commande sur l’hôte, puis vérifiez à nouveau.",
+        manual: "Connectez-vous à {{name}} sur l’hôte, puis vérifiez à nouveau.",
+        check: "Vérifier à nouveau",
+        checked: "Vérification à l’instant",
+      },
       providerDetails: "Détails du fournisseur {{name}}",
       enableProvider: "Activer {{name}}",
       unavailable: "Connectez-vous à cet hôte pour voir les fournisseurs",

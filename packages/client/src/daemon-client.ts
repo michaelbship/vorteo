@@ -8359,11 +8359,20 @@ export class DaemonClient {
     }
   }
 
-  async listPlugins(): Promise<PluginListItem[]> {
+  async listPlugins(
+    options: { includeBuiltinProviders?: boolean } = {},
+  ): Promise<PluginListItem[]> {
     const requestId = this.createRequestId();
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
-      message: { type: "plugin.list.request", requestId },
+      message: {
+        type: "plugin.list.request",
+        requestId,
+        ...(options.includeBuiltinProviders &&
+        this.lastServerInfoMessage?.features?.pluginBuiltinProviders === true
+          ? { includeBuiltinProviders: true }
+          : {}),
+      },
       responseType: "plugin.list.response",
     });
     return payload.plugins;

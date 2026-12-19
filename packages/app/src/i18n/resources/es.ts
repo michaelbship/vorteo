@@ -2568,6 +2568,7 @@ export const es: TranslationResources = {
     pillLabelOne: "1 hilo",
     pillLabelMany: "{{count}} hilos",
     pillLabelWorking: "{{count}} en ejecución",
+    pillLabelUsageLimit: "{{count}} en límite de uso",
     pillLabelFailed: "{{count}} con error",
     finishedCount: "{{count}} finalizados",
     pillLabelNeedsInputOne: "1 necesita datos",
@@ -2863,6 +2864,11 @@ export const es: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "El inicio de sesión está desactivado en esta conexión porque no es la app del propietario con la contraseña del Host. Ejecuta el comando de inicio de sesión del proveedor en el Host.",
+    hostSignIn: {
+      hint: "Inicia sesión en {{name}} en el Host con un código de un solo uso. Lo apruebas en tu navegador.",
+    },
     codexSignOut: {
       action: "Cerrar sesión en todos los entornos",
       title: "¿Cerrar la sesión de Codex en todos los entornos?",
@@ -3764,6 +3770,19 @@ export const es: TranslationResources = {
     providers: {
       title: "Proveedores",
       addProvider: "Agregar proveedor",
+      setup: {
+        ready: "Listos en el host",
+        remaining: "Sin instalar",
+        installed: "Instalado · Sin conexión",
+        notConnected: "Sin conexión",
+        add: "Añadir",
+        signIn: "Iniciar sesión",
+        remove: "Quitar",
+        run: "Ejecuta este comando en el host y vuelve a comprobarlo.",
+        manual: "Inicia sesión en {{name}} en el host y vuelve a comprobarlo.",
+        check: "Volver a comprobar",
+        checked: "Se acaba de comprobar",
+      },
       providerDetails: "Detalles del proveedor{{name}}",
       enableProvider: "Habilitar{{name}}",
       unavailable: "Conéctese a este host para ver proveedores",

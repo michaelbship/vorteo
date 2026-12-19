@@ -743,6 +743,7 @@ export class PluginRuntime {
     if (!provider) {
       throw new Error(`Plugin ${pluginId} does not contribute provider ${providerId}`);
     }
+    if (capabilityFlag === "hasOpenLoginSession" && provider.hasDeviceLogin) return loaded;
     if (!provider.accounts) {
       throw new Error(`Provider ${providerId} does not support accounts`);
     }

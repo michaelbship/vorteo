@@ -2417,6 +2417,7 @@ export const ar: TranslationResources = {
     pillLabelOne: "سلسلة واحدة",
     pillLabelMany: "{{count}} سلاسل",
     pillLabelWorking: "{{count}} قيد التشغيل",
+    pillLabelUsageLimit: "{{count}} عند حد الاستخدام",
     pillLabelFailed: "{{count}} فشلت",
     finishedCount: "{{count}} مكتمل",
     pillLabelNeedsInputOne: "واحد يحتاج إدخالاً",
@@ -2709,6 +2710,11 @@ export const ar: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "تسجيل الدخول متوقف لهذا الاتصال لأنه ليس تطبيق المالك بكلمة مرور Host. شغّل أمر تسجيل الدخول الخاص بالمزوّد على Host بدلًا من ذلك.",
+    hostSignIn: {
+      hint: "سجّل الدخول إلى {{name}} على Host باستخدام رمز لمرة واحدة. وافق عليه في متصفحك.",
+    },
     codexSignOut: {
       action: "تسجيل الخروج في كل البيئات",
       title: "تسجيل الخروج من Codex في كل البيئات؟",
@@ -3629,6 +3635,19 @@ export const ar: TranslationResources = {
     providers: {
       title: "مقدمي الخدمات",
       addProvider: "إضافة مزود",
+      setup: {
+        ready: "جاهز على المضيف",
+        remaining: "لم يُثبَّت بعد",
+        installed: "مثبّت · غير متصل",
+        notConnected: "غير متصل",
+        add: "إضافة",
+        signIn: "تسجيل الدخول",
+        remove: "إزالة",
+        run: "شغّل هذا الأمر على المضيف، ثم تحقّق مجددًا.",
+        manual: "سجّل الدخول إلى {{name}} على المضيف، ثم تحقّق مجددًا.",
+        check: "تحقّق مجددًا",
+        checked: "تم التحقق الآن",
+      },
       providerDetails: "تفاصيل مزود{{name}}",
       enableProvider: "تمكين{{name}}",
       unavailable: "اتصل بهذا المضيف لرؤية مقدمي الخدمة",

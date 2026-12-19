@@ -2410,6 +2410,7 @@ export const ko: TranslationResources = {
     pillLabelOne: "스레드 1개",
     pillLabelMany: "스레드 {{count}}개",
     pillLabelWorking: "{{count}}개 실행 중",
+    pillLabelUsageLimit: "{{count}}개 사용량 한도",
     pillLabelFailed: "{{count}}개 실패",
     finishedCount: "{{count}}개 완료",
     pillLabelNeedsInputOne: "1개 입력 필요",
@@ -2704,6 +2705,11 @@ export const ko: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "이 연결은 Host 비밀번호를 가진 소유자 앱이 아니어서 로그인할 수 없습니다. 대신 Host에서 제공자의 로그인 명령을 실행하세요.",
+    hostSignIn: {
+      hint: "일회용 코드로 Host에서 {{name}}에 로그인합니다. 브라우저에서 승인하세요.",
+    },
     codexSignOut: {
       action: "모든 환경에서 로그아웃",
       title: "모든 환경에서 Codex에서 로그아웃할까요?",
@@ -3595,6 +3601,19 @@ export const ko: TranslationResources = {
     providers: {
       title: "프로바이더",
       addProvider: "프로바이더 추가",
+      setup: {
+        ready: "호스트에서 준비됨",
+        remaining: "아직 설치되지 않음",
+        installed: "설치됨 · 연결 안 됨",
+        notConnected: "연결 안 됨",
+        add: "추가",
+        signIn: "로그인",
+        remove: "제거",
+        run: "호스트에서 이 명령을 실행한 다음 다시 확인하세요.",
+        manual: "호스트에서 {{name}}에 로그인한 다음 다시 확인하세요.",
+        check: "다시 확인",
+        checked: "방금 확인함",
+      },
       providerDetails: "{{name}} 프로바이더 세부 정보",
       enableProvider: "{{name}} 활성화",
       unavailable: "프로바이더를 보려면 이 호스트에 연결하세요",

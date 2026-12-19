@@ -2313,6 +2313,7 @@ export const PluginCatalogGetRequestSchema = z.object({
 
 export const PluginListRequestSchema = z.object({
   type: z.literal("plugin.list.request"),
+  includeBuiltinProviders: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -5082,6 +5083,8 @@ export const ServerInfoStatusPayloadSchema = z
         pluginSourceInstallation: z.boolean().optional(),
         // COMPAT(pluginPinnedInstallation): added in v131; remove gate after 2027-10-06.
         pluginPinnedInstallation: z.boolean().optional(),
+        // COMPAT(pluginBuiltinProviders): added 2026-12-19, remove gate after 2027-12-19.
+        pluginBuiltinProviders: z.boolean().optional(),
         // COMPAT(pluginDirectoryBindings): added in v131; remove gate after 2027-10-06.
         pluginDirectoryBindings: z.boolean().optional(),
         // COMPAT(pluginSourceUpdates): added in v0.8.0; remove gate after 2027-03-16 once daemon floor supports reviewed updates.
@@ -5195,6 +5198,11 @@ export const ServerInfoStatusPayloadSchema = z
         // reports what its move rule sees for each row (usage.account_order.status).
         accountOrderStatus: z.boolean().optional(),
         providerAccountLogin: z.boolean().optional(),
+        /** Default provider ids accepting Host device login over provider.login.*. */
+        pluginDeviceLogin: z.array(z.string()).optional(),
+        // COMPAT(providerLoginOwnerApp): added 2026-12-19. False when this socket is not the
+        // owner's app, so provider.login.* is refused; absent on older daemons.
+        providerLoginAllowed: z.boolean().optional(),
         codexAccountCreation: z.boolean().optional(),
         claudeAccountCreation: z.boolean().optional(),
         // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. The daemon answers
@@ -8939,6 +8947,8 @@ export const PluginNpmInstallationSchema = z.object({
 });
 
 export const PluginListItemSchema = z.object({
+  // Set only by the daemon for loaded built-ins, never from a plugin manifest.
+  builtin: z.literal(true).optional(),
   providers: z.array(z.object({ id: AgentProviderSchema, label: z.string() })).optional(),
   id: PluginIdSchema,
   name: z.string().optional(),

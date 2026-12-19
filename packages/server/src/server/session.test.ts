@@ -40,6 +40,7 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { PreviewsService } from "./previews/service.js";
+import { ProviderLoginService } from "../services/provider-login/service.js";
 import { PreviewStore } from "./previews/store.js";
 import { resolveThreadExecutionNodeBinding, Session } from "./session.js";
 import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
@@ -549,6 +550,7 @@ interface SessionForTestOptions {
   clientType?: SessionOptions["clientType"];
   executionNodes?: SessionOptions["executionNodes"];
   daemonConfigStore?: Parameters<typeof asDaemonConfigStore>[0];
+  providerLoginService?: SessionOptions["providerLoginService"];
 }
 
 function responseErrorCode(message: SessionOutboundMessage): unknown {
@@ -666,6 +668,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       ...options.daemonConfigStore,
     }),
     clientType: options.clientType,
+    providerLoginService: options.providerLoginService,
     pluginRuntime: options.pluginRuntime,
     orchestrationSkills: options.orchestrationSkills,
     stt: options.stt ?? null,
@@ -7941,6 +7944,172 @@ test("update_agent_request execution node mutations require server-side owner ad
   sharedSession.setSourceRouted(routedSocket, true);
   expect(sharedSession.canMutateExecutionNodes(directSocket)).toBe(true);
   expect(sharedSession.canMutateExecutionNodes(routedSocket)).toBe(false);
+});
+
+test("a plugin CLI's own login starts only from the fenced owner app on a bound Host", async () => {
+  const open = vi.fn(async () => ({
+    scope: "grok:default",
+    start: async () => ({
+      verificationUrl: "https://accounts.x.ai/oauth2/device?user_code=AB12-CD34",
+      userCode: "AB12-CD34",
+    }),
+    cancel: async () => {},
+    dispose: async () => {},
+  }));
+  const attempt = async (opts: {
+    clientType?: "browser" | "cli";
+    credential: "password" | "open" | "local" | null;
+    routed?: boolean;
+    hostLinked?: boolean;
+    environment?: "host" | "container";
+  }) => {
+    const login = new ProviderLoginService({
+      getClient: () => ({ openDeviceLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: "owner",
+      clientType: opts.clientType ?? "browser",
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+      daemonConfigStore: {
+        get: vi.fn(() => ({
+          mcp: { injectIntoAgents: false },
+          providers: {},
+          sharedProviderPreferences: opts.environment
+            ? { installation: { environment: opts.environment } }
+            : {},
+        })) as never,
+      },
+    });
+    const source = {};
+    if (opts.credential) session.setSourceCredential(source, opts.credential);
+    if (opts.routed) session.setSourceRouted(source, true);
+    if (opts.hostLinked) session.setSourceHostLink(source, { producerServerId: "srv_remote" });
+    await session.handleMessage(
+      { type: "provider.login.start.request", requestId: "req-login", providerId: "grok" },
+      source,
+    );
+    await login.dispose();
+    return {
+      allowed: session.canRunHostDeviceLogin(source),
+      started: findByType(messages, "provider.login.start.response"),
+    };
+  };
+  const owner = { credential: "password" as const, environment: "host" as const };
+  expect(await attempt(owner)).toMatchObject({ allowed: true, started: expect.anything() });
+  expect(open).toHaveBeenCalledTimes(1);
+  for (const refused of [
+    // A passwordless Host: any local process, such as an agent, is admitted as the owner.
+    { ...owner, credential: "open" as const },
+    { ...owner, credential: "local" as const },
+    { ...owner, credential: null },
+    { ...owner, clientType: "cli" as const },
+    { ...owner, routed: true },
+    { ...owner, hostLinked: true },
+    { ...owner, environment: "container" as const },
+    { ...owner, environment: undefined },
+  ]) {
+    const result = await attempt(refused);
+    expect(result, JSON.stringify(refused)).toMatchObject({ allowed: false, started: undefined });
+  }
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+test("every provider sign-in request is refused unless it comes from the fenced owner app", async () => {
+  const open = vi.fn(async () => ({
+    scope: "codex:account",
+    start: async () => ({ verificationUrl: "https://auth.example.test/device", userCode: "AB12" }),
+    cancel: async () => {},
+    dispose: async () => {},
+  }));
+  const attempt = async (opts: {
+    clientType: "browser" | "mobile" | "cli" | "mcp";
+    credential: "password" | "local" | "open" | "service" | "plugin";
+    principalId?: string;
+    routed?: boolean;
+    hostLink?: boolean;
+    noSource?: boolean;
+  }) => {
+    const login = new ProviderLoginService({
+      getClient: () => ({ openAccountLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: opts.principalId ?? "owner",
+      clientType: opts.clientType,
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+    });
+    const socket = {};
+    session.setSourceCredential(socket, opts.credential);
+    if (opts.routed) session.setSourceRouted(socket, true);
+    if (opts.hostLink) session.setSourceHostLink(socket, { producerServerId: "other-host" });
+    // An internal call has no socket, so it has no credential or client facts.
+    const source = opts.noSource ? undefined : socket;
+    for (const type of [
+      "provider.login.read.request",
+      "provider.login.start.request",
+      "provider.login.cancel.request",
+    ] as const)
+      await session.handleMessage(
+        type === "provider.login.cancel.request"
+          ? { type, requestId: type, providerId: "codex", attemptId: "attempt" }
+          : { type, requestId: type, providerId: "codex" },
+        source,
+      );
+    await session.handleMessage(
+      {
+        type: "provider.login.submit_code.request",
+        requestId: "submit",
+        providerId: "codex",
+        attemptId: "attempt",
+        code: "code",
+      },
+      source,
+    );
+    await login.dispose();
+    return messages.filter((message) => message.type === "rpc_error");
+  };
+  // An agent or MCP client, the local CLI, a password holder
+  // that is not the owner's app, a local process claiming to be the app, the app routed or over a
+  // host link, a passwordless daemon, and a request with no socket.
+  for (const refused of [
+    { clientType: "mcp" as const, credential: "local" as const },
+    { clientType: "cli" as const, credential: "local" as const },
+    { clientType: "cli" as const, credential: "password" as const },
+    { clientType: "browser" as const, credential: "local" as const },
+    { clientType: "browser" as const, credential: "password" as const, routed: true },
+    { clientType: "browser" as const, credential: "password" as const, hostLink: true },
+    { clientType: "browser" as const, credential: "open" as const },
+    { clientType: "browser" as const, credential: "password" as const, noSource: true },
+    { clientType: "browser" as const, credential: "service" as const, principalId: "service:ci" },
+    { clientType: "browser" as const, credential: "plugin" as const },
+  ]) {
+    const errors = await attempt(refused);
+    expect(errors, JSON.stringify(refused)).toHaveLength(4);
+    // A service principal is already refused by its permissions; every other caller is told to
+    // run the provider's sign-in command on the Host.
+    const codes = new Set(errors.map((error) => (error.payload as { code?: string }).code));
+    expect([...codes], JSON.stringify(refused)).toEqual([
+      refused.credential === "service" ? "access_denied" : "owner_app_required",
+    ]);
+    if (refused.credential !== "service")
+      expect(JSON.stringify(errors)).toContain("run the provider's sign-in command");
+  }
+  expect(open).not.toHaveBeenCalled();
+  // The owner's app, admitted with the password its owner unlock installed.
+  for (const owner of ["mobile", "browser"] as const) {
+    const errors = await attempt({ clientType: owner, credential: "password" });
+    expect(errors.filter((error) => JSON.stringify(error).includes("owner_app_required"))).toEqual(
+      [],
+    );
+  }
+  expect(open).toHaveBeenCalledTimes(2);
 });
 
 test("create_agent_request rejects unknown node IDs and pins registered fingerprints (S-a)", async () => {

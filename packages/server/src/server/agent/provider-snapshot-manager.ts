@@ -468,6 +468,10 @@ export class ProviderSnapshotManager {
     return this.generation.definitions[provider];
   }
 
+  deviceLoginProviders(): string[] {
+    return this.pluginProviders.deviceLoginProviders();
+  }
+
   getAgentManagerProviderState(): AgentManagerProviderState {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }

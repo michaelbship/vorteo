@@ -818,6 +818,9 @@ function wrapClientProvider(
       : undefined,
     resolveCreateConfig: inner.resolveCreateConfig?.bind(inner),
     ...accountClientOperations(inner),
+    // An alias cannot start the default provider's login in another home.
+    openDeviceLoginSession:
+      provider === inner.provider ? inner.openDeviceLoginSession?.bind(inner) : undefined,
     openQuotaGovernedSession: inner.openQuotaGovernedSession
       ? async (input) =>
           wrapSessionProvider(

@@ -2762,6 +2762,12 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  /** Plugin providers whose own CLI login this socket may start; empty where the gate refuses. */
+  private pluginDeviceLoginProviders(session: Session, socket: WebSocketLike): string[] {
+    if (!session.canRunHostDeviceLogin(socket)) return [];
+    return this.providerSnapshotManager.deviceLoginProviders();
+  }
+
   private buildServerInfoStatusPayload(
     session: Session,
     socket: WebSocketLike,
@@ -2898,6 +2904,7 @@ export class VoiceAssistantWebSocketServer {
         pluginGitManagement: true,
         pluginSourceInstallation: true,
         pluginPinnedInstallation: true,
+        pluginBuiltinProviders: true,
         pluginDirectoryBindings: true,
         pluginSourceUpdates: true,
         pluginLogs: true,
@@ -3017,6 +3024,10 @@ export class VoiceAssistantWebSocketServer {
         gatewayKeyDelivery: true,
         providerCredentialRemoval: true,
         providerOrdering: true,
+        // COMPAT(pluginDeviceLogin): added 2026-12-19. Apps without it show the sign-in command.
+        pluginDeviceLogin: this.pluginDeviceLoginProviders(session, socket),
+        // COMPAT(providerLoginOwnerApp): added 2026-12-19. Apps without it see the refusal error.
+        providerLoginAllowed: session.canMutateExecutionNodes(socket),
         providerAccountLogin: Object.values(
           this.providerSnapshotManager.getAgentManagerProviderState().clients,
         ).some((client) => Boolean(client?.openAccountLoginSession)),
@@ -3428,6 +3439,9 @@ export class VoiceAssistantWebSocketServer {
       { clientId: connection.clientId, totalSessions: this.sessions.size },
       logMessage,
     );
+    // A CLI's own login dies with the connection that started it, after the reconnect grace.
+    // Stopping it never holds up the session's own cleanup; shutdown disposes any still running.
+    void this.providerLoginService.disconnect(connection.session).catch(() => undefined);
     await connection.session.cleanup();
   }
 

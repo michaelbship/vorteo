@@ -3024,6 +3024,7 @@ export const en = {
     pillLabelOne: "1 thread",
     pillLabelMany: "{{count}} threads",
     pillLabelWorking: "{{count}} working",
+    pillLabelUsageLimit: "{{count}} usage limit",
     pillLabelFailed: "{{count}} failed",
     finishedCount: "{{count}} finished",
     pillLabelNeedsInputOne: "1 needs input",
@@ -3331,6 +3332,11 @@ export const en = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "Sign-in is off for this connection because it is not the owner's app with the Host password. Run the provider's sign-in command on the Host instead.",
+    hostSignIn: {
+      hint: "Sign in to {{name}} on the Host with a one-time code. You approve it in your browser.",
+    },
     codexSignOut: {
       action: "Sign out on every environment",
       title: "Sign out of Codex on every environment?",
@@ -4367,6 +4373,19 @@ export const en = {
     providers: {
       title: "Providers",
       addProvider: "Add provider",
+      setup: {
+        ready: "Ready on Host",
+        remaining: "Not installed yet",
+        installed: "Installed · Not connected",
+        notConnected: "Not connected",
+        add: "Add",
+        signIn: "Sign in",
+        remove: "Remove",
+        run: "Run this command on the Host, then check again.",
+        manual: "Sign in to {{name}} on the Host, then check again.",
+        check: "Check again",
+        checked: "Checked just now",
+      },
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
       unavailable: "Connect to this host to see providers",

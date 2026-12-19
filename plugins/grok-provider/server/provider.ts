@@ -3,6 +3,7 @@ import { execCommand } from "@getpaseo/plugin/server";
 import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
 import type { ProviderLaunch, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { discover, type GrokUsage } from "./usage.js";
+import { grokDeviceLogin } from "./device-login.js";
 import { mapToolCall } from "./tool-calls.js";
 
 const commands = new Set([
@@ -81,6 +82,7 @@ export function createGrokProvider(usage?: GrokUsage): ProviderRegistration {
   }
   return {
     ...provider,
+    openDeviceLoginSession: async (context) => grokDeviceLogin(context),
     async connect(request) {
       if (request.launch) usage?.remember(request.launch);
       return provider.connect(request);

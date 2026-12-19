@@ -67,7 +67,10 @@ import {
   type ProviderRuntimeSettings,
 } from "./agent/provider-launch-config.js";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
-import type { ProviderLoginService } from "../services/provider-login/service.js";
+import {
+  runsHostDeviceLogin,
+  type ProviderLoginService,
+} from "../services/provider-login/service.js";
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
 import type { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
@@ -769,7 +772,9 @@ export interface SessionOptions {
     wait: import("./plugins/lifecycle/index.js").PluginLifecycle["wait"];
     before: import("./plugins/lifecycle/index.js").PluginLifecycle["before"];
     emit: import("./plugins/lifecycle/index.js").PluginLifecycle["emit"];
-    listPlugins(): Promise<import("@getpaseo/protocol/messages").PluginListItem[]>;
+    listPlugins(options?: {
+      includeBuiltinProviders?: boolean;
+    }): Promise<import("@getpaseo/protocol/messages").PluginListItem[]>;
     getLogs(pluginId: string): import("@getpaseo/protocol/messages").PluginLogEntry[];
     installDirectory(input: {
       path: string;
@@ -1459,6 +1464,11 @@ export class Session {
     };
     this.providerCatalogSession = new ProviderCatalogSession({
       host: {
+        loginRequester: () => ({
+          connection: this,
+          ownerApp: this.canMutateExecutionNodes(this.delivery.currentSource),
+          ownerAppOnHost: this.canRunHostDeviceLogin(this.delivery.currentSource),
+        }),
         emit: (msg) => this.emit(msg),
         isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
         supportsCustomModeIcons: () => this.supports(CLIENT_CAPS.customModeIcons),
@@ -3545,7 +3555,10 @@ export class Session {
 
   private dispatchPluginMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     if (msg.type === "plugin.list.request") {
-      return (this.pluginRuntime?.listPlugins() ?? Promise.resolve([])).then((plugins) => {
+      return (
+        this.pluginRuntime?.listPlugins({ includeBuiltinProviders: msg.includeBuiltinProviders }) ??
+        Promise.resolve([])
+      ).then((plugins) => {
         this.emit({
           type: "plugin.list.response",
           payload: { requestId: msg.requestId, plugins },
@@ -5569,6 +5582,21 @@ export class Session {
       this.credentialFor(source) === "password" &&
       this.hostLinkFor(source) === null &&
       !this.routedFor(source)
+    );
+  }
+
+  /**
+   * Per-socket gate for a plugin CLI's own login, which runs a process on this Host and saves
+   * the sign-in it completes. It is the execution-node owner fence above, so it shares that
+   * fence's limit (#525) and refuses everyone on a passwordless daemon, and it runs only on a
+   * daemon bound as the installation's Host. Refused apps show the sign-in command instead.
+   */
+  canRunHostDeviceLogin(source: object | undefined): boolean {
+    return (
+      this.canMutateExecutionNodes(source) &&
+      runsHostDeviceLogin(
+        this.daemonConfigStore.get().sharedProviderPreferences?.installation?.environment,
+      )
     );
   }
 

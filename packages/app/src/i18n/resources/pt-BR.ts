@@ -2469,6 +2469,7 @@ export const ptBR: TranslationResources = {
     pillLabelOne: "1 conversa",
     pillLabelMany: "{{count}} conversas",
     pillLabelWorking: "{{count}} em execução",
+    pillLabelUsageLimit: "{{count}} no limite de uso",
     pillLabelFailed: "{{count}} com falha",
     finishedCount: "{{count}} concluídos",
     pillLabelNeedsInputOne: "1 precisa de resposta",
@@ -2764,6 +2765,11 @@ export const ptBR: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "O login está desativado nesta conexão porque ela não é o app do proprietário com a senha do Host. Execute o comando de login do provedor no Host.",
+    hostSignIn: {
+      hint: "Entre no {{name}} no Host com um código de uso único. Você o aprova no navegador.",
+    },
     codexSignOut: {
       action: "Sair em todos os ambientes",
       title: "Sair do Codex em todos os ambientes?",
@@ -3661,6 +3667,19 @@ export const ptBR: TranslationResources = {
     providers: {
       title: "Provedores",
       addProvider: "Adicionar provedor",
+      setup: {
+        ready: "Prontos no host",
+        remaining: "Ainda não instalados",
+        installed: "Instalado · Não conectado",
+        notConnected: "Não conectado",
+        add: "Adicionar",
+        signIn: "Entrar",
+        remove: "Remover",
+        run: "Execute este comando no host e verifique novamente.",
+        manual: "Entre em {{name}} no host e verifique novamente.",
+        check: "Verificar novamente",
+        checked: "Verificado agora",
+      },
       providerDetails: "Detalhes do provedor {{name}}",
       enableProvider: "Ativar {{name}}",
       unavailable: "Conecte-se a este host para ver provedores",

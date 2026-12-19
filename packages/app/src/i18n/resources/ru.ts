@@ -2444,6 +2444,7 @@ export const ru: TranslationResources = {
     pillLabelOne: "1 тред",
     pillLabelMany: "Тредов: {{count}}",
     pillLabelWorking: "{{count}} в работе",
+    pillLabelUsageLimit: "{{count}} лимит использования",
     pillLabelFailed: "{{count}} с ошибкой",
     finishedCount: "{{count}} завершено",
     pillLabelNeedsInputOne: "1 ожидает ввода",
@@ -2740,6 +2741,11 @@ export const ru: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "Вход отключён для этого подключения: это не приложение владельца с паролем Host. Выполните команду входа провайдера на Host.",
+    hostSignIn: {
+      hint: "Войдите в {{name}} на Host с помощью одноразового кода. Подтвердите его в браузере.",
+    },
     codexSignOut: {
       action: "Выйти во всех средах",
       title: "Выйти из Codex во всех средах?",
@@ -3647,6 +3653,19 @@ export const ru: TranslationResources = {
     providers: {
       title: "Провайдеры",
       addProvider: "Добавить провайдера",
+      setup: {
+        ready: "Готовы на хосте",
+        remaining: "Ещё не установлены",
+        installed: "Установлен · Не подключён",
+        notConnected: "Не подключён",
+        add: "Добавить",
+        signIn: "Войти",
+        remove: "Убрать",
+        run: "Выполните эту команду на хосте и повторите проверку.",
+        manual: "Войдите в {{name}} на хосте и повторите проверку.",
+        check: "Проверить снова",
+        checked: "Только что проверено",
+      },
       providerDetails: "Сведения о провайдере {{name}}",
       enableProvider: "Включить {{name}}",
       unavailable: "Подключитесь к этому хосту, чтобы увидеть провайдеров",
