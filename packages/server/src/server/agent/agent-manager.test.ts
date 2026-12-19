@@ -24855,6 +24855,43 @@ test("file Rewind is refused for a thread brought in from a folder on any provid
   expect(imported.revertFiles).not.toHaveBeenCalled();
 });
 
+// A held thread's text is never sent for naming (C1-16), also not to name its workspace.
+test("a workspace's naming source skips held threads", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-held-naming-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const held = await manager.createAgent(
+    {
+      provider: "codex",
+      cwd: workdir,
+      modeId: "default",
+      importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+    },
+    "00000000-0000-4000-8000-000000000906",
+    { workspaceId: "wks_naming" },
+  );
+  await manager.appendTimelineItem(held.id, {
+    type: "user_message",
+    text: "Imported first words.",
+  });
+  const ordinary = await manager.createAgent(
+    { provider: "codex", cwd: workdir },
+    "00000000-0000-4000-8000-000000000907",
+    { workspaceId: "wks_naming" },
+  );
+  await manager.appendTimelineItem(ordinary.id, {
+    type: "user_message",
+    text: "Plan the kitchen remodel.",
+  });
+  expect((await manager.getFirstWorkspacePrompt("wks_naming"))?.prompt).toBe(
+    "Plan the kitchen remodel.",
+  );
+});
+
 /**
  * Every call site that starts or steers a turn, with what it means for a held thread. All of
  * them pass the manager's hand-off, which lets a held thread's turn through only inside the

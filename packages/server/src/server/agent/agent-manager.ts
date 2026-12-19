@@ -5914,17 +5914,27 @@ export class AgentManager {
     const agents = new Map(
       stored.map((record) => [
         record.id,
-        { id: record.id, createdAt: Date.parse(record.createdAt) },
+        {
+          id: record.id,
+          createdAt: Date.parse(record.createdAt),
+          held: Boolean(record.config?.importHold),
+        },
       ]),
     );
     for (const agent of this.listAgents()) {
       if (agent.workspaceId === workspaceId)
-        agents.set(agent.id, { id: agent.id, createdAt: agent.createdAt.getTime() });
+        agents.set(agent.id, {
+          id: agent.id,
+          createdAt: agent.createdAt.getTime(),
+          held: Boolean(agent.config.importHold),
+        });
     }
     const ordered = [...agents.values()].sort(
       (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
     );
     for (const agent of ordered) {
+      // A held thread's text was never checked and is never sent for naming.
+      if (agent.held) continue;
       const first = await this.getFirstAgentPrompt(agent.id);
       if (first) return first;
     }
