@@ -1,5 +1,6 @@
 import { getThreadFolderLabel } from "@getpaseo/protocol/agent-labels";
 import { useMemo, useRef } from "react";
+import { useShallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import {
   createFolderSidebarActions,
@@ -20,7 +21,8 @@ import { fileThreadInFolder } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { commitSidebarPatch } from "@/sidebar-state/local";
 import { useSessionStore, type Agent } from "@/stores/session-store";
-import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { rollUpFolderStatus } from "./folder-status";
 import { toFolderSidebarThreads, type FolderSidebarThread } from "./folder-view-threads";
 
 interface FolderSidebarPresentation {
@@ -43,11 +45,7 @@ export function presentFolderSidebar(
     rows: flattenFolderTree(tree),
     rollups: rollUpFolders(tree, {
       stateOf: (thread) => thread.row.state,
-      rollUp(states) {
-        let rank = STATUS_KEY_ORDER.length - 1;
-        for (const state of states) rank = Math.min(rank, STATUS_KEY_ORDER.indexOf(state));
-        return STATUS_KEY_ORDER[rank] ?? "done";
-      },
+      rollUp: rollUpFolderStatus,
     }),
     marks: markDirectories(tree, preferredPlaceKey),
   };
@@ -65,7 +63,19 @@ export function useFolderSidebar({
 }: {
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
 }): FolderSidebar {
-  const folderStore = useSidebarFolderStore();
+  const folderStore = useSidebarFolderStore(
+    useShallow((state) => ({
+      treeFolders: state.treeFolders,
+      treeOrder: state.treeOrder,
+      treeCollapsed: state.treeCollapsed,
+      treePinned: state.treePinned,
+      treeArchived: state.treeArchived,
+      treeSetup: state.treeSetup,
+      folderPlaces: state.folderPlaces,
+      startingPlaces: state.startingPlaces,
+      folderForward: state.folderForward,
+    })),
+  );
   const treeState = useMemo(() => readTreeState(folderStore), [folderStore]);
   const serverIds = useMemo(
     () => [...new Set(Array.from(workspaceEntries.values(), (entry) => entry.serverId))],
@@ -89,20 +99,30 @@ export function useFolderSidebar({
     [agentsByServer, workspaceEntries],
   );
   const tree = useMemo(() => buildFolderTree({ tree: treeState, threads }), [treeState, threads]);
+  const projectKeysByPlace = useMemo(() => {
+    const byServer = new Map<string, Map<string, string>>();
+    for (const entry of workspaceEntries.values()) {
+      let byPath = byServer.get(entry.serverId);
+      if (!byPath) {
+        byPath = new Map();
+        byServer.set(entry.serverId, byPath);
+      }
+      const { workspaceDirectory, projectRootPath, projectViewKey } = entry;
+      if (!byPath.has(workspaceDirectory)) byPath.set(workspaceDirectory, projectViewKey);
+      if (projectRootPath !== undefined && !byPath.has(projectRootPath)) {
+        byPath.set(projectRootPath, projectViewKey);
+      }
+    }
+    return byServer;
+  }, [workspaceEntries]);
   const presentation = useMemo(
     () =>
       presentFolderSidebar(tree, (folderId) => {
         const place = treeState.folderPlaces[folderId];
         if (!place) return null;
-        for (const entry of workspaceEntries.values()) {
-          if (entry.serverId !== place.serverId) continue;
-          if (entry.workspaceDirectory === place.path || entry.projectRootPath === place.path) {
-            return entry.projectViewKey;
-          }
-        }
-        return null;
+        return projectKeysByPlace.get(place.serverId)?.get(place.path) ?? null;
       }),
-    [tree, treeState, workspaceEntries],
+    [tree, treeState.folderPlaces, projectKeysByPlace],
   );
 
   const latest = useRef({ tree, threads });

@@ -73,16 +73,14 @@ function FolderSidebarRows({
       const { thread } = item.node;
       const placeKey = marks.threads.has(item.key) ? thread.directoryKey : null;
       const placeName = placeKey === null ? "" : (projectNames.get(placeKey) ?? "");
-      return (
-        <FolderThreadLine
-          serverId={thread.serverId}
-          row={thread.row}
-          indentLevel={item.depth}
-          placeKey={placeKey}
-          placeName={placeName}
-          onBeforeNavigate={onBeforeNavigate}
-        />
-      );
+      return createElement(FolderThreadLine, {
+        serverId: thread.serverId,
+        row: thread.row,
+        indentLevel: item.depth,
+        placeKey,
+        placeName,
+        onBeforeNavigate,
+      });
     },
     [
       marks,

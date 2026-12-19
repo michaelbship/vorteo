@@ -1,8 +1,10 @@
+import { SidebarFolderPatchError } from "@getpaseo/protocol/sidebar-folders";
 import { useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/shallow";
 import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
 import { planFolderSetup } from "@/folders-view/model/setup";
+import type { TreePatch } from "@/folders-view/model/tree-wire";
 import type { SidebarStructure } from "@/folders-view/model/structure";
 import { advertisedProjectsRoot } from "@/projects/projects-root";
 import { useHostRuntimeConnectionStatuses } from "@/runtime/host-runtime";
@@ -40,6 +42,15 @@ export function daemonsReadyForSetup(input: SetupReadiness): string[] {
   return connectedIds.filter(
     (serverId) => treeSetup[serverId] === undefined && !attempted.has(serverId),
   );
+}
+
+export function commitFolderSetup(patch: TreePatch, commit: (patch: TreePatch) => void): void {
+  try {
+    commit(patch);
+  } catch (error) {
+    if (!(error instanceof SidebarFolderPatchError)) throw error;
+    console.error("[FolderSidebar] set-up failed", error);
+  }
 }
 
 export function useFolderSetup({ structure }: { structure: SidebarStructure }): void {
@@ -113,11 +124,7 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
         spaces,
       });
       if (!patch) continue;
-      try {
-        commitSidebarPatch(patch);
-      } catch (error) {
-        console.error("[FolderSidebar] set-up failed", error);
-      }
+      commitFolderSetup(patch, commitSidebarPatch);
     }
   }, [connected, demo, hostSnapshotApplied, loaded, structure]);
 }

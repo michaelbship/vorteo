@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { daemonsReadyForSetup } from "./use-folder-setup";
+import { commitFolderSetup, daemonsReadyForSetup } from "./use-folder-setup";
 
 const ready: Parameters<typeof daemonsReadyForSetup>[0] = {
   structure: "folders",
@@ -38,4 +38,13 @@ it("does not set up when the existing sidebar is selected", () => {
 it("does not set up a demo or before the Host’s sidebar snapshot", () => {
   expect(daemonsReadyForSetup({ ...ready, demo: true })).toEqual([]);
   expect(daemonsReadyForSetup({ ...ready, hostSnapshotApplied: false })).toEqual([]);
+});
+
+it("rethrows an unexpected setup write error", () => {
+  const failure = new Error("Unexpected write failure");
+  expect(() =>
+    commitFolderSetup({}, () => {
+      throw failure;
+    }),
+  ).toThrow(failure);
 });
