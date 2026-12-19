@@ -189,13 +189,55 @@ describe("assistant selection copy ranges", () => {
     expect(copiedMarkdown(selection)).toBe("![chart](https://example.test/chart.png)\n\nAfter the");
   });
 
-  it("does not replace the browser clipboard for a selection reaching a second message", () => {
+  it("copies across replies and user text without thread controls or hidden content", () => {
     const transcript = mountTranscript([
       { messageId: "message-1", blocks: ["First paragraph.", "Second paragraph."] },
       { messageId: "message-2", blocks: ["Reply paragraph."] },
     ]);
     const blocks = transcript.querySelectorAll('[data-paseo-markdown-tag="p"]');
-    expect(copiedMarkdown(selectRange(blocks[1]!, 0, blocks[2]!, 5))).toBeNull();
+    transcript.children[1]!.insertAdjacentHTML(
+      "afterend",
+      `
+      <div>Worked for 5 seconds</div>
+      <div data-testid="user-message">
+        <span data-message-text="true">Show &lt;b&gt; &amp; more</span><button>Copy</button>
+      </div>
+      <div hidden><div data-testid="assistant-message">Hidden answer</div></div>
+      <div data-thread-detail>
+        <button>Collapse</button>
+        <div data-detail-text="lines">
+          <span>27</span><span data-detail-line>alpha</span>
+          <span>28</span><span data-detail-line>beta</span>
+        </div>
+      </div>
+      <div>Sent yesterday</div>
+    `,
+    );
+    const selection = selectRange(blocks[1]!, 7, blocks[2]!, 5);
+    const result = createAssistantSelectionClipboardContent(selection);
+    expect(result?.plainText).toBe("paragraph.\n\nShow <b> & more\n\nalpha\nbeta\n\nReply");
+    const html = new DOMParser().parseFromString(result!.html, "text/html");
+    expect(html.body.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "paragraph. Show <b> & more alpha beta Reply",
+    );
+    expect(html.querySelector("b,button")).toBeNull();
+  });
+
+  it("keeps a clipped prompt's visible emoji without copying hidden lines", () => {
+    const transcript = mountTranscript([
+      { messageId: "first", blocks: ["Before"] },
+      { messageId: "last", blocks: ["After"] },
+    ]);
+    const blocks = transcript.querySelectorAll('[data-paseo-markdown-tag="p"]');
+    transcript.children[0]!.insertAdjacentHTML(
+      "afterend",
+      '<div data-testid="user-message" data-clipped-preview style="white-space:pre-wrap;line-height:2em;height:2em;overflow:hidden"><span data-message-text>Visible 📱\nHidden\n\n\n\nStill hidden</span></div>',
+    );
+    const result = createAssistantSelectionClipboardContent(
+      selectRange(blocks[0]!, 0, blocks[1]!, 5),
+    );
+    expect(result?.plainText.trim()).toBe("Before\n\nVisible 📱\n\nAfter");
+    expect(result?.html).not.toContain("Hidden");
   });
 
   // A retained inactive panel renders the same agent, so the same message id can exist

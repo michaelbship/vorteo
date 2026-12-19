@@ -527,6 +527,8 @@ export const es: TranslationResources = {
     actions: {
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
+      selectionStart: "Inicio de la selección",
+      selectionEnd: "Fin de la selección",
       copyMessage: "Copiar mensaje",
       forkMenu: "Bifurcar el hilo desde aquí",
       forkInNewTab: "Bifurcar en una pestaña nueva",

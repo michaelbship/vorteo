@@ -1,1 +1,5 @@
-{ "platforms": ["android"], "android": { "modules": [] } }
+{
+  "platforms": ["ios", "android"],
+  "ios": { "modules": ["PaseoTextLayoutModule"] },
+  "android": { "modules": ["sh.paseo.scroll.PaseoTextLayoutModule"] }
+}

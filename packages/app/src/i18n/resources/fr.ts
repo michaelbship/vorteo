@@ -418,6 +418,8 @@ export const fr: TranslationResources = {
     actions: {
       copyCode: "Copier le code",
       copyTurn: "Copier l’échange",
+      selectionStart: "Début de la sélection",
+      selectionEnd: "Fin de la sélection",
       copyMessage: "Copier le message",
       forkMenu: "Forker le fil à partir d’ici",
       forkInNewTab: "Forker dans un nouvel onglet",

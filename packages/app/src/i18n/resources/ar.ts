@@ -434,6 +434,8 @@ export const ar: TranslationResources = {
     actions: {
       copyCode: "نسخ الرمز",
       copyTurn: "نسخ بدوره",
+      selectionStart: "بداية التحديد",
+      selectionEnd: "نهاية التحديد",
       copyMessage: "انسخ الرسالة",
       forkMenu: "تفريع المحادثة من هنا",
       forkInNewTab: "تفريع في تبويب جديد",

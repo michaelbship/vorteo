@@ -40,6 +40,11 @@ export function useOpenSettingsGesture({
       current.current.enabled && !openGesturesBlocked.value && !hasActiveOverlay()
         ? `${current.current.routeKey}:${usePanelStore.getState().mobilePanel.revision}`
         : null,
+    {
+      finish: (open) => {
+        if (open) current.current.onOpen();
+      },
+    },
   );
   const gesture = useMemo(() => {
     const available = () =>
@@ -52,7 +57,9 @@ export function useOpenSettingsGesture({
       current.current.routeKey === start.current.routeKey &&
       usePanelStore.getState().mobilePanel.revision === start.current.revision &&
       available();
+    // A web Pan captures the paragraph on down and move, even before manual activation.
     return Gesture.Pan()
+      .enabled(enabled && !isWeb)
       .runOnJS(true)
       .maxPointers(1)
       .manualActivation(true)
@@ -101,7 +108,7 @@ export function useOpenSettingsGesture({
         start.current.eligible = false;
         resetEdge();
       });
-  }, [motionState, openGesturesBlocked, position, resetEdge]);
+  }, [enabled, motionState, openGesturesBlocked, position, resetEdge]);
   return { gesture, edgeRef };
 }
 
@@ -143,12 +150,43 @@ export function useOpenAgentListGesture(enabled: boolean) {
   const { startedRevision, touchStartX, touchStartY } = useGestureState();
   const showMobileAgentList = usePanelStore((state) => state.showMobileAgentList);
   const commit = useRevisionCommit(showMobileAgentList);
-
-  return useMemo(
+  const pathname = usePathname();
+  const edgeRevision = useRef<number | null>(null);
+  const { ref: edgeRef } = useEdgePanReservation(
+    "left",
+    () =>
+      enabled &&
+      !openGesturesBlocked.value &&
+      !hasActiveOverlay() &&
+      !horizontalScroll?.isAnyScrolledRight.value &&
+      canBeginMobilePanelGesture(motionState.value, "agent", position.value),
+    () =>
+      enabled && !openGesturesBlocked.value && !hasActiveOverlay()
+        ? `${pathname}:${usePanelStore.getState().mobilePanel.revision}`
+        : null,
+    {
+      move: (translation) => {
+        edgeRevision.current ??= beginGesture({ origin: "agent" });
+        updateGesture(edgeRevision.current, -translation / windowWidth);
+      },
+      finish: (open) => {
+        const revision = edgeRevision.current;
+        edgeRevision.current = null;
+        if (revision === null) return;
+        const result = finishGesture({
+          startedRevision: revision,
+          target: open ? "agent-list" : "agent",
+          success: open,
+        });
+        if (result) commit(result.startedRevision);
+      },
+    },
+  );
+  const gesture = useMemo(
     () =>
       Gesture.Pan()
         .withRef(leftOpenGestureRef)
-        .enabled(enabled)
+        .enabled(enabled && !isWeb)
         .manualActivation(true)
         .onTouchesDown((event) => {
           const touch = event.changedTouches[0];
@@ -222,6 +260,7 @@ export function useOpenAgentListGesture(enabled: boolean) {
       windowWidth,
     ],
   );
+  return { gesture, edgeRef };
 }
 
 export function useCloseAgentListGesture() {

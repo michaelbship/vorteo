@@ -29,6 +29,7 @@ import { COLUMN_FADE_HEIGHT } from "./columns/geometry";
 import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
+import { selectedRowIndexes, useSelectionWindow } from "./selection-window";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
 import {
@@ -323,6 +324,11 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const isActive = useRetainedPanelActive();
   const isActiveRef = useRef(isActive);
   const scrollContainerRef = useRef<HTMLElement | null>(null);
+  const {
+    endpoints,
+    range: selectionRef,
+    clearSelection,
+  } = useSelectionWindow(scrollContainerRef, isActive);
   const contentRef = useRef<HTMLElement | null>(null);
   const handleScrollContainerRef = useCallback((node: HTMLElement | null) => {
     scrollContainerRef.current = node;
@@ -430,12 +436,19 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       return [
         ...new Set([
           ...defaultRangeExtractor(visibleRange),
+          ...selectedRowIndexes(segments.historyVirtualized, endpoints, visibleRange),
           ...(chatFindRowIndexes ?? []),
           ...(anchorIndex < 0 ? [] : [anchorIndex]),
         ]),
       ].sort((left, right) => left - right);
     },
-    [chatFindRowIndexes, readingAnchor, segments.historyVirtualized, props.readingRowReplacements],
+    [
+      chatFindRowIndexes,
+      endpoints,
+      readingAnchor,
+      segments.historyVirtualized,
+      props.readingRowReplacements,
+    ],
   );
   const virtualOffsetListener = useRef<((offset: number, scrolling: boolean) => void) | null>(null);
   const observeVirtualOffset = useCallback<typeof observeElementOffset>((instance, onOffset) => {
@@ -653,7 +666,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       ) {
         return;
       }
-      if (isScrollContainerOverscrolledPastBottom(scrollContainer)) {
+      if (selectionRef.current || isScrollContainerOverscrolledPastBottom(scrollContainer)) {
         return;
       }
       scrollElementToBottom(scrollContainer, behavior);
@@ -661,7 +674,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       syncNearBottom(scrollContainer, onNearBottomChange);
       evaluateHistoryStart();
     },
-    [evaluateHistoryStart, onNearBottomChange],
+    [evaluateHistoryStart, onNearBottomChange, selectionRef],
   );
 
   const scheduleStickToBottom = useCallback(() => {
@@ -802,6 +815,16 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     rearmHistoryStartFromUserIntent();
   });
 
+  const hasUpwardInput = useStableEvent(() => {
+    const mouseGesture = mouseScrollGestureRef.current;
+    return (
+      selectionRef.current?.dragging === true ||
+      mouseGesture?.kind === "scrollbar" ||
+      (mouseGesture?.kind === "autoscroll" && mouseGesture.hasUpwardEvidence) ||
+      window.performance.now() < upwardInputEvidenceUntilRef.current
+    );
+  });
+
   const handleDomScroll = useCallback(() => {
     const scrollContainer = scrollContainerRef.current;
     if (!isActiveRef.current || !scrollContainer || !isScrollContainerMeasurable(scrollContainer)) {
@@ -813,15 +836,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const scrolledUp = currentScrollTop < lastKnownScrollTopRef.current - USER_SCROLL_DELTA_EPSILON;
     const scrolledDown =
       currentScrollTop > lastKnownScrollTopRef.current + USER_SCROLL_DELTA_EPSILON;
-    const mouseGesture = mouseScrollGestureRef.current;
-    const hasUpwardInputEvidence =
-      mouseGesture?.kind === "scrollbar" ||
-      (mouseGesture?.kind === "autoscroll" && mouseGesture.hasUpwardEvidence) ||
-      window.performance.now() < upwardInputEvidenceUntilRef.current;
 
     if (!followOutputRef.current && isAtBottom && scrolledDown && !isJumpSettling()) {
       setFollowOutput(true);
-    } else if (followOutputRef.current && scrolledUp && hasUpwardInputEvidence) {
+    } else if (followOutputRef.current && scrolledUp && hasUpwardInput()) {
       stopFollowingOutputFromUserIntent();
     }
 
@@ -835,6 +853,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     evaluateHistoryStart,
     isJumpSettling,
     readingAnchor,
+    hasUpwardInput,
     stopFollowingOutputFromUserIntent,
     updateScrollMetrics,
   ]);
@@ -1185,6 +1204,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const handle: StreamViewportHandle = {
       focus: () => scrollContainerRef.current?.focus({ preventScroll: true }),
       scrollToBottom: () => {
+        clearSelection();
         setFollowOutput(true);
         cancelPendingStickToBottom();
         forceStickToBottom();
@@ -1200,7 +1220,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         setFollowOutput(false);
         readingAnchor.scroll(scrollContainerRef.current?.scrollTop ?? 0);
       },
-      scrollToMessage,
+      scrollToMessage: (...args) => {
+        clearSelection();
+        scrollToMessage(...args);
+      },
     };
     viewportRef.current = handle;
     return () => {
@@ -1211,6 +1234,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     };
   }, [
     cancelPendingStickToBottom,
+    clearSelection,
     forceStickToBottom,
     readingAnchor,
     scheduleStickToBottom,
@@ -1235,6 +1259,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     return {
       width: "100%",
       height: "100%",
+      userSelect: "text",
+      WebkitUserSelect: "text",
       overflowX: "hidden",
       overflowY: scrollEnabled ? "auto" : "hidden",
       overscrollBehaviorY: "contain",

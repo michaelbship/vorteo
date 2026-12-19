@@ -790,7 +790,7 @@ index c99a52d..c93aaf7 100644
          impl->pushNode(node);
          break;
 diff --git a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
-index 5a0b7e3..be7b30a 100644
+index 5a0b7e3..fc0154b 100644
 --- a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
 +++ b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
 @@ -82,7 +82,7 @@ static char kENRMSegmentFadeAnimatorKey;
@@ -828,7 +828,18 @@ index 5a0b7e3..be7b30a 100644
    };
  
    tableView.onLinkLongPress = ^(NSString *url) {
-@@ -1475,11 +1475,11 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
+@@ -1141,6 +1141,10 @@ static char kENRMSegmentFadeAnimatorKey;
+     }
+   }
+
++  if (_selectable != newViewProps.selectable) {
++    _dynamicBlockProps.disableTextSelection = !newViewProps.selectable;
++    _dirtyFlags |= ENRMDirtyRecreateSegments | ENRMDirtyRender;
++  }
+   _selectable = newViewProps.selectable;
+
+   for (RCTUIView *segment in _segmentViews) {
+@@ -1475,11 +1479,11 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
  }
  #endif
  
@@ -842,7 +853,7 @@ index 5a0b7e3..be7b30a 100644
  }
  
  - (void)emitImagePress:(NSString *)url altText:(NSString *)altText
-@@ -1575,7 +1575,9 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
+@@ -1575,7 +1579,9 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
      }
    }
  
@@ -958,7 +969,7 @@ index 1657128..85b0c54 100644
  @property (nonatomic, copy, nullable) void (^onImagePress)(NSString *url, NSString *altText);
  
 diff --git a/node_modules/react-native-enriched-markdown/ios/segments/ENRMBlockquoteContainerView.mm b/node_modules/react-native-enriched-markdown/ios/segments/ENRMBlockquoteContainerView.mm
-index 79c79cf..96c7a70 100644
+index 79c79cf..cf25e0e 100644
 --- a/node_modules/react-native-enriched-markdown/ios/segments/ENRMBlockquoteContainerView.mm
 +++ b/node_modules/react-native-enriched-markdown/ios/segments/ENRMBlockquoteContainerView.mm
 @@ -229,10 +229,10 @@ static UIEdgeInsets ENRMBlockquoteContentInsets(StyleConfig *config)
@@ -987,7 +998,15 @@ index 79c79cf..96c7a70 100644
                                };
                                view.onLinkLongPress = ^(NSString *url) {
                                  ENRMBlockquoteContainerView *s = weakSelf;
-@@ -374,10 +374,10 @@ static UIEdgeInsets ENRMBlockquoteContentInsets(StyleConfig *config)
+@@ -364,6 +364,7 @@ static UIEdgeInsets ENRMBlockquoteContentInsets(StyleConfig *config)
+ - (void)attachLinkTapToTextView:(EnrichedMarkdownInternalText *)view
+ {
+   ENRMTapRecognizer *tap = [[ENRMTapRecognizer alloc] initWithTarget:self action:@selector(handleTextTap:)];
++  view.textView.selectable = !self.dynamicProps.disableTextSelection;
+   [view.textView addGestureRecognizer:tap];
+ #if !TARGET_OS_OSX
+   view.textView.delegate = self;
+@@ -374,10 +375,10 @@ static UIEdgeInsets ENRMBlockquoteContentInsets(StyleConfig *config)
  {
    ENRMPlatformTextView *textView = (ENRMPlatformTextView *)recognizer.view;
    __weak ENRMBlockquoteContainerView *weakSelf = self;
@@ -1022,10 +1041,39 @@ index bda3a64..0960bad 100644
  @property (nonatomic, copy, nullable) void (^onImageTap)(NSString *url, NSString *altText);
  /// Asked when a touch lands on a link: a link with a menu is left to the context-menu
 diff --git a/node_modules/react-native-enriched-markdown/ios/segments/ENRMTableIOSGridView.m b/node_modules/react-native-enriched-markdown/ios/segments/ENRMTableIOSGridView.m
-index 3d7bee5..8b31c8b 100644
+index 3d7bee5..5f2d3c4 100644
 --- a/node_modules/react-native-enriched-markdown/ios/segments/ENRMTableIOSGridView.m
 +++ b/node_modules/react-native-enriched-markdown/ios/segments/ENRMTableIOSGridView.m
-@@ -193,6 +193,7 @@ static ENRMTableIOSItemHit *itemInAttributedString(NSAttributedString *text, CGR
+@@ -77,6 +77,28 @@
+
+ #pragma mark - Drawing
+
++// The grid draws directly, without a text view per cell. Expose its rendered
++// strings and text rectangles in reading order for thread selection.
++- (NSArray<NSDictionary *> *)paseoSelectionCells
++{
++  NSMutableArray *cells = [NSMutableArray array];
++  CGFloat y = 0;
++  for (NSUInteger r = 0; r < MIN(_tableRows.count, _rowHeights.count); r++) {
++    NSArray<NSAttributedString *> *texts = _tableRows[r].cellTexts;
++    CGFloat height = [_rowHeights[r] doubleValue];
++    CGFloat x = 0;
++    for (NSUInteger c = 0; c < MIN(texts.count, _columnWidths.count); c++) {
++      CGFloat width = [_columnWidths[c] doubleValue];
++      CGRect rect = CGRectInset(CGRectMake(x, y, width, height), _horizontalCellPadding, _verticalCellPadding);
++      if (texts[c].length && !CGRectIsEmpty(rect))
++        [cells addObject:@{@"text" : texts[c], @"rect" : [NSValue valueWithCGRect:rect]}];
++      x += width;
++    }
++    y += height;
++  }
++  return cells;
++}
++
+ - (void)drawRect:(CGRect)dirtyRect
+ {
+   if (!_tableRows.count || !_columnWidths.count || !_rowHeights.count)
+@@ -193,6 +215,7 @@ static ENRMTableIOSItemHit *itemInAttributedString(NSAttributedString *text, CGR
    ENRMTableIOSItemHit *hit = [[ENRMTableIOSItemHit alloc] init];
    hit.kind = linkURL ? ENRMTableIOSItemKindLink : ENRMTableIOSItemKindImage;
    hit.url = linkURL ?: imageURL;
@@ -1033,7 +1081,7 @@ index 3d7bee5..8b31c8b 100644
    hit.title = linkURL ? linkTitleAtIndex(text, charIndex)
                        : [text attribute:@"imageAltText" atIndex:charIndex effectiveRange:NULL];
    hit.frame = CGRectOffset(frame, textRect.origin.x, textRect.origin.y);
-@@ -240,7 +241,7 @@ static ENRMTableIOSItemHit *itemInAttributedString(NSAttributedString *text, CGR
+@@ -240,7 +263,7 @@ static ENRMTableIOSItemHit *itemInAttributedString(NSAttributedString *text, CGR
      return;
    if (hit.kind == ENRMTableIOSItemKindLink) {
      if (self.onLinkTap)
@@ -2834,7 +2882,7 @@ index c8311d4..d1e698c 100644
  function LatexMathInlineRenderer({
    node,
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/segments/CodeBlockContainerView.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/segments/CodeBlockContainerView.kt
-index cba0825..21387f0 100644
+index cba0825..5ee7531 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/segments/CodeBlockContainerView.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/segments/CodeBlockContainerView.kt
 @@ -21,7 +21,6 @@ import android.view.GestureDetector
@@ -2862,6 +2910,14 @@ index cba0825..21387f0 100644
        isHorizontalScrollBarEnabled = true
        overScrollMode = View.OVER_SCROLL_NEVER
        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+@@ -117,6 +117,7 @@ class CodeBlockContainerView(
+
+   private val languageView =
+     AppCompatTextView(context).apply {
++      tag = "thread-selection-ignore"
+       includeFontPadding = false
+       maxLines = 1
+       ellipsize = TextUtils.TruncateAt.END
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/ClaimingHorizontalScrollView.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/ClaimingHorizontalScrollView.kt
 new file mode 100644
 index 0000000..d80ecbd
@@ -3996,3 +4052,37 @@ diff --git a/node_modules/react-native-enriched-markdown/lib/module/web/utils.js
 +}
  //# sourceMappingURL=utils.js.map
 \ No newline at end of file
+diff --git a/node_modules/react-native-enriched-markdown/ios/segments/ENRMCodeBlockContainerView.m b/node_modules/react-native-enriched-markdown/ios/segments/ENRMCodeBlockContainerView.m
+index 53029a7..fbc0a52 100644
+--- a/node_modules/react-native-enriched-markdown/ios/segments/ENRMCodeBlockContainerView.m
++++ b/node_modules/react-native-enriched-markdown/ios/segments/ENRMCodeBlockContainerView.m
+@@ -182,6 +182,17 @@ static BOOL ENRMColorIsDark(RCTUIColor *color)
+   [_layoutManager ensureLayoutForTextContainer:_textContainer];
+ }
+
++#if !TARGET_OS_OSX
++// Share the cached glyph positions with thread selection. The header is drawn separately.
++- (NSDictionary *)paseoSelectionLayout
++{
++  if (!_layoutManager || !_textContainer)
++    return nil;
++  return @{@"manager" : _layoutManager, @"container" : _textContainer,
++           @"origin" : [NSValue valueWithCGPoint:self.textOrigin]};
++}
++#endif
++
+ - (CGFloat)usedWidth
+ {
+   if (!_layoutManager) {
+diff --git a/node_modules/react-native-enriched-markdown/ios/segments/ENRMDynamicBlockProps.h b/node_modules/react-native-enriched-markdown/ios/segments/ENRMDynamicBlockProps.h
+index abf4ab3..c9a4502 100644
+--- a/node_modules/react-native-enriched-markdown/ios/segments/ENRMDynamicBlockProps.h
++++ b/node_modules/react-native-enriched-markdown/ios/segments/ENRMDynamicBlockProps.h
+@@ -25,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
+  */
+ @interface ENRMDynamicBlockProps : NSObject
+ @property (nonatomic, strong, nullable) ENRMLinkContextMenus *linkContextMenus;
++@property (nonatomic, assign) BOOL disableTextSelection;
+ @property (nonatomic, assign) BOOL enableLinkPreview;
+ @property (nonatomic, assign) BOOL enableBlockContextMenu;
+ @property (nonatomic, assign) BOOL enableCodeBlockPress;

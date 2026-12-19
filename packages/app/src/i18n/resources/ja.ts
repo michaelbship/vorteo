@@ -416,6 +416,8 @@ export const ja: TranslationResources = {
     actions: {
       copyCode: "コードをコピー",
       copyTurn: "ターンをコピー",
+      selectionStart: "選択範囲の開始位置",
+      selectionEnd: "選択範囲の終了位置",
       copyMessage: "メッセージをコピー",
       forkMenu: "ここからスレッドをフォーク",
       forkInNewTab: "新しいタブにフォーク",

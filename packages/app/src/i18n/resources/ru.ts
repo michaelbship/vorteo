@@ -417,6 +417,8 @@ export const ru: TranslationResources = {
     actions: {
       copyCode: "Скопировать код",
       copyTurn: "Скопировать ответ",
+      selectionStart: "Начало выделения",
+      selectionEnd: "Конец выделения",
       copyMessage: "Копировать сообщение",
       forkMenu: "Форкнуть беседу отсюда",
       forkInNewTab: "Создать форк в новой вкладке",
