@@ -9,6 +9,21 @@ const { compileModsAsync } = requireFromExpoCli(
   "@expo/config-plugins/build/plugins/mod-compiler.js",
 );
 
+const { getConfig } = requireFromExpoCli("@expo/config");
+const { getAsyncRoutesFromExpoConfig } = requireFromExpoCli(
+  "./build/src/start/server/middleware/metroOptions.js",
+);
+
+it("uses asynchronous routes on web while keeping iOS and Android synchronous", () => {
+  const { exp } = getConfig(__dirname);
+  expect(exp.experiments.typedRoutes).toBe(true);
+  for (const mode of ["development", "production"]) {
+    expect(getAsyncRoutesFromExpoConfig(exp, mode, "web")).toBe(true);
+    expect(getAsyncRoutesFromExpoConfig(exp, mode, "ios")).toBe(false);
+    expect(getAsyncRoutesFromExpoConfig(exp, mode, "android")).toBe(false);
+  }
+});
+
 interface ManifestEntry {
   $: Record<string, string>;
 }

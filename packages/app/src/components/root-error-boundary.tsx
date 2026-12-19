@@ -11,20 +11,20 @@ import { formatCaughtValue } from "./root-error-details";
 
 interface RootErrorBoundaryProps {
   children: ReactNode;
-  onReload: () => void;
+  onReload: (error: unknown) => void;
 }
 
 interface RootErrorBoundaryState {
-  error: string | null;
+  failure: { error: unknown; details: string } | null;
 }
 
 export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErrorBoundaryState> {
   state: RootErrorBoundaryState = {
-    error: null,
+    failure: null,
   };
 
   static getDerivedStateFromError(error: unknown): Partial<RootErrorBoundaryState> {
-    return { error: formatCaughtValue(error) };
+    return { failure: { error, details: formatCaughtValue(error) } };
   }
 
   componentDidCatch(error: unknown, errorInfo: ErrorInfo) {
@@ -35,10 +35,15 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
     });
   }
 
+  private reload = () => {
+    const { failure } = this.state;
+    if (failure) this.props.onReload(failure.error);
+  };
+
   render() {
-    const { error } = this.state;
-    if (error !== null) {
-      return <RootErrorFallback error={error} onReload={this.props.onReload} />;
+    const { failure } = this.state;
+    if (failure) {
+      return <RootErrorFallback error={failure.details} onReload={this.reload} />;
     }
 
     return this.props.children;
