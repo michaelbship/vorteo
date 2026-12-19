@@ -308,7 +308,13 @@ it("puts a signed-out account's reconnect notice in place of the usage limit not
   expect(find("signed-out-notice")).toBeNull();
   expect(find("usage-limit-notice")).not.toBeNull();
 
-  state.usage = [{ ...reading, authRecovery: { instructions: "Sign in again." } }];
+  // One refused usage check asks for a sign-in before the host holds anything: no claim yet.
+  const refused = { ...reading, authRecovery: { instructions: "Sign in again." } };
+  state.usage = [refused];
+  await render(notice());
+  expect(find("signed-out-notice")).toBeNull();
+
+  state.usage = [{ ...refused, signedOutSince: "2026-12-19T08:00:00.000Z" }];
   await render(notice());
   expect(find("usage-limit-notice")).toBeNull();
   expect(find("signed-out-reconnect")?.textContent).toBe("Reconnect Claude Work");

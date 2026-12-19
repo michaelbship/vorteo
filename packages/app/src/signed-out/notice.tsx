@@ -49,7 +49,9 @@ export function SignedOutNotice({
     watching && view.kind === "ready"
       ? accountReading(view.payload.providers, provider)
       : undefined;
-  const signedOut = reading?.authRecovery !== undefined;
+  // Only the host's own mark says the account is held. A sign-in the usage check refused once
+  // also sets `authRecovery`, and nothing is stopped yet then.
+  const signedOut = reading?.signedOutSince !== undefined;
   // The dialog lives here so a sign-in that succeeds does not close it by removing the notice.
   const [dialogOpen, setDialogOpen] = useState(false);
   const shown = signedOut || dialogOpen;

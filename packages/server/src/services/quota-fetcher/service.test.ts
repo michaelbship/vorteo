@@ -335,6 +335,45 @@ describe("ProviderUsageService", () => {
     });
   });
 
+  // A read that began on the old sign-in can finish after the account reconnects. Its refusal
+  // must not reach the sign-out registry, or it would count against the new sign-in.
+  it("does not report or cache a reading invalidated while it was being read", async () => {
+    const observed: ProviderUsage[][] = [];
+    const answers: Array<(usage: ProviderUsage) => void> = [];
+    const usage: ProviderUsage = {
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    };
+    const refused: ProviderUsage = { ...usage, authRecovery: { instructions: "Sign in again." } };
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      cacheTtlMs: 60_000,
+      fetchers: [
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          fetchUsage: () => new Promise<ProviderUsage>((resolve) => answers.push(resolve)),
+        },
+      ],
+      onReadings: (readings) => observed.push([...readings]),
+    });
+
+    const stale = service.listUsage();
+    service.invalidate("claude");
+    answers[0]?.(refused);
+    await stale;
+    expect(observed).toEqual([]);
+
+    const fresh = service.listUsage();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]?.(usage);
+    await fresh;
+    expect(observed).toEqual([[usage]]);
+  });
+
   // Usage history is persisted state: it must survive a restart and stay bounded.
   it("records each window's usage over time and keeps it across restarts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "usage-history-"));

@@ -646,6 +646,9 @@ async function fenceInheritedWorkerLaunch(
   );
 }
 
+const SIGNED_OUT_LAUNCH_MESSAGE =
+  "This account is signed out, so nothing can start on it. Use another account, or ask the owner to sign it in again.";
+
 /** Admission, preset resolution and policy, without registering the agent. */
 async function admitAgent(
   dependencies: CreateAgentCommandDependencies,
@@ -671,6 +674,12 @@ async function admitAgent(
   if (resolved.config.quotaReserve) {
     await dependencies.agentManager.checkQuotaReserveLaunch(resolved.config);
   }
+  // A thread an agent or the daemon starts on a signed-out account would fail its first turn.
+  // The owner's own new thread is not refused: they see the reconnect notice, and may be testing
+  // the sign-in.
+  const startedForOwner = input.kind === "session" && input.origin !== "agent";
+  if (!startedForOwner && dependencies.agentManager.isAccountSignedOut(resolved.config.provider))
+    throw new WorkerLaunchRefusal(SIGNED_OUT_LAUNCH_MESSAGE, "signed-out");
 
   bindings.assertCurrent();
   return { dependencies, resolved };

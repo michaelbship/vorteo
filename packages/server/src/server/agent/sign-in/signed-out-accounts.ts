@@ -5,9 +5,10 @@ import { writeJsonFileAtomic } from "../../atomic-file.js";
 import type { ProviderUsage } from "../../messages.js";
 
 /**
- * The turn-failure code a provider stamps when the account's sign-in itself was rejected. Only
- * explicit provider evidence earns it: an authentication-tagged CLI message or a rejected token
- * refresh. Error text is never matched, so an ordinary failure cannot hold an account.
+ * The turn-failure code a provider stamps when the account's sign-in itself was rejected. Claude
+ * stamps it from the CLI's own authentication tag. Codex has no such tag, so it matches the
+ * refusal wording of a rejected token refresh and stamps only while the sign-in file is still the
+ * one the turn started on: a failure from a sign-in already replaced says nothing about the new one.
  */
 export const SIGN_IN_REQUIRED_CODE = "sign_in_required";
 
@@ -54,11 +55,22 @@ export interface SignedOutAccountsOptions {
 
 /** A reading rebuilt from past limit messages. It was never checked against the provider. */
 const REMEMBERED_READING_DETAIL = "claude-limit-observation";
+/** A provider's last good reading, handed out again while it backs off from a rate limit. */
+const BACKED_OFF_READING_SUFFIX = "-rate-limited";
+
+/** A reading the provider did not answer just now, so it says nothing about the sign-in today. */
+function isCached(reading: ProviderUsage): boolean {
+  return (
+    reading.details?.some(
+      (detail) =>
+        detail.id === REMEMBERED_READING_DETAIL || detail.id.endsWith(BACKED_OFF_READING_SUFFIX),
+    ) ?? false
+  );
+}
 
 /** A usage reading the provider answered just now, which proves the sign-in works. */
 function worksNow(reading: ProviderUsage): boolean {
-  if (reading.status !== "available" || reading.authRecovery) return false;
-  return !reading.details?.some((detail) => detail.id === REMEMBERED_READING_DETAIL);
+  return reading.status === "available" && !reading.authRecovery && !isCached(reading);
 }
 
 /**
@@ -91,6 +103,11 @@ export class SignedOutAccounts {
   private readonly accounts = new Map<string, SignedOutAccount>();
   /** Consecutive usage checks that rejected each account not yet held. */
   private readonly usageRejections = new Map<string, number>();
+  /**
+   * When each account last proved its sign-in works. Memory only: a restart ends every turn that
+   * began before it, and those turns are all this guards against.
+   */
+  private readonly signedInAt = new Map<string, number>();
   private readonly logger: Logger;
   private readonly now: () => number;
   private writing: Promise<void> = Promise.resolve();
@@ -121,8 +138,18 @@ export class SignedOutAccounts {
     return [...this.accounts.values()];
   }
 
-  /** A turn on this account failed because its sign-in was rejected. */
-  reportTurnFailure(provider: string, agentId: string): void {
+  /**
+   * A turn on this account failed because its sign-in was rejected. Once the account has signed
+   * in again, only a turn known to have started afterwards counts: a turn still dying on the old
+   * sign-in must not hold the new one, pause its queues and raise a false alert. Skipping a real
+   * one costs a single further failed turn, which then holds the account.
+   */
+  reportTurnFailure(provider: string, agentId: string, startedAt: Date | null): void {
+    const signedInAt = this.signedInAt.get(provider);
+    if (signedInAt !== undefined && (!startedAt || startedAt.getTime() < signedInAt)) {
+      this.logger.info({ provider }, "Ignored a sign-in failure from before the account signed in");
+      return;
+    }
     this.hold(provider, "turn", agentId);
   }
 
@@ -140,6 +167,9 @@ export class SignedOutAccounts {
   /** The account demonstrably works: a sign-in finished on it, or a new turn completed. */
   confirmSignedIn(provider: string, evidence: SignedInEvidence): void {
     this.usageRejections.delete(provider);
+    // Recorded for an account not held too: its sign-in may have been replaced before any
+    // failure arrived, and the old sign-in's failures can still be on their way.
+    this.signedInAt.set(provider, this.now());
     if (!this.accounts.delete(provider)) return;
     this.persist();
     this.logger.info({ provider, evidence }, "Account signed in again; its threads resume");
@@ -159,16 +189,23 @@ export class SignedOutAccounts {
   }
 
   /**
-   * Marks a held account's reading as needing a sign-in, which is what launch routing, the
-   * account picker and the app read. A reading that already says so keeps its own instructions.
-   * The mark names the interactive sign-in, so the app opens that rather than manual steps when
-   * the usage check itself still answers, as it can for a while after the CLI lost its sign-in.
+   * Marks a held account's reading. `signedOutSince` says the account's work is actually held,
+   * which is what the app's notice reads: `authRecovery` alone also appears after a single
+   * refused usage check, before anything is held. `authRecovery` is what launch routing and the
+   * account picker read; a reading that already carries one keeps its own instructions. The added
+   * one names the interactive sign-in, so the app opens that rather than manual steps when the
+   * usage check itself still answers, as it can for a while after the CLI lost its sign-in.
    */
   overlay(reading: ProviderUsage): ProviderUsage {
-    if (reading.authRecovery || !this.accounts.has(reading.providerId)) return reading;
+    const held = this.accounts.get(reading.providerId);
+    if (!held) return reading;
     return {
       ...reading,
-      authRecovery: { method: "device_code", instructions: SIGNED_OUT_INSTRUCTIONS },
+      signedOutSince: held.since,
+      authRecovery: reading.authRecovery ?? {
+        method: "device_code",
+        instructions: SIGNED_OUT_INSTRUCTIONS,
+      },
     };
   }
 
@@ -223,5 +260,32 @@ export class SignedOutAccounts {
       .catch((error: unknown) => {
         this.logger.warn({ err: error }, "Could not save the signed-out accounts");
       });
+  }
+}
+
+/** One sign-out to tell the owner about; `agentId` names the thread to open, when a turn showed it. */
+export interface SignedOutAlert {
+  provider: string;
+  agentId: string | null;
+}
+
+/**
+ * Keeps sign-out alerts raised before anything can send them. Usage checks and restarted turns
+ * run before the daemon's notification sender exists, and an account is announced only once, so
+ * an alert dropped in that gap would never reach the owner.
+ */
+export class SignedOutAlerts {
+  private send: ((alert: SignedOutAlert) => void) | null = null;
+  private readonly waiting: SignedOutAlert[] = [];
+
+  raise(alert: SignedOutAlert): void {
+    if (this.send) this.send(alert);
+    else this.waiting.push(alert);
+  }
+
+  /** Names the sender, and sends everything raised before there was one. */
+  ready(send: (alert: SignedOutAlert) => void): void {
+    this.send = send;
+    for (const alert of this.waiting.splice(0)) send(alert);
   }
 }

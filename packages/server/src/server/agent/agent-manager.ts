@@ -169,6 +169,11 @@ import {
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
 import { SIGN_IN_REQUIRED_CODE, type SignedOutAccounts } from "./sign-in/signed-out-accounts.js";
+import {
+  isAccountHoldError,
+  isSignedOutHoldError,
+  SignedOutHoldError,
+} from "./sign-in/hold-error.js";
 import { claudeModelFamily, quotaModelForThread } from "./account-pool/model-windows.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
@@ -979,7 +984,8 @@ export function isQuotaAdmissionRefusal(error: unknown): boolean {
   return (
     error instanceof QuotaLatchError ||
     error instanceof QuotaReserveAdmissionError ||
-    isAccountOrderHoldError(error)
+    isAccountOrderHoldError(error) ||
+    isSignedOutHoldError(error)
   );
 }
 
@@ -1570,6 +1576,38 @@ export class AgentManager {
     this.signedOutAccounts = accounts;
   }
 
+  /** Whether this account's sign-in has died and its automatic work is held. */
+  isAccountSignedOut(provider: string): boolean {
+    return this.signedOutAccounts?.isSignedOut(provider) ?? false;
+  }
+
+  /** Whether a thread, loaded or stored, sits on a signed-out account. Unknown threads do not. */
+  isAgentAccountSignedOut(agentId: string): boolean {
+    const agent = this.agents.get(agentId) ?? this.registry?.getLoadedRecord(agentId);
+    return agent ? this.isAccountSignedOut(agent.provider) : false;
+  }
+
+  /**
+   * Refuses a message from another agent to a thread on a signed-out account. Agent message
+   * delivery calls this at enqueue, so the sender learns from its receipt that nothing was sent.
+   */
+  assertAgentAccountSignedIn(agentId: string): void {
+    const agent = this.agents.get(agentId) ?? this.registry?.getLoadedRecord(agentId);
+    if (agent && this.isAccountSignedOut(agent.provider))
+      throw new SignedOutHoldError(agent.provider);
+  }
+
+  /**
+   * Refuses a turn the daemon or another agent starts on a signed-out account: reviews, restart
+   * recovery, worker prompts and Factory runs all carry the agent origin. The owner's own sends
+   * pass, since one completing is how the account proves it works again, and so do queued
+   * messages, which the quota gate already holds until then unless the owner chose Send now.
+   */
+  private assertSignedInForAutomaticTurn(agent: ManagedAgent, options?: AgentRunOptions): void {
+    if (options?.origin === "agent" && this.isAccountSignedOut(agent.provider))
+      throw new SignedOutHoldError(agent.provider);
+  }
+
   /** Writes a question the daemon owns on a thread, whether or not the thread is loaded. */
   async askDaemonQuestion(
     agentId: string,
@@ -1649,8 +1687,8 @@ export class AgentManager {
   }
 
   /**
-   * An automatic start the account order holds takes its caller's existing "not now" exit and
-   * comes back on that caller's next pass.
+   * An automatic start the account order or a dead sign-in holds takes its caller's existing
+   * "not now" exit and comes back on that caller's next pass.
    */
   private streamUnlessHeld(
     agentId: string,
@@ -1660,7 +1698,7 @@ export class AgentManager {
     try {
       return this.streamAgent(agentId, prompt, options);
     } catch (error) {
-      if (isAccountOrderHoldError(error)) return null;
+      if (isAccountHoldError(error)) return null;
       throw error;
     }
   }
@@ -10262,6 +10300,7 @@ export class AgentManager {
     options?.automaticRecoveryPermit?.assertValidForDispatch();
     // The money check: synchronous, with nothing between it and the reservation below.
     this.assertAccountOrderAdmits(existingAgent, options);
+    this.assertSignedInForAutomaticTurn(existingAgent, options);
     this.takeOverUsageLimitHold(existingAgent, options);
     this.assertManagedWorkerStartAllowed(existingAgent, agentId);
     this.logger.trace(
@@ -13102,6 +13141,7 @@ export class AgentManager {
           eventTurnId,
           isForegroundEvent,
           terminalDisposition,
+          turnStartedAt: params.turnStartedAt,
           options,
         });
       case "turn_canceled":
@@ -13246,6 +13286,7 @@ export class AgentManager {
     eventTurnId: string | undefined;
     isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
+    turnStartedAt: Date | null;
     options: { fromHistory?: boolean } | undefined;
   }): Promise<void> {
     const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition, options } = params;
@@ -13267,8 +13308,13 @@ export class AgentManager {
     if (terminalDisposition === "stale") return;
     if (!options?.fromHistory) {
       this.manualQuotaOverrideAgents.delete(agent.id);
+      this.reportRejectedSignIn(params);
     }
-    if (!options?.fromHistory) await this.holdAccountForTurnFailure(agent, event);
+    // Awaited only for a usage limit: a wait on every failure lets a caller waiting for the turn
+    // to start see it running before this failure has been recorded.
+    if (event.code === "quota_exhausted" && !options?.fromHistory) {
+      await this.holdForLiveUsageLimit(agent, event);
+    }
     // A capacity refusal ends this turn, but the session can accept its next prompt.
     // Leave it eligible for ordinary idle-thread review on the next eligible tick.
     const unavailable = event.code === "provider_unavailable";
@@ -13290,15 +13336,18 @@ export class AgentManager {
     }
   }
 
-  /** Holds the account when a live turn failed at its usage limit or on a rejected sign-in. */
-  private async holdAccountForTurnFailure(
-    agent: ActiveManagedAgent,
-    event: Extract<AgentStreamEvent, { type: "turn_failed" }>,
-  ): Promise<void> {
-    if (event.code === "quota_exhausted") await this.holdForLiveUsageLimit(agent, event);
-    if (event.code === SIGN_IN_REQUIRED_CODE) {
-      this.signedOutAccounts?.reportTurnFailure(agent.provider, agent.id);
-    }
+  /** Holds the account when a live turn failed because its sign-in was rejected. */
+  private reportRejectedSignIn(params: {
+    agent: ActiveManagedAgent;
+    event: Extract<AgentStreamEvent, { type: "turn_failed" }>;
+    terminalDisposition: ActiveTurnTerminalDisposition;
+    turnStartedAt: Date | null;
+  }): void {
+    const { agent, event, terminalDisposition, turnStartedAt } = params;
+    if (event.code !== SIGN_IN_REQUIRED_CODE) return;
+    // Only the turn this event closed has a known start; any other failure reports none.
+    const startedAt = terminalDisposition === "closed_current" ? turnStartedAt : null;
+    this.signedOutAccounts?.reportTurnFailure(agent.provider, agent.id, startedAt);
   }
 
   /** Holds a thread that just stopped at a usage limit, and pauses its team on that account. */

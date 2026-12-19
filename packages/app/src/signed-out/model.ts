@@ -1,8 +1,8 @@
 import type { ProviderUsage } from "@/provider-usage/types";
 
 /**
- * The usage reading for the thread's account. The host marks a signed-out account's reading with
- * `authRecovery`, so this one reading says whether the thread is held and feeds the reconnect
+ * The usage reading for the thread's account. The host marks a held account's reading with
+ * `signedOutSince`, so this one reading says whether the thread is held and feeds the reconnect
  * dialog.
  */
 export function accountReading(

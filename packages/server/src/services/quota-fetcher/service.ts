@@ -357,7 +357,11 @@ export class ProviderUsageService {
       fetchedAt: new Date(nowMs).toISOString(),
       providers: this.history.attach(providers, nowMs),
     };
-    if (generation === this.generation) this.cached = { fetchedAtMs: nowMs, result };
+    // An invalidation while this read ran means something about an account changed under it, a
+    // sign-in above all. Its readings still answer the caller, but they are neither cached nor
+    // observed: a refusal read on the old sign-in must not count against the new one.
+    if (generation !== this.generation) return result;
+    this.cached = { fetchedAtMs: nowMs, result };
     try {
       this.onReadings?.(taken);
     } catch (error) {

@@ -41,6 +41,7 @@ import {
 import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import type { QuotaObservation } from "@getpaseo/protocol/quota-governor";
 import {
+  codexSignInUnchanged,
   isCodexRefreshRejection,
   readCodexAuthGeneration,
   recordCodexRefreshRejection,
@@ -6594,9 +6595,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     ) {
       // Capture the generation before this asynchronous write or any later turn starts.
       const message = isCodexRefreshRejection(event.error) ? event.error : event.diagnostic;
-      void this.recordRefreshRejection(message, this.turnAuthGeneration);
-      // The sign-in itself is gone, so the daemon holds this account's other work too.
-      this.notifySubscribers({ ...event, code: event.code ?? SIGN_IN_REQUIRED_CODE });
+      const generation = this.turnAuthGeneration;
+      void this.recordRefreshRejection(message, generation);
+      // The daemon holds the account's other work only while the refused sign-in is still the
+      // stored one. Reconnected since the turn began, or no generation to compare (a Factory
+      // boundary session): the failure stands, uncoded, and the usage check is the evidence.
+      const stillRefused = generation !== null && codexSignInUnchanged(this.codexHome, generation);
+      this.notifySubscribers(
+        stillRefused ? { ...event, code: event.code ?? SIGN_IN_REQUIRED_CODE } : event,
+      );
       return;
     }
     this.notifySubscribers(event);

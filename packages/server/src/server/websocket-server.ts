@@ -902,6 +902,14 @@ export class VoiceAssistantWebSocketServer {
     agentManager.setOwnerCommandRecords(ownerCommandLedger);
     this.agentMessages = createAgentMessageDelivery({
       dispatch: async (batch) => {
+        // A turn on a signed-out account would only fail, so messages already accepted for it
+        // wait and are tried again. A batch carrying the owner's own command still goes: an
+        // owner send is never held, and one completing is how the account proves it is back.
+        if (
+          batch.ownerCommandIds.length === 0 &&
+          agentManager.isAgentAccountSignedOut(batch.recipientId)
+        )
+          return "deferred";
         // Owner messages go first at a turn boundary. Without this, a coordinator with busy
         // children starts a new turn for every child message and its owner queue, which only
         // delivers to an idle thread, can wait for hours. A batch yields once, then goes next.
@@ -945,7 +953,10 @@ export class VoiceAssistantWebSocketServer {
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
       },
-      admit: (recipientId) => agentManager.assertNoQuotaLatch(recipientId),
+      admit: (recipientId) => {
+        agentManager.assertNoQuotaLatch(recipientId);
+        agentManager.assertAgentAccountSignedIn(recipientId);
+      },
       isRefusal: isQuotaAdmissionRefusal,
       onError: (err, batch) =>
         isRestartHoldError(err)
