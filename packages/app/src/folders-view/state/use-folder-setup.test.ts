@@ -1,3 +1,5 @@
+import { SidebarFolderPatchError } from "@getpaseo/protocol/sidebar-folders";
+import type { TreePatch } from "@/folders-view/model/tree-wire";
 import { expect, it } from "vitest";
 import { commitFolderSetup, daemonsReadyForSetup } from "./use-folder-setup";
 
@@ -6,7 +8,6 @@ const ready: Parameters<typeof daemonsReadyForSetup>[0] = {
   demo: false,
   hostSnapshotApplied: true,
   treeSetup: {},
-  attempted: new Set(),
   loaded: { "host-a": true, "host-b": true },
   connected: new Set(["host-a", "host-b"]),
 };
@@ -21,14 +22,13 @@ it("does not wait for a disconnected daemon or set one up", () => {
   expect(daemonsReadyForSetup({ ...ready, loaded })).toEqual(["host-a", "host-b"]);
 });
 
-it("skips the daemons already set up or attempted", () => {
+it("skips the daemons already set up for the current authority", () => {
   expect(
     daemonsReadyForSetup({
       ...ready,
       treeSetup: { "host-a": { at: "2026-01-01T00:00:00.000Z" } },
-      attempted: new Set(["host-b"]),
     }),
-  ).toEqual([]);
+  ).toEqual(["host-b"]);
 });
 
 it("does not set up when the existing sidebar is selected", () => {
@@ -47,4 +47,20 @@ it("rethrows an unexpected setup write error", () => {
       throw failure;
     }),
   ).toThrow(failure);
+});
+
+it("leaves a malformed setup retryable and accepts the next successful write", () => {
+  const failure = new SidebarFolderPatchError("folder", "own_parent");
+  expect(
+    commitFolderSetup({}, () => {
+      throw failure;
+    }),
+  ).toBe(false);
+  const commits: TreePatch[] = [];
+  expect(
+    commitFolderSetup({}, (patch) => {
+      commits.push(patch);
+    }),
+  ).toBe(true);
+  expect(commits).toEqual([{}]);
 });

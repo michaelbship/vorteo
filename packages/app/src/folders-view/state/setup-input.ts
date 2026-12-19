@@ -12,6 +12,7 @@ export interface RawDaemon {
 interface SetupInput {
   serverId: string;
   daemons: readonly RawDaemon[];
+  offlineServerIds?: ReadonlySet<string>;
 }
 
 interface SetupProjection {
@@ -19,12 +20,31 @@ interface SetupProjection {
   spaces: SetupSpace[];
 }
 
-export function setupInputForDaemon({ serverId, daemons }: SetupInput): SetupProjection {
+export function setupInputForDaemon({
+  serverId,
+  daemons,
+  offlineServerIds,
+}: SetupInput): SetupProjection | null {
   const daemon = daemons.find((entry) => entry.serverId === serverId);
   if (!daemon) return { projects: [], spaces: [] };
 
-  const workspaces = Array.from(daemon.workspaces);
-  const sessions = daemons.map((entry) => (entry === daemon ? { ...entry, workspaces } : entry));
+  const allWorkspaces = Array.from(daemon.workspaces);
+  const workspaces = allWorkspaces.filter(
+    (workspace) =>
+      !(
+        workspace.background ||
+        workspace.factoryMembership ||
+        workspace.projectSystem ||
+        workspace.systemMembership
+      ),
+  );
+  for (const workspace of workspaces) {
+    const owner = workspace.projectMembership?.environmentOwner;
+    if (owner && offlineServerIds?.has(owner.serverId)) return null;
+  }
+  const sessions = daemons.map((entry) =>
+    entry === daemon ? { ...entry, workspaces: allWorkspaces } : entry,
+  );
   const structure = buildWorkspaceStructureProjects({ sessions });
   const projectBySpace = new Map(
     structure.flatMap((project) => project.workspaceKeys.map((key) => [key, project] as const)),
@@ -32,12 +52,6 @@ export function setupInputForDaemon({ serverId, daemons }: SetupInput): SetupPro
   const projects = new Map<string, SetupProject>();
   const spaces: SetupSpace[] = [];
   for (const workspace of workspaces) {
-    const hidden =
-      workspace.background ||
-      workspace.factoryMembership ||
-      workspace.projectSystem ||
-      workspace.systemMembership;
-    if (hidden) continue;
     const project = projectBySpace.get(`${serverId}:${workspace.id}`);
     if (!project) continue;
 

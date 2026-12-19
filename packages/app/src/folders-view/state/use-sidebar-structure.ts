@@ -6,19 +6,34 @@ import {
   type SidebarAuthorityAnswer,
   type SidebarStructure,
 } from "@/folders-view/model/structure";
+import { readExecutionInstallation } from "@/execution-installation/policy";
+import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSessionStore } from "@/stores/session-store";
+import { resolveSidebarAuthorityId } from "./sidebar-authority";
 import { recordSidebarAuthorityAnswer, useSidebarStructureMemory } from "./structure-memory-store";
 
 export function useSidebarStructure(): SidebarStructure {
   const demo = isDemoSession() || isIsolatedDemoPreview;
-  const serverId = useSidebarSyncStatus((state) => state.serverId);
+  const discovered = useSidebarSyncStatus((state) => state.serverId);
+  const installationHost = readExecutionInstallation()?.environments.find(
+    (host) => host.kind === "host",
+  )?.serverId;
+  const publishedHost = installationHost ?? discovered;
+  const hosts = useHosts();
+  const registryLoaded = useHostRegistryLoaded();
+  const rememberedHost = useSidebarStructureMemory((state) => state.authorityId);
+  const serverId = resolveSidebarAuthorityId({
+    discovered: publishedHost,
+    remembered: rememberedHost,
+    registered: hosts.map((host) => host.serverId),
+  });
   const serverInfo = useSessionStore((state) =>
-    serverId ? state.sessions[serverId]?.serverInfo : undefined,
+    publishedHost ? state.sessions[publishedHost]?.serverInfo : undefined,
   );
   const memory = useSidebarStructureMemory((state) => state.memory);
   let authority: SidebarAuthorityAnswer;
-  if (!serverId) authority = { kind: "none" };
+  if (!serverId && registryLoaded && hosts.length === 0) authority = { kind: "none" };
   else if (!serverInfo) authority = { kind: "waiting" };
   else authority = { kind: "answered", features: serverInfo.features };
 
@@ -26,7 +41,12 @@ export function useSidebarStructure(): SidebarStructure {
   const authorityKind = authority.kind;
   useEffect(() => {
     if (serverId && authorityKind === "answered") {
-      recordSidebarAuthorityAnswer(serverId, { kind: "answered", features: { threadFolders } });
+      void recordSidebarAuthorityAnswer(serverId, {
+        kind: "answered",
+        features: { threadFolders },
+      }).catch((error: unknown) => {
+        console.error("[FolderSidebar] capability memory could not be saved", error);
+      });
     }
   }, [serverId, authorityKind, threadFolders]);
 

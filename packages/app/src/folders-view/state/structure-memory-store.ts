@@ -1,28 +1,10 @@
-import { create } from "zustand";
-import { persist } from "zustand/middleware";
-import { z } from "zod";
-import {
-  rememberSidebarStructure,
-  type SidebarAuthorityAnswer,
-} from "@/folders-view/model/structure";
 import AsyncStorage from "@/storage/app-storage";
-import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { createSidebarStructureMemory } from "./sidebar-structure-memory";
 
-const StructureMemorySchema = z.object({ memory: z.record(z.string(), z.boolean()) });
+const sidebarStructureMemory = createSidebarStructureMemory(AsyncStorage);
+export const useSidebarStructureMemory = sidebarStructureMemory.store;
+export const recordSidebarAuthorityAnswer = sidebarStructureMemory.recordAnswer;
 
-export const useSidebarStructureMemory = create<z.infer<typeof StructureMemorySchema>>()(
-  persist(() => ({ memory: {} }), {
-    name: "sidebar-structure-memory",
-    storage: createValidatedPersistStorage(AsyncStorage, StructureMemorySchema),
-    version: 1,
-  }),
-);
-
-export function recordSidebarAuthorityAnswer(
-  serverId: string,
-  authority: SidebarAuthorityAnswer,
-): void {
-  const { memory } = useSidebarStructureMemory.getState();
-  const next = rememberSidebarStructure(memory, serverId, authority);
-  if (next !== memory) useSidebarStructureMemory.setState({ memory: next });
-}
+void sidebarStructureMemory.hydrated.catch((error: unknown) => {
+  console.error("[FolderSidebar] capability memory could not be saved", error);
+});

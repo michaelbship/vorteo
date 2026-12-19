@@ -84,3 +84,22 @@ it("projects an ordinary Space with the sidebar's Project key", () => {
     ],
   });
 });
+
+it("keeps the daemon eligible for setup while a registered owner is offline", () => {
+  const mirror = space("mirror", {
+    projectMembership: {
+      key: "redwood",
+      name: "Redwood Homes",
+      environmentOwner: { serverId: "host-b", workspaceId: "owner" },
+    },
+  });
+  const daemons = [daemon(host, [mirror]), daemon("host-b", [space("owner")])];
+  const input = { serverId: host, daemons, offlineServerIds: new Set(["host-b"]) };
+  expect(setupInputForDaemon(input)).toBeNull();
+  expect(
+    setupInputForDaemon({
+      serverId: host,
+      daemons: [daemon(host, [mirror]), daemon("host-b", [])],
+    }),
+  ).toMatchObject({ spaces: [{ id: "mirror" }] });
+});
