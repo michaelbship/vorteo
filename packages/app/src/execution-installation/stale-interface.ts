@@ -55,3 +55,28 @@ export function interfaceIdentityKey(identity: InterfaceIdentity): string {
     ? `live:${identity.head}`
     : `static:${[...identity.entries].sort().join(",")}`;
 }
+
+/** A served interface that differs from this tab, and when the tab first saw it. */
+export interface InterfaceSuspicion {
+  key: string;
+  since: number;
+}
+
+/**
+ * Records that the served interface differs and says how long until that counts: `waitMs` is
+ * zero once the same interface has differed for the whole delay.
+ *
+ * Elapsed time decides, never the number of checks. A tab shown again checks at once, and that
+ * early look must not stand in for the wait that lets Fast Refresh bring a healthy tab current.
+ */
+export function suspectInterface(
+  previous: InterfaceSuspicion | null,
+  key: string,
+  now: number,
+  confirmAfterMs: number,
+): { suspicion: InterfaceSuspicion; waitMs: number } {
+  // A different interface, or a clock set backwards, starts the wait again.
+  const suspicion =
+    previous && previous.key === key && now >= previous.since ? previous : { key, since: now };
+  return { suspicion, waitMs: Math.max(0, suspicion.since + confirmAfterMs - now) };
+}

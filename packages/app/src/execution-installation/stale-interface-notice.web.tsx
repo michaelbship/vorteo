@@ -7,14 +7,17 @@ import {
   isInterfaceBehind,
   isStaticInterfaceScript,
   servedInterfaceIdentity,
+  suspectInterface,
   type InterfaceIdentity,
+  type InterfaceSuspicion,
 } from "./stale-interface";
 
 /** A visible tab asks this often; the answer is one small page from its own origin. */
 const CHECK_INTERVAL_MS = 60_000;
 /**
- * A change must be seen twice before the tab says anything. A healthy Live dev tab receives a
- * new revision through Fast Refresh moments after the coordinator starts serving it.
+ * A change must still be there this long after it was first seen before the tab says anything.
+ * A healthy Live dev tab receives a new revision through Fast Refresh moments after the
+ * coordinator starts serving it.
  */
 const CONFIRM_DELAY_MS = 20_000;
 
@@ -49,7 +52,7 @@ async function fetchServedIdentity(signal: AbortSignal): Promise<InterfaceIdenti
 }
 
 /**
- * Names the served interface once it has differed from this tab on two consecutive checks.
+ * Names the served interface once it has differed from this tab for the whole confirmation delay.
  * An unreachable installation or an unreadable page changes nothing; a matching page clears it.
  */
 function useChangedInterface(): string | null {
@@ -58,7 +61,7 @@ function useChangedInterface(): string | null {
     if (!/^https?:$/.test(location.protocol)) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let suspect: string | null = null;
+    let suspicion: InterfaceSuspicion | null = null;
     let checking = false;
 
     /** Returns how long to wait before asking again. */
@@ -66,17 +69,17 @@ function useChangedInterface(): string | null {
       const served = await fetchServedIdentity(controller.signal);
       if (!served || controller.signal.aborted) return CHECK_INTERVAL_MS;
       if (!isInterfaceBehind(loadedInterfaceIdentity(), served)) {
-        suspect = null;
+        suspicion = null;
         setChanged(null);
         return CHECK_INTERVAL_MS;
       }
       const key = interfaceIdentityKey(served);
-      if (key === suspect) {
-        setChanged(key);
-        return CHECK_INTERVAL_MS;
-      }
-      suspect = key;
-      return CONFIRM_DELAY_MS;
+      const seen = suspectInterface(suspicion, key, Date.now(), CONFIRM_DELAY_MS);
+      suspicion = seen.suspicion;
+      // Too soon to say, as when the tab was hidden and shown again: finish the wait first.
+      if (seen.waitMs > 0) return seen.waitMs;
+      setChanged(key);
+      return CHECK_INTERVAL_MS;
     }
 
     async function check() {
