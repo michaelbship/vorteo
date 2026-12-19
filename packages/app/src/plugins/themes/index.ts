@@ -112,6 +112,16 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
   shape: shapeSchema.optional(),
   chrome: z.enum(["floating", "docked"]).optional(),
   affordance: z.enum(["stock", "hairline"]).optional(),
+  // All five shades or none: a partial set would leave levels the theme never chose.
+  depth: z
+    .object({
+      install: hexColorSchema,
+      workspace: hexColorSchema,
+      thread: hexColorSchema,
+      card: hexColorSchema,
+      subagent: hexColorSchema,
+    })
+    .optional(),
 });
 
 export interface PluginThemeOption {
@@ -260,7 +270,7 @@ function buildPluginTheme(contribution: PluginThemeContribution): Theme {
     contribution.appearance === "light"
       ? buildLightPluginTheme(contribution)
       : buildDarkPluginTheme(contribution);
-  return finishTheme(refinePluginTheme(base, contribution));
+  return finishTheme(refinePluginTheme(base, contribution), contribution.depth);
 }
 
 /**

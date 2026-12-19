@@ -433,7 +433,12 @@ function SubagentsGroup({
   return (
     <View testID={`subagents-group-${kind}`} style={inline && cardGridGroupStyle}>
       {inline ? (
-        <TaskCard flushBody bodyVisible={expanded || Boolean(resultLine)} testID={cardTestID}>
+        <TaskCard
+          depth="subagent"
+          flushBody
+          bodyVisible={expanded || Boolean(resultLine)}
+          testID={cardTestID}
+        >
           <TaskCardHeader>{header}</TaskCardHeader>
 
           {body ?? resultLine}

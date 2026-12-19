@@ -103,6 +103,19 @@ export interface PluginThemeStatusColors {
 }
 
 /**
+ * Five surface shades, from the outside of the app to the innermost card: the window (`install`),
+ * the sidebar and tab row (`workspace`), the conversation (`thread`), a card (`card`) and a card
+ * inside a card, such as a helper's (`subagent`). All five are required together.
+ */
+export interface PluginThemeDepthColors {
+  install: string;
+  workspace: string;
+  thread: string;
+  card: string;
+  subagent: string;
+}
+
+/**
  * Desktop chrome sizes in CSS pixels. Each field is optional and may only shrink its default:
  * heights stay between 24 and the default, the header stays at least 28 and as tall as the
  * controls and tabs inside it, and radii and tab spacing stay between 0 and the default. Touch and
@@ -166,6 +179,11 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
    * a quiet 1px frame at rest, and passive counts and badges go flat.
    */
   affordance?: "stock" | "hairline";
+  /**
+   * Declared depth shades. Cards take the shade of their level and, in light themes, a soft lift.
+   * Left out, every level keeps the surface it has today and every card the one card surface.
+   */
+  depth?: PluginThemeDepthColors;
 }
 
 export interface PluginAttachmentSourceContribution<Text extends PluginText = string> {

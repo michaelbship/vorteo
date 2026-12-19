@@ -46,6 +46,27 @@ const testTheme = {
     },
   },
   borderWidth: { 1: 1 },
+  // A theme without declared depth, as every built-in theme is.
+  chrome: "floating",
+  affordance: "stock",
+  depth: {
+    declared: false,
+    cardShadow: {
+      shadowColor: "transparent",
+      shadowOffset: { width: 0, height: 0 },
+      shadowRadius: 0,
+      elevation: 0,
+    },
+    subagentShadow: {
+      shadowColor: "transparent",
+      shadowOffset: { width: 0, height: 0 },
+      shadowRadius: 0,
+      elevation: 0,
+    },
+    cardWebBoxShadow: "none",
+    subagentWebBoxShadow: "none",
+    tabWebBoxShadow: "none",
+  },
   shape: {
     panelRadius: 16,
     controlRadius: 16,

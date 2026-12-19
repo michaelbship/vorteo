@@ -53,8 +53,11 @@ import {
   TASK_CARD_TOUCH_ROW_HEIGHT,
   TASK_CARD_BOTTOM_INSET,
   TaskCardHeaderHoverContext,
+  taskCardDepthSurfaceStyle,
   taskCardStyles,
 } from "./task-card-styles";
+import type { SurfaceDepthLevel } from "@/styles/depth";
+import { useIsDepthDeclared } from "@/appearance/shape";
 
 function CardSurfaceContext({
   report,
@@ -198,8 +201,11 @@ function TaskCardView({
   children,
   testID,
   style,
+  depth,
 }: {
   insets?: number;
+  /** The card's level when the theme declares depth, `card` by default; a card inside a card is `subagent`. */
+  depth?: SurfaceDepthLevel;
   /** List rows own their horizontal alignment with header actions. */
   flushBody?: boolean;
   bodyVisible?: boolean;
@@ -214,6 +220,7 @@ function TaskCardView({
   style?: StyleProp<ViewStyle>;
 }) {
   const { tile, setWidth, rootStyle, onOrderLayout } = useCardTile(bodyVisible);
+  const depthDeclared = useIsDepthDeclared();
   const compact = tile.compact;
   const divider = useScrollDivider();
   const { inset: panelInset, onLayout: onPanelLayout } = usePanelSpacing();
@@ -327,7 +334,12 @@ function TaskCardView({
           ref={divider.ref}
           testID={testID}
           onLayout={onLayout}
-          style={[taskCardStyles.surface, style, { minHeight: 0, flex: 1, overflow: "hidden" }]}
+          style={[
+            taskCardStyles.surface,
+            taskCardDepthSurfaceStyle(depth, depthDeclared),
+            style,
+            { minHeight: 0, flex: 1, overflow: "hidden" },
+          ]}
         >
           <View style={taskCardStyles.scrollContent}>
             <View
@@ -439,14 +451,20 @@ function ContentTaskCard({
   flushBody,
   flushFrame,
   bodyVisible = true,
+  depth,
 }: TaskCardProps) {
   const { inset, onLayout } = usePanelSpacing();
+  const depthDeclared = useIsDepthDeclared();
   const bodyInset = flushFrame ? 0 : (flushBody ? 0 : TASK_CARD_BODY_INSET) + inset;
   const parts = Children.toArray(children);
   const isHeader = (part: ReactNode) => isValidElement(part) && part.type === TaskCardHeader;
   return (
     <Animated.View entering={cardEnter} exiting={cardExit} style={contentCardStyle}>
-      <View testID={testID} onLayout={onLayout} style={[taskCardStyles.surface, style]}>
+      <View
+        testID={testID}
+        onLayout={onLayout}
+        style={[taskCardStyles.surface, taskCardDepthSurfaceStyle(depth, depthDeclared), style]}
+      >
         <View
           testID={testID ? `${testID}-header` : undefined}
           style={[

@@ -1328,15 +1328,16 @@ These optional colors refine tones the palette otherwise derives. Omit any you d
 
 Further optional fields change more than color:
 
-| Field          | Values                                       | Effect                                                                                                                    |
-| -------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `status`       | `{ success, danger, warning, merged }` hexes | Replaces the status family. Badge tints derive from it.                                                                   |
-| `signalMarks`  | `"muted"` (default) or `"colored"`           | Colors diff stats, CI and service footnotes, the merged pull-request glyph and the context meter with the status family.  |
-| `projectIcons` | `"monochrome"` (default) or `"color"`        | Shows project icon artwork in its own colors.                                                                             |
-| `font`         | `"app"` (default) or `"system"`              | Uses the platform's interface font instead of Vorteo's.                                                                   |
-| `shape`        | Pixel sizes, each optional                   | Desktop chrome sizes; see the table below.                                                                                |
-| `chrome`       | `"floating"` (default) or `"docked"`         | Docked panels sit flush, separated by 1px lines, and the tab row and headers take the sidebar tone. Controls do not move. |
-| `affordance`   | `"stock"` (default) or `"hairline"`          | Hairline gives clickable controls a quiet 1px frame at rest and flattens passive counts and badges.                       |
+| Field          | Values                                                           | Effect                                                                                                                    |
+| -------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `status`       | `{ success, danger, warning, merged }` hexes                     | Replaces the status family. Badge tints derive from it.                                                                   |
+| `signalMarks`  | `"muted"` (default) or `"colored"`                               | Colors diff stats, CI and service footnotes, the merged pull-request glyph and the context meter with the status family.  |
+| `projectIcons` | `"monochrome"` (default) or `"color"`                            | Shows project icon artwork in its own colors.                                                                             |
+| `font`         | `"app"` (default) or `"system"`                                  | Uses the platform's interface font instead of Vorteo's.                                                                   |
+| `shape`        | Pixel sizes, each optional                                       | Desktop chrome sizes; see the table below.                                                                                |
+| `chrome`       | `"floating"` (default) or `"docked"`                             | Docked panels sit flush, separated by 1px lines, and the tab row and headers take the sidebar tone. Controls do not move. |
+| `affordance`   | `"stock"` (default) or `"hairline"`                              | Hairline gives clickable controls a quiet 1px frame at rest and flattens passive counts and badges.                       |
+| `depth`        | `{ install, workspace, thread, card, subagent }` hexes, all five | Shades from the window to the innermost card. Cards take their level's shade; light themes lift cards with a soft shadow. |
 
 Agent-state marks (the marks for Working, Needs you, Failed and the other thread states) keep the
 built-in status mark colours; a plugin theme cannot set them yet.

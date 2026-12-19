@@ -224,6 +224,24 @@ describe("Theme catalog", () => {
     }
   });
 
+  // The theme fields a plugin may set leave every built-in theme on its own look.
+  it("keeps every built-in theme floating, stock, without depth and with grey project icons", () => {
+    for (const option of THEME_OPTIONS) {
+      if (!("theme" in option)) continue;
+      const { theme } = option;
+      expect([theme.chrome, theme.affordance, theme.depth.declared], option.name).toEqual([
+        "floating",
+        "stock",
+        false,
+      ]);
+      // Project icons stay grey: the artwork filter is never switched off.
+      expect(theme.colors.artworkFilter).not.toBe("none");
+      expect(theme.colors.surfacePanel).toBe(theme.colors.surfaceSidebar);
+    }
+    // Starship Light's sidebar is its lighter tone, not the window's.
+    expect(lightTheme.colors.surfaceSidebar).toBe(lightTheme.colors.surface2);
+  });
+
   it("keeps working surfaces opaque and sidebar selection distinct", () => {
     for (const option of THEME_OPTIONS) {
       if (!("theme" in option)) continue;

@@ -40,6 +40,11 @@ const backdropColorMappings: Record<SurfaceBackdrop, (theme: Theme) => { color: 
   surfaceSidebar: (theme) => ({ color: theme.colors.surfaceSidebar }),
   surfaceSidebarHover: (theme) => ({ color: theme.colors.surfaceSidebarHover }),
   surfaceSidebarSelected: (theme) => ({ color: theme.colors.surfaceSidebarSelected }),
+  depthInstall: (theme) => ({ color: theme.colors.depthInstall }),
+  depthWorkspace: (theme) => ({ color: theme.colors.depthWorkspace }),
+  depthThread: (theme) => ({ color: theme.colors.depthThread }),
+  depthCard: (theme) => ({ color: theme.colors.depthCard }),
+  depthSubagent: (theme) => ({ color: theme.colors.depthSubagent }),
 };
 
 /** Fades trailing content into the surface beneath an absolutely overlaid action. */

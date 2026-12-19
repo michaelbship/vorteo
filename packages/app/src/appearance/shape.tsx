@@ -48,3 +48,12 @@ export function useIsHairlineAffordance(): boolean {
     useSyncExternalStore(subscribe, readThemeAffordance, () => "stock" as const) === "hairline"
   );
 }
+
+/** Whether the active theme declared its five depth shades. */
+export function readThemeDepthDeclared(): boolean {
+  return UnistylesRuntime.themeName ? UnistylesRuntime.getTheme().depth.declared : false;
+}
+
+export function useIsDepthDeclared(): boolean {
+  return useSyncExternalStore(subscribe, readThemeDepthDeclared, () => false);
+}

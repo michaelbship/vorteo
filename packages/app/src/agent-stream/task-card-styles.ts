@@ -1,5 +1,6 @@
 import { createContext } from "react";
 import { StyleSheet } from "react-native-unistyles";
+import type { SurfaceDepthLevel } from "@/styles/depth";
 import { FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
 import { hoverStyle } from "@/styles/hover";
 import {
@@ -30,6 +31,31 @@ export const taskCardStyles = StyleSheet.create((theme) => {
   };
   return {
     surface,
+    // A card's level, applied only when the theme declares depth (see `taskCardDepthSurfaceStyle`).
+    surfaceInstall: {
+      backgroundColor: theme.colors.depthInstall,
+      borderColor: theme.colors.depthInstallBorder,
+    },
+    surfaceWorkspace: {
+      backgroundColor: theme.colors.depthWorkspace,
+      borderColor: theme.colors.depthWorkspaceBorder,
+    },
+    surfaceThread: {
+      backgroundColor: theme.colors.depthThread,
+      borderColor: theme.colors.border,
+    },
+    surfaceCard: {
+      backgroundColor: theme.colors.depthCard,
+      borderColor: theme.colors.depthCardBorder,
+      ...theme.depth.cardShadow,
+      _web: { boxShadow: theme.depth.cardWebBoxShadow },
+    },
+    surfaceSubagent: {
+      backgroundColor: theme.colors.depthSubagent,
+      borderColor: theme.colors.depthSubagentBorder,
+      ...theme.depth.subagentShadow,
+      _web: { boxShadow: theme.depth.subagentWebBoxShadow },
+    },
     // TaskCard adds the shared width-adaptive inset around headers and body content.
     scrollContent: { minHeight: 0, flexShrink: 1 },
     bodyContent: {
@@ -126,3 +152,24 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     },
   };
 });
+
+/**
+ * The surface of a card at a depth level (`card` when unset), over `taskCardStyles.surface`. Null unless the theme
+ * declares depth, so a theme without it paints every card the same, whatever its level.
+ */
+export function taskCardDepthSurfaceStyle(depth: SurfaceDepthLevel | undefined, declared: boolean) {
+  if (!declared) return null;
+  switch (depth) {
+    case "install":
+      return taskCardStyles.surfaceInstall;
+    case "workspace":
+      return taskCardStyles.surfaceWorkspace;
+    case "thread":
+      return taskCardStyles.surfaceThread;
+    case "card":
+    case undefined:
+      return taskCardStyles.surfaceCard;
+    case "subagent":
+      return taskCardStyles.surfaceSubagent;
+  }
+}

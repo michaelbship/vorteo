@@ -6,6 +6,7 @@ import {
 import { hexColorWithAlpha, opaqueHexColor } from "@/utils/color";
 import { Platform } from "react-native";
 import { resolveAppearanceFont } from "./appearance-font";
+import { resolveThemeDepth, type DeclaredDepth } from "./depth";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/colors";
 
 /** Internal rules retain the border hue at just over half its opacity. */
@@ -1032,17 +1033,31 @@ function affordanceColors(base: BaseTheme) {
 }
 
 /**
- * Adds the tokens derived from the final palette, after built-in or plugin overrides. Web
- * stylesheets receive CSS variables in place of colour strings, so a stylesheet cannot parse a
- * colour or append alpha digits to it; anything that needs real channels is computed here and
- * read by name. Each value is what its reader computed in place before.
+ * Adds the tokens derived from the final palette, after built-in or plugin overrides: the
+ * resting colours of the shared controls, the five depth shades (aliases of the theme's own
+ * surfaces unless it declares depth) and the translucent colours. Web stylesheets receive CSS
+ * variables in place of colour strings, so a stylesheet cannot parse a colour or append alpha
+ * digits to it; anything that needs real channels is computed here and read by name. Each
+ * translucent value is what its reader computed in place before.
  */
-export function finishTheme<T extends BaseTheme>(base: T) {
+export function finishTheme<T extends BaseTheme>(base: T, declaredDepth?: DeclaredDepth) {
   const { colors } = base;
+  const { depth, colors: depthColors } = resolveThemeDepth({
+    colorScheme: base.colorScheme,
+    declared: declaredDepth,
+    surface0: colors.surface0,
+    surfaceSidebar: colors.surfaceSidebar,
+    surfacePanel: colors.surfacePanel,
+    border: colors.border,
+  });
   return {
     ...base,
+    depth,
     colors: {
       ...colors,
+      ...depthColors,
+      // A theme that declares depth paints its workspace surface in the workspace shade.
+      surfaceWorkspace: declaredDepth ? depthColors.depthWorkspace : colors.surfaceWorkspace,
       ...affordanceColors(base),
       // Blockquote text: the foreground at 80%.
       markdownQuote: `${opaqueHexColor(colors.foreground)}cc`,

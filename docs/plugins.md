@@ -853,7 +853,13 @@ controls exist or where. `affordance: "hairline"` gives clickable controls a qui
 rest and flattens passive counts and badges; the shared controls read their resting colours from
 derived tokens (`buttonOutlineBorder`, `countBadgeBackground` and the like) whose stock values are
 what they painted before. Layout code reads both through `useIsDockedChrome()` and
-`useIsHairlineAffordance()`. Every field defaults to the value the palette derived before,
+`useIsHairlineAffordance()`. `depth` declares five surface shades, from the outside of the app
+to the innermost card (`install`, `workspace`, `thread`, `card`, `subagent`), all five or none.
+With it, a task card takes the shade of its level (`TaskCard`'s `depth` prop, `card` unless a
+card sits inside another, such as a helper's), light themes lift cards and the active tab with a
+soft shadow, and the workspace surface takes the `workspace` shade. Without it the five
+`depth*` tokens alias the theme's own surfaces and every card keeps the one card surface, whatever
+its level. Every field defaults to the value the palette derived before,
 so existing plugins render unchanged. The parser drops fields it does not know at every level, so a
 theme that only adds fields still loads with the fields this version supports; a new option for an
 existing field or a value outside this version's bounds still fails it. Every installed theme is

@@ -225,6 +225,63 @@ describe("plugin theme palettes", () => {
     expect(theme.colors.countBadgeBackground).toBe("transparent");
   });
 
+  it("paints declared depth shades and lifts light cards; without depth every level keeps today's surface", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect(plain.depth.declared).toBe(false);
+    expect(plain.depth.cardShadow.elevation).toBe(0);
+    expect(plain.colors).toMatchObject({
+      depthInstall: plain.colors.surfaceSidebar,
+      depthWorkspace: plain.colors.surfaceSidebar,
+      depthThread: plain.colors.surface0,
+      depthCard: plain.colors.surfacePanel,
+      depthSubagent: plain.colors.surfacePanel,
+      depthCardBorder: plain.colors.border,
+    });
+
+    const shades = {
+      install: "#11111b",
+      workspace: "#181825",
+      thread: "#1e1e2e",
+      card: "#313244",
+      subagent: "#45475a",
+    };
+    const dark = collectPluginThemes([installed("host-a", [{ ...MOCHA, depth: shades }])], hosts)[0]
+      .theme;
+    expect(dark.depth.declared).toBe(true);
+    const levels = [
+      dark.colors.depthInstall,
+      dark.colors.depthWorkspace,
+      dark.colors.depthThread,
+      dark.colors.depthCard,
+      dark.colors.depthSubagent,
+    ];
+    expect(levels).toEqual(Object.values(shades));
+    expect(dark.colors.surfaceWorkspace).toBe(shades.workspace);
+    expect(dark.depth.cardShadow.elevation).toBe(0);
+
+    const light = collectPluginThemes(
+      [
+        installed("host-a", [
+          {
+            ...LATTE,
+            depth: {
+              install: "#dce0e8",
+              workspace: "#e6e9ef",
+              thread: "#eff1f5",
+              card: "#ffffff",
+              subagent: "#ffffff",
+            },
+          },
+        ]),
+      ],
+      hosts,
+    )[0].theme;
+    expect(light.depth.cardShadow.elevation).toBeGreaterThan(0);
+    // A white card on a white card keeps an outline.
+    expect(light.colors.depthSubagentBorder).not.toBe(light.colors.border);
+  });
+
   // Every installed theme is built while the app renders, selected or not, so a theme that
   // cannot build must not take the interface down with it.
   it("builds every hex form the schema accepts, and a theme that cannot build fails only itself", () => {
@@ -317,6 +374,10 @@ describe("plugin theme palettes", () => {
     // A word this version does not know still fails the theme.
     expect(() => parsePluginThemeContribution({ ...MOCHA, chrome: "sunken" })).toThrow();
     expect(() => parsePluginThemeContribution({ ...MOCHA, affordance: "outlined" })).toThrow();
+    // Depth is all five shades or none.
+    expect(() =>
+      parsePluginThemeContribution({ ...MOCHA, depth: { install: "#000000", card: "#111111" } }),
+    ).toThrow();
   });
 
   it("derives a complete light theme from the same palette contract", () => {
