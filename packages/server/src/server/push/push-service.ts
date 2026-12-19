@@ -7,6 +7,12 @@ export interface PushPayload {
   data?: Record<string, unknown>;
   /** Require Expo to accept the notification for at least one registered device. */
   requireAcceptance?: boolean;
+  /**
+   * Delivers at the highest priority the platforms give an ordinary app: immediate on Android,
+   * and time-sensitive on iOS, which shows through Focus where the app holds that entitlement
+   * and as a normal alert where it does not. Never iOS "critical", which needs Apple's approval.
+   */
+  urgent?: boolean;
 }
 
 interface ExpoPushMessage {
@@ -15,6 +21,8 @@ interface ExpoPushMessage {
   body: string;
   data?: Record<string, unknown>;
   sound?: "default";
+  priority?: "high";
+  interruptionLevel?: "time-sensitive";
 }
 
 const expoTicket = z.discriminatedUnion("status", [
@@ -56,6 +64,9 @@ export class PushService {
       body: payload.body,
       data: payload.data,
       sound: "default",
+      ...(payload.urgent
+        ? { priority: "high" as const, interruptionLevel: "time-sensitive" as const }
+        : {}),
     }));
 
     // Batch tokens (max 100 per request per Expo limits)

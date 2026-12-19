@@ -14,6 +14,7 @@ import { RestartHoldError } from "./agent/restart-hold.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
+import { SignedOutAccounts } from "./agent/sign-in/signed-out-accounts.js";
 import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
 import { readStartupAccountOrderMoves } from "./agent/account-order/moves-file.js";
 import { readStartupPaidUsage } from "./agent/account-order/paid-usage-file.js";
@@ -1238,6 +1239,8 @@ export async function createPaseoDaemon(
           logger.warn({ providerId }, "Installation account provider catalog refresh is pending");
         });
     },
+    // Fires only for requests after startup, once the signed-out accounts exist.
+    onSignInReplaced: (providerId) => signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
     // A key delivered again, such as the owner saving it again, reopens a cached rejection here.
     onGatewayKeyDelivered: (providerId) => providerSnapshotManager.gatewayKeyDelivered(providerId),
   });
@@ -1575,8 +1578,34 @@ export async function createPaseoDaemon(
     { staleQuotaPausesReleased },
     "Released quota pauses on accounts that are not limited",
   );
+  // The accounts whose sign-in died. Usage checks feed it, and everything that sends work on
+  // its own asks it through the quota gate, so one dead sign-in costs one failed turn.
+  const signedOutAccounts = await SignedOutAccounts.open({
+    file: path.join(config.paseoHome, "signed-out-accounts.json"),
+    logger,
+    onSignedOut: (account, agentId) => {
+      if (!wsServer) {
+        logger.warn(
+          { provider: account.provider },
+          "Account signed out before notifications were ready; no alert was sent",
+        );
+        return;
+      }
+      void wsServer.pushAccountSignedOut({ provider: account.provider, agentId });
+      // The next usage check is taken fresh, so it can see the account without its sign-in
+      // and later see it work again.
+      providerUsageService.invalidate(account.provider);
+    },
+    onSignedIn: (provider) => {
+      providerUsageService.invalidate(provider);
+      void accountQuotaGate.recheckWaitingAgents(provider);
+      notifyScheduleQuotaRecovered?.(provider);
+    },
+  });
   const providerUsageService = new ProviderUsageService({
     logger,
+    onReadings: (readings) => signedOutAccounts.observeUsage(readings),
+    overlay: (reading) => signedOutAccounts.overlay(reading),
     // A provider out of use gets no built-in reader, so its account is never read.
     getProviderConfigs: () =>
       withProvidersOff(
@@ -1605,6 +1634,7 @@ export async function createPaseoDaemon(
     readHeldThreads: (provider) => agentManager.readHeldThreadsForProvider(provider),
     resolveProviderType: (provider) => agentManager.resolveProviderType(provider),
     onQueueWake: (agentId) => agentManager.wakeMessageQueue(agentId),
+    isSignedOut: (provider) => signedOutAccounts.isSignedOut(provider),
     onProviderRecovered: (provider) => {
       notifyScheduleQuotaRecovered?.(provider);
     },
@@ -1623,6 +1653,7 @@ export async function createPaseoDaemon(
     (provider) =>
       daemonConfigStore.get().providers?.[provider]?.autoResumeAfterUsageLimit !== false,
   );
+  agentManager.setSignedOutAccounts(signedOutAccounts);
   agentManager.setUsageLimitObserver((provider, stop, model) => {
     providerUsageService.recordUsageLimitStop(provider, stop);
     providerUsageService.invalidate(provider);
@@ -3165,6 +3196,8 @@ export async function createPaseoDaemon(
                   readAccountOrderStatus(accountOrderTurns, model),
                 // The owner's app launches route through the session's own create path.
                 readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
+                onAccountConnected: (providerId) =>
+                  signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
               },
               workspaceAutoName,
               workspaceRuntimeStore,

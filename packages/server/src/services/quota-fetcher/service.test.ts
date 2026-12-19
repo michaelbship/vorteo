@@ -307,6 +307,34 @@ describe("ProviderUsageService", () => {
     expect(refreshed.providers[0]?.windows[0]?.usedPct).toBe(2);
   });
 
+  // The sign-out registry counts consecutive refused checks, so a cached reading served twice
+  // must reach it once, and what it marks must reach every reader.
+  it("reports each fetched reading once and hands out the marked reading", async () => {
+    const observed: ProviderUsage[][] = [];
+    const usage: ProviderUsage = {
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    };
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      cacheTtlMs: 60_000,
+      fetchers: [usageFetcher(usage)],
+      onReadings: (readings) => observed.push([...readings]),
+      overlay: (reading) => ({ ...reading, authRecovery: { instructions: "Sign in again." } }),
+    });
+
+    await service.listUsage();
+    const cached = await service.listUsage();
+
+    expect(observed).toEqual([[usage]]);
+    expect(findProvider(cached, "claude").authRecovery).toEqual({
+      instructions: "Sign in again.",
+    });
+  });
+
   // Usage history is persisted state: it must survive a restart and stay bounded.
   it("records each window's usage over time and keeps it across restarts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "usage-history-"));

@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QuotaNotice, useLegacyQuotaRecovery } from "@/profile-switch/quota-notice";
+import type { ProviderUsage } from "@/provider-usage/types";
+import { SignedOutNotice } from "@/signed-out/notice";
 import { UsageLimitNotice } from "./notice";
 import { UsageLimitResumeSwitch } from "./account-switch";
 
@@ -19,6 +21,7 @@ const state = vi.hoisted(() => ({
   omitAgentMaps: false,
   hold: undefined as UsageLimitHold | undefined,
   accounts: [] as Array<{ provider: string; label: string }>,
+  usage: [] as ProviderUsage[],
   autoResume: undefined as boolean | undefined,
   setResume: vi.fn(),
   patchConfig: vi.fn(),
@@ -54,6 +57,7 @@ vi.mock("@/runtime/host-runtime", () => ({
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_serverId: string, feature: string) =>
     (feature === "usageLimitResume" && state.supported) ||
+    (feature === "signedOutAccountHold" && state.supported) ||
     (feature === "agentProfileSwitch" && state.canSwitchProfile),
 }));
 vi.mock("@/profile-switch/picker-request", () => ({
@@ -69,6 +73,17 @@ vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ entries: state.accounts }),
 }));
 vi.mock("@/hooks/use-action-error", () => ({ useReportActionError: () => state.reportError }));
+vi.mock("@/provider-usage/use-provider-usage", () => ({
+  providerUsageQueryKey: (serverId: string) => ["providerUsage", serverId],
+  useProviderUsage: () => ({ view: { kind: "ready", payload: { providers: state.usage } } }),
+}));
+vi.mock("@/provider-usage/reconnect-control", () => ({
+  ProviderReconnectControl: (props: { name: string }) => (
+    <button type="button" data-testid="signed-out-reconnect">
+      {`Reconnect ${props.name}`}
+    </button>
+  ),
+}));
 vi.mock("@/components/ui/switch", async () => {
   const { useCallback } = await import("react");
   function Switch(props: {
@@ -104,6 +119,7 @@ beforeEach(() => {
   state.hold = { stoppedAt: "2026-10-22T17:00:00.000Z", attempts: 0 };
   state.autoResume = undefined;
   state.accounts = [];
+  state.usage = [];
   vi.clearAllMocks();
   queryClient = new QueryClient();
   container = document.createElement("div");
@@ -270,4 +286,33 @@ it("opens a line for repeated stops without offering an account action", async (
   expect(find("quota-switch-account")).toBeNull();
   await act(async () => find("usage-limit-marker-toggle")?.click());
   expect(onExpandedChange).toHaveBeenCalledWith("stop-1", true);
+});
+
+// One notice per spot: the sign-out explains the stalled thread, so it replaces the usage limit.
+it("puts a signed-out account's reconnect notice in place of the usage limit notice", async () => {
+  // A new element each time, so the second render reads the changed usage.
+  const notice = () => (
+    <SignedOutNotice serverId="host" agentId="agent" queuedCount={3}>
+      <UsageLimitNotice serverId="host" agentId="agent" />
+    </SignedOutNotice>
+  );
+  const reading: ProviderUsage = {
+    providerId: "claude-work",
+    displayName: "Claude Work",
+    status: "available",
+    planLabel: null,
+    windows: [],
+  };
+  state.usage = [reading];
+  await render(notice());
+  expect(find("signed-out-notice")).toBeNull();
+  expect(find("usage-limit-notice")).not.toBeNull();
+
+  state.usage = [{ ...reading, authRecovery: { instructions: "Sign in again." } }];
+  await render(notice());
+  expect(find("usage-limit-notice")).toBeNull();
+  expect(find("signed-out-reconnect")?.textContent).toBe("Reconnect Claude Work");
+  expect(container.textContent).toContain("3 queued messages are held.");
+  await act(async () => find("signed-out-switch-account")?.click());
+  expect(state.requestProfilePicker).toHaveBeenCalledWith({ serverId: "host", agentId: "agent" });
 });

@@ -46,6 +46,7 @@ import {
   recordCodexRefreshRejection,
   type CodexAuthGeneration,
 } from "./codex/refresh-rejection.js";
+import { SIGN_IN_REQUIRED_CODE } from "../sign-in/signed-out-accounts.js";
 import { CodexLoginSession } from "./codex/login.js";
 import {
   getAgentStreamEventTurnId,
@@ -6594,6 +6595,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       // Capture the generation before this asynchronous write or any later turn starts.
       const message = isCodexRefreshRejection(event.error) ? event.error : event.diagnostic;
       void this.recordRefreshRejection(message, this.turnAuthGeneration);
+      // The sign-in itself is gone, so the daemon holds this account's other work too.
+      this.notifySubscribers({ ...event, code: event.code ?? SIGN_IN_REQUIRED_CODE });
+      return;
     }
     this.notifySubscribers(event);
   }

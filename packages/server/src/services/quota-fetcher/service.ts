@@ -49,6 +49,17 @@ export interface ProviderUsageServiceOptions {
   historyFile?: string | null;
   /** Replaces the history store; tests use it to hold the first load. */
   history?: ProviderUsageHistory;
+  /**
+   * Receives the readings each read actually took, as the providers reported them. Readings
+   * reused during a back-off or a minimum interval are left out, so each one is a new check.
+   */
+  onReadings?: (readings: readonly ProviderUsage[]) => void;
+  /**
+   * Adjusts each reading as it is handed out, without changing what is cached or logged. The
+   * daemon marks accounts it knows are signed out here, so the mark follows the account's
+   * current state rather than the moment of the reading.
+   */
+  overlay?: (reading: ProviderUsage) => ProviderUsage;
 }
 
 /** What one reader produced: a new reading, or "reuse the last one" while it waits. */
@@ -84,6 +95,8 @@ export class ProviderUsageService {
   private switchedOff: ReadonlySet<string> | undefined;
   /** Bumped when a provider's switch changes, so a reading started before then is not used. */
   private readonly switchEpochs = new Map<string, number>();
+  private readonly onReadings?: (readings: readonly ProviderUsage[]) => void;
+  private readonly overlay?: (reading: ProviderUsage) => ProviderUsage;
 
   /**
    * A provider switched off or on since the last read loses its cached list entry, its last
@@ -153,6 +166,8 @@ export class ProviderUsageService {
     this.logger = options.logger.child({ module: "provider-usage-service" });
     this.claudeLimitObservations = options.claudeLimitObservations ?? new ClaudeLimitObservations();
     this.getProviderConfigs = options.getProviderConfigs;
+    this.onReadings = options.onReadings;
+    this.overlay = options.overlay;
     this.getFetchers = options.fetchers
       ? () => options.fetchers as ProviderUsageFetcher[]
       : () =>
@@ -210,9 +225,14 @@ export class ProviderUsageService {
     this.forgetSwitchedProviders();
     const nowMs = this.now();
     if (this.cached && nowMs - this.cached.fetchedAtMs < this.cacheTtlMs) {
-      return this.cached.result;
+      return this.handOut(this.cached.result);
     }
     return null;
+  }
+
+  private handOut(result: ProviderUsageListResult): ProviderUsageListResult {
+    const { overlay } = this;
+    return overlay ? { ...result, providers: result.providers.map(overlay) } : result;
   }
 
   /**
@@ -232,11 +252,11 @@ export class ProviderUsageService {
       this.cached &&
       nowMs - this.cached.fetchedAtMs < this.cacheTtlMs
     ) {
-      return this.cached.result;
+      return this.handOut(this.cached.result);
     }
 
     if (this.inFlight) {
-      return this.inFlight;
+      return this.handOut(await this.inFlight);
     }
 
     const respectBackoff = options?.background === true || options?.forceRefresh !== true;
@@ -244,7 +264,7 @@ export class ProviderUsageService {
     const request = this.fetchFreshUsage(nowMs, respectBackoff, userRefresh);
     this.inFlight = request;
     try {
-      return await request;
+      return this.handOut(await request);
     } finally {
       if (this.inFlight === request) {
         this.inFlight = null;
@@ -296,6 +316,7 @@ export class ProviderUsageService {
     const current = (providerId: string) =>
       !switchedOff.has(providerId) && this.switchEpochs.get(providerId) === epochs.get(providerId);
     const fresh: ProviderUsage[] = [];
+    const taken: ProviderUsage[] = [];
     const providers = settled.flatMap((result, index) => {
       const fetcher = fetchers[index];
       if (!current(fetcher.providerId)) return [];
@@ -321,6 +342,7 @@ export class ProviderUsageService {
       }
       this.lastReading.set(fetcher.providerId, usage);
       this.lastFetchedAt.set(fetcher.providerId, nowMs);
+      taken.push(usage);
       if (this.updateBackoff(fetcher.providerId, usage, nowMs)) fresh.push(usage);
       return [usage];
     });
@@ -336,6 +358,11 @@ export class ProviderUsageService {
       providers: this.history.attach(providers, nowMs),
     };
     if (generation === this.generation) this.cached = { fetchedAtMs: nowMs, result };
+    try {
+      this.onReadings?.(taken);
+    } catch (error) {
+      this.logger.warn({ err: error }, "A usage readings observer failed");
+    }
     return result;
   }
 

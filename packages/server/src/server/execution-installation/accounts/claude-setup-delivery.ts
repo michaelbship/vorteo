@@ -29,6 +29,11 @@ export interface ClaudeSetupDeliveryResult {
   receipt: ClaudeSetupDeliveryReceipt;
   /** False when the delivery replayed an already-applied revision with the same digest. */
   changed: boolean;
+  /**
+   * True when this delivery stored a token other than the one already applied. Setup tokens are
+   * never refreshed, so a different one means the owner connected the account again.
+   */
+  replaced: boolean;
 }
 export interface ClaudeSetupDeliveryPorts {
   read(): ClaudeSetupDeliveryReceipt | null;
@@ -102,7 +107,9 @@ export class ClaudeSetupDeliveryService {
       await this.ports.authorize(delivery);
       const applied: ClaudeSetupDeliveryReceipt = { ...pending, phase: "applied" };
       this.ports.persist(applied);
-      return { receipt: applied, changed: !unchanged };
+      const replaced =
+        credential !== null && !(previous?.phase === "applied" && previous.digest === digest);
+      return { receipt: applied, changed: !unchanged, replaced };
     } catch {
       throw new ClaudeSetupDeliveryError();
     }

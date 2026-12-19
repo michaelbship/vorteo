@@ -5226,6 +5226,9 @@ export const ServerInfoStatusPayloadSchema = z
         heavyJobStatus: z.boolean().optional(),
         // COMPAT(usageLimitResume): added 2026-10-22; gate the usage-limit resume controls.
         usageLimitResume: z.boolean().optional(),
+        // COMPAT(signedOutAccountHold): added 2026-12-19, remove gate after 2027-06-19; the daemon holds a
+        // signed-out account's threads and marks its usage reading with `authRecovery`.
+        signedOutAccountHold: z.boolean().optional(),
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06; usage windows may carry `forecast`.
         providerUsageForecast: z.boolean().optional(),
         coordinatorBootstrapReview: z.boolean().optional(),

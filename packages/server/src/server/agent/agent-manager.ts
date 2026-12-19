@@ -168,6 +168,7 @@ import {
   USAGE_LIMIT_UNKNOWN_RESET_MS,
   type AccountQuotaCheck,
 } from "./usage-limit/account-quota-gate.js";
+import { SIGN_IN_REQUIRED_CODE, type SignedOutAccounts } from "./sign-in/signed-out-accounts.js";
 import { claudeModelFamily, quotaModelForThread } from "./account-pool/model-windows.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
@@ -1536,6 +1537,7 @@ export class AgentManager {
   // to close: store the pick on the thread's record, with an older-build-safe field.
   private readonly ownerPickedAccounts = new Map<string, string>();
   private accountQuotaGate: AccountQuotaGate | null = null;
+  private signedOutAccounts: SignedOutAccounts | null = null;
   private accountOrderTurnPreparer?: (agentId: string) => Promise<"ready" | "hold">;
   private accountOrderClosedThreads?: AccountOrderClosedThreads;
   /** One load per stop or hold episode keeps closed-thread checks from loading every pass. */
@@ -1561,6 +1563,11 @@ export class AgentManager {
   ): void {
     this.accountQuotaGate = gate;
     this.autoResumeEnabledLookup = autoResumeEnabled ?? null;
+  }
+
+  /** Turn outcomes report here, so a dead sign-in is held once and a working one is released. */
+  setSignedOutAccounts(accounts: SignedOutAccounts): void {
+    this.signedOutAccounts = accounts;
   }
 
   /** Writes a question the daemon owns on a thread, whether or not the thread is loaded. */
@@ -8263,7 +8270,9 @@ export class AgentManager {
             this.isRestartDraining() ||
             this.collectingRuntimes.has(agentId) ||
             this.automaticCloses.has(agentId) ||
-            this.stoppedRestartContinuations.has(agentId)
+            this.stoppedRestartContinuations.has(agentId) ||
+            // A signed-out account would only fail the restarted turn.
+            this.signedOutAccounts?.isSignedOut(agent.provider)
           )
             return false;
           return true;
@@ -12914,6 +12923,7 @@ export class AgentManager {
     }
 
     let terminalDisposition: ActiveTurnTerminalDisposition = "untracked";
+    const turnStartedAt = agent.activeTurnStartedAt;
     if (isTurnTerminalEvent(event)) {
       terminalDisposition = this.applyActiveTurnTerminal(
         agent,
@@ -12931,6 +12941,7 @@ export class AgentManager {
       isForegroundEvent,
       eventTurnId,
       terminalDisposition,
+      turnStartedAt,
       flags,
     });
     if (dispatchPromise) {
@@ -13022,6 +13033,7 @@ export class AgentManager {
     isForegroundEvent: boolean;
     eventTurnId: string | undefined;
     terminalDisposition: ActiveTurnTerminalDisposition;
+    turnStartedAt: Date | null;
     flags: StreamEventFlags;
   }): Promise<void> | undefined {
     const { agent, event, options, isForegroundEvent, eventTurnId, terminalDisposition, flags } =
@@ -13079,6 +13091,7 @@ export class AgentManager {
           eventTurnId,
           isForegroundEvent,
           terminalDisposition,
+          turnStartedAt: params.turnStartedAt,
           options,
         });
         return undefined;
@@ -13175,6 +13188,7 @@ export class AgentManager {
     eventTurnId: string | undefined;
     isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
+    turnStartedAt: Date | null;
     options: { fromHistory?: boolean } | undefined;
   }): void {
     const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition } = params;
@@ -13207,6 +13221,10 @@ export class AgentManager {
         delete agent.config.usageLimitHold;
         this.emitState(agent);
       }
+      this.signedOutAccounts?.reportTurnCompleted(
+        agent.provider,
+        terminalDisposition === "closed_current" ? params.turnStartedAt : null,
+      );
       void this.accountQuotaGate?.recheckWaitingAgents(agent.provider);
       this.confirmCarriedSession(agent, event.usage);
     }
@@ -13250,9 +13268,7 @@ export class AgentManager {
     if (!options?.fromHistory) {
       this.manualQuotaOverrideAgents.delete(agent.id);
     }
-    if (event.code === "quota_exhausted" && !options?.fromHistory) {
-      await this.holdForLiveUsageLimit(agent, event);
-    }
+    if (!options?.fromHistory) await this.holdAccountForTurnFailure(agent, event);
     // A capacity refusal ends this turn, but the session can accept its next prompt.
     // Leave it eligible for ordinary idle-thread review on the next eligible tick.
     const unavailable = event.code === "provider_unavailable";
@@ -13271,6 +13287,17 @@ export class AgentManager {
     if (!options?.fromHistory) this.noteCarriedTurnFailure(agent, event);
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
       this.emitState(agent);
+    }
+  }
+
+  /** Holds the account when a live turn failed at its usage limit or on a rejected sign-in. */
+  private async holdAccountForTurnFailure(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "turn_failed" }>,
+  ): Promise<void> {
+    if (event.code === "quota_exhausted") await this.holdForLiveUsageLimit(agent, event);
+    if (event.code === SIGN_IN_REQUIRED_CODE) {
+      this.signedOutAccounts?.reportTurnFailure(agent.provider, agent.id);
     }
   }
 

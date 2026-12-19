@@ -445,6 +445,14 @@ Clients use `provider.quota.get_observation.request` after checking `server_info
 
 Window occupancy and token activity do not establish gross daily consumption in quota percentage points. Missing consumption meters remain unavailable. Inspection is evidence for configuration; a launch still requires fresh quota checks, execution authority and a governed dispatch permit.
 
+### Signed-out accounts
+
+The daemon holds an account once its provider refuses the sign-in, and releases it on evidence that the sign-in works again. An adapter reports a refused sign-in by failing the live turn with `code: "sign_in_required"`. Set it only from a structured provider signal: Claude Code's `authentication_failed` reply tag, or a Codex refresh the token endpoint rejected. Never infer it from error wording, a missing credential file or a transport failure, because the hold pauses every queue on the account and alerts every device.
+
+A usage source reports the same thing by returning `authRecovery` on a fresh read. Two consecutive fresh reads are needed, since one 401 can be a refresh in flight. A cached reading is never evidence.
+
+The hold lifts when the daemon's own sign-in flow connects the account, when a setup-token delivery stores a different token, when a turn that started after the hold completes, or when a fresh usage read works again after usage had gone dark. A ready provider snapshot does not lift it. While an account is held, its usage reading is handed out with `authRecovery` so every client offers Reconnect, and the cache is left alone. Held accounts are saved in `signed-out-accounts.json` in the daemon home; the file names accounts and times and holds no credentials.
+
 ### Governed native process custody
 
 Governed session construction accepts a trusted process-custody binding. The
