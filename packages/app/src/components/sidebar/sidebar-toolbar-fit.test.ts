@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveSidebarToolbarBesideWindow,
   sidebarToolbarFit,
+  sidebarToolbarButtonSize,
   sidebarToolbarFixedControlsFit,
 } from "./sidebar-toolbar-fit";
 
@@ -59,5 +60,24 @@ describe("resolveSidebarToolbarBesideWindow", () => {
     expect(
       resolveSidebarToolbarBesideWindow({ toolbarWidth: 174, windowInset: 54, buttonSize: 28 }),
     ).toEqual({ inset: 54, fit: 1 });
+  });
+
+  // Hairline toolbars space their framed buttons apart, so the room beside the window buttons
+  // counts that gap per button, the same as the full-width fit. Touch targets keep no gap.
+  it("counts the hairline gap per button beside the window buttons", () => {
+    const hairline = sidebarToolbarButtonSize({ touch: false, controlHeight: 30, hairline: true });
+    expect(hairline).toBe(34);
+    // 242px measured, 54px for the window buttons: six 34px buttons do not fit, five do.
+    expect(
+      resolveSidebarToolbarBesideWindow({
+        toolbarWidth: 242,
+        windowInset: 54,
+        buttonSize: hairline,
+      })?.fit,
+    ).toBe(2);
+    const touch = sidebarToolbarButtonSize({ touch: true, controlHeight: 30, hairline: true });
+    expect(touch).toBe(44);
+    // The narrowest docked toolbar on a wide touch device still fits the three fixed controls.
+    expect(sidebarToolbarFixedControlsFit(140, touch)).toBe(true);
   });
 });

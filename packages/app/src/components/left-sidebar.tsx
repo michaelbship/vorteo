@@ -9,6 +9,7 @@ import {
 } from "./sidebar/sidebar-width";
 import {
   SidebarWorkspaceMetricsContext,
+  sidebarListWidth,
   sidebarWidthDuringResize,
   useWorkspaceRowMode,
 } from "./sidebar/workspace-row-budget";
@@ -89,6 +90,8 @@ import { CompactProjectRail } from "./sidebar/compact-project-rail";
 import {
   resolveSidebarToolbarBesideWindow,
   SIDEBAR_TOOLBAR_GROUP_GAP,
+  SIDEBAR_TOOLBAR_HAIRLINE_GAP,
+  sidebarToolbarButtonSize,
   sidebarToolbarFit,
 } from "./sidebar/sidebar-toolbar-fit";
 import { DOCKED_SIDEBAR_GAP, floatingPanelStyles } from "@/styles/floating-panel";
@@ -106,6 +109,7 @@ import {
 
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
+import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
@@ -147,16 +151,6 @@ import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 import { useCreateSidebarFolderAction } from "@/sidebar-folders/actions";
 import { ROOT_FOLDER_SCOPE } from "@/sidebar-folders/tree";
 import { focusSidebarProject } from "@/sidebar-focus/context";
-
-/** Space between a hairline toolbar's framed buttons. */
-const HAIRLINE_TOOLBAR_GAP = 4;
-
-/** The width one toolbar button takes; hairline toolbars space their framed buttons apart. */
-function sidebarToolbarButtonSize(touch: boolean, controlHeight: number, hairline: boolean) {
-  return (
-    (touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : controlHeight) + (hairline ? HAIRLINE_TOOLBAR_GAP : 0)
-  );
-}
 
 type SidebarTheme = Theme;
 
@@ -625,11 +619,11 @@ function SidebarToolbar({
   const hairline = useIsHairlineAffordance();
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
-  const toolbarButtonSize = sidebarToolbarButtonSize(
+  const toolbarButtonSize = sidebarToolbarButtonSize({
     touch,
-    theme.shape.sidebarControlHeight,
+    controlHeight: theme.shape.sidebarControlHeight,
     hairline,
-  );
+  });
   const toolbarWidth = useRef(width - SIDEBAR_TOOLBAR_GROUP_GAP * 2);
   const [fit, setFit] = useState(() =>
     sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
@@ -844,7 +838,7 @@ function SidebarToolbar({
             : [
                 styles.sidebarFooter,
                 styles.sidebarToolbar,
-                hairline && styles.sidebarToolbarHairline,
+                hairlineToolbarStyle(hairline, touch),
                 touch && styles.touchToolbar,
                 inlineUnistylesStyle({ paddingLeft: besideWindow.inset }),
               ]
@@ -1124,7 +1118,9 @@ function DesktopSidebarTopRow({
   children: ReactNode;
 }) {
   const touch = useVortonTouch();
-  const buttonSize = touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : controlHeight;
+  const hairline = useIsHairlineAffordance();
+  // The same size the full-width fit uses, so both leave room for the hairline gaps.
+  const buttonSize = sidebarToolbarButtonSize({ touch, controlHeight, hairline });
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const windowButtons = useOwnedWindowChromeObstruction("top-left");
   const browserButtons = useWindowChromeSource() === "browser" ? windowButtons : null;
@@ -1450,7 +1446,10 @@ function DesktopSidebar({
     );
   return (
     <SidebarPresentation
-      width={resizePressed ? measuredWidth : sidebarPresentationWidth(visibleSidebarWidth)}
+      width={sidebarListWidth(
+        resizePressed ? measuredWidth : sidebarPresentationWidth(visibleSidebarWidth),
+        twoPanel,
+      )}
       inset={compact ? 0 : spacingInset}
       height={desktopSidebarHeight}
       fontSize={titleFontSize}
@@ -1485,21 +1484,14 @@ function DesktopSidebar({
               />
             </>
           ) : (
-            <>
-              <DockedSidebarBox box={twoPanel ? "upper" : null}>{sidebarTop}</DockedSidebarBox>
-
-              <DockedSidebarBox box={twoPanel ? "lower" : null}>
-                <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
-                {twoPanel ? (
-                  <View style={styles.dockedFooter}>
-                    <SidebarBottomFooter surface="sidebar" />
-                  </View>
-                ) : null}
-              </DockedSidebarBox>
-            </>
+            <DesktopSidebarSections twoPanel={twoPanel}>
+              {sidebarTop}
+              <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
+              <SidebarBottomFooter surface="sidebar" />
+            </DesktopSidebarSections>
           )}
 
-          {twoPanel ? null : <SidebarBottomFooter surface={compact ? "rail" : "sidebar"} />}
+          {compact ? <SidebarBottomFooter surface="rail" /> : null}
 
           <SidebarResizeHandle
             edge="right"
@@ -1515,23 +1507,9 @@ function DesktopSidebar({
   );
 }
 
-/** One of the docked sidebar's two boxes; without a box its children render as they are. */
-function DockedSidebarBox({
-  box,
-  children,
-}: {
-  box: "upper" | "lower" | null;
-  children: ReactNode;
-}) {
-  if (!box) return children;
-  return (
-    <View
-      style={box === "upper" ? styles.dockedUpperBox : styles.dockedLowerBox}
-      testID={`sidebar-docked-${box}-box`}
-    >
-      {children}
-    </View>
-  );
+/** Hairline toolbars space their framed buttons apart on pointer layouts; touch targets need no gap. */
+function hairlineToolbarStyle(hairline: boolean, touch: boolean) {
+  return hairline && !touch ? styles.sidebarToolbarHairline : null;
 }
 
 // Stable element so the sidebar list's listHeaderComponent prop keeps identity across
@@ -1572,34 +1550,6 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.depthWorkspace,
     borderRightWidth: theme.borderWidth[1],
     borderRightColor: theme.colors.border,
-  },
-  // The upper box holds the toolbar row in the outermost shade.
-  dockedUpperBox: {
-    flexShrink: 0,
-    backgroundColor: theme.colors.depthInstall,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    borderRadius: theme.shape.panelRadius,
-    overflow: "hidden",
-    paddingHorizontal: 6,
-    paddingTop: 4,
-  },
-  // The lower box holds the list, then the footer, in the sidebar shade.
-  dockedLowerBox: {
-    flex: 1,
-    minHeight: 0,
-    backgroundColor: theme.colors.depthWorkspace,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    borderRadius: theme.shape.panelRadius,
-    overflow: "hidden",
-    paddingHorizontal: 4,
-    paddingTop: 4,
-  },
-  dockedFooter: {
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.divider,
-    paddingBottom: 4,
   },
   narrowNavigation: { gap: 2, padding: 2 },
   narrowNavigationRow: { justifyContent: "flex-start", minHeight: 36 },
@@ -1707,7 +1657,7 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
   },
   sidebarToolbarHairline: {
-    gap: HAIRLINE_TOOLBAR_GAP,
+    gap: SIDEBAR_TOOLBAR_HAIRLINE_GAP,
   },
   footerIconButton: {
     borderRadius: theme.shape.controlRadius,
