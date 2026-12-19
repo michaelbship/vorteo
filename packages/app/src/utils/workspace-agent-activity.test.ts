@@ -23,6 +23,7 @@ function agent(input: {
   requiresAttention?: boolean;
   attentionReason?: Agent["attentionReason"];
   pendingPermissionCount?: number;
+  pendingPermissions?: Agent["pendingPermissions"];
   archivedAt?: string | null;
   parentAgentId?: string | null;
   title?: string | null;
@@ -58,13 +59,15 @@ function agent(input: {
     },
     currentModeId: null,
     availableModes: [],
-    pendingPermissions: Array.from({ length: input.pendingPermissionCount ?? 0 }, (_, index) => ({
-      id: `permission-${index}`,
-      provider: "codex",
-      name: "shell",
-      kind: "tool",
-      input: {},
-    })),
+    pendingPermissions:
+      input.pendingPermissions ??
+      Array.from({ length: input.pendingPermissionCount ?? 0 }, (_, index) => ({
+        id: `permission-${index}`,
+        provider: "codex",
+        name: "shell",
+        kind: "tool",
+        input: {},
+      })),
     persistence: null,
     title: null,
     cwd: "/repo",
@@ -336,6 +339,73 @@ describe("workspace agent activity index", () => {
       enteredAt: new Date("2026-06-01T10:05:00.000Z"),
     });
   });
+
+  it("elevates workspace activity to needs_input when a subagent hits a safety stop or a root thread needs input", () => {
+    const safetyPermission: Agent["pendingPermissions"] = [
+      {
+        id: "perm-safety",
+        provider: "codex",
+        name: "shell",
+        kind: "tool",
+        input: { command: "rm -rf dist" },
+        metadata: { deleteFinding: "dist" },
+      },
+    ];
+    const index = buildWorkspaceAgentActivityIndex(
+      new Map([
+        [
+          "root-running",
+          agent({
+            id: "root-running",
+            workspaceId: "workspace-subagent-stop",
+            status: "running",
+            updatedAt: "2026-06-01T10:10:00.000Z",
+          }),
+        ],
+        [
+          "child-safety-stop",
+          agent({
+            id: "child-safety-stop",
+            workspaceId: "workspace-subagent-stop",
+            status: "running",
+            updatedAt: "2026-06-01T10:05:00.000Z",
+            parentAgentId: "root-running",
+            pendingPermissions: safetyPermission,
+          }),
+        ],
+        [
+          "root-waiting",
+          agent({
+            id: "root-waiting",
+            workspaceId: "workspace-sibling-priority",
+            status: "idle",
+            updatedAt: "2026-06-01T10:01:00.000Z",
+            pendingPermissionCount: 1,
+          }),
+        ],
+        [
+          "root-newer-running",
+          agent({
+            id: "root-newer-running",
+            workspaceId: "workspace-sibling-priority",
+            status: "running",
+            updatedAt: "2026-06-01T10:20:00.000Z",
+          }),
+        ],
+      ]),
+    );
+
+    expect(index.get("workspace-subagent-stop")).toEqual({
+      agentId: "child-safety-stop",
+      status: "needs_input",
+      enteredAt: new Date("2026-06-01T10:05:00.000Z"),
+    });
+    expect(index.get("workspace-sibling-priority")).toEqual({
+      agentId: "root-waiting",
+      status: "needs_input",
+      enteredAt: new Date("2026-06-01T10:01:00.000Z"),
+    });
+  });
 });
 
 describe("workspace thread rows", () => {
@@ -527,6 +597,74 @@ describe("workspace thread rows", () => {
           }),
         ],
         lines: [["lead", "done"]],
+      },
+      {
+        name: "a sub-agent stopped on a bypass safety stop elevates its root thread to needs_input",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", status: "running", turn: open, updatedAt: at(1) }),
+          agent({
+            id: "helper",
+            workspaceId: "w",
+            status: "running",
+            turn: open,
+            updatedAt: at(5),
+            parentAgentId: "lead",
+            pendingPermissions: [
+              {
+                id: "perm-safety",
+                provider: "claude",
+                name: "Bash",
+                kind: "tool",
+                input: { command: "rm -rf tmp" },
+                metadata: {
+                  decisionReason: "Dangerous rm operation on statically-unresolvable target: $TMP",
+                },
+              },
+            ],
+          }),
+        ],
+        lines: [["lead", "needs_input"]],
+      },
+      {
+        name: "a sub-agent with an ordinary Claude decisionReason does not elevate its root thread to needs_input",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", status: "running", turn: open, updatedAt: at(1) }),
+          agent({
+            id: "helper",
+            workspaceId: "w",
+            status: "running",
+            turn: open,
+            updatedAt: at(5),
+            parentAgentId: "lead",
+            pendingPermissions: [
+              {
+                id: "perm-ordinary-reason",
+                provider: "claude",
+                name: "Bash",
+                kind: "tool",
+                input: { command: "git status" },
+                metadata: {
+                  decisionReason: "A permission rule denies a command in this shell -c script",
+                },
+              },
+            ],
+          }),
+        ],
+        lines: [["lead", "running"]],
+      },
+      {
+        name: "an ordinary non-safety-stop sub-agent permission still reports its idle root thread as running",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", updatedAt: at(1) }),
+          agent({
+            id: "helper",
+            workspaceId: "w",
+            updatedAt: at(5),
+            parentAgentId: "lead",
+            pendingPermissionCount: 1,
+          }),
+        ],
+        lines: [["lead", "running"]],
       },
     ];
     for (const testCase of cases) {

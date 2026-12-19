@@ -19,7 +19,12 @@ import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { openConversationTarget } from "./conversation-target";
 import { onGoToThreadFromGlobal } from "./single-slot";
-import { MAX_ACCEPT_LINES, visibleText, type ThreadApproval } from "./global-model";
+import {
+  MAX_ACCEPT_LINES,
+  extractSafetyDetails,
+  visibleText,
+  type ThreadApproval,
+} from "./global-model";
 
 /** The command a tool approval would run, in full, or its input when it is not a shell command. */
 export function approvalCommand(input: Record<string, unknown> | undefined): string {
@@ -210,8 +215,9 @@ export function ApprovalItem({
 
 /** Which thread is stopped, in what mode and where, and why it asks. */
 function ApprovalContext({ approval }: { approval: ThreadApproval }) {
-  // What Vorteo's own scan found that deletes, when it found something (#659, part B).
-  const deleteFinding = approval.request.metadata?.deleteFinding;
+  // A safety check's reason stands out, and so does what Vorteo's own scan found that deletes
+  // (#659, part B).
+  const { isSafetyStop, safetyReason, deleteFinding } = extractSafetyDetails(approval.request);
   return (
     <>
       {/* The title is the agent's own: quoted and on one line, so it can't read as reassurance. */}
@@ -228,21 +234,50 @@ function ApprovalContext({ approval }: { approval: ThreadApproval }) {
           {`Working directory: ${approval.cwd}`}
         </Text>
       ) : null}
-      {approval.request.description ? (
-        <LinkedText selectable={isNative || undefined} style={styles.reason}>
-          {approval.request.description}
-        </LinkedText>
-      ) : null}
-      {typeof deleteFinding === "string" ? (
-        <Text
-          selectable={isNative || undefined}
-          style={styles.deletes}
-          testID={`global-approval-deletes-${approval.request.id}`}
-        >
-          {`Deletes: ${deleteFinding}`}
-        </Text>
+      <ApprovalReason
+        requestId={approval.request.id}
+        safetyReason={isSafetyStop ? safetyReason : ""}
+        description={approval.request.description}
+      />
+      {deleteFinding ? (
+        <View style={styles.deletesCallout}>
+          <Text
+            selectable={isNative || undefined}
+            style={styles.deletes}
+            testID={`global-approval-deletes-${approval.request.id}`}
+          >
+            {`Deletes: ${deleteFinding}`}
+          </Text>
+        </View>
       ) : null}
     </>
+  );
+}
+
+/** Why the thread asks: a safety check's reason as a callout, otherwise the agent's description. */
+function ApprovalReason({
+  requestId,
+  safetyReason,
+  description,
+}: {
+  requestId: string;
+  safetyReason: string;
+  description: string | undefined;
+}) {
+  if (safetyReason) {
+    return (
+      <View style={styles.safetyCallout} testID={`global-approval-safety-callout-${requestId}`}>
+        <LinkedText selectable={isNative || undefined} style={styles.safetyCalloutText}>
+          {safetyReason}
+        </LinkedText>
+      </View>
+    );
+  }
+  if (!description) return null;
+  return (
+    <LinkedText selectable={isNative || undefined} style={styles.reason}>
+      {description}
+    </LinkedText>
   );
 }
 
@@ -304,6 +339,28 @@ const styles = StyleSheet.create((theme) => ({
   },
   commandScroll: { maxHeight: 240 },
   error: { color: theme.colors.statusDanger, fontSize: theme.fontSize.base },
+  safetyCallout: {
+    backgroundColor: theme.colors.statusWarningTint,
+    borderColor: theme.colors.statusWarning,
+    borderWidth: theme.borderWidth[1],
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
+  safetyCalloutText: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  deletesCallout: {
+    backgroundColor: theme.colors.statusDangerTint,
+    borderColor: theme.colors.statusDanger,
+    borderWidth: theme.borderWidth[1],
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
   deletes: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,

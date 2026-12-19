@@ -1,8 +1,12 @@
 import { useResponsiveSidebar } from "@/hooks/use-responsive-sidebar";
+import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
+import { hasOwnerVisibleSafetyStop, type QuestionHostInput } from "@/open-questions/global-model";
+import { useSessionStore } from "@/stores/session-store";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useShallow } from "zustand/shallow";
 import { PanelLeft, PanelLeftClose } from "lucide-react-native";
 import { HeaderToggleButton, headerIconSlotStyle } from "./header-toggle-button";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
@@ -18,6 +22,50 @@ import {
 const ThemedPanelLeftClose = withUnistyles(PanelLeftClose);
 const ThemedPanelLeft = withUnistyles(PanelLeft);
 
+type SessionState = ReturnType<typeof useSessionStore.getState>;
+type HostSession = NonNullable<SessionState["sessions"][string]>;
+type SafetyStopSources = Array<string | HostSession["agents"]>;
+
+const EMPTY_SAFETY_STOP_SOURCES: SafetyStopSources = [];
+const EMPTY_WORKSPACES: QuestionHostInput["workspaces"] = new Map();
+
+function selectSafetyStopSources(state: SessionState): SafetyStopSources {
+  const sources: SafetyStopSources = [];
+  for (const [serverId, session] of Object.entries(state.sessions)) {
+    if (!session?.serverInfo?.features?.agentCreatedBy) continue;
+    sources.push(serverId, session.agents);
+  }
+  return sources;
+}
+
+/**
+ * Whether any connected host has an owner-visible pending bypass-mode safety stop. Selects only
+ * per-host `agents` map references so live stream events never re-render the menu button.
+ */
+function useHasPendingSafetyStop(enabled: boolean): boolean {
+  const sources = useSessionStore(
+    useShallow((state) => (enabled ? selectSafetyStopSources(state) : EMPTY_SAFETY_STOP_SOURCES)),
+  );
+  const pendingArchive = usePendingArchiveState();
+  return useMemo(() => {
+    if (!enabled || sources.length === 0) return false;
+    const inputs: QuestionHostInput[] = [];
+    for (let index = 0; index < sources.length; index += 2) {
+      const serverId = sources[index] as string;
+      const agents = sources[index + 1] as HostSession["agents"];
+      inputs.push({
+        serverId,
+        hostLabel: serverId,
+        agents: agents.values(),
+        workspaces: EMPTY_WORKSPACES,
+        pendingArchive: selectPendingArchiveAgentIds(pendingArchive, serverId),
+        approvalsSupported: true,
+      });
+    }
+    return hasOwnerVisibleSafetyStop(inputs);
+  }, [enabled, pendingArchive, sources]);
+}
+
 interface SidebarMenuToggleProps {
   insideSidebar?: boolean;
   belowTabs?: boolean;
@@ -31,7 +79,13 @@ const MOBILE_MENU_LINE_WIDTH = 16;
 const MOBILE_MENU_LINE_SHORT_WIDTH = 8;
 const MOBILE_MENU_LINE_HEIGHT = 1.5;
 
-function MobileMenuIcon({ extraMuted }: { extraMuted: boolean }) {
+function MobileMenuIcon({
+  extraMuted,
+  hasSafetyStop,
+}: {
+  extraMuted: boolean;
+  hasSafetyStop: boolean;
+}) {
   const color = extraMuted ? styles.mobileMenuLineExtraMuted : styles.mobileMenuLineMuted;
   const lineStyle = useMemo(() => [styles.mobileMenuLine, color], [color]);
   const shortLineStyle = useMemo(
@@ -39,10 +93,13 @@ function MobileMenuIcon({ extraMuted }: { extraMuted: boolean }) {
     [color],
   );
   return (
-    <View style={styles.mobileMenuIcon} pointerEvents="none">
-      <View style={lineStyle} />
-      <View style={lineStyle} />
-      <View style={shortLineStyle} />
+    <View style={styles.mobileMenuIconWrapper} pointerEvents="none">
+      <View style={styles.mobileMenuIcon}>
+        <View style={lineStyle} />
+        <View style={lineStyle} />
+        <View style={shortLineStyle} />
+      </View>
+      {hasSafetyStop ? <View style={styles.safetyDot} testID="sidebar-menu-safety-dot" /> : null}
     </View>
   );
 }
@@ -61,6 +118,7 @@ function SidebarMenuToggleButton({
 }) {
   const { t } = useTranslation();
   const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: isMobile }));
+  const hasSafetyStop = useHasPendingSafetyStop(isMobile && !isOpen);
   const { sidebarCompact } = useResponsiveSidebar();
   const toggleAgentListForLayout = usePanelStore((state) => state.toggleAgentListForLayout);
   const toggleShortcutKeys = useMemo(
@@ -92,7 +150,7 @@ function SidebarMenuToggleButton({
         uniProps={mutedIconColorMapping}
       />
     ) : (
-      <MobileMenuIcon extraMuted={extraMutedIdleIcon} />
+      <MobileMenuIcon extraMuted={extraMutedIdleIcon} hasSafetyStop={hasSafetyStop} />
     );
   }
   return (
@@ -107,6 +165,7 @@ function SidebarMenuToggleButton({
       accessible
       accessibilityRole="button"
       accessibilityLabel={toggleLabel}
+      accessibilityHint={hasSafetyStop ? "A thread is stopped by a safety check" : undefined}
       accessibilityState={accessibilityState}
     >
       {icon}
@@ -169,11 +228,29 @@ const styles = StyleSheet.create((theme) => ({
       md: -theme.spacing[2],
     },
   },
+  mobileMenuIconWrapper: {
+    position: "relative",
+    width: MOBILE_MENU_LINE_WIDTH,
+    height: 12,
+    justifyContent: "center",
+    alignItems: "center",
+  },
   mobileMenuIcon: {
     width: MOBILE_MENU_LINE_WIDTH,
     height: 12,
     justifyContent: "space-between",
     alignItems: "flex-start",
+  },
+  safetyDot: {
+    position: "absolute",
+    top: -4,
+    right: -4,
+    width: 8,
+    height: 8,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.statusDotWarning,
+    borderWidth: 1.5,
+    borderColor: theme.colors.surface0,
   },
   desktopMenuIconSpace: {
     width: theme.iconSize.md,
