@@ -344,6 +344,16 @@ describe("ProviderUsageService", () => {
       ]);
       await first.stopHistorySampling();
 
+      // A Host update starts a worker that is stopped seconds later, before its first reading.
+      // It once saved its empty history over the file on the way out.
+      const stoppedEarly = new ProviderUsageService({
+        logger: createLogger(),
+        now: () => now,
+        fetchers,
+        historyFile,
+      });
+      await stoppedEarly.stopHistorySampling();
+
       const restarted = new ProviderUsageService({
         logger: createLogger(),
         now: () => now,
