@@ -44,6 +44,8 @@ export interface SystemHealthItem {
   needsUnlock?: boolean;
   /** The card opens as a sheet, such as restart approvals, so Fix does not scroll the page. */
   cardInSheet?: boolean;
+  /** An update item: at least one of its updates failed. */
+  failed?: boolean;
 }
 
 type ReviewableJob = ReviewableRecord;
@@ -282,6 +284,7 @@ function upgradeItem(
     card: "upgrades",
     cardHost: "updates",
     needsUnlock: true,
+    failed: open.some((candidate) => candidate.status === "failed"),
   };
 }
 
@@ -350,6 +353,33 @@ function lockedItems(summary: PublicSummary | null | undefined): SystemHealthIte
  * the former `systemAttentionCount`. The Health list and the "System needs attention" button both
  * show one row per item, so the button's number is the number of rows.
  */
+/**
+ * Whether a System health item is a real fault rather than a decision waiting for the owner. A
+ * waiting update, a restart or an instruction to approve, and a job list with nothing failed or
+ * in recovery are decisions; everything else, including any item kind not named here, is a fault,
+ * so nothing we cannot name is ever shown as calm.
+ */
+export function isSystemHealthFault(item: SystemHealthItem): boolean {
+  if (item.jobCounts) return item.jobCounts.failed > 0 || item.jobCounts.recovery > 0;
+  if (item.id === "upgrades") return item.failed === true;
+  return item.id !== "instructions" && item.id !== "restarts";
+}
+
+/**
+ * The System button's state: hidden at zero, calm "System" while every item is a waiting
+ * decision, "System needs attention" when anything is a fault. Rows the Health list published
+ * but this list does not name (`extras`) count as faults.
+ */
+export function systemAttentionSummary(
+  items: readonly SystemHealthItem[],
+  extras: number,
+): { count: number; fault: boolean; title: string; label: string } {
+  const count = items.length + extras;
+  const fault = extras > 0 || items.some(isSystemHealthFault);
+  const title = fault ? "System needs attention" : "System";
+  return { count, fault, title, label: `${title} (${count})` };
+}
+
 export function systemHealthItems(
   state: InstallationSystemState | null,
   upgrades: readonly InstallationUpgrade[] = [],

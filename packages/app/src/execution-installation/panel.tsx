@@ -6,7 +6,7 @@ import { SettingsStatusLine } from "@/components/settings/settings-status-line";
 import { useAgentActionReceipts, useInstallationUpgradeStatus } from "./use-installation-upgrades";
 import { upgradesStillOpen } from "./installation-upgrades-model";
 import type { AgentActionReceipt } from "@getpaseo/protocol/installation-upgrades";
-import { systemHealthItems } from "@/screens/settings/system/health-model";
+import { systemAttentionSummary, systemHealthItems } from "@/screens/settings/system/health-model";
 import { useHealthExtrasCount } from "@/screens/settings/system/health-extras";
 import {
   requestSettingsJump,
@@ -97,7 +97,7 @@ import {
   type ReactNode,
 } from "react";
 import { Pressable, Text, View } from "react-native";
-import { CheckSquare, Square, Info, Copy, TriangleAlert } from "lucide-react-native";
+import { CheckSquare, CircleDot, Square, Info, Copy, TriangleAlert } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -3379,6 +3379,10 @@ export function useRestartsAwaitingApproval(): number {
 
 /** The warning icon of the "System needs attention" sidebar button. */
 const SYSTEM_ATTENTION_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
+const ThemedCircleDot = withUnistyles(CircleDot, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const CALM_SYSTEM_ICON = <ThemedCircleDot size={14} testID="system-attention-calm-icon" />;
 
 export function InstallationRestartBanner({
   placement = "sidebar",
@@ -3398,7 +3402,11 @@ export function InstallationRestartBanner({
   );
 }
 
-/** "System needs attention" in the wide sidebar: one button, with its count, to System health. */
+/**
+ * The System button in the wide sidebar: one button, with its count, to System health. "System"
+ * with a calm mark while only decisions wait; "System needs attention" with the warning icon when
+ * something is a fault.
+ */
 function SystemAttentionButton({
   model,
   onBeforeNavigate,
@@ -3407,7 +3415,7 @@ function SystemAttentionButton({
   onBeforeNavigate?: () => void;
 }) {
   const open = useOpenSystemHealth(onBeforeNavigate);
-  const { count, label } = useSystemAttention(model);
+  const { count, fault, title, label } = useSystemAttention(model);
   const badge = useMemo(
     () => (
       <CountBadge
@@ -3422,8 +3430,8 @@ function SystemAttentionButton({
   if (!count) return null;
   return (
     <SidebarSectionButton
-      icon={SYSTEM_ATTENTION_ICON}
-      title="System needs attention"
+      icon={fault ? SYSTEM_ATTENTION_ICON : CALM_SYSTEM_ICON}
+      title={title}
       count={badge}
       accessibilityLabel={label}
       accessibilityHint="Opens the System health list"
@@ -3445,8 +3453,8 @@ export function useSystemAttention(model: InstallationPanelModel | null) {
   const upgrades = useInstallationUpgradeStatus(client);
   const extras = useHealthExtrasCount();
   const items = systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data);
-  const count = items.length + extras;
-  return { items, count, label: `System needs attention (${count})`, locked: !state?.unlocked };
+  const { count, fault, title, label } = systemAttentionSummary(items, extras);
+  return { items, count, fault, title, label, locked: !state?.unlocked };
 }
 
 /** Opens the System health list: an open settings page jumps there, else it is navigated to. */
@@ -3469,7 +3477,7 @@ function SystemAttentionNoticeBody({
   onBeforeNavigate?: () => void;
 }) {
   const open = useOpenSystemHealth(onBeforeNavigate);
-  const { count, label } = useSystemAttention(model);
+  const { count, fault, label } = useSystemAttention(model);
   if (!count) return null;
   return (
     <Tooltip delayDuration={300}>
@@ -3477,7 +3485,7 @@ function SystemAttentionNoticeBody({
         <Button
           variant="ghost"
           onPress={open}
-          leftIcon={TriangleAlert}
+          leftIcon={fault ? TriangleAlert : CircleDot}
           accessibilityLabel={label}
           testID="installation-restart-banner"
         />
