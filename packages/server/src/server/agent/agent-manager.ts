@@ -221,6 +221,7 @@ import {
   prependSwitchHistory,
   splitCarriedSwitches,
   selectSwitchSegmentEvents,
+  withoutPendingContext,
   withoutUnconfirmedCarry,
   type ProfileSwitchRecord,
 } from "./profile-switch/history.js";
@@ -234,9 +235,12 @@ import { pageThreadHistory, type HistoryPage, type HistoryQuery } from "./histor
 import {
   buildHandoff,
   handoffBudgetChars,
+  handoffToken,
   readCarriedInstructions,
+  splitEmbeddedRecord,
   smallestReportedContextWindow,
   type ReportedContextWindow,
+  type SwitchInstructions,
 } from "./profile-switch/context.js";
 import type {
   AgentToolAccessSetting,
@@ -249,6 +253,9 @@ import {
   parseAgentMessage,
   projectAgentMessages,
   quoteUnissuedOwnerCommandRecords,
+  startsWithCommand,
+  withRecordedContext,
+  withoutRecordedContext,
   type IssuedOwnerCommandRecord,
   type OwnerCommandRecords,
 } from "./agent-messages/index.js";
@@ -406,7 +413,7 @@ export interface AgentProfileSwitchInput {
     cwd: string;
     workspaceId?: string;
   }) => Promise<void>;
-  carryContext?: (context: string) => string;
+  carryContext?: (context: string) => SwitchInstructions;
   /**
    * The owner's choice after a turn failed on a carried session, before any turn completed on
    * it: start a new session with recorded context, as a switch that cannot carry does.
@@ -6860,9 +6867,16 @@ export class AgentManager {
                 reportedContextWindowTokens,
               ),
             );
-      let instructions: string | undefined;
-      if (nativeSession) instructions = readCarriedInstructions(source.config.systemPrompt);
-      else if (handoff !== null) instructions = input.carryContext?.(handoff.text);
+      // The note joins the session instructions. The record waits for the session's first
+      // message, where the provider compacts it with the rest of the conversation.
+      const carried = handoff === null ? undefined : input.carryContext?.(handoff.text);
+      const { instructions, pendingContext } = this.plannedSwitchContext({
+        nativeSession,
+        carried,
+        sourceInstructions: source.config.systemPrompt,
+        latest,
+        target: client,
+      });
       const withInstructions = (config: AgentSessionConfig): AgentSessionConfig =>
         instructions && !config.systemPrompt?.includes(instructions)
           ? {
@@ -6901,6 +6915,7 @@ export class AgentManager {
             ...(handoff ? { handoff: handoff.report } : {}),
           },
           ...(nativeSession && unconfirmedCarry ? { unconfirmedCarry } : {}),
+          ...(pendingContext ? { pendingContext } : {}),
           historyLookup: buildHistoryLookup(sameVendor),
         },
       };
@@ -7262,7 +7277,12 @@ export class AgentManager {
         ...(includeStoredRows ? { timelineRows: sourceRows } : {}),
         attention: source.attention,
         restoring: true,
-        profileSwitches: [...(params.earlierSwitches ?? []).map(withoutUnconfirmedCarry), record],
+        profileSwitches: [
+          ...(params.earlierSwitches ?? []).map((earlier) =>
+            withoutPendingContext(withoutUnconfirmedCarry(earlier)),
+          ),
+          record,
+        ],
       });
       await this.maybeAppendMigratedDevContinueNotice(agentId);
       return plan;
@@ -7327,6 +7347,63 @@ export class AgentManager {
       { agentId, from: record.marker.from.provider, to: record.marker.to.provider },
       "agent.profile.switched",
     );
+  }
+
+  /**
+   * What a planned session is told about the thread's moves: a note for its instructions and
+   * the record still owed to its next message.
+   */
+  private plannedSwitchContext(input: {
+    nativeSession: boolean;
+    /** What a new session is given. Undefined when the switch records no context. */
+    carried: SwitchInstructions | undefined;
+    sourceInstructions: string | undefined;
+    latest: ProfileSwitchRecord | undefined;
+    target: AgentClient;
+  }): { instructions?: string; pendingContext?: string | null } {
+    const { carried, latest } = input;
+    if (!input.nativeSession) {
+      return { instructions: carried?.instructions, pendingContext: carried?.record };
+    }
+    // A carried session keeps the context an earlier switch recorded, and a record it has
+    // taken no message for since that switch.
+    const kept = readCarriedInstructions(input.sourceInstructions);
+    if (!kept || latest?.pendingContext || !input.target.resumeAppliesInstructions) {
+      return { instructions: kept, pendingContext: latest?.pendingContext };
+    }
+    // Instructions written before records travelled in a message still end with theirs. The
+    // carried session starts again from the planned config, so a provider that applies it takes
+    // the record in a message instead; one that keeps its first instructions would hold it twice.
+    const moved = splitEmbeddedRecord(kept);
+    return moved
+      ? { instructions: moved.instructions, pendingContext: moved.record }
+      : { instructions: kept };
+  }
+
+  /**
+   * Starts the turn, with the record the latest switch still owes its session ahead of the
+   * prompt. A command leaves it for the next message, and a steer never carries it: the record
+   * belongs at the start of the conversation, ahead of a turn. Not async, so a turn that owes
+   * nothing starts exactly when the session starts it.
+   */
+  private startTurnWithOwedContext(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    options: AgentRunOptions | undefined,
+  ): Promise<{ turnId: string }> {
+    const owed = agent.profileSwitches?.at(-1)?.pendingContext;
+    if (!owed || startsWithCommand(prompt)) return agent.session.startTurn(prompt, options);
+    return agent.session.startTurn(withRecordedContext(prompt, owed), options).then((result) => {
+      // The session accepted the message, so its transcript holds the record from here on. A
+      // session that refused it keeps the record owed for the next message.
+      const switches = agent.profileSwitches ?? [];
+      const latest = switches.at(-1);
+      if (latest?.pendingContext !== undefined) {
+        agent.profileSwitches = [...switches.slice(0, -1), withoutPendingContext(latest)];
+        this.enqueueBackgroundPersist(agent);
+      }
+      return result;
+    });
   }
 
   /** Model output on a session whose carry is unconfirmed, noted until its turn ends. */
@@ -10165,7 +10242,7 @@ export class AgentManager {
         await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
       }
       handOff = this.handOff(agentId, prompt, options);
-      const result = await agent.session.startTurn(handOff.prompt, handOff.options);
+      const result = await this.startTurnWithOwedContext(agent, handOff.prompt, handOff.options);
       handOff.accepted();
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -12643,9 +12720,9 @@ export class AgentManager {
     agentId: string,
     item: AgentTimelineItem,
     retained: boolean | undefined,
-    issued: IssuedOwnerCommandRecord,
-    passive: boolean,
+    replay: { issued: IssuedOwnerCommandRecord; recordToken: string | undefined; passive: boolean },
   ): AgentTimelineItem[] {
+    const { issued, recordToken, passive } = replay;
     if (retained !== undefined) {
       const commandId = ownerCommandTimelineId(item);
       if (commandId && this.ownerCommandRecords?.hasCommand?.(agentId, commandId)) {
@@ -12655,21 +12732,31 @@ export class AgentManager {
       }
     }
     if (passive && item.type === "user_message" && isSystemInjectedEnvelope(item.text)) return [];
-    const projected = projectAgentMessages(item, issued);
+    const projected = projectAgentMessages(item, issued, recordToken);
     if (!passive || item.type === "tool_call") return projected;
-    return projected.some((entry) => entry.type === "tool_call" && entry.name === "owner_command")
-      ? projected
-      : [item];
+    if (projected.some((entry) => entry.type === "tool_call" && entry.name === "owner_command"))
+      return projected;
+    // A passive view shows a message as written, without the record a switch sent ahead of it.
+    const shown = withoutRecordedContext(item, recordToken);
+    return shown ? [shown] : [];
   }
 
   private async collectHistoryReplay(
-    agent: Pick<ActiveManagedAgent, "id" | "provider" | "profileSwitches" | "goalSubmissions">,
+    agent: Pick<ActiveManagedAgent, "id" | "provider" | "profileSwitches" | "goalSubmissions"> & {
+      // The instructions of the session whose transcript this is, live or stored.
+      config?: { systemPrompt?: string | null } | null;
+    },
     history: AsyncIterable<AgentStreamEvent> | Iterable<AgentStreamEvent>,
     options?: { passive: boolean },
   ) {
     const timeline: Extract<AgentStreamEvent, { type: "timeline" }>[] = [];
     const children: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
-    const issued = this.issuedOwnerCommandOnce(agent.id);
+    const replay = {
+      issued: this.issuedOwnerCommandOnce(agent.id),
+      // The transcript holds a switch's record under the token its instructions name.
+      recordToken: handoffToken(agent.config?.systemPrompt),
+      passive: options?.passive === true,
+    };
     const retained = new WeakMap<AgentTimelineItem, boolean>();
     for await (const rawEvent of this.streamHistoryWithSubmissions(
       agent,
@@ -12683,8 +12770,7 @@ export class AgentManager {
           agent.id,
           event.item,
           retained.get(rawEvent.item),
-          issued,
-          options?.passive === true,
+          replay,
         )) {
           timeline.push({ ...event, item });
         }
@@ -13178,7 +13264,12 @@ export class AgentManager {
     event.item = mergeProviderChecklistEvent(event.item, agent.tasks);
     flags.shouldDispatchEvent = false;
     flags.shouldNotifyWaiters = false;
-    for (const item of projectAgentMessages(event.item, this.issuedOwnerCommand(agent.id))) {
+    const projected = projectAgentMessages(
+      event.item,
+      this.issuedOwnerCommand(agent.id),
+      handoffToken(agent.config.systemPrompt),
+    );
+    for (const item of projected) {
       if (
         item.type === "user_message" &&
         item.clientMessageId &&

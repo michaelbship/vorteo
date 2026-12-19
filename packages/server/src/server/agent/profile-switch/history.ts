@@ -20,6 +20,12 @@ export const ProfileSwitchRecordSchema = z.object({
    */
   unconfirmedCarry: z.object({ failed: z.boolean().optional() }).optional(),
   /**
+   * The recorded context this switch handed to a new session, between its markers, until that
+   * session accepts the message that carries it. Sent as a message, not as instructions, so
+   * the provider compacts it with the rest of the conversation.
+   */
+  pendingContext: z.string().optional(),
+  /**
    * What the new session may look up of the thread's earlier history, decided by the daemon at
    * switch time. Absent on switches recorded before history lookups existed.
    */
@@ -48,6 +54,13 @@ export type ProfileSwitchRecord = z.infer<typeof ProfileSwitchRecordSchema>;
 export function withoutUnconfirmedCarry(record: ProfileSwitchRecord): ProfileSwitchRecord {
   if (!record.unconfirmedCarry) return record;
   const { unconfirmedCarry: _confirmed, ...rest } = record;
+  return rest;
+}
+
+/** Only a thread's latest switch holds a record to deliver: a later one supplies its own. */
+export function withoutPendingContext(record: ProfileSwitchRecord): ProfileSwitchRecord {
+  if (record.pendingContext === undefined) return record;
+  const { pendingContext: _delivered, ...rest } = record;
   return rest;
 }
 
