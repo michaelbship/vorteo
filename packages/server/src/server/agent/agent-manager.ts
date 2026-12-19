@@ -235,6 +235,8 @@ import {
   buildHandoff,
   handoffBudgetChars,
   readCarriedInstructions,
+  smallestReportedContextWindow,
+  type ReportedContextWindow,
 } from "./profile-switch/context.js";
 import type {
   AgentToolAccessSetting,
@@ -6835,6 +6837,10 @@ export class AgentManager {
         ? { ownerAllowed: input.ownerHistoryLookups }
         : {}),
     });
+    // The target's catalog can list a larger window than this account is served.
+    const reportedContextWindowTokens = input.carryContext
+      ? await this.reportedContextWindowTokens(storedConfig.provider, launchConfig.model)
+      : undefined;
     // A carried native session keeps its own history, so it needs no recorded context; it keeps
     // the context an earlier switch recorded, which its native history does not hold.
     const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
@@ -6848,7 +6854,11 @@ export class AgentManager {
               projectTimelineRows({ rows: sourceRows, mode: "projected" }).map(
                 (entry) => entry.item,
               ),
-              handoffBudgetChars(input.targetModels ?? [], launchConfig.model),
+              handoffBudgetChars(
+                input.targetModels ?? [],
+                launchConfig.model,
+                reportedContextWindowTokens,
+              ),
             );
       let instructions: string | undefined;
       if (nativeSession) instructions = readCarriedInstructions(source.config.systemPrompt);
@@ -6953,6 +6963,32 @@ export class AgentManager {
    * vendor; one that does not, such as OpenCode or Copilot, may serve several companies' models,
    * so only the same model counts.
    */
+  /**
+   * The smallest context window this account's threads have reported for the model, live or
+   * stored. Unknown until one of them has finished a turn on it.
+   */
+  private async reportedContextWindowTokens(
+    provider: string,
+    model: string | undefined,
+  ): Promise<number | undefined> {
+    const reports: ReportedContextWindow[] = [];
+    for (const agent of this.agents.values()) {
+      reports.push({
+        provider: agent.provider,
+        models: [agent.config.model, agent.runtimeInfo?.model],
+        contextWindowMaxTokens: agent.lastUsage?.contextWindowMaxTokens,
+      });
+    }
+    for (const record of (await this.registry?.list()) ?? []) {
+      reports.push({
+        provider: record.provider,
+        models: [record.config?.model, record.runtimeInfo?.model],
+        contextWindowMaxTokens: record.lastUsage?.contextWindowMaxTokens,
+      });
+    }
+    return smallestReportedContextWindow(reports, provider, model);
+  }
+
   private async sharesServiceVendor(input: {
     source: { provider: AgentProvider; model: string | null | undefined };
     target: AgentClient;

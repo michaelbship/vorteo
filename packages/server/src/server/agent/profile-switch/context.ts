@@ -64,23 +64,64 @@ interface RenderedEntry {
   shortened: boolean;
 }
 
-/** Characters of recorded context for a target model with this context size, in tokens. */
+function positiveTokens(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** What one thread last reported about its context window, as far as the budget needs it. */
+export interface ReportedContextWindow {
+  provider: string;
+  /** The thread's configured and running model IDs. */
+  models: readonly (string | null | undefined)[];
+  contextWindowMaxTokens?: number;
+}
+
+/**
+ * The smallest context window any thread on this account has reported for this model. A catalog
+ * lists the largest window a model offers, and an account can be served less: one account ran a
+ * model its catalog lists at 1,000,000 tokens on 200,000, which only its sessions' usage showed.
+ * The smallest report wins, because a session that has not finished a turn repeats the catalog.
+ */
+export function smallestReportedContextWindow(
+  reports: Iterable<ReportedContextWindow>,
+  provider: string,
+  model: string | undefined,
+): number | undefined {
+  if (!model) return undefined;
+  let smallest: number | undefined;
+  for (const report of reports) {
+    if (report.provider !== provider || !report.models.includes(model)) continue;
+    const tokens = positiveTokens(report.contextWindowMaxTokens);
+    if (tokens !== undefined && (smallest === undefined || tokens < smallest)) smallest = tokens;
+  }
+  return smallest;
+}
+
+/**
+ * Characters of recorded context for a target model with this context size, in tokens. A window
+ * the target account has reported for the model overrides a larger catalog size: recorded context
+ * sized for a window the session does not get leaves too little room, and compaction cannot
+ * shrink a system prompt, so the session compacts every few minutes for the rest of its life.
+ */
 export function handoffBudgetChars(
   models: readonly AgentModelDefinition[],
   id: string | undefined,
+  reportedContextWindowTokens?: number,
 ): number {
   const model = id
     ? (models.find((entry) => entry.id === id) ??
       models.find((entry) => entry.aliases?.includes(id)))
     : (models.find((entry) => entry.isDefault) ?? models[0]);
   // Older OpenCode catalogs keep the window in metadata.
+  const catalogTokens = positiveTokens(
+    model?.contextWindowMaxTokens ?? model?.metadata?.contextWindowMaxTokens,
+  );
+  const reportedTokens = positiveTokens(reportedContextWindowTokens);
   const contextWindowTokens =
-    model?.contextWindowMaxTokens ?? model?.metadata?.contextWindowMaxTokens;
-  if (
-    typeof contextWindowTokens !== "number" ||
-    !Number.isFinite(contextWindowTokens) ||
-    contextWindowTokens <= 0
-  ) {
+    catalogTokens !== undefined && reportedTokens !== undefined
+      ? Math.min(catalogTokens, reportedTokens)
+      : (catalogTokens ?? reportedTokens);
+  if (contextWindowTokens === undefined) {
     return HANDOFF_DEFAULT_BUDGET_CHARS;
   }
   const share = Math.floor(
