@@ -2,7 +2,12 @@ import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
-import { workerHold, type WorkerFinishFacts } from "@getpaseo/protocol/worker-finish";
+import {
+  hasRecordedWait,
+  workerHold,
+  type WorkerArchiveMode,
+  type WorkerFinishFacts,
+} from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
 import type { AdmittedProfileConfig } from "../execution-installation/profiles/admission.js";
@@ -9430,17 +9435,20 @@ export class AgentManager {
   ): Promise<{ archivedAt: string }>;
   async archiveAgent(
     agentId: string,
-    worker: { parent: AgentAddress; workerServerId: string },
+    worker: { parent: AgentAddress; workerServerId: string; mode?: WorkerArchiveMode },
   ): Promise<GuardedWorkerArchiveResult>;
   async archiveAgent(
     agentId: string,
-    optionsOrWorker?: ArchiveAgentOptions | { parent: AgentAddress; workerServerId: string },
+    optionsOrWorker?:
+      | ArchiveAgentOptions
+      | { parent: AgentAddress; workerServerId: string; mode?: WorkerArchiveMode },
   ): Promise<{ archivedAt: string } | GuardedWorkerArchiveResult> {
     if (optionsOrWorker && "parent" in optionsOrWorker) {
       return this.archiveFinishedWorker(
         agentId,
         optionsOrWorker.parent,
         optionsOrWorker.workerServerId,
+        optionsOrWorker.mode,
       );
     }
     const agent = this.requireAgent(agentId);
@@ -9496,6 +9504,7 @@ export class AgentManager {
     agentId: string,
     expectedParent: AgentAddress,
     workerServerId: string,
+    mode?: WorkerArchiveMode,
   ): Promise<GuardedWorkerArchiveResult> {
     return this.runLifecycleMutation(agentId, async () => {
       const live = this.agents.get(agentId);
@@ -9510,12 +9519,12 @@ export class AgentManager {
       const parent = getParentAddressFromLabels(current.labels, workerServerId);
       if (parent?.agentId !== expectedParent.agentId || parent.serverId !== expectedParent.serverId)
         return { refused: "moved" };
-      const refusal = this.finishedWorkerRefusal(agentId, live, stored);
+      const refusal = this.workerArchiveRefusal(agentId, live, stored, mode);
       if (refusal) return { refused: refusal };
       // The archive takes the workers below, so it waits until they are finished too, and the
       // worker itself is checked again after that read.
       if (await this.hasUnfinishedWorkerBelow(agentId, current)) return { refused: "subagents" };
-      const again = this.finishedWorkerRefusal(agentId, this.agents.get(agentId), stored);
+      const again = this.workerArchiveRefusal(agentId, this.agents.get(agentId), stored, mode);
       if (again) return { refused: again };
 
       // Hold run admission across queue persistence and archive. This path never cancels a turn.
@@ -9546,6 +9555,29 @@ export class AgentManager {
     stored: StoredAgentRecord | null | undefined,
   ): boolean {
     return this.finishedWorkerRefusal(agentId, live, stored) === null;
+  }
+
+  /**
+   * The archive rule for Clear finished (no mode) and the bulk archive (a mode). Refuses by
+   * default: "failed" takes only a failed worker, "stopped" a finished or failed one. A failed
+   * worker is still kept when a turn is open or starting, or when something on its record will
+   * wake it (a review or blocked item, an undelivered answer, a usage or quota hold, an active
+   * goal), because the failure would otherwise hide that wait.
+   */
+  private workerArchiveRefusal(
+    agentId: string,
+    live: LiveManagedAgent | undefined,
+    stored: StoredAgentRecord | null | undefined,
+    mode: WorkerArchiveMode | undefined,
+  ): ArchiveWorkerRefusal | null {
+    const refusal = this.finishedWorkerRefusal(agentId, live, stored);
+    if (!mode) return refusal;
+    if (refusal === null) return mode === "failed" ? "not_finished" : null;
+    if (refusal !== "failed") return refusal;
+    const facts = this.workerFinishFacts(agentId, live, stored);
+    if (facts.turnOpen) return "working";
+    if (hasRecordedWait(facts)) return "waiting";
+    return null;
   }
 
   /** Why a worker is not finished by the rule above, or null when it is. */

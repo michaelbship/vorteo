@@ -13,6 +13,13 @@ import {
   TaskCardActions,
   TaskCardInfo,
 } from "@/agent-stream/task-card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useVortonTouch } from "@/vorton-touch";
 import { useCallback, useMemo, useState, type ReactNode, type ReactElement } from "react";
@@ -20,7 +27,15 @@ import { Pressable, Text, View } from "react-native";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 
 import { useTranslation } from "react-i18next";
-import { BrushCleaning, Archive, ChevronDown, ChevronRight, Unlink, X } from "lucide-react-native";
+import {
+  BrushCleaning,
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  MoreVertical,
+  Unlink,
+  X,
+} from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useProviderIcon } from "@/components/provider-icons";
 import { useHosts } from "@/runtime/host-runtime";
@@ -54,9 +69,17 @@ import type { SheetTab } from "@/stores/workspace-layout-store";
 import { type SubagentRow } from "./select";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProviderSubagentStore } from "./provider-store";
-import { isClearableSubagent } from "./row-group";
-import { describeArchiveFinishedResult } from "./archive-finished";
-import type { ArchiveFinishedResult, ArchiveFinishedStatus } from "./use-archive-finished";
+import {
+  isBulkArchivableFailedSubagent,
+  isBulkArchivableStoppedSubagent,
+  isClearableSubagent,
+} from "./row-group";
+import { bulkArchiveMessage, describeArchiveFinishedResult } from "./archive-finished";
+import type {
+  ArchiveFinishedResult,
+  ArchiveFinishedStatus,
+  BulkArchiveMode,
+} from "./use-archive-finished";
 import {
   buildSubagentHeaderSummary,
   buildSubagentPillPresentation,
@@ -82,6 +105,7 @@ const ThemedArchive = withUnistyles(Archive);
 const ThemedUnlink = withUnistyles(Unlink);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
+const ThemedMoreVertical = withUnistyles(MoreVertical);
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -109,6 +133,7 @@ export interface SubagentsTrackProps {
   sheetTabFor?: (row: SubagentRow) => SheetTab | null;
   onArchiveSubagent: (address: AgentAddress) => void;
   onArchiveFinished?: (addresses: readonly AgentAddress[]) => void;
+  onArchiveBulkStopped?: (mode: BulkArchiveMode, addresses: readonly AgentAddress[]) => void;
   archiveFinishedStatus?: ArchiveFinishedStatus;
   /**
    * False while the host's handshake is missing (connecting or reconnecting): which archive Clear
@@ -147,6 +172,7 @@ export function SubagentsTrack({
   sheetTabFor = NO_SHEET,
   onArchiveSubagent,
   onArchiveFinished,
+  onArchiveBulkStopped,
   archiveFinishedStatus = IDLE_ARCHIVE_FINISHED_STATUS,
   archiveFinishedReady = true,
   archiveFinishedResult = null,
@@ -181,6 +207,7 @@ export function SubagentsTrack({
       onArchiveSubagent={onArchiveSubagent}
       onDetachSubagent={onDetachSubagent}
       onArchiveFinished={onArchiveFinished}
+      onArchiveBulkStopped={onArchiveBulkStopped}
       archiveFinishedStatus={archiveFinishedStatus}
       archiveFinishedReady={archiveFinishedReady}
       archiveFinishedResult={archiveFinishedResult}
@@ -279,6 +306,87 @@ const SUBAGENT_GROUP_COPY = {
   },
 } as const;
 
+function bulkArchiveAddresses(targets: readonly SubagentRow[]): AgentAddress[] {
+  return targets.flatMap((row) => (row.kind === "paseo" ? [{ ...row.address }] : []));
+}
+
+function useSubagentBulkSweep({
+  kind,
+  rows,
+  serverId,
+  onArchiveBulkStopped,
+  cancelLabel,
+}: {
+  kind: SubagentRow["kind"];
+  rows: readonly SubagentRow[];
+  serverId: string;
+  onArchiveBulkStopped: SubagentsTrackProps["onArchiveBulkStopped"];
+  cancelLabel: string;
+}) {
+  const bulkFailedRows = useMemo(() => rows.filter(isBulkArchivableFailedSubagent), [rows]);
+  const bulkStoppedRows = useMemo(() => rows.filter(isBulkArchivableStoppedSubagent), [rows]);
+  const handleBulkFailed = useCallback(async () => {
+    if (kind === "provider") {
+      const idsByParent = new Map<string, string[]>();
+      for (const row of bulkFailedRows) {
+        if (row.kind === "provider") {
+          const ids = idsByParent.get(row.parentAgentId) ?? [];
+          ids.push(row.id);
+          idsByParent.set(row.parentAgentId, ids);
+        }
+      }
+      for (const [parentId, ids] of idsByParent) {
+        useProviderSubagentStore.getState().hideFromTrack(serverId, parentId, ids);
+      }
+      return;
+    }
+    const targets = bulkFailedRows.filter((row) => row.kind === "paseo");
+    if (targets.length === 0) return;
+    const noun = targets.length === 1 ? "sub-agent" : "sub-agents";
+    const confirmed = await confirmDialog({
+      title: `Archive ${targets.length} failed ${noun}?`,
+      message: bulkArchiveMessage(targets, "Working, waiting and needs-input sub-agents stay."),
+      confirmLabel: `Archive ${targets.length} failed`,
+      cancelLabel,
+      destructive: true,
+    });
+    if (!confirmed) return;
+    onArchiveBulkStopped?.("failed", bulkArchiveAddresses(targets));
+  }, [bulkFailedRows, cancelLabel, kind, onArchiveBulkStopped, serverId]);
+  const handleBulkStopped = useCallback(async () => {
+    if (kind !== "paseo") return;
+    const targets = bulkStoppedRows.filter((row) => row.kind === "paseo");
+    if (targets.length === 0) return;
+    const noun = targets.length === 1 ? "sub-agent" : "sub-agents";
+    const confirmed = await confirmDialog({
+      title: `Archive ${targets.length} stopped ${noun}?`,
+      message: bulkArchiveMessage(
+        targets,
+        "Working, waiting and needs-input sub-agents, and any with unfinished sub-agents below, stay.",
+      ),
+      confirmLabel: `Archive ${targets.length} stopped`,
+      cancelLabel,
+      destructive: true,
+    });
+    if (!confirmed) return;
+    onArchiveBulkStopped?.("stopped", bulkArchiveAddresses(targets));
+  }, [bulkStoppedRows, cancelLabel, kind, onArchiveBulkStopped]);
+  const showStoppedOption =
+    kind === "paseo" && bulkStoppedRows.some((row) => !isClearableSubagent(row));
+  const canBulkSweep =
+    kind === "provider"
+      ? bulkFailedRows.length > 0
+      : Boolean(onArchiveBulkStopped) && (bulkFailedRows.length > 0 || showStoppedOption);
+  return {
+    canBulkSweep,
+    showStoppedOption,
+    failedCount: bulkFailedRows.length,
+    stoppedCount: bulkStoppedRows.length,
+    handleBulkFailed,
+    handleBulkStopped,
+  };
+}
+
 function SubagentsGroup({
   kind,
   cardTestID,
@@ -286,6 +394,7 @@ function SubagentsGroup({
   serverId,
   rows,
   onArchiveFinished,
+  onArchiveBulkStopped,
   archiveFinishedStatus = IDLE_ARCHIVE_FINISHED_STATUS,
   archiveFinishedReady = true,
   archiveFinishedResult = null,
@@ -311,6 +420,13 @@ function SubagentsGroup({
     kind,
     onArchiveFinished,
     serverId,
+    cancelLabel,
+  });
+  const bulk = useSubagentBulkSweep({
+    kind,
+    rows,
+    serverId,
+    onArchiveBulkStopped,
     cancelLabel,
   });
   const title = t(copy.titleKey);
@@ -341,6 +457,7 @@ function SubagentsGroup({
   if (!shows) return null;
   const canClear = kind === "provider" || Boolean(onArchiveFinished);
   const clearDisabled = !canPressClear(archiveFinishedReady, status, archiveCount);
+  const bulkDisabled = !archiveFinishedReady || status.kind === "archiving";
   const header = (
     <>
       <CardDisclosure
@@ -365,6 +482,20 @@ function SubagentsGroup({
             status={status}
             disabled={clearDisabled}
             onPress={clearFinished}
+          />
+        ) : null}
+        {bulk.canBulkSweep ? (
+          <SubagentBulkSweepMenu
+            kind={kind}
+            archiveCount={archiveCount}
+            clearDisabled={clearDisabled}
+            bulkDisabled={bulkDisabled}
+            failedCount={bulk.failedCount}
+            stoppedCount={bulk.stoppedCount}
+            showStoppedOption={bulk.showStoppedOption}
+            onClearFinished={clearFinished}
+            onArchiveFailed={bulk.handleBulkFailed}
+            onArchiveAllStopped={bulk.handleBulkStopped}
           />
         ) : null}
       </TaskCardActions>
@@ -571,6 +702,88 @@ function ArchiveFinishedResultLine({
         </Pressable>
       ) : null}
     </View>
+  );
+}
+
+function SubagentBulkSweepMenu({
+  kind,
+  archiveCount,
+  clearDisabled,
+  bulkDisabled,
+  failedCount,
+  stoppedCount,
+  showStoppedOption,
+  onClearFinished,
+  onArchiveFailed,
+  onArchiveAllStopped,
+}: {
+  kind: SubagentRow["kind"];
+  archiveCount: number;
+  clearDisabled: boolean;
+  bulkDisabled: boolean;
+  failedCount: number;
+  stoppedCount: number;
+  showStoppedOption: boolean;
+  onClearFinished: () => void;
+  onArchiveFailed: () => void;
+  onArchiveAllStopped: () => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const touch = useVortonTouch();
+  const triggerDisabled = bulkDisabled && clearDisabled;
+  const isProvider = kind === "provider";
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={triggerDisabled}
+        style={[
+          taskCardStyles.iconAction,
+          styles.bulkTrigger,
+          touch && taskCardStyles.touchAction,
+          triggerDisabled && styles.bulkTriggerDisabled,
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel={isProvider ? "More hide options" : "More archive options"}
+        testID={`subagents-group-${kind}-bulk-menu-trigger`}
+      >
+        <ThemedMoreVertical size={ROW_ICON_SIZE} uniProps={inheritedIconColorMapping} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        width={240}
+        sheetTitle={isProvider ? "Hide sub-agents" : "Archive sub-agents"}
+        testID={`subagents-group-${kind}-bulk-menu`}
+      >
+        <DropdownMenuItem
+          disabled={clearDisabled}
+          onSelect={onClearFinished}
+          testID={`subagents-group-${kind}-bulk-clear-finished`}
+        >
+          {`${t("subagents.archiveFinishedAction")} (${archiveCount})`}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {failedCount > 0 ? (
+          <DropdownMenuItem
+            disabled={bulkDisabled}
+            onSelect={onArchiveFailed}
+            testID={`subagents-group-${kind}-bulk-archive-failed`}
+          >
+            {kind === "provider"
+              ? `Hide failed (${failedCount})`
+              : `Archive failed (${failedCount})…`}
+          </DropdownMenuItem>
+        ) : null}
+        {showStoppedOption ? (
+          <DropdownMenuItem
+            disabled={bulkDisabled}
+            onSelect={onArchiveAllStopped}
+            testID={`subagents-group-${kind}-bulk-archive-stopped`}
+          >
+            {`Archive all stopped (${stoppedCount})…`}
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -1140,6 +1353,15 @@ const styles = StyleSheet.create((theme) => ({
     { color: theme.colors.foregroundMuted },
   ),
   touchAction: { minWidth: 44, minHeight: 44 },
+  bulkTrigger: {
+    alignItems: "center",
+    justifyContent: "center",
+    ...hoverStyle(
+      { backgroundColor: theme.colors.surfaceSidebarHover, color: theme.colors.foreground },
+      { color: theme.colors.foregroundMuted },
+    ),
+  },
+  bulkTriggerDisabled: { opacity: 0.45 },
   actionButton: {
     padding: theme.spacing[1],
     alignItems: "center",

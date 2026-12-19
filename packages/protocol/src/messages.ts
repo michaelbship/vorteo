@@ -1552,6 +1552,10 @@ export const ArchiveAgentRequestMessageSchema = z.object({
   // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19. Refuse
   // (`working` or `subagents`) when the thread or a worker below it is running or starting.
   refuseIfBusy: z.boolean().optional(),
+  // COMPAT(bulkWorkerArchive): added 2026-12-19, remove after 2027-06-19. With
+  // ifFinishedWorkerOf only: "failed" archives a failed worker, "stopped" a finished or failed
+  // one; the host keeps any that something will wake or that has unfinished work below.
+  workerArchiveMode: z.enum(["failed", "stopped"]).optional(),
 });
 
 export const CloseItemsRequestMessageSchema = z.object({
@@ -5471,6 +5475,8 @@ export const ServerInfoStatusPayloadSchema = z
         finishedWorkerArchive: z.boolean().optional(),
         // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19.
         archiveRefuseIfBusy: z.boolean().optional(),
+        // COMPAT(bulkWorkerArchive): added 2026-12-19, remove after 2027-06-19.
+        bulkWorkerArchive: z.boolean().optional(),
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: z.boolean().optional(),
         agentGoals: z.boolean().optional(),

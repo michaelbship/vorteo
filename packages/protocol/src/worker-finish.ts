@@ -12,6 +12,9 @@ import { hasActiveUsageLimitHold } from "./usage-limit-hold.js";
  */
 export type WorkerHold = "needs_you" | "failed" | "working" | "waiting";
 
+/** The bulk archive's choice: only failed workers, or finished and failed ones. */
+export type WorkerArchiveMode = "failed" | "stopped";
+
 interface WaitTask {
   completed: boolean;
   status?: string;
