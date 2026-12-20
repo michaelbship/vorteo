@@ -3885,6 +3885,8 @@ export const en = {
         codeSizeAccessibility: "Code font size",
       },
       layoutSettings: {
+        resetSetting: "Reset {{label}}",
+        resetFailed: "Could not reset this setting. Try again.",
         homeLinks: {
           label: "Dashboard, History and Schedules",
           hint: "As rows in the sidebar, or as icons at the top with a panel of app-wide lists.",
