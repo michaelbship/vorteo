@@ -49,6 +49,8 @@ import {
 } from "./history.js";
 import { readCarriedInstructions } from "./context.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { createStub } from "../../test-utils/class-mocks.js";
+import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
 import { AgentManager } from "../agent-manager.js";
 import {
@@ -505,6 +507,11 @@ test.each([
     expected: ["node_a", "node_b"],
   },
   {
+    kind: "no selection after the sharing parent is deleted",
+    nodeAccess: undefined,
+    expected: ["node_a", "node_b"],
+  },
+  {
     kind: "stored worker from before launch selection tracking",
     nodeAccess: undefined,
     expected: ["node_a", "node_b"],
@@ -555,6 +562,39 @@ test.each([
       await manager.flush();
       expect(child.config.attachedNodeIds).toEqual(expected);
       expect((await storage.get(child.id))?.config?.attachedNodeIds).toEqual(expected);
+
+      if (kind === "no selection after the sharing parent is deleted") {
+        await manager.closeAgent(child.id);
+        await manager.closeAgent(parent.id);
+        await storage.remove(parent.id);
+        const { ensureAgentLoaded } = await import("../agent-loading.js");
+        const reopened = await ensureAgentLoaded(child.id, {
+          agentManager: manager,
+          agentStorage: storage,
+          logger: createTestLogger(),
+        });
+
+        const { registerExecutionNodeTools } = await import("../../nodes/agent-tools.js");
+        const handlers = new Map<string, (input: { nodeId: string }) => Promise<unknown>>();
+        const registry = createStub<ExecutionNodeRegistry>({
+          getNode: async () => ({ nodeId: "node_a", fingerprint: pins.node_a }),
+        });
+        registerExecutionNodeTools(
+          (name, _config, handler) => handlers.set(name, handler),
+          registry,
+          {
+            hostId: "srv_host",
+            callerAgentId: child.id,
+            resolveScope: () => manager.getAgent(child.id)?.config ?? {},
+          },
+        );
+        const nodeStatus = handlers.get("node_status");
+        if (!nodeStatus) throw new Error("The Node status tool was not registered");
+        await expect(nodeStatus({ nodeId: "node_a" })).rejects.toThrow(/not attached/);
+        expect(reopened.config.attachedNodeIds).toEqual([]);
+        expect(reopened.config.attachedNodeFingerprints).toBeUndefined();
+        return;
+      }
 
       const legacyWorker = kind === "stored worker from before launch selection tracking";
       const editedWorker = kind === "no selection";

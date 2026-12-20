@@ -76,7 +76,7 @@ Start helpers from a saved profile by default: pass `profileId` and omit `provid
 
 ## Schedules and heartbeats
 
-- **`create_schedule`** — starts a new agent on a cron cadence (`prompt`, `cron`, `provider`; optional `timezone`, `name`, `cwd`, `maxRuns`, `expiresIn`). Full list/inspect/update/pause/resume/run-once/log/delete surface.
+- **`create_schedule`** — starts a new agent on a cron cadence. Pass `prompt` and `cron`. In an agent-scoped session, `provider` defaults to the caller's provider. Other calls require it. Pass an optional saved `profileId` to resolve the profile when each run starts. Other optional fields include `timezone`, `name`, `cwd`, `maxRuns` and `expiresIn`. Full list/inspect/update/pause/resume/run-once/log/delete surface.
 - **`create_heartbeat`** — sends you a prompt on a cron cadence (`prompt`, `cron`; optional `timezone`, `name`, `maxRuns`, `expiresIn`) for reminders and babysitting in this thread. **`delete_heartbeat`** stops it; there is intentionally no update tool (delete and recreate to change).
 
 ## Waiting

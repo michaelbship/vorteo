@@ -609,11 +609,13 @@ export function useAgentProfilePicker(
     (profileId: string, choices?: ProfileApplyChoices) => {
       const saved = findProfile(profileId);
       if (!saved) return;
-      try {
-        assertProfileNodeAccessSupported(saved, supportsNodeAccess);
-      } catch (error) {
-        toast.error(toErrorMessage(error));
-        return;
+      if (target.kind === "agent") {
+        try {
+          assertProfileNodeAccessSupported(saved, supportsNodeAccess);
+        } catch (error) {
+          toast.error(toErrorMessage(error));
+          return;
+        }
       }
       const routeProfile = canRouteExistingProfile && isSharedWorkflowProfile(saved.id);
       const selected = pickerProfileChoice(
@@ -628,17 +630,13 @@ export function useAgentProfilePicker(
         return;
       }
       const { profile, chosenByOwner } = selected;
-      const resolved = materializeAgentProfile(profile);
-
       if (target.kind === "draft") {
-        if (!supportsLaunch) {
-          if (profile.instructions || profile.workerProfileId || profile.workerProfileIds?.length) {
-            toast.error(
-              "Enable Vorteo Mode on a supported host to launch a preset with instructions or workers.",
-            );
-            return;
-          }
-          delete resolved.profileId;
+        let resolved: MaterializedAgentProfile;
+        try {
+          resolved = materializeAgentProfile(profile, { supportsLaunch, supportsNodeAccess });
+        } catch (error) {
+          toast.error(toErrorMessage(error));
+          return;
         }
         target.controls.applyProfile(withOwnerChoice(resolved, chosenByOwner));
         return;
@@ -663,7 +661,10 @@ export function useAgentProfilePicker(
         return;
       }
 
-      const reconciled = reconcileMaterializedProfileMode(resolved, target.availableModeIds);
+      const reconciled = reconcileMaterializedProfileMode(
+        materializeAgentProfile(profile),
+        target.availableModeIds,
+      );
       if (!reconciled) {
         return;
       }

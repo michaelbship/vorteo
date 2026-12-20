@@ -4,6 +4,7 @@ import {
   resolveProviderType,
   type ProviderAncestry,
 } from "@getpaseo/protocol/provider-preferences";
+import { assertProfileNodeAccessSupported } from "./capabilities";
 
 export function profilePickerAccounts(input: {
   profile: AgentProfile;
@@ -50,9 +51,27 @@ function trimmed(value: string | undefined): string {
   return value?.trim() ?? "";
 }
 
-export function materializeAgentProfile(profile: AgentProfile): MaterializedAgentProfile {
+export function materializeAgentProfile(
+  profile: AgentProfile,
+  draftHost?: { supportsLaunch: boolean; supportsNodeAccess: boolean },
+): MaterializedAgentProfile {
+  const useLegacyDraft = draftHost?.supportsLaunch === false;
+  if (draftHost) {
+    assertProfileNodeAccessSupported(
+      profile,
+      draftHost.supportsLaunch && draftHost.supportsNodeAccess,
+    );
+  }
+  if (
+    useLegacyDraft &&
+    (profile.instructions || profile.workerProfileId || profile.workerProfileIds?.length)
+  ) {
+    throw new Error(
+      "Enable Vorteo Mode on a supported host to launch a preset with instructions or workers.",
+    );
+  }
   return {
-    profileId: profile.id,
+    ...(useLegacyDraft ? {} : { profileId: profile.id }),
     provider: trimmed(profile.provider),
     modelId: trimmed(profile.model),
     modeId: trimmed(profile.modeId),

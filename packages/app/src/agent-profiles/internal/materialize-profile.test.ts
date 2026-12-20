@@ -37,6 +37,14 @@ it("offers a later model line when the routed profile has no primary-family acco
 });
 
 describe("materializeAgentProfile", () => {
+  it("refuses a restricted draft before an older Host fallback removes its profile id", () => {
+    const olderHost = { supportsLaunch: false, supportsNodeAccess: false };
+    const restricted = profile({ nodeAccess: { mode: "selected", includeMainHost: true } });
+
+    expect(() => materializeAgentProfile(restricted, olderHost)).toThrow();
+    expect(materializeAgentProfile(profile(), olderHost)).not.toHaveProperty("profileId");
+  });
+
   it("resolves every field a full profile names", () => {
     expect(
       materializeAgentProfile(

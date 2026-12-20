@@ -27,6 +27,7 @@ import {
   CodexAppServerAgentClient,
   CodexAppServerAgentSession,
 } from "./providers/codex-app-server-agent.js";
+import { toolLessCodexArgs, toolLessCodexConfig } from "./providers/codex/tool-less.js";
 import { asInternals } from "../test-utils/class-mocks.js";
 
 // Chat-only threads (toolAccess: "none"): Claude and Codex turn every tool off, every other
@@ -248,6 +249,33 @@ describe("threads without tools", () => {
     onTestFinished(() => rmSync(codexHome, { recursive: true, force: true }));
     mkdirSync(join(codexHome, "prompts"), { recursive: true });
     writeFileSync(join(codexHome, "prompts", "secret.md"), "TOP_SECRET_PROMPT_BODY");
+
+    const args = toolLessCodexArgs();
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "shell_tool",
+        "unified_exec",
+        "view_image",
+        "mcp_servers={}",
+        "plugins={}",
+        "allow_login_shell=false",
+        'web_search="disabled"',
+        "project_doc_max_bytes=0",
+      ]),
+    );
+    const config = toolLessCodexConfig({
+      model_reasoning_effort: "high",
+      mcp_servers: { local: { command: "unused" } },
+      sandbox_mode: "danger-full-access",
+    });
+    expect(config).toMatchObject({
+      model_reasoning_effort: "high",
+      project_doc_max_bytes: 0,
+      features: { shell_tool: false },
+    });
+    expect(config.mcp_servers).toEqual({});
+    expect(config.plugins).toEqual({});
+    expect(config.sandbox_mode).toBeUndefined();
 
     // 1. Verify CodexAppServerAgentClient.createSession enforces spawn policy args + blocks extra CLI args.
     const badArgsClient = new CodexAppServerAgentClient(logger, {
@@ -529,11 +557,17 @@ describe("threads without tools", () => {
         provider: "codex-test-acct",
         cwd: dir,
         toolAccess: "none",
+        attachedNodeIds: ["gpu-box"],
+        primaryNodeId: "gpu-box",
+        hostExcluded: true,
       },
       undefined,
       { workspaceId: undefined },
     );
     expect(codexClient.launches[0]?.config.toolAccess).toBe("none");
+    expect(codexClient.launches[0]?.config.attachedNodeIds).toBeUndefined();
+    expect(codexClient.launches[0]?.config.primaryNodeId).toBeUndefined();
+    expect(codexClient.launches[0]?.config.hostExcluded).toBeUndefined();
     expect(codexClient.launches[0]?.context?.paseoTools).toBeUndefined();
     await expect(manager.getToolAccess(codexAgent.id)).resolves.toBe("none");
   });

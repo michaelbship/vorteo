@@ -789,6 +789,7 @@ function withoutToolGrants(config: AgentSessionConfig): AgentSessionConfig {
   delete next.attachedNodeIds;
   delete next.attachedNodeFingerprints;
   delete next.primaryNodeId;
+  delete next.hostExcluded;
   return next;
 }
 
@@ -10087,7 +10088,14 @@ export class AgentManager {
     while (cursor && !visited.has(cursor)) {
       visited.add(cursor);
       const parent = await this.readParentNodeScope(cursor);
-      if (!parent) break;
+      if (!parent) {
+        // Without a launch selection, the worker relies on its ancestor for these Nodes.
+        if (!config.nodeSelectionAtCreate) {
+          intersectChildNodeBindingWithParent(config, []);
+          delete config.hostExcluded;
+        }
+        break;
+      }
       const beforeIds = [...(config.attachedNodeIds ?? [])];
       const beforePrimary = config.primaryNodeId;
       intersectChildNodeBindingWithParent(config, parent.attachedNodeIds);

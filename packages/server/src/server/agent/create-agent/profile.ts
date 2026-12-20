@@ -233,18 +233,13 @@ function resolveProfileSelectionWithLibrary(
   profiles: readonly AgentProfile[],
   settings?: AdmittedProfileConfig,
 ) {
-  // KNOWN-LIMITATION(library-after-legacy): the list is consulted only when the per-provider
-  // lookup reports "not found", so a launch takes its settings from the per-provider data first,
-  // and that data holds only one model: for a profile with several models, only the profile
-  // route (routeNewThreadProfile, for a new thread the owner starts from the app) reads the
-  // list's later models and sets the account, model, mode, thinking and features from the entry
-  // it chooses; Factory, MCP, schedules and re-creates run the per-provider model; the Lean
+  // KNOWN-LIMITATION(library-after-legacy): this lookup consults the library after the
+  // per-provider lookup reports "not-found" or "another-account". The per-provider data
+  // holds one model. Eligible session creates, helper launches and saved-profile scheduled
+  // launches use routeNewThreadProfile to select across the library's models. The Lean
   // Factory account policy and system-thread launch selection call profileLaunchModel with the
-  // daemon's stored settings, which never hold the list, so an id only the list knows counts as
-  // unresolved there (no quota exemption) while the launch itself resolves it; accepted because
-  // those launches name their account and keep today's behaviour, and the gap only withholds an
-  // exemption; to close: resolve every launch through the list first, keep the per-provider data
-  // for older readers only, and pass the admitted settings to those callers.
+  // daemon's stored settings, which do not hold the list. Those callers give no quota
+  // exemption to an ID only the library knows, even when launch resolution can use it.
   try {
     return resolveProfileSelection(config, profiles, settings);
   } catch (error) {

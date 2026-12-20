@@ -1087,6 +1087,15 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
     const settings = MutableDaemonConfigSchema.parse({
       mcp: { injectIntoAgents: false },
       providers: { backup: { extends: "codex" } },
+      profileLibrary: {
+        version: 2,
+        profiles: [{ ...worker, model: "edited" }],
+        defaultProfileId: null,
+        aliases: {},
+      },
+    });
+    const readProfileRouteFacts = vi.fn(async () => {
+      throw new Error("A frozen worker should not read account order");
     });
     const dependencies = {
       agentManager,
@@ -1094,6 +1103,7 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
       logger,
       providerSnapshotManager,
       pickTeamWorkerAccount,
+      readProfileRouteFacts,
       getSharedProviderConfig: () => settings,
       serverId: "host",
     };
@@ -1107,6 +1117,7 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
     };
     const result = await createAgentCommand(dependencies, launch);
     expect(result.accountChoiceCode).toBe("alternate-usage-unreadable");
+    expect(readProfileRouteFacts).not.toHaveBeenCalled();
     expect(result.snapshot.config).toMatchObject({
       provider: "backup",
       model: "frozen",
@@ -1148,7 +1159,13 @@ test("team dispatch uses the chosen account and preserves the frozen worker sett
       readStorage.mockRestore();
     }
     await expect(
-      createAgentCommand(dependencies, { ...launch, callerAgentId: undefined }),
+      createAgentCommand(
+        {
+          ...dependencies,
+          getSharedProviderConfig: () => ({ ...settings, profileLibrary: undefined }),
+        },
+        { ...launch, callerAgentId: undefined },
+      ),
     ).rejects.toThrow("provider/model is required");
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
@@ -1921,12 +1938,21 @@ test("a lead on another preset starts once, only on the owner's choice, with the
       undefined,
       { workspaceId: "ws-team", owner: { kind: "user" } },
     );
+    const readProfileRouteFacts = vi.fn(async () => {
+      throw new Error("A confirmed lead should not read account order");
+    });
     const dependencies = {
       agentManager,
       agentStorage: storage,
       logger,
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       getAgentProfiles: () => profiles,
+      getSharedProviderConfig: () =>
+        MutableDaemonConfigSchema.parse({
+          mcp: { injectIntoAgents: false },
+          profileLibrary: { version: 2, profiles, defaultProfileId: null, aliases: {} },
+        }),
+      readProfileRouteFacts,
     };
     agentManager.setLeadLauncher((confirmed, record) =>
       startConfirmedLeadLaunch(dependencies, confirmed, record),
@@ -2016,6 +2042,7 @@ test("a lead on another preset starts once, only on the owner's choice, with the
     await answer(first.id, ["requested"]);
     expect(leads()).toHaveLength(1);
     const lead = leads()[0]!;
+    expect(readProfileRouteFacts).not.toHaveBeenCalled();
     expect(lead.config).toMatchObject({
       provider: "one",
       model: "gpt-5.4",

@@ -9,6 +9,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import { describe, expect, it, vi } from "vitest";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { useSessionStore } from "@/stores/session-store";
 import {
   PROFILE_NODE_ACCESS_UNVERIFIED_MESSAGE,
   PROFILE_NODE_ACCESS_UPDATE_MESSAGE,
@@ -33,6 +34,11 @@ describe("profile Node access on a Host without the feature", () => {
   const plain: AgentProfile = { id: "plain", name: "Plain", provider: "codex", model: "gpt-5.4" };
   const restricted: AgentProfile = { ...plain, id: "chat", nodeAccess: { mode: "none" } };
   const tightened = { ...restricted, id: plain.id };
+  const mainHostOnly: AgentProfile = {
+    ...plain,
+    id: "main-host-only",
+    nodeAccess: { mode: "selected", includeMainHost: true },
+  };
   const baseConfig = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } });
   const host = (supported: boolean, profiles: AgentProfile[] | null) => ({
     supportsAgentProfileNodeAccess: () => supported,
@@ -60,7 +66,30 @@ describe("profile Node access on a Host without the feature", () => {
     await expect(guard(host(false, [restricted]), "chat")).rejects.toThrow(
       PROFILE_NODE_ACCESS_UPDATE_MESSAGE,
     );
+    await expect(guard(host(false, [mainHostOnly]), mainHostOnly.id)).rejects.toThrow(
+      PROFILE_NODE_ACCESS_UPDATE_MESSAGE,
+    );
     await expect(guard(host(false, [plain]), "plain")).resolves.toBeUndefined();
+  });
+
+  it("uses the connected Host capability over a stale session snapshot", async () => {
+    const { sessions } = useSessionStore.getState();
+    useSessionStore.setState({
+      sessions: {
+        ...sessions,
+        srv: {
+          ...sessions.srv,
+          serverInfo: { features: { agentProfileNodeAccess: true } },
+        } as (typeof sessions)[string],
+      },
+    });
+    try {
+      await expect(guard(host(false, [mainHostOnly]), mainHostOnly.id)).rejects.toThrow(
+        PROFILE_NODE_ACCESS_UPDATE_MESSAGE,
+      );
+    } finally {
+      useSessionStore.setState({ sessions });
+    }
   });
 
   it("an older Host whose profiles cannot be read refuses the launch", async () => {
@@ -163,13 +192,14 @@ describe("profile Node access on a Host without the feature", () => {
       }),
       createAgent: vi.fn().mockResolvedValue(source),
     };
+    const capableSource = { ...client, supportsAgentProfileNodeAccess: () => true };
     for (const profile of [restricted, plain]) {
       await expect(createProfileSuccessor(client, source, profile, "Context")).rejects.toThrow(
         PROFILE_NODE_ACCESS_UPDATE_MESSAGE,
       );
       await expect(
         createEnvironmentProfileSuccessor({
-          sourceClient: client,
+          sourceClient: capableSource,
           destinationClient: client,
           source,
           sourceServerId: "source-host",
@@ -207,6 +237,29 @@ describe("profile Node access on a Host without the feature", () => {
     };
     await expect(
       verify("legacy-chat", bound, { readInstallationProfiles: async () => live }),
+    ).rejects.toThrow(PROFILE_NODE_ACCESS_UPDATE_MESSAGE);
+    await expect(
+      verify("legacy-chat", bound, {
+        readInstallationProfiles: async () => ({
+          ...live,
+          revision: 0,
+          providers: preferences.providers,
+        }),
+      }),
+    ).rejects.toThrow(PROFILE_NODE_ACCESS_UNVERIFIED_MESSAGE);
+    const currentProfile = { ...restrictedWorkflow(), id: "shared-profile/any/chat" };
+    await expect(
+      verify("older-chat", bound, {
+        readInstallationProfiles: async () => ({
+          ...live,
+          profileLibrary: {
+            version: 2,
+            profiles: [currentProfile],
+            defaultProfileId: null,
+            aliases: { "older-chat": currentProfile.id },
+          },
+        }),
+      }),
     ).rejects.toThrow(PROFILE_NODE_ACCESS_UPDATE_MESSAGE);
     await expect(
       verify("legacy-chat", bound, {

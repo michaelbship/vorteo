@@ -1272,6 +1272,7 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
 
   async function helper(input: {
     callerMode: string;
+    readFacts?: CreateAgentCommandDependencies["readProfileRouteFacts"];
     profileId?: string;
     provider?: string;
     defaultProfileId?: string | null;
@@ -1338,8 +1339,10 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
         settingsFor(revisions[Math.min(reads++, revisions.length - 1)]!) as never,
       validateSharedConfiguration: async () => [],
       getAgentProfiles: () => input.localProfiles ?? [],
-      readProfileRouteFacts: async ({ choices, cwd, explicitAccount }) =>
-        readProfileRouteFacts({ options, choices, cwd, explicitAccount }),
+      readProfileRouteFacts:
+        input.readFacts ??
+        (async ({ choices, cwd, explicitAccount }) =>
+          readProfileRouteFacts({ options, choices, cwd, explicitAccount })),
       // The access comparator refuses an environment with no id; the daemon always has one.
       serverId: "srv-helper-test",
     };
@@ -1557,14 +1560,19 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
   ])(
     "a provider of another family than $profile is refused (row 3)",
     async ({ localProfiles, error }) => {
+      const readFacts = vi.fn(async () => {
+        throw new Error("Account order should not be read for a provider mismatch");
+      });
       expect(
         await helper({
           callerMode: "bypassPermissions",
           profileId: localProfiles?.[0]?.id ?? reviewer.id,
           provider: "codex-work/astra",
           localProfiles,
+          readFacts,
         }),
       ).toEqual({ error });
+      expect(readFacts).not.toHaveBeenCalled();
     },
   );
 

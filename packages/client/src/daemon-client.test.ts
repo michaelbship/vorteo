@@ -9095,6 +9095,42 @@ test("routed profile switches require the Host routing capability", async () => 
   await expect(pending).rejects.toBeInstanceOf(Error);
 });
 
+test("a capable Host receives both profile-routing fields on a switch", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "profile-switch-route-send",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { agentProfileSwitch: true, agentProfileSwitchRoute: true } });
+  await connected;
+
+  const target = {
+    provider: "codex",
+    profileId: "planner",
+    routeProfile: true,
+    accountChosenByOwner: true,
+  } as const;
+  const pending = client.switchAgentProfile("thread", target);
+  const { message } = JSON.parse(assertStr(mock.sent[0]));
+  expect(message).toMatchObject({
+    type: "agent.profile.switch.request",
+    agentId: "thread",
+    ...target,
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.profile.switch.response",
+      payload: { requestId: message.requestId, agentId: "thread", accepted: true, error: null },
+    }),
+  );
+  await expect(pending).resolves.toBeUndefined();
+});
+
 test.each(["legacy", "preview", "refused", "legacy-refused"] as const)(
   "profile switch replies retain optional results (%s)",
   async (kind) => {
