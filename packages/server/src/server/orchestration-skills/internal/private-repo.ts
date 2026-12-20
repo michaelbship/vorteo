@@ -20,6 +20,7 @@ import {
 } from "@getpaseo/protocol/skill-library";
 import { findExecutable } from "../../../executable-resolution/executable-resolution.js";
 import { probeHostViaCliAuthStatus } from "../../../services/forge-cli-command.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 import { runGitCommand, type RunGitCommand } from "../../../utils/run-git-command.js";
 import { execCommand } from "../../../utils/spawn.js";
 import {
@@ -605,10 +606,13 @@ export class PrivateSkillsRepoService {
       ((opts) => probeHostViaCliAuthStatus({ cli: opts.cli, host: opts.host }));
     this.execCli =
       deps.execCli ??
-      ((binary, args, options) =>
+      (async (binary, args, options) =>
         execCommand(binary, args, {
           cwd: options.cwd,
-          envOverlay: GIT_NON_INTERACTIVE_ENV,
+          env: await gitProcessEnv({
+            cwd: options.cwd,
+            env: { ...process.env, ...GIT_NON_INTERACTIVE_ENV },
+          }),
           timeout: options.timeout ?? 30_000,
           maxBuffer: 2 * 1024 * 1024,
         }));

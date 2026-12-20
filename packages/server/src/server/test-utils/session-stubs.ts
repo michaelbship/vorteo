@@ -51,6 +51,10 @@ export function asAgentStorage(stub: {
   return createStub<SessionOptions["agentStorage"]>({
     listByProviderSession: async () => [],
     listByWorkspace: async () => [],
+    readQueued(this: Pick<SessionOptions["agentStorage"], "get">, agentId: string) {
+      // This stub has no pending writes, so use the test's current stored-record read.
+      return this.get(agentId);
+    },
     ...stub,
   });
 }
