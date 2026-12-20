@@ -51,6 +51,7 @@ import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
+import { STATUS_EXPLANATION } from "./explanations";
 import {
   buildWorkspaceThreadRows,
   sameWorkspaceThreadRows,
@@ -425,6 +426,10 @@ function useThreadLineDescription({
   const tipParts: string[] = [];
   if (projectName) tipParts.push(projectName);
   if (quotaSummary?.description) tipParts.push(quotaSummary.description);
+  // Waiting and Unfinished look alike at a glance; the tooltip says which one it is.
+  else if (row.state === "unfinished" || row.state === "waiting") {
+    tipParts.push(STATUS_EXPLANATION[row.state]);
+  }
   if (row.migratedFromDev) tipParts.push(migratedTooltip);
   if (row.openQuestions > 0) {
     tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));

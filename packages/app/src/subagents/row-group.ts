@@ -19,6 +19,8 @@ export type ManagedWorkerFacts = Pick<PaseoSubagentRow, "status" | "turn"> & {
   pendingPermissionCount?: number;
   openQuestionCount?: number;
   recordedWait?: boolean;
+  /** Its checklist's state: a confirmed wait, open tasks with none, or nothing open. */
+  taskState?: PaseoSubagentRow["taskState"];
   usageLimitHeld?: boolean;
   /** Concise reason why this worker is held in a waiting state (for row tooltips). */
   waitReason?: string | null;
@@ -57,11 +59,25 @@ export function managedWorkerBucket(worker: ManagedWorkerFacts): SidebarStatusKe
   if (hold === "failed") return "failed";
   if (hold === "working" && worker.turn.phase === "open") return "running";
   if (hold === "waiting" && worker.usageLimitHeld) return "quota_held";
+  // A blocked task keeps the worker's record from being archived, but proves no wait: unless an
+  // owner question blocks it, the worker reads as Unfinished. Its group is unchanged.
+  if (
+    hold === "waiting" &&
+    worker.taskState === "unfinished" &&
+    isTaskOnlyWait(worker.waitReason)
+  ) {
+    return "unfinished";
+  }
   if (hold === "waiting" || (hold === null && worker.unfinishedBelow)) return "waiting";
   return deriveSidebarStateBucket({
     status: worker.status === "running" ? "idle" : worker.status,
     requiresAttention: false,
   });
+}
+
+/** The wait reason a blocked task alone gives (`describeOwnWaitReason`); a Review item waits. */
+function isTaskOnlyWait(reason: string | null | undefined): boolean {
+  return reason === "blocked task";
 }
 
 export function managedWorkerGroup(worker: ManagedWorkerFacts): SubagentRowGroup {

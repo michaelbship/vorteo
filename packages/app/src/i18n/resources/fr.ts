@@ -1774,6 +1774,7 @@ export const fr: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
+      unfinished: "Inachevé",
       needsInput: "Attend une réponse",
       failed: "Échec",
       readyToReview: "À relire",

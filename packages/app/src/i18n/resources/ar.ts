@@ -1749,6 +1749,7 @@ export const ar: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "مجموعة {{label}}",
     statusBucket: {
+      unfinished: "غير مكتمل",
       needsInput: "تحتاج إدخالاً",
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",

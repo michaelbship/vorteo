@@ -1781,6 +1781,7 @@ export const zhCN: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {
+      unfinished: "未完成",
       needsInput: "需要输入",
       failed: "失败",
       readyToReview: "待查看",

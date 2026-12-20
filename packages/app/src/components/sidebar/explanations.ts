@@ -48,8 +48,10 @@ export const STATUS_EXPLANATION: Record<SidebarStatusKeyState, string> = {
   failed: "An agent stopped with an error. Open the workspace to see it.",
   running: "An agent is running here. Nothing is needed from you.",
   attention: "An agent finished. Open the workspace to see the result.",
-  waiting: "An agent finished and waits on a review by someone else. Nothing is needed from you.",
+  waiting:
+    "An agent waits on a review, on your answer to a question a task depends on, or on another thread to finish.",
   quota_held: "An agent is paused at its usage limit and can continue after reset.",
+  unfinished: "Work has stopped with open tasks and no confirmed wait.",
   done: "No agent is running and nothing is waiting for you.",
 };
 
