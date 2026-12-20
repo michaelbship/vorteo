@@ -37,6 +37,11 @@ import {
   type PluginThemeOption,
 } from "@/plugins/themes";
 import { usePluginCatalogStatus } from "@/plugins/registry";
+import { NO_LAYOUT_SUGGESTIONS } from "@/layout-settings/registry";
+import {
+  LayoutStartupSettingsProvider,
+  LayoutSuggestionsProvider,
+} from "@/layout-settings/use-layout-setting";
 import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useShallow } from "zustand/shallow";
@@ -48,7 +53,6 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { applyAppearance, applyContributedTheme } from "./apply";
 import type { AppearanceId } from "@/styles/appearance-catalog";
 import { AppearanceSystemBars } from "./system-bars";
-import { LayoutStartupSettingsProvider } from "@/layout-settings/use-layout-setting";
 
 interface ContributedThemes {
   options: PluginThemeOption[];
@@ -331,6 +335,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [hostVersions, updateSettings],
   );
   const value = useMemo(() => ({ options, selected, select }), [options, selected, select]);
+  // The selected theme's layout suggestions, from the live theme or its remembered copy, so the
+  // layout is right from the first frame. Previewing another theme does not change them.
+  const layoutSuggestions = selected?.contribution.layout ?? NO_LAYOUT_SUGGESTIONS;
 
   // The first settings load changes appearance keys. Mount screens only after applying it
   // so startup does not destroy and recreate an already-visible workspace.
@@ -341,9 +348,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       <ThemePreviewContext.Provider value={setPreview}>
         <ContributedThemesContext.Provider value={value}>
           <LayoutStartupSettingsProvider value={startupSettings}>
-            <AppearanceSystemBars />
-            {children}
-            <BootHandoff />
+            <LayoutSuggestionsProvider value={layoutSuggestions}>
+              <AppearanceSystemBars />
+              {children}
+              <BootHandoff />
+            </LayoutSuggestionsProvider>
           </LayoutStartupSettingsProvider>
         </ContributedThemesContext.Provider>
       </ThemePreviewContext.Provider>

@@ -16,8 +16,9 @@ import { useResolvedLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { settingsStyles } from "@/styles/settings";
 
 /**
- * One layout setting. The control shows the value in use. Picking a value stores it for this
- * device. The row's Reset returns that one setting to not set.
+ * One layout setting. The control shows the resolved value, whether it was set on this device or
+ * suggested by the selected theme; the hint says when the theme chose it. Picking a value stores
+ * it for this device. The row's Reset returns it to the theme's suggestion or the stock value.
  */
 function LayoutSettingRow<K extends LayoutSettingKey>({ settingKey }: { settingKey: K }) {
   const { t } = useTranslation();
@@ -53,7 +54,11 @@ function LayoutSettingRow<K extends LayoutSettingKey>({ settingKey }: { settingK
   return (
     <SettingsRow
       label={label}
-      hint={hint}
+      hint={
+        resolved.source === "theme"
+          ? `${hint} ${t("settings.appearance.layoutSettings.setByTheme")}`
+          : hint
+      }
       error={
         resetStatus === "failed" ? t("settings.appearance.layoutSettings.resetFailed") : undefined
       }

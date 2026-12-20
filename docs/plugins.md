@@ -882,6 +882,20 @@ heights grown by the interface text size, never past the default. The
 theme carries no plugin-supplied free text: on web, Unistyles writes every theme string into one
 shared stylesheet, where an unbalanced quote would break the rules after it.
 
+A theme may also suggest layout: `layout` names values for the
+[layout settings](vorteo-customizations.md), which decide where things sit rather than how they are
+painted (`homeLinks`, `sidebarRows`, `threadOrder`, `rowDrag`, `composer`; the words of
+each are in `PluginThemeLayout`). A suggestion is not paint and never reaches the stylesheet. It
+applies to a setting only while the user has not set that setting on their device: the value set on
+the device wins, then the selected theme's suggestion, then the layout the app has without either.
+Resetting the layout group in the appearance settings returns to the suggestions. Built-in themes
+suggest nothing. Previewing a theme does not apply its suggestions; selecting it does, and the
+remembered startup copy carries them, so the layout is right from the first frame. Unlike the paint
+fields, an unknown setting or an unknown word only drops that one suggestion and the theme still
+loads, so a theme that uses a newer word degrades to the stock layout for that setting on an older
+app. Layout code reads a setting through `useLayoutSetting(key)` and never asks which theme is
+selected.
+
 `addTheme` is a client registration and belongs in `index.client.tsx`. A client that predates it
 cannot evaluate that entry. Daemons advertise
 `features.pluginThemes` in `server_info`; the plugin theme catalog is the one place the app reads it, and

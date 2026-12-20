@@ -18,6 +18,16 @@ const SHAPE = {
   tabContentGap: 6,
 };
 
+// Layout these themes suggest. A suggestion applies only while the user has not set that setting
+// on their device, and an app that does not know one ignores it.
+const LAYOUT: PluginThemeContribution["layout"] = {
+  homeLinks: "icons",
+  sidebarRows: "mark",
+  threadOrder: "newest",
+  rowDrag: "pressAndHold",
+  composer: "floating",
+};
+
 // A docked frame with hairline controls and five declared depth shades, from the outside of the
 // app (install) to the innermost card (subagent). Each step is a shade, not a hue: colour is kept
 // for meaning, so status marks and project icons are in colour and selection is shading. Accent
@@ -60,6 +70,7 @@ const DARK: PluginThemeContribution = {
   shape: SHAPE,
   chrome: "docked",
   affordance: "hairline",
+  layout: LAYOUT,
   depth: {
     install: "#0c0f0e",
     workspace: "#141716",
@@ -107,6 +118,7 @@ const LIGHT: PluginThemeContribution = {
   shape: SHAPE,
   chrome: "docked",
   affordance: "hairline",
+  layout: LAYOUT,
   depth: {
     install: "#e6e6e7",
     workspace: "#eeeeef",

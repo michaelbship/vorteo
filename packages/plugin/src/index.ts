@@ -6,6 +6,7 @@ export type {
   PluginThemeColors,
   PluginThemeContribution,
   PluginThemeDepthColors,
+  PluginThemeLayout,
   PluginThemeShape,
   PluginThemeStatusColors,
   PluginAttachmentSourceContribution,

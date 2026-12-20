@@ -1,9 +1,11 @@
 import { createContext, useContext } from "react";
 import { useStoredAppSettings, type AppSettings } from "@/hooks/use-settings";
 import {
+  NO_LAYOUT_SUGGESTIONS,
   resolveLayoutSetting,
   type LayoutSettingKey,
   type LayoutSettingWord,
+  type LayoutSuggestions,
   type ResolvedLayoutSetting,
 } from "./registry";
 
@@ -17,6 +19,18 @@ const StartupSettingsContext = createContext<AppSettings | null>(null);
  */
 export const LayoutStartupSettingsProvider = StartupSettingsContext.Provider;
 
+const LayoutSuggestionsContext = createContext<LayoutSuggestions>(NO_LAYOUT_SUGGESTIONS);
+
+/**
+ * The selected theme's layout suggestions. Without a provider nothing is suggested, so a
+ * component rendered on its own resolves every setting from the device alone.
+ */
+export const LayoutSuggestionsProvider = LayoutSuggestionsContext.Provider;
+
+export function useLayoutSuggestions(): LayoutSuggestions {
+  return useContext(LayoutSuggestionsContext);
+}
+
 /** A layout setting's resolved value and where it came from; see `resolveLayoutSetting`. */
 export function useResolvedLayoutSetting<K extends LayoutSettingKey>(
   key: K,
@@ -26,10 +40,13 @@ export function useResolvedLayoutSetting<K extends LayoutSettingKey>(
   const stored = useStoredAppSettings();
   const startup = useContext(StartupSettingsContext);
   const device = (stored ?? startup)?.[key] ?? null;
-  return resolveLayoutSetting(key, device);
+  return resolveLayoutSetting(key, device, useLayoutSuggestions());
 }
 
-/** The layout a component should draw for `key`. Every layout choice reads its setting here. */
+/**
+ * The layout a component should draw for `key`. Every layout choice reads its setting through
+ * this hook; no component asks which theme is selected.
+ */
 export function useLayoutSetting<K extends LayoutSettingKey>(key: K): LayoutSettingWord<K> {
   return useResolvedLayoutSetting(key).value;
 }

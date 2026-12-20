@@ -3885,6 +3885,7 @@ export const en = {
         codeSizeAccessibility: "Code font size",
       },
       layoutSettings: {
+        setByTheme: "Following the theme.",
         resetSetting: "Reset {{label}}",
         resetFailed: "Could not reset this setting. Try again.",
         homeLinks: {

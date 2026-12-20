@@ -14,6 +14,12 @@ import {
 import { createMarkdownStyles } from "@/components/markdown/styles";
 import { logoPalette } from "@/components/icons/vorteo-logo-palette";
 import { toPluginTheme } from "./theme";
+import {
+  LAYOUT_SETTINGS,
+  LAYOUT_SETTING_KEYS,
+  resolveLayoutSetting,
+} from "@/layout-settings/registry";
+import { HOME_PAGES, resolveHomeLinksParts } from "@/components/sidebar/home-links";
 import type { InstalledPlugin } from "./types";
 
 const MOCHA: PluginThemeContribution = {
@@ -471,6 +477,15 @@ describe("plugin theme palettes", () => {
     expect(() =>
       parsePluginThemeContribution({ ...MOCHA, depth: { install: "#000000", card: "#111111" } }),
     ).toThrow();
+    // Layout suggestions are not paint: a setting or a word this version does not know drops that
+    // one suggestion, and the theme still loads with the rest.
+    const suggesting = parsePluginThemeContribution({
+      ...MOCHA,
+      layout: { homeLinks: "icons", sidebarRows: "sideways", futureSetting: "on" },
+    });
+    expect(suggesting.layout).toEqual({ homeLinks: "icons" });
+    expect(parsePluginThemeContribution({ ...MOCHA, layout: "panel" }).layout).toEqual({});
+    expect(parsePluginThemeContribution(MOCHA)).not.toHaveProperty("layout");
   });
 
   it("derives a complete light theme from the same palette contract", () => {
@@ -498,6 +513,51 @@ describe("plugin theme palettes", () => {
 });
 
 const SUPPORTED = new Set(["host-a", "host-b", "host-z"]);
+
+// The same functions in every theme and every layout: what a theme paints never decides a layout,
+// each layout setting always resolves to one of its own words, and a layout only moves things.
+describe("layout stays apart from paint", () => {
+  const everySetting = Object.fromEntries(
+    LAYOUT_SETTING_KEYS.map((key) => [key, LAYOUT_SETTINGS[key][1]]),
+  );
+
+  it("resolves the same layout whatever frame, control style or depth a theme paints", () => {
+    const painted = parsePluginThemeContribution({
+      ...MOCHA,
+      chrome: "docked",
+      affordance: "hairline",
+      depth: {
+        install: "#000000",
+        workspace: "#111111",
+        thread: "#222222",
+        card: "#333333",
+        subagent: "#444444",
+      },
+    });
+    const suggesting = parsePluginThemeContribution({ ...MOCHA, layout: everySetting });
+    for (const key of LAYOUT_SETTING_KEYS) {
+      const [stock, other] = LAYOUT_SETTINGS[key];
+      // Paint alone suggests nothing: a docked, hairline, depth theme keeps the stock layout.
+      expect(resolveLayoutSetting(key, null, painted.layout ?? {}).value).toBe(stock);
+      // A theme that suggests every setting switches each one on, and the device can still
+      // switch any single one back.
+      expect(resolveLayoutSetting(key, null, suggesting.layout ?? {}).value).toBe(other);
+      expect(resolveLayoutSetting(key, stock, suggesting.layout ?? {}).value).toBe(stock);
+    }
+  });
+
+  it("keeps every Home destination reachable in both Home layouts", () => {
+    const rows = resolveHomeLinksParts({ homeLinks: "rows" });
+    const panel = resolveHomeLinksParts({ homeLinks: "icons" });
+    // Rows: Dashboard is a row, and History and Schedules are the toolbar's own buttons.
+    expect(rows.dashboardRow).toBe(true);
+    // Panel: all three are icons, and Dashboard gains a command, since its row is gone.
+    expect(panel.pageIcons).toEqual([...HOME_PAGES]);
+    expect(panel.dashboardCommand).toBe(true);
+    // The global lists are drawn in exactly one place in each layout.
+    expect(new Set([rows.globals, panel.globals]).size).toBe(2);
+  });
+});
 
 describe("collectPluginThemes", () => {
   it("coalesces the same contribution across hosts", () => {
@@ -645,6 +705,14 @@ describe("resolveSelectedPluginTheme", () => {
       option: null,
       discardSnapshot: false,
     });
+    // The copy carries the theme's layout suggestions, so startup has them before plugins load.
+    const [suggesting] = collectPluginThemes(
+      [installed("host-a", [{ ...shaped, layout: { homeLinks: "icons" } }])],
+      new Set(["host-a"]),
+    );
+    const remembered = resolve({ snapshot: pluginThemeSnapshot(suggesting, null) });
+    expect(remembered.option?.contribution.layout).toEqual({ homeLinks: "icons" });
+    expect(loading.option?.contribution.layout).toBeUndefined();
     // A translated name longer than a contribution name may be still restores.
     const longName = "A very long translated theme name that runs past sixty characters";
     expect(resolve({ snapshot: { ...snapshot, name: longName } }).option?.name).toBe(longName);

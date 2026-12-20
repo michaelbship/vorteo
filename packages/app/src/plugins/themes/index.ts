@@ -28,6 +28,7 @@ import {
   rememberPluginContributionHost,
 } from "../contribution-host";
 import { useAppSettings } from "@/hooks/use-settings";
+import { parseLayoutSuggestions } from "@/layout-settings/registry";
 import type { PluginThemeSnapshot } from "@/hooks/use-settings/storage";
 import { useInstalledPlugins, type PluginCatalogStatus } from "../registry";
 import type { InstalledPlugin } from "../types";
@@ -135,6 +136,12 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
       card: opaqueHexColorSchema,
       subagent: opaqueHexColorSchema,
     })
+    .optional(),
+  // Suggestions, not paint: an unknown setting or word drops that one suggestion and the theme
+  // still loads, so the list of words can grow without failing themes on older apps.
+  layout: z
+    .unknown()
+    .transform((value) => (value === undefined ? undefined : parseLayoutSuggestions(value)))
     .optional(),
 });
 

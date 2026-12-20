@@ -172,6 +172,24 @@ export interface PluginThemeShape {
   tabContentGap?: number;
 }
 
+/**
+ * Layout a theme suggests: where things sit, apart from how they are painted. A suggestion applies
+ * to a setting only while the user has not set it on their device, and the first word of each is
+ * the layout the app has without it. A setting or word this version does not know is ignored.
+ */
+export interface PluginThemeLayout {
+  /** Dashboard, History and Schedules as rows, or as icons over a panel of app-wide lists. */
+  homeLinks?: "rows" | "icons";
+  /** A thread's status as a word, or as a mark alone on a lit tree line. */
+  sidebarRows?: "word" | "mark";
+  /** A workspace's threads most urgent first, or newest first and never moving. */
+  threadOrder?: "urgency" | "newest";
+  /** A sidebar row picked up as soon as it moves, or after a press and hold. */
+  rowDrag?: "atOnce" | "pressAndHold";
+  /** The composer on small screens: docked with card tiles above, or floating with a row of cards. */
+  composer?: "docked" | "floating";
+}
+
 export interface PluginThemeContribution<Text extends PluginText = string> {
   id: string;
   name: Text;
@@ -205,6 +223,8 @@ export interface PluginThemeContribution<Text extends PluginText = string> {
    * Left out, every level keeps the surface it has today and every card the one card surface.
    */
   depth?: PluginThemeDepthColors;
+  /** Suggested layout settings; see `PluginThemeLayout`. Default: none. */
+  layout?: PluginThemeLayout;
 }
 
 export interface PluginAttachmentSourceContribution<Text extends PluginText = string> {

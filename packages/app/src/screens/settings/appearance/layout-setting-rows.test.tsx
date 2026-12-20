@@ -4,12 +4,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { expect, it } from "vitest";
 import {
+  LayoutStartupSettingsProvider,
+  LayoutSuggestionsProvider,
+} from "@/layout-settings/use-layout-setting";
+import type { LayoutSuggestions } from "@/layout-settings/registry";
+import {
   APP_SETTINGS_KEY,
   APP_SETTINGS_QUERY_KEY,
   DEFAULT_CLIENT_SETTINGS,
   queueSettingsWrite,
 } from "@/hooks/use-settings/storage";
-import { LayoutStartupSettingsProvider } from "@/layout-settings/use-layout-setting";
 import storage from "@/storage/app-storage";
 import { LayoutSettingRows } from "./layout-setting-rows";
 
@@ -58,6 +62,15 @@ async function resetHomeLinks(
 
 it("resets one layout row to the stock layout and keeps the other preferences", async () => {
   expect(await resetHomeLinks("icons", (rows) => rows)).toBe("rows");
+});
+
+const suggestions: LayoutSuggestions = { homeLinks: "icons" };
+
+it("hands a reset row back to the selected theme's suggestion", async () => {
+  const chosen = await resetHomeLinks("rows", (rows) => (
+    <LayoutSuggestionsProvider value={suggestions}>{rows}</LayoutSuggestionsProvider>
+  ));
+  expect(chosen).toBe("icons");
 });
 
 const startupCopy = { ...DEFAULT_CLIENT_SETTINGS, homeLinks: "icons" as const };
