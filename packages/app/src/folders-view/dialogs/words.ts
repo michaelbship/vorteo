@@ -34,3 +34,12 @@ export const STARTING_PLACE_TITLE = "Starting place";
 export const STARTING_PLACE_HINT =
   "Where a new thread on this daemon starts when no folder names a place.";
 export const STARTING_PLACE_NONE = "None";
+export const START_WORKTREE = "A new worktree is made from the project chosen above.";
+export const START_FOLDER_REMOVED =
+  "This folder was removed, so the thread is filed where it went.";
+export const START_FOLDER_MODE_LOST =
+  "Folders are not available right now, so this thread cannot be filed. Wait, or open New thread again.";
+export const START_NEEDS_DIRECTORY =
+  "Choose a project, or set a place for this folder, to start the thread.";
+export const STARTING_PLACE_WAITING = "Not saved yet: the sidebar's Host has not answered.";
+export const STARTING_PLACE_NOT_SAVED = "That could not be saved.";
