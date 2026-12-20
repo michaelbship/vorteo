@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { MoreVertical } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
@@ -15,7 +15,7 @@ import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { FolderTreeFolderNode, FolderViewThread } from "@/folders-view/model/rows";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import { folderMenuItems, type FolderMenuItemId } from "./folder-menu-model";
+import { folderMenuItems, guardFolderRemoval, type FolderMenuItemId } from "./folder-menu-model";
 import {
   CLEAR_PREFERRED_PLACE_LABEL,
   PIN_LABEL,
@@ -55,19 +55,25 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
     remove: t("sidebar.folders.actions.delete"),
   };
 
-  const removeFolder = useCallback(async () => {
-    const confirmed = await confirmDialog({
-      title: t("sidebar.folders.confirmations.deleteTitle"),
-      message: t("sidebar.folders.confirmations.deleteMessage", { folderName: name }),
-      confirmLabel: t("sidebar.folders.confirmations.deleteConfirm"),
-      cancelLabel: t("sidebar.folders.dialogs.cancel"),
-      destructive: true,
-    }).catch(() => {
-      onFailed?.("remove");
-      return false;
-    });
-    if (confirmed && !actions.removeFolder(id)) onFailed?.("remove");
-  }, [actions, id, name, onFailed, t]);
+  const removeFolder = useMemo(
+    () =>
+      guardFolderRemoval({
+        confirm: () =>
+          confirmDialog({
+            title: t("sidebar.folders.confirmations.deleteTitle"),
+            message: t("sidebar.folders.confirmations.deleteMessage", { folderName: name }),
+            confirmLabel: t("sidebar.folders.confirmations.deleteConfirm"),
+            cancelLabel: t("sidebar.folders.dialogs.cancel"),
+            destructive: true,
+          }).catch(() => {
+            onFailed?.("remove");
+            return false;
+          }),
+        remove: () => actions.removeFolder(id),
+        onFailed: () => onFailed?.("remove"),
+      }),
+    [actions, id, name, onFailed, t],
+  );
 
   const select = useCallback(
     (kind: FolderMenuItemId) => {

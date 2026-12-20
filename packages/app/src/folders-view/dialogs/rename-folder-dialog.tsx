@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { TreeFolder } from "@/folders-view/model/tree-wire";
+import { submitFolderRename } from "./folder-menu-model";
 
 interface RenameFolderDialogProps {
   folder: TreeFolder;
@@ -21,12 +22,13 @@ export function RenameFolderDialog({
   const failedSubmit = useRef(false);
 
   const renameFolder = useCallback(
-    (name: string) => {
-      if (actions.renameFolder(folder.id, name.trim())) return;
+    (typed: string) => {
+      const outcome = submitFolderRename({ folder, typed, renameFolder: actions.renameFolder });
+      if (outcome === "close") return;
       failedSubmit.current = true;
       onFailed?.("rename");
     },
-    [actions, folder.id, onFailed],
+    [actions, folder, onFailed],
   );
 
   const close = useCallback(() => {

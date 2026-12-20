@@ -22,6 +22,11 @@ export function NewFolderDialog({ parentId, actions, onClose }: NewFolderDialogP
   const name = draft.trim();
   const nameLabel = t("sidebar.folders.dialogs.namePlaceholder");
 
+  const changeName = useCallback((value: string) => {
+    setDraft(value);
+    setFailed(false);
+  }, []);
+
   const createFolder = useCallback(() => {
     if (name.length === 0) return;
     if (actions.newFolder({ parentId, name }) === null) {
@@ -63,7 +68,7 @@ export function NewFolderDialog({ parentId, actions, onClose }: NewFolderDialogP
       <View style={styles.body}>
         <AdaptiveTextInput
           initialValue=""
-          onChangeText={setDraft}
+          onChangeText={changeName}
           onSubmitEditing={createFolder}
           placeholder={nameLabel}
           accessibilityLabel={nameLabel}
