@@ -201,6 +201,30 @@ describe("Undo of a move", () => {
     await expect(undo()).resolves.toBe(true);
     expect(targets).toEqual(["kitchen", null]);
   });
+
+  it("V17 a thread filed by rule, with no label before, moves back before its new label is heard", async () => {
+    const writes: (string | null)[] = [];
+    const actions: Pick<FolderSidebarActions, "moveFolder" | "moveThread"> = {
+      moveFolder: () => false,
+      moveThread({ targetFolderId }) {
+        writes.push(targetFolderId);
+        return Promise.resolve();
+      },
+    };
+    const plan = prepareMove({
+      parents,
+      moving: thread,
+      from: "bath",
+      to: "kitchen",
+      actions,
+      thread: threadRef,
+      place: () => undefined,
+    });
+    if (plan.refusal !== null || plan.undo === null) throw new Error("The move was refused");
+    await plan.apply();
+    await expect(plan.undo()).resolves.toBe(true);
+    expect(writes).toEqual(["kitchen", "bath"]);
+  });
 });
 
 describe("submitting a move from the picker", () => {
@@ -230,7 +254,7 @@ describe("submitting a move from the picker", () => {
     return { plan, finish };
   }
 
-  it("V15 a picker closed before the move settles calls nothing of its own afterwards", async () => {
+  it("V15 a picker closed before the move settles calls nothing afterwards; an open one reports and closes once", async () => {
     let open = true;
     const { calls, effects: port } = effects(() => open);
     const { plan, finish } = slowPlan();
@@ -239,15 +263,13 @@ describe("submitting a move from the picker", () => {
     finish(true);
     await submitted;
     expect(calls).toEqual(["pending true"]);
-  });
 
-  it("V16 a picker still open reports the move and closes once", async () => {
-    const { calls, effects: port } = effects(() => true);
-    const { plan, finish } = slowPlan();
-    const submitted = submitPreparedMove(plan, port);
-    finish(true);
-    await submitted;
-    expect(calls).toEqual(["pending true", "pending false", "moved", "close"]);
+    const stillOpen = effects(() => true);
+    const second = slowPlan();
+    const reported = submitPreparedMove(second.plan, stillOpen.effects);
+    second.finish(true);
+    await reported;
+    expect(stillOpen.calls).toEqual(["pending true", "pending false", "moved", "close"]);
   });
 });
 
