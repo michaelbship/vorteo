@@ -30,3 +30,7 @@ export const START_FROM_STARTING_PLACE = "Starts in {path}, this daemon's starti
 export const START_FROM_NONE = "No preferred place is set, so it starts in the chosen project.";
 export const START_UNAVAILABLE = "{path} is not available, so it was passed over.";
 export const START_SKIPPED = "{folder} has its place on another daemon, so it was passed over.";
+export const STARTING_PLACE_TITLE = "Starting place";
+export const STARTING_PLACE_HINT =
+  "Where a new thread on this daemon starts when no folder names a place.";
+export const STARTING_PLACE_NONE = "None";
