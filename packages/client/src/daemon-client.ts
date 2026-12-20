@@ -4143,12 +4143,14 @@ export class DaemonClient {
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
+    options?: { requireEmpty?: boolean },
   ): Promise<ArchiveWorkspacePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "archive_workspace_request",
         workspaceId,
+        ...(options?.requireEmpty === true ? { requireEmpty: true } : {}),
       },
       responseType: "archive_workspace_response",
     });

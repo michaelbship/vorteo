@@ -4074,6 +4074,9 @@ export const ArchiveWorkspaceRequestSchema = z.object({
   type: z.literal("archive_workspace_request"),
   workspaceId: z.string(),
   requestId: z.string(),
+  // COMPAT(threadFolders): added 2026-12-20; older daemons ignore it and archive.
+  // Refuse with `record_not_empty` when an unarchived thread is filed in the record.
+  requireEmpty: z.boolean().optional(),
 });
 
 // Create a new workspace record. Unlike open_project, this never deduplicates by
@@ -7143,6 +7146,9 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     workspaceId: z.string(),
     archivedAt: z.string().nullable(),
     error: z.string().nullable(),
+    // COMPAT(threadFolders): added 2026-12-20; older daemons never send it.
+    // Unknown codes from newer daemons degrade to null; clients fall back to `error`.
+    errorCode: z.enum(["record_not_empty"]).nullish().catch(null),
   }),
 });
 

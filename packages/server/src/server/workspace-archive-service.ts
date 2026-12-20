@@ -122,6 +122,42 @@ export interface ArchiveByScopeRequest {
   scope: ArchiveScope;
   requestId: string;
   assertEmpty?: () => Promise<void>;
+  // Runs inside each target record's lifecycle lock, before any of its threads, terminals or
+  // the record itself are archived. A throw refuses that record. Unlike assertEmpty, a record
+  // that passes is torn down as usual.
+  assertNoThreads?: (workspaceId: string) => Promise<void>;
+}
+
+export class WorkspaceNotEmptyError extends Error {
+  readonly code = "record_not_empty";
+  readonly workspaceId: string;
+  readonly threadIds: readonly string[];
+
+  constructor(workspaceId: string, threadIds: readonly string[]) {
+    super(
+      `Workspace ${workspaceId} still has ${threadIds.length} unarchived thread(s), so nothing was archived.`,
+    );
+    this.name = "WorkspaceNotEmptyError";
+    this.workspaceId = workspaceId;
+    this.threadIds = threadIds;
+  }
+}
+
+// Refuses when a stored, unarchived, non-internal thread is filed in the record. A failed read
+// throws too, so the archive is refused.
+export async function assertNoUnarchivedThreads(
+  agentStorage: Pick<AgentStorage, "listByWorkspace">,
+  workspaceId: string,
+): Promise<void> {
+  const threadIds = (await agentStorage.listByWorkspace(workspaceId))
+    .filter(
+      (record) =>
+        record.workspaceId === workspaceId && !record.archivedAt && record.internal !== true,
+    )
+    .map((record) => record.id);
+  if (threadIds.length > 0) {
+    throw new WorkspaceNotEmptyError(workspaceId, threadIds);
+  }
 }
 
 export async function requireActiveWorkspaceForArchive(
@@ -213,6 +249,7 @@ async function archiveByScopeWithPriority(
             targetWorkspaceIds,
             request.requestId,
             request.scope.kind,
+            request.assertNoThreads,
           );
 
     if (archivedWorkspaceIds.length > 0) {
@@ -740,6 +777,7 @@ async function archiveTargetRecords(
   targetWorkspaceIds: string[],
   requestId: string,
   scopeKind: ArchiveScope["kind"],
+  assertNoThreads?: ArchiveByScopeRequest["assertNoThreads"],
 ): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
   const archivedAgents = new Set<string>();
   const archivedWorkspaceIds: string[] = [];
@@ -747,6 +785,7 @@ async function archiveTargetRecords(
   const results = await Promise.allSettled(
     targetWorkspaceIds.map(async (workspaceId) => {
       const archiveOne = async () => {
+        await assertNoThreads?.(workspaceId);
         const agents = await archiveWorkspaceContents(dependencies, workspaceId);
         await dependencies.archiveWorkspaceRecord(workspaceId);
         return { workspaceId, agents };

@@ -76,6 +76,7 @@ import { claudeProjectDirSync } from "./agent/providers/claude/project-dir.js";
 import type { ProviderSubagentDescriptor } from "./agent/provider-subagents/store.js";
 
 import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 
 import type {
   AgentClient,
@@ -628,6 +629,7 @@ function createSessionForWorkspaceTests(
       newName: string,
     ) => Promise<{ previousBranch: string | null; currentBranch: string | null }>;
     generateWorkspaceName?: () => Promise<GeneratedWorkspaceName | null>;
+    workspaceLock?: SessionOptions["workspaceLock"];
   } = {},
 ): TestSession {
   const logger = {
@@ -773,6 +775,7 @@ function createSessionForWorkspaceTests(
         remove: async () => {},
       },
       workspaceRegistry,
+      workspaceLock: options.workspaceLock,
       filesystem: { isDirectory: async () => true },
       scheduleService: asScheduleService(),
       checkoutDiffManager: asCheckoutDiffManager({
@@ -7235,6 +7238,119 @@ test("archive_workspace_request hides non-destructive workspace records", async 
     | { payload: Record<string, unknown> }
     | undefined;
   expect(response?.payload.error).toBeNull();
+});
+
+function createRequireEmptyArchiveHarness(input: {
+  listByWorkspace?: (threads: StoredAgentRecord[]) => StoredAgentRecord[];
+  threads?: StoredAgentRecord[];
+}) {
+  const emitted: SessionOutboundMessage[] = [];
+  const threads = input.threads ?? [];
+  const archivedThreadIds: string[] = [];
+  let listCalls = 0;
+  const session = createSessionForWorkspaceTests({
+    workspaceLock: createWorkspaceLifecycleLock(),
+    agentManager: {
+      archiveAgentForWorkspaceTeardown: async (agentId: string, archivedAt: string) => {
+        archivedThreadIds.push(agentId);
+        const thread = threads.find((candidate) => candidate.id === agentId);
+        if (thread) thread.archivedAt = archivedAt;
+        return thread;
+      },
+    },
+    agentStorage: {
+      listByWorkspace: async (workspaceId: string) => {
+        listCalls += 1;
+        const current = threads.filter((thread) => thread.workspaceId === workspaceId);
+        return input.listByWorkspace && listCalls === 1 ? input.listByWorkspace(current) : current;
+      },
+    },
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-require-empty",
+    projectId: "proj-require-empty",
+    cwd: REPO_CWD,
+    kind: "directory",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  session.workspaceRegistry.get = async () => workspace;
+  session.workspaceRegistry.archive = async (_workspaceId: string, archivedAt: string) => {
+    workspace.archivedAt = archivedAt;
+  };
+  session.workspaceRegistry.list = async () => [workspace];
+  session.projectRegistry.archive = async () => {};
+  async function archive(requireEmpty?: boolean) {
+    await session.handleMessage({
+      type: "archive_workspace_request",
+      workspaceId: "ws-require-empty",
+      requestId: "req-require-empty",
+      ...(requireEmpty === undefined ? {} : { requireEmpty }),
+    });
+    const response = emitted.find((message) => message.type === "archive_workspace_response") as
+      | { payload: Record<string, unknown> }
+      | undefined;
+    return response?.payload;
+  }
+  return { archive, archivedThreadIds, workspace };
+}
+
+function storedThread(id: string): StoredAgentRecord {
+  return {
+    id,
+    workspaceId: "ws-require-empty",
+    cwd: REPO_CWD,
+    archivedAt: null,
+  } as StoredAgentRecord;
+}
+
+test("archive_workspace_request with requireEmpty refuses a record that holds an unarchived thread", async () => {
+  const harness = createRequireEmptyArchiveHarness({ threads: [storedThread("thread-1")] });
+
+  const payload = await harness.archive(true);
+
+  expect(payload?.errorCode).toBe("record_not_empty");
+  expect(payload?.archivedAt).toBeNull();
+  expect(harness.workspace.archivedAt).toBeFalsy();
+  expect(harness.archivedThreadIds).toEqual([]);
+});
+
+test("archive_workspace_request with requireEmpty refuses a thread that arrives before the lock is taken", async () => {
+  const harness = createRequireEmptyArchiveHarness({
+    threads: [storedThread("thread-late")],
+    listByWorkspace: () => [],
+  });
+
+  const payload = await harness.archive(true);
+
+  expect(payload?.errorCode).toBe("record_not_empty");
+  expect(harness.workspace.archivedAt).toBeFalsy();
+  expect(harness.archivedThreadIds).toEqual([]);
+});
+
+test("archive_workspace_request with requireEmpty archives a record with no unarchived thread", async () => {
+  const internal = { ...storedThread("thread-internal"), internal: true } as StoredAgentRecord;
+  const archived = { ...storedThread("thread-old"), archivedAt: "2026-03-02T00:00:00.000Z" };
+  const harness = createRequireEmptyArchiveHarness({ threads: [internal, archived] });
+
+  const payload = await harness.archive(true);
+
+  expect(payload?.error).toBeNull();
+  expect(harness.workspace.archivedAt).toBeTruthy();
+});
+
+test("archive_workspace_request without requireEmpty still archives the record and its threads", async () => {
+  const harness = createRequireEmptyArchiveHarness({ threads: [storedThread("thread-1")] });
+
+  const payload = await harness.archive();
+
+  expect(payload?.error).toBeNull();
+  expect(harness.workspace.archivedAt).toBeTruthy();
+  expect(harness.archivedThreadIds).toEqual(["thread-1"]);
 });
 
 test("archive_workspace_request archives a worktree-kind workspace and removes the directory on last reference", async () => {
