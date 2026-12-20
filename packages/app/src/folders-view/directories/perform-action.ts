@@ -24,3 +24,19 @@ export async function performDirectoryAction(input: PerformDirectoryActionInput)
     input.setFeedback({ pending: false, message });
   }
 }
+
+export type TerminalCount = { kind: "known"; count: number } | { kind: "unknown" };
+
+interface ArchiveConfirmMessageInput {
+  terminals: TerminalCount;
+  closeTerminals: (count: number) => string;
+}
+
+// Names how many terminals close; says nothing when none do, and keeps the plain warning when
+// the count could not be read.
+export function archiveConfirmMessage(input: ArchiveConfirmMessageInput): string {
+  const { terminals, closeTerminals } = input;
+  if (terminals.kind === "unknown") return `${words.archiveMessage} ${words.archiveTerminalsClose}`;
+  if (terminals.count === 0) return words.archiveMessage;
+  return `${words.archiveMessage} ${closeTerminals(terminals.count)}`;
+}
