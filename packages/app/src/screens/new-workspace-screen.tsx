@@ -183,7 +183,11 @@ import {
   upsertCreatedTerminalPayload,
 } from "./workspace/terminals/state";
 import { placeCreatedWorkspaceInFolder } from "@/sidebar-folders/actions";
-import { START_FOLDER_MODE_LOST, START_NEEDS_DIRECTORY } from "@/folders-view/dialogs/words";
+import {
+  START_FOLDER_MODE_LOST,
+  START_FOLDERS_SAVING,
+  START_NEEDS_DIRECTORY,
+} from "@/folders-view/dialogs/words";
 import {
   fileByLabel,
   folderThreadOptions,
@@ -1775,6 +1779,7 @@ function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput) {
 function assertFolderPlanSendable(plan: FolderStartRequest): void {
   if (plan.route === "needs-directory") throw new Error(START_NEEDS_DIRECTORY);
   if (plan.route === "folder-mode-lost") throw new Error(START_FOLDER_MODE_LOST);
+  if (plan.route === "folders-saving") throw new Error(START_FOLDERS_SAVING);
 }
 
 export function NewWorkspaceScreen({
@@ -1919,6 +1924,7 @@ export function NewWorkspaceScreen({
   const {
     folderStart,
     folderModeLost,
+    sidebarSaving,
     title: screenTitle,
     notePickedProject,
   } = useStartSheetFolderMode({
@@ -2351,6 +2357,7 @@ export function NewWorkspaceScreen({
           draftId: creationIdentity.draftId,
           attempt: folderAttempt.current,
           folderModeLost,
+          sidebarSaving,
         });
         assertFolderPlanSendable(folderPlan);
         sentThread = folderPlan.route === "create-agent";
@@ -2439,6 +2446,7 @@ export function NewWorkspaceScreen({
       relatedDecisionPayload,
       relatedStrongMatch,
       selectedSourceDirectory,
+      sidebarSaving,
       supportsWorkspaceMultiplicity,
       leaveFullscreen,
       selectedServerId,
@@ -2476,6 +2484,7 @@ export function NewWorkspaceScreen({
           sheetDirectory: target.workspaceDirectory,
           draftId: creationIdentity.draftId,
           folderModeLost,
+          sidebarSaving,
         });
         assertFolderPlanSendable(related);
         const clearConsumedDraft = captureWorkspaceDraftCleanup({
@@ -2535,6 +2544,7 @@ export function NewWorkspaceScreen({
       leaveFullscreen,
       relatedDecisionPayload,
       selectedServerId,
+      sidebarSaving,
       supportsForgeSearch,
       t,
       toast,

@@ -6,6 +6,7 @@ import { NEW_THREAD_TITLE } from "@/folders-view/dialogs/words";
 import { readTreeState } from "@/folders-view/model/tree-wire";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarStructure } from "../state/use-sidebar-structure";
 import { hasOwnerDirectory } from "./owner-directories";
@@ -93,6 +94,8 @@ export function useStartSheetFolderMode(input: {
 }): {
   folderStart: FolderStart | null;
   folderModeLost: boolean;
+  /** The sidebar has edits it has not sent yet; a folder-mode send waits for them. */
+  sidebarSaving: boolean;
   title: string;
   notePickedProject: (viewKey: string) => void;
 } {
@@ -114,6 +117,7 @@ export function useStartSheetFolderMode(input: {
     if (inFolderMode) setOpenedInFolderMode(true);
   }, [inFolderMode]);
   const folderModeLost = openedInFolderMode && !inFolderMode;
+  const sidebarSaving = useSidebarSyncStatus((state) => state.status !== "synced");
   const notePickedProject = useCallback(
     (viewKey: string) => setPick({ serverId, viewKey }),
     [serverId],
@@ -121,6 +125,7 @@ export function useStartSheetFolderMode(input: {
   return {
     folderStart,
     folderModeLost,
+    sidebarSaving,
     title: folderStart || folderModeLost ? NEW_THREAD_TITLE : input.defaultTitle,
     notePickedProject,
   };

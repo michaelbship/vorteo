@@ -126,6 +126,13 @@ describe("planFolderStart", () => {
     });
   });
 
+  it("waits while the sidebar has unsent edits, so a new folder reaches the Host first", () => {
+    expect(planFolderStart({ ...base, sidebarSaving: true })).toEqual({ route: "folders-saving" });
+    expect(planFolderStart({ ...base, launch: "related", sidebarSaving: true })).toEqual({
+      route: "folders-saving",
+    });
+  });
+
   it("sends a retry after a failed attempt under a new key", () => {
     expect(planFolderStart({ ...base, attempt: 1 })).toMatchObject({
       idempotencyKey: "draft-1:thread:1",
