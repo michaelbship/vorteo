@@ -22,6 +22,7 @@ import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { commitSidebarPatch } from "@/sidebar-state/local";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { folderCreations } from "./create-before-file";
 import { rollUpFolderStatus } from "./folder-status";
 import { toFolderSidebarThreads, type FolderSidebarThread } from "./folder-view-threads";
 import { holdFolderSidebarActions } from "./held-actions";
@@ -145,16 +146,18 @@ export function useFolderSidebar({
           (candidate) => candidate.serverId === ref.serverId && candidate.id === ref.threadId,
         );
         if (!thread) return null;
-        return fileThreadInFolder({
-          thread: {
-            serverId: ref.serverId,
-            id: ref.threadId,
-            labels: thread.labels,
-            spaceId: thread.spaceId,
-            projectKey: thread.projectKey,
-          },
-          folderId,
-        });
+        return folderCreations.fileThread(folderId, () =>
+          fileThreadInFolder({
+            thread: {
+              serverId: ref.serverId,
+              id: ref.threadId,
+              labels: thread.labels,
+              spaceId: thread.spaceId,
+              projectKey: thread.projectKey,
+            },
+            folderId,
+          }),
+        );
       },
       newId: () =>
         typeof globalThis.crypto?.randomUUID === "function"
@@ -162,7 +165,15 @@ export function useFolderSidebar({
           : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
       now: () => new Date().toISOString(),
     });
-    return holdFolderSidebarActions(editable, isFolderSetupInFlight);
+    const tracked: FolderSidebarActions = {
+      ...editable,
+      newFolder(input) {
+        const folderId = editable.newFolder(input);
+        if (folderId !== null) folderCreations.noteCreated(folderId);
+        return folderId;
+      },
+    };
+    return holdFolderSidebarActions(tracked, isFolderSetupInFlight);
   }, []);
 
   return { treeState, tree, ...presentation, actions };
