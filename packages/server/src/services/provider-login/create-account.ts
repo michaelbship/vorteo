@@ -91,6 +91,12 @@ interface ClaudeAccountUpgradeInput extends AccountCreationInput {
   >;
 }
 
+export interface ClaudeAccountUpgradeResult {
+  providerId: string;
+  name: string;
+  changed: boolean;
+}
+
 /**
  * Switches a managed setup-token binding to full sign-in in place: same provider ID, same
  * CLAUDE_CONFIG_DIR and history, other env entries kept. It runs only after the installation
@@ -102,7 +108,7 @@ interface ClaudeAccountUpgradeInput extends AccountCreationInput {
  */
 export async function upgradeClaudeAccount(
   input: ClaudeAccountUpgradeInput,
-): Promise<{ providerId: string; name: string; changed: boolean }> {
+): Promise<ClaudeAccountUpgradeResult> {
   const creationId = z.string().uuid().parse(input.creationId);
   return oneAtATime(input, () => upgradeBinding(input, creationId));
 }
@@ -110,7 +116,7 @@ export async function upgradeClaudeAccount(
 async function upgradeBinding(
   input: ClaudeAccountUpgradeInput,
   creationId: string,
-): Promise<{ providerId: string; name: string; changed: boolean }> {
+): Promise<ClaudeAccountUpgradeResult> {
   const providerId = `claude-account-${creationId}`;
   const home = path.join(input.paseoHome, "claude-accounts", providerId);
   if (!input.store.get().providers[providerId]) {

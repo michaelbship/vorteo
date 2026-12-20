@@ -22,7 +22,8 @@ export type AccountQuotaCheck =
   | { allowed: true }
   | {
       allowed: false;
-      source: "live_stop" | "usage_hold" | "usage_telemetry";
+      /** `signed_out`: the account's sign-in died, so no reset time applies. */
+      source: "live_stop" | "usage_hold" | "usage_telemetry" | "signed_out";
       resetsAt?: string;
     };
 
@@ -32,6 +33,11 @@ export interface AccountQuotaGateOptions {
   resolveProviderType: (provider: string) => string;
   onQueueWake?: (agentId: string) => void;
   onProviderRecovered?: (provider: string) => void;
+  /**
+   * Whether the account's sign-in has died. Such an account starts nothing, whatever its quota
+   * says, until it signs in again; the caller then rechecks its waiting queues.
+   */
+  isSignedOut?: (provider: string) => boolean;
   /**
    * Paid usage past the plan (Settings › Accounts, "When a plan runs out"): may this account,
    * whose plan windows are used up, keep going on its credits or extra usage? `ownerPicked` is the
@@ -340,6 +346,7 @@ export class AccountQuotaGate {
     model?: string | null,
     options?: AccountQuotaCheckOptions,
   ): Promise<AccountQuotaCheck> {
+    if (this.options.isSignedOut?.(provider)) return { allowed: false, source: "signed_out" };
     const now = this.now();
     const providerType = this.options.resolveProviderType(provider);
     const targetBucket = quotaBucketKey(providerType, model);

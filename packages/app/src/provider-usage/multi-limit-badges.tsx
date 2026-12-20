@@ -111,11 +111,13 @@ export const MultiLimitBadges = memo(function MultiLimitBadges({
   testIDPrefix,
   showModelCap = true,
   showAccountLimit = true,
+  compact = false,
 }: {
   reading: AccountMultiLimit;
   testIDPrefix?: string;
   showModelCap?: boolean;
   showAccountLimit?: boolean;
+  compact?: boolean;
 }) {
   if (reading.kind === "unknown") return null;
 
@@ -128,7 +130,7 @@ export const MultiLimitBadges = memo(function MultiLimitBadges({
       {accountKind === "quiet" && reading.quietText ? (
         <Text
           style={[styles.quietText, textToneStyle(reading.quietTone ?? "default")]}
-          numberOfLines={1}
+          numberOfLines={compact ? 2 : 1}
           testID={prefix("quiet")}
         >
           {reading.quietText}

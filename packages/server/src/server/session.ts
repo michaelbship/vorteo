@@ -4246,7 +4246,11 @@ export class Session {
           );
           return this.emit({
             type: "provider.claude.upgrade_account.response",
-            payload: { requestId: msg.requestId, ...account },
+            payload: {
+              requestId: msg.requestId,
+              providerId: account.providerId,
+              name: account.name,
+            },
           });
         });
       case "provider.account.create.request":

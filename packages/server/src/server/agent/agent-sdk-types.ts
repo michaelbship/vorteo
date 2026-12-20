@@ -1169,6 +1169,12 @@ export interface AgentClient {
     source: NativeSessionLocation,
     launchEnv?: Record<string, string>,
   ): Promise<AgentPersistenceHandle | null>;
+  /**
+   * Account switching. True when a resumed session takes its instructions from the config it is
+   * resumed with, so a carry can shorten them. Unset when the session may keep the instructions
+   * it began with.
+   */
+  readonly resumeAppliesInstructions?: boolean;
   /** Read saved settings after verifying that the provider session is public. */
   readConversationSettings?(
     input: ImportProviderSessionInput,

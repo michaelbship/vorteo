@@ -98,6 +98,7 @@ const sessionMock = vi.hoisted(() => {
     setAgentGrants = (grants: readonly AgentGrant[] | undefined) => {
       this.args.agentGrants = grants;
     };
+    setSourceClientType = vi.fn();
     readonly sourceCredentials = new Map<object, string | null>();
     setSourceCredential = (source: object, credential: string | null) => {
       this.sourceCredentials.set(source, credential);
@@ -129,11 +130,14 @@ const sessionMock = vi.hoisted(() => {
       source && this.sourceRouted.has(source)
         ? this.sourceRouted.get(source) === true
         : this.routed;
+    canRunHostDeviceLogin = () => false;
     canMutateExecutionNodes = (source: object | undefined) =>
       this.args.principalId === "owner" &&
       this.credentialFor(source) === "password" &&
       this.hostLinkFor(source) === null &&
       !this.routedFor(source);
+    // No case here subscribes a browser, so the push offer stays off.
+    canManageWebPush = () => false;
     isRouted = () => this.routed;
     setHostSource = (sourceId: string) => {
       this.args.sourceId = sourceId;
@@ -335,6 +339,7 @@ function createServer(options?: {
       supportsChecklistWakeConditions: vi.fn(() => false),
       subscribe: vi.fn(() => () => {}),
       setAgentAttentionCallback: vi.fn(),
+      setQuestionAskedCallback: vi.fn(),
       setOwnerCommandRecords: vi.fn(),
       getAgent: vi.fn(() => null),
       countActiveProviderSubagents: vi.fn(() => 0),

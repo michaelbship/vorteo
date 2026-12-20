@@ -35,6 +35,20 @@ function failedReading(usage: ProviderUsage): "rate-limited" | "failed" | null {
   return null;
 }
 
+/**
+ * The newest reading time across available providers, falling back to `fallbackMs` when none
+ * reported one. Prevents a list rebuilt purely from reused readings from claiming to be fresh.
+ */
+function latestReadingAtMs(providers: readonly ProviderUsage[], fallbackMs: number): number {
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const provider of providers) {
+    if (provider.status !== "available" || !provider.fetchedAt) continue;
+    const at = Date.parse(provider.fetchedAt);
+    if (Number.isFinite(at) && at > latest) latest = at;
+  }
+  return Number.isFinite(latest) ? latest : fallbackMs;
+}
+
 export interface ProviderUsageServiceOptions {
   logger: Logger;
   fetchers?: ProviderUsageFetcher[];
@@ -49,6 +63,17 @@ export interface ProviderUsageServiceOptions {
   historyFile?: string | null;
   /** Replaces the history store; tests use it to hold the first load. */
   history?: ProviderUsageHistory;
+  /**
+   * Receives the readings each read actually took, as the providers reported them. Readings
+   * reused during a back-off or a minimum interval are left out, so each one is a new check.
+   */
+  onReadings?: (readings: readonly ProviderUsage[]) => void;
+  /**
+   * Adjusts each reading as it is handed out, without changing what is cached or logged. The
+   * daemon marks accounts it knows are signed out here, so the mark follows the account's
+   * current state rather than the moment of the reading.
+   */
+  overlay?: (reading: ProviderUsage) => ProviderUsage;
 }
 
 /** What one reader produced: a new reading, or "reuse the last one" while it waits. */
@@ -84,6 +109,8 @@ export class ProviderUsageService {
   private switchedOff: ReadonlySet<string> | undefined;
   /** Bumped when a provider's switch changes, so a reading started before then is not used. */
   private readonly switchEpochs = new Map<string, number>();
+  private readonly onReadings?: (readings: readonly ProviderUsage[]) => void;
+  private readonly overlay?: (reading: ProviderUsage) => ProviderUsage;
 
   /**
    * A provider switched off or on since the last read loses its cached list entry, its last
@@ -153,6 +180,8 @@ export class ProviderUsageService {
     this.logger = options.logger.child({ module: "provider-usage-service" });
     this.claudeLimitObservations = options.claudeLimitObservations ?? new ClaudeLimitObservations();
     this.getProviderConfigs = options.getProviderConfigs;
+    this.onReadings = options.onReadings;
+    this.overlay = options.overlay;
     this.getFetchers = options.fetchers
       ? () => options.fetchers as ProviderUsageFetcher[]
       : () =>
@@ -210,15 +239,19 @@ export class ProviderUsageService {
     this.forgetSwitchedProviders();
     const nowMs = this.now();
     if (this.cached && nowMs - this.cached.fetchedAtMs < this.cacheTtlMs) {
-      return this.cached.result;
+      return this.handOut(this.cached.result);
     }
     return null;
   }
 
+  private handOut(result: ProviderUsageListResult): ProviderUsageListResult {
+    const { overlay } = this;
+    return overlay ? { ...result, providers: result.providers.map(overlay) } : result;
+  }
+
   /**
-   * `forceRefresh` bypasses the 2-minute list cache. A forced read from a client also skips
-   * back-off; the background sampler's never does. Only an explicit `userRefresh` bypasses a
-   * fetcher's `minPollIntervalMs` floor.
+   * `forceRefresh` bypasses the 2-minute list cache. Only an explicit `userRefresh` skips a
+   * provider's rate-limit back-off or a fetcher's `minPollIntervalMs` floor.
    */
   async listUsage(options?: {
     forceRefresh?: boolean;
@@ -232,19 +265,19 @@ export class ProviderUsageService {
       this.cached &&
       nowMs - this.cached.fetchedAtMs < this.cacheTtlMs
     ) {
-      return this.cached.result;
+      return this.handOut(this.cached.result);
     }
 
     if (this.inFlight) {
-      return this.inFlight;
+      return this.handOut(await this.inFlight);
     }
 
-    const respectBackoff = options?.background === true || options?.forceRefresh !== true;
     const userRefresh = options?.userRefresh === true;
+    const respectBackoff = !userRefresh;
     const request = this.fetchFreshUsage(nowMs, respectBackoff, userRefresh);
     this.inFlight = request;
     try {
-      return await request;
+      return this.handOut(await request);
     } finally {
       if (this.inFlight === request) {
         this.inFlight = null;
@@ -300,6 +333,7 @@ export class ProviderUsageService {
     const current = (providerId: string) =>
       !switchedOff.has(providerId) && this.switchEpochs.get(providerId) === epochs.get(providerId);
     const fresh: ProviderUsage[] = [];
+    const taken: ProviderUsage[] = [];
     const providers = settled.flatMap((result, index) => {
       const fetcher = fetchers[index];
       if (!current(fetcher.providerId)) return [];
@@ -323,12 +357,16 @@ export class ProviderUsageService {
           error: reason instanceof Error ? reason.message : String(reason),
         });
       }
+      if (usage.status === "available" && !usage.fetchedAt) {
+        usage = { ...usage, fetchedAt: new Date(nowMs).toISOString() };
+      }
       this.lastReading.set(fetcher.providerId, usage);
       if (fetcher.cachesPollResults && result.status === "fulfilled") {
         this.lastFetchedAt.delete(fetcher.providerId);
       } else {
         this.lastFetchedAt.set(fetcher.providerId, nowMs);
       }
+      taken.push(usage);
       if (this.updateBackoff(fetcher.providerId, usage, nowMs)) fresh.push(usage);
       return [usage];
     });
@@ -339,11 +377,21 @@ export class ProviderUsageService {
     } catch (error) {
       this.logger.warn({ err: error }, "Could not record provider usage history");
     }
+    const listFetchedAtMs = latestReadingAtMs(providers, nowMs);
     const result = {
-      fetchedAt: new Date(nowMs).toISOString(),
+      fetchedAt: new Date(listFetchedAtMs).toISOString(),
       providers: this.history.attach(providers, nowMs),
     };
-    if (generation === this.generation) this.cached = { fetchedAtMs: nowMs, result };
+    // An invalidation while this read ran means something about an account changed under it, a
+    // sign-in above all. Its readings still answer the caller, but they are neither cached nor
+    // observed: a refusal read on the old sign-in must not count against the new one.
+    if (generation !== this.generation) return result;
+    this.cached = { fetchedAtMs: nowMs, result };
+    try {
+      this.onReadings?.(taken);
+    } catch (error) {
+      this.logger.warn({ err: error }, "A usage readings observer failed");
+    }
     return result;
   }
 

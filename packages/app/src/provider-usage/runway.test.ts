@@ -9,7 +9,6 @@ import {
   formatShortMoment,
   modelLimits,
   RUNWAY_HORIZON_MS,
-  layoutLaneLabels,
   runwayDescription,
   runwayLabels,
   runwaySummary,
@@ -690,71 +689,6 @@ describe("accountRunway", () => {
     expect(runwayLabels(account!, runway, now, zone)).toEqual([
       { at: 1, parts: [{ text: "resets Nov 21" }] },
     ]);
-  });
-});
-
-describe("lane labels", () => {
-  const overlaps = (boxes: { left: number; width: number }[]) =>
-    boxes.some(
-      (box, index) => index > 0 && box.left < boxes[index - 1]!.left + boxes[index - 1]!.width,
-    );
-
-  it("centres a label under its mark and slides it inward at either edge", () => {
-    expect(layoutLaneLabels([{ x: 130, width: 80 }], 260)).toEqual([
-      { left: 90, width: 80, items: [0] },
-    ]);
-    expect(layoutLaneLabels([{ x: 4, width: 80 }], 260)[0]!.left).toBe(0);
-    expect(layoutLaneLabels([{ x: 258, width: 80 }], 260)[0]!.left).toBe(180);
-  });
-
-  it("spreads two labels apart before giving up their own marks", () => {
-    const boxes = layoutLaneLabels(
-      [
-        { x: 110, width: 90 },
-        { x: 150, width: 90 },
-      ],
-      260,
-    );
-    expect(boxes.map((box) => box.items)).toEqual([[0], [1]]);
-    expect(overlaps(boxes)).toBe(false);
-  });
-
-  it("joins marks too close to label separately, and never overflows the lane", () => {
-    const boxes = layoutLaneLabels(
-      [
-        { x: 5, width: 70 },
-        { x: 14, width: 90 },
-        { x: 200, width: 60 },
-      ],
-      260,
-      { separator: 8 },
-    );
-    expect(boxes.map((box) => box.items)).toEqual([[0, 1], [2]]);
-    expect(boxes[0]).toMatchObject({ left: 3, width: 168 });
-    expect(overlaps(boxes)).toBe(false);
-    for (const box of boxes) expect(box.left + box.width).toBeLessThanOrEqual(260);
-    // With room to the right, a third label moves past the joined pair instead of joining it.
-    const pushed = layoutLaneLabels(
-      [
-        { x: 5, width: 70 },
-        { x: 14, width: 90 },
-        { x: 120, width: 60 },
-      ],
-      260,
-      { separator: 8 },
-    );
-    expect(pushed.map((box) => box.items)).toEqual([[0, 1], [2]]);
-    expect(pushed[1]!.left).toBe(181);
-    // Wider than the lane: one label from the left edge, for the text to truncate.
-    expect(
-      layoutLaneLabels(
-        [
-          { x: 100, width: 200 },
-          { x: 120, width: 200 },
-        ],
-        260,
-      ),
-    ).toEqual([{ left: 0, width: 400, items: [0, 1] }]);
   });
 });
 

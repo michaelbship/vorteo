@@ -372,9 +372,13 @@ function promptTexts(prompt: AgentPromptInput): string[] {
 
 /** The same projection owns provider echoes, acceptance, import, and replay. */
 export function projectAgentMessages(
-  item: AgentTimelineItem,
+  received: AgentTimelineItem,
   issuedOwnerCommand?: IssuedOwnerCommandRecord,
+  /** The token of the record a switch sent this thread's session, when one did. */
+  recordToken?: string,
 ): AgentTimelineItem[] {
+  const item = withoutRecordedContext(received, recordToken);
+  if (!item) return [];
   if (item.type === "user_message") {
     // Each record is judged as it was written, not as the parser reads it.
     const parts = item.text.split(ENVELOPE_BOUNDARY);
@@ -549,4 +553,53 @@ export function isSystemInjectedEnvelope(text: string): boolean {
 
 function systemInjectedBody(text: string): string {
   return text.slice("<paseo-system>\n".length, -"\n</paseo-system>".length);
+}
+
+/**
+ * A switch to a new session sends its record of the earlier conversation at the start of that
+ * session's first message, between markers that carry one token. The session keeps the record;
+ * the thread shows the message as it was sent.
+ */
+export function withRecordedContext(prompt: AgentPromptInput, record: string): AgentPromptInput {
+  if (typeof prompt === "string") return `${record}\n\n${prompt}`;
+  return [{ type: "text", text: record }, ...prompt];
+}
+
+/**
+ * The item as the thread shows it. Null for a record a provider reports as its own message.
+ *
+ * Only a record under the token the daemon drew for this thread's switch is taken off, so the
+ * same markers typed into a message stay on screen as typed, in this thread and every other.
+ * After the record goes the separator `withRecordedContext` put there, or the line breaks a
+ * provider joined the blocks with; the message keeps its own indentation.
+ */
+export function withoutRecordedContext(
+  item: AgentTimelineItem,
+  token: string | undefined,
+): AgentTimelineItem | null {
+  if (!token || item.type !== "user_message") return item;
+  const open = `<recorded-context-${token}>\n`;
+  if (!item.text.startsWith(open)) return item;
+  const close = `\n</recorded-context-${token}>`;
+  // The record never holds its own token, so the first closing marker ends it.
+  const end = item.text.indexOf(close, open.length - 1);
+  if (end < 0) return item;
+  const text = item.text.slice(end + close.length).replace(/^\n{1,2}/, "");
+  return text ? { ...item, text } : null;
+}
+
+/**
+ * A slash command must reach its provider as typed; its turn leaves the record for the next.
+ * A command is a slash and a name at the start of what was typed, the rule the providers'
+ * own command parsers apply. A path such as /Users/someone/file.ts has a second slash in its
+ * first word, so it is a message and carries the record.
+ */
+export function startsWithCommand(prompt: AgentPromptInput): boolean {
+  const typed =
+    typeof prompt === "string"
+      ? prompt
+      : prompt.flatMap((block) =>
+          block.type === "text" && !("mimeType" in block) ? [block.text] : [],
+        )[0];
+  return /^\s*\/[^\s/]+(?:\s|$)/.test(typed ?? "");
 }

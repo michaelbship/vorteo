@@ -92,6 +92,9 @@ describe("browser title bar", () => {
     const html = readFileSync(path.join(publicDir, "index.html"), "utf8");
     const href = /<link rel="manifest" href="\/([^"]+)"/.exec(html)?.[1];
     expect(href).toBeTruthy();
+    // A Lab's live interface serves the manifest only to the signed-in owner, and a browser
+    // sends no cookie for it without this. The phone then refuses to install the app.
+    expect(html).toMatch(/<link rel="manifest"[^>]*crossorigin="use-credentials"/);
     const manifest = JSON.parse(readFileSync(path.join(publicDir, href!), "utf8"));
     expect(manifest.display_override).toEqual(["window-controls-overlay"]);
     // Browsers without the overlay, including phones, fall back to these.

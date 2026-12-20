@@ -259,6 +259,7 @@ describe("ProviderUsageService", () => {
           providerId: "glm",
           displayName: "GLM coding plan",
           status: "available",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
           planLabel: "GLM coding plan",
           windows: [
             {
@@ -307,6 +308,75 @@ describe("ProviderUsageService", () => {
     expect(calls).toBe(2);
     expect(cached).toBe(first);
     expect(refreshed.providers[0]?.windows[0]?.usedPct).toBe(2);
+  });
+
+  // The sign-out registry counts consecutive refused checks, so a cached reading served twice
+  // must reach it once, and what it marks must reach every reader.
+  it("reports each fetched reading once and hands out the marked reading", async () => {
+    const observed: ProviderUsage[][] = [];
+    const usage: ProviderUsage = {
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      fetchedAt: "2026-06-19T00:00:00.000Z",
+      windows: [],
+    };
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      cacheTtlMs: 60_000,
+      fetchers: [usageFetcher(usage)],
+      onReadings: (readings) => observed.push([...readings]),
+      overlay: (reading) => ({ ...reading, authRecovery: { instructions: "Sign in again." } }),
+    });
+
+    await service.listUsage();
+    const cached = await service.listUsage();
+
+    expect(observed).toEqual([[usage]]);
+    expect(findProvider(cached, "claude").authRecovery).toEqual({
+      instructions: "Sign in again.",
+    });
+  });
+
+  // A read that began on the old sign-in can finish after the account reconnects. Its refusal
+  // must not reach the sign-out registry, or it would count against the new sign-in.
+  it("does not report or cache a reading invalidated while it was being read", async () => {
+    const observed: ProviderUsage[][] = [];
+    const answers: Array<(usage: ProviderUsage) => void> = [];
+    const usage: ProviderUsage = {
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      fetchedAt: "2026-06-19T00:00:00.000Z",
+      windows: [],
+    };
+    const refused: ProviderUsage = { ...usage, authRecovery: { instructions: "Sign in again." } };
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      cacheTtlMs: 60_000,
+      fetchers: [
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          fetchUsage: () => new Promise<ProviderUsage>((resolve) => answers.push(resolve)),
+        },
+      ],
+      onReadings: (readings) => observed.push([...readings]),
+    });
+
+    const stale = service.listUsage();
+    service.invalidate("claude");
+    answers[0]?.(refused);
+    await stale;
+    expect(observed).toEqual([]);
+
+    const fresh = service.listUsage();
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]?.(usage);
+    await fresh;
+    expect(observed).toEqual([[usage]]);
   });
 
   // Usage history is persisted state: it must survive a restart and stay bounded.
@@ -540,6 +610,77 @@ describe("ProviderUsageService", () => {
     }
   });
 
+  it("respects back-off on automated forceRefresh calls and preserves reused reading timestamps", async () => {
+    let now = Date.parse("2026-06-19T00:00:00.000Z");
+    let calls = 0;
+    let rateLimited = false;
+    const firstAt = new Date(now).toISOString();
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      fetchers: [
+        {
+          providerId: "claude-one",
+          displayName: "Claude 1",
+          fetchUsage: async () => {
+            calls += 1;
+            if (rateLimited) {
+              return {
+                providerId: "claude-one",
+                displayName: "Claude 1",
+                status: "available",
+                fetchedAt: firstAt,
+                windows: [{ id: "weekly", label: "Weekly", usedPct: 20 }],
+                details: [
+                  {
+                    id: "claude-rate-limited",
+                    label: "Updates",
+                    value: "Claude is limiting usage checks. Retrying in 5m.",
+                  },
+                ],
+              };
+            }
+            return {
+              providerId: "claude-one",
+              displayName: "Claude 1",
+              status: "available",
+              fetchedAt: new Date(now).toISOString(),
+              windows: [{ id: "weekly", label: "Weekly", usedPct: 20 + calls }],
+            };
+          },
+        },
+      ],
+    });
+
+    const initial = await service.listUsage();
+    expect(initial.fetchedAt).toBe(firstAt);
+    expect(initial.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // Rate-limited response enters back-off while preserving the earlier reading's timestamp.
+    rateLimited = true;
+    now += 60_000;
+    const limited = await service.listUsage({ forceRefresh: true });
+    expect(calls).toBe(2);
+    expect(limited.fetchedAt).toBe(firstAt);
+    expect(limited.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // Automated forceRefresh calls (without userRefresh) must reuse the reading instead of polling.
+    now += 30_000;
+    const automated = await service.listUsage({ forceRefresh: true });
+    expect(calls).toBe(2);
+    expect(automated.fetchedAt).toBe(firstAt);
+    expect(automated.providers[0]?.fetchedAt).toBe(firstAt);
+
+    // An explicit userRefresh still bypasses back-off and updates fetchedAt on success.
+    rateLimited = false;
+    now += 15_000;
+    const manual = await service.listUsage({ forceRefresh: true, userRefresh: true });
+    const manualAt = new Date(now).toISOString();
+    expect(calls).toBe(3);
+    expect(manual.fetchedAt).toBe(manualAt);
+    expect(manual.providers[0]?.fetchedAt).toBe(manualAt);
+  });
+
   it("serves cached usage for two minutes by default", async () => {
     let now = Date.parse("2026-06-19T00:00:00.000Z");
     let calls = 0;
@@ -692,6 +833,7 @@ describe("ProviderUsageService", () => {
           providerId: "codex",
           displayName: "Codex",
           status: "available",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
           planLabel: "Pro 20x",
           windows: [{ id: "weekly", label: "Weekly", usedPct: 29 }],
         },

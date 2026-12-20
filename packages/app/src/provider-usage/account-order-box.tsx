@@ -3,6 +3,11 @@ import { Text, View } from "react-native";
 import { router } from "expo-router";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronRight } from "lucide-react-native";
+import { taskCardStyles, TASK_CARD_BODY_INSET } from "@/agent-stream/task-card-styles";
+import {
+  sectionDividerBleedStyle,
+  useSectionDividerBleed,
+} from "@/components/sidebar/global-card-shell";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
@@ -19,12 +24,17 @@ const Chevron = withUnistyles(ChevronRight);
  */
 export function AccountOrderBox({ line, now }: { line: AccountOrderLine; now: number }) {
   const { sentence, skipped } = accountOrderSentences(line, now);
+  const bleed = useSectionDividerBleed();
   const open = useCallback(() => router.push(buildSettingsSectionRoute("accounts")), []);
   const stopped = line.kind === "all-out";
   return (
     <PressHighlight
       onPress={open}
-      style={styles.box}
+      style={[
+        taskCardStyles.proseInset,
+        sectionDividerBleedStyle(bleed, TASK_CARD_BODY_INSET),
+        styles.box,
+      ]}
       accessibilityRole="button"
       accessibilityLabel={`Moving in order. ${sentence}${
         skipped ? ` ${skipped}` : ""
@@ -49,16 +59,13 @@ export function AccountOrderBox({ line, now }: { line: AccountOrderLine; now: nu
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // The same box as "Best now"; no new shade.
+  // Flat header separated from the lanes by a full-width rule matching Best now and the footer.
   box: {
-    marginHorizontal: theme.spacing[3],
-    marginBottom: theme.spacing[3],
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.divider,
-    backgroundColor: theme.colors.surface1,
+    paddingTop: theme.spacing[1],
+    paddingBottom: theme.spacing[3],
+    marginBottom: theme.spacing[2],
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: theme.colors.divider,
     gap: 2,
   },
   header: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },

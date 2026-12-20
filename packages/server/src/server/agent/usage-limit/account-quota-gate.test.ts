@@ -549,4 +549,31 @@ describe("AccountQuotaGate", () => {
     await gate.recheckWaitingAgents();
     expect(woken).toEqual(["thread-1"]);
   });
+
+  // A dead sign-in fails every turn, so it holds work whatever the usage reading says.
+  it("holds a signed-out account even with quota to spare", async () => {
+    const now = T0;
+    let signedOut = true;
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          makeUsage("claude", [
+            { id: "weekly", label: "Weekly", remainingPct: 70, usedPct: 30, resetsAt: null },
+          ]),
+        ],
+      }),
+      readHeldThreads: async () => [],
+      resolveProviderType: (provider) => provider,
+      isSignedOut: () => signedOut,
+      now: () => now,
+    });
+
+    expect(await gate.check("claude", "claude-sonnet")).toEqual({
+      allowed: false,
+      source: "signed_out",
+    });
+    signedOut = false;
+    expect((await gate.check("claude", "claude-sonnet")).allowed).toBe(true);
+  });
 });

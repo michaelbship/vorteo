@@ -287,17 +287,34 @@ it("shows nothing until usage has loaded", () => {
 
 it("labels readings live until they pass the stale threshold or a refresh fails", () => {
   const current = view([provider("codex", {}, 50)]);
-  expect(quotaFreshness(current, now + 40_000)).toEqual({ stale: false, label: "Live · 40s ago" });
+  expect(quotaFreshness(current, now + 40_000)).toEqual({
+    stale: false,
+    label: "Live · oldest reading 40s ago",
+  });
   expect(quotaFreshness(current, now + 12 * 60_000)).toEqual({
     stale: true,
-    label: "Stale · 12m ago",
+    label: "Stale · oldest reading 12m ago",
   });
   const failed: ProviderUsageView = {
     ...current,
     refreshError: "Host unavailable",
   } as ProviderUsageView;
-  expect(quotaFreshness(failed, now + 60_000)).toEqual({ stale: true, label: "Stale · 1m ago" });
+  expect(quotaFreshness(failed, now + 60_000)).toEqual({
+    stale: true,
+    label: "Stale · oldest reading 1m ago",
+  });
   expect(quotaFreshness({ kind: "loading" }, now)).toBeNull();
+  // The Host stamps a list it has just assembled from a reading it reused: the reading's own
+  // time is the age, unless its account is failing and says so on its row.
+  const reused = view([
+    provider("codex", {}, 50),
+    provider("claude", { fetchedAt: inHours(-0.1) }, 50),
+    provider("gone", { fetchedAt: inHours(-48), status: "error" }, 50),
+  ]);
+  expect(quotaFreshness(reused, now)).toEqual({
+    stale: false,
+    label: "Live · oldest reading 6m ago",
+  });
 });
 
 it("paces a Codex primary window by its weekly label, not its session ID", () => {

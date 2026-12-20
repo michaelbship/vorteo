@@ -5,23 +5,20 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import type { BurstNotch } from "./multi-limit";
 import type { Theme } from "@/styles/theme";
-import {
-  layoutLaneLabels,
-  type DayTick,
-  type LaneLabel,
-  type LaneLabelBox,
-  type ModelLimitLane,
-  type Runway,
-  type RunwaySegment,
-  type RunwayState,
+import type {
+  DayTick,
+  ModelLimitLane,
+  Runway,
+  RunwayPastPoint,
+  RunwaySegment,
+  RunwayState,
 } from "./runway";
 
-export const LANE_HEIGHT = 24;
+export const LANE_HEIGHT = 18;
+/** A row is this tall, with the lane centred in it, so one row's now line meets the next row's. */
+export const LANE_ROW_HEIGHT = 30;
 export const MINI_LANE_HEIGHT = 15;
-/** Room above the lane for a reset pin's head, and below it for the tick that meets its label. */
-const PIN_HEAD = 2;
-const LEADER = 4;
-const CORNER = 3;
+const LANE_MARGIN = (LANE_ROW_HEIGHT - LANE_HEIGHT) / 2;
 const HATCH_STEP = 5;
 
 interface LaneColors {
@@ -46,13 +43,6 @@ const palette = (theme: Theme): { colors: LaneColors } => ({
     faint: theme.colors.foregroundExtraMuted,
   },
 });
-
-const hiddenProps = isWeb
-  ? { "aria-hidden": true as const }
-  : {
-      accessibilityElementsHidden: true,
-      importantForAccessibility: "no-hide-descendants" as const,
-    };
 
 const decorativeSvgProps = isWeb
   ? { "aria-hidden": true as const }
@@ -113,8 +103,75 @@ function hatchLines(
   return lines;
 }
 
+/**
+ * What was recorded behind now, in the neutral tone at a lighter fill than the projection.
+ * Nothing is drawn on a lane that starts at now, or before two readings give it a line.
+ */
+function pastArea({
+  points,
+  origin,
+  x,
+  y,
+  height,
+  color,
+  lineWidth,
+  testID,
+}: {
+  points: readonly RunwayPastPoint[] | undefined;
+  origin: number;
+  x: (fraction: number) => number;
+  y: (level: number) => number;
+  height: number;
+  color: string;
+  lineWidth: number;
+  testID?: string;
+}) {
+  if (origin <= 0 || !points || points.length < 2) return null;
+  const line = points
+    .map((point, index) => `${index === 0 ? "M" : "L"}${x(point.at)},${y(point.level)}`)
+    .join(" ");
+  const from = x(points[0]!.at);
+  const to = x(points[points.length - 1]!.at);
+  return (
+    <G testID={testID}>
+      <Path d={`${line} L${to},${height} L${from},${height} Z`} fill={color} fillOpacity={0.26} />
+      <Path d={line} stroke={color} strokeWidth={lineWidth} strokeLinejoin="round" fill="none" />
+    </G>
+  );
+}
+
+/**
+ * With now at the left edge there is no pin to mark it, so a bar there carries the reading:
+ * as tall as what is left, or the whole lane in red when nothing is.
+ */
+function edgeMeter({
+  first,
+  top,
+  width,
+  height,
+  colors,
+}: {
+  first: RunwaySegment | undefined;
+  top: (level: number) => number;
+  width: number;
+  height: number;
+  colors: LaneColors;
+}) {
+  if (first && isDrawn(first.state)) {
+    const from = Math.min(top(first.from), height - 3);
+    const fill = first.state === "capacity" ? colors.ok : colors.low;
+    return <Rect x={0} y={from} width={width} height={height - from} fill={fill} />;
+  }
+  if (first?.state === "out") {
+    return <Rect x={0} y={0} width={width} height={height} fill={colors.bad} />;
+  }
+  return null;
+}
+
 function LaneArt({
   runway,
+  past,
+  origin = 0,
   width,
   height,
   ticks,
@@ -125,8 +182,13 @@ function LaneArt({
   burstNotch,
 }: {
   runway: Runway;
+  /** Recorded levels behind now; drawn only on a lane whose now is not its left edge. */
+  past?: readonly RunwayPastPoint[];
+  /** Where now sits, as a fraction of the lane: 0 is the left edge. */
+  origin?: number;
   width: number;
   height: number;
+  /** Day starts as fractions of the lane, not of the runway. */
   ticks?: readonly DayTick[];
   mini?: boolean;
   colors?: LaneColors;
@@ -139,12 +201,17 @@ function LaneArt({
   const clipId = `lane${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   // The theme mapping supplies the colours; a host without it has nothing to draw with.
   if (!colors) return null;
-  const head = mini ? 0 : PIN_HEAD;
-  const leader = mini ? 0 : LEADER;
+  // A row's lane has room above and below it, which only the now line and the day lines cross.
+  const margin = mini ? 0 : LANE_MARGIN;
   const meterWidth = mini ? 2 : 3;
   const lineWidth = mini ? 1.15 : 1.4;
   const step = mini ? 3.4 : HATCH_STEP;
-  const x = (fraction: number) => Math.max(0, Math.min(1, fraction)) * width;
+  // Runway fractions count from now. Past the lane's right edge they are left to the clip, so
+  // a slope keeps its angle instead of bending at the edge.
+  const x = (fraction: number) => Math.max(0, origin + fraction) * width;
+  const edge = (fraction: number) => Math.min(width, x(fraction));
+  const reach = 1 - origin;
+  const nowAt = origin * width;
   // A sliver stays visible however little is left.
   const y = (level: number) => Math.min(1 + (1 - level / 100) * (height - 1), height - 2);
   // Low and nearly out share the warning amber at their true height; red is kept for out.
@@ -152,10 +219,12 @@ function LaneArt({
   const first = runway.segments[0];
   const id = (suffix: string) => (testID ? `${testID}-${suffix}` : undefined);
 
-  const shapes = laneRuns(runway.segments).map((run) => {
+  const visible = laneRuns(runway.segments).filter((run) => run[0]!.start < reach);
+  const shapes = visible.map((run) => {
     const { state, fresh } = run[0]!;
     const x0 = x(run[0]!.start);
-    const x1 = x(run[run.length - 1]!.end);
+    const x1 =
+      isDrawn(state) && !fresh ? x(run[run.length - 1]!.end) : edge(run[run.length - 1]!.end);
     const key = `${state}-${run[0]!.start}`;
     if (isDrawn(state) && fresh) {
       return (
@@ -260,38 +329,42 @@ function LaneArt({
     );
   });
 
-  let meter = null;
-  if (first && isDrawn(first.state)) {
-    const top = Math.min(y(first.from), height - 3);
-    meter = (
-      <Rect x={0} y={top} width={meterWidth} height={height - top} fill={tone(first.state)} />
-    );
-  }
+  const meter = origin > 0 ? null : edgeMeter({ first, top: y, width: meterWidth, height, colors });
 
-  const marks = runway.events.map((event) => {
-    const at = Math.max(0.5, Math.min(width - 0.5, x(event.at)));
-    if (event.kind === "reset") {
+  const history = pastArea({
+    points: past,
+    origin,
+    x,
+    y,
+    height,
+    color: colors.ok,
+    lineWidth,
+    testID: id("past"),
+  });
+  // Now is one line down every row, at the same place on each, so the rows read as one chart.
+  const nowLine =
+    origin > 0 ? (
+      <Rect
+        x={nowAt - 0.5}
+        y={-margin}
+        width={1}
+        height={height + 2 * margin}
+        fill={colors.mark}
+        testID={id("now")}
+      />
+    ) : null;
+
+  // A reset needs no mark of its own: it is where the fill steps. Only a run-out gets one.
+  const marks = runway.events
+    .filter((event) => event.kind === "runsOut" && event.at <= reach)
+    .map((event) => {
+      const at = Math.max(0.5, Math.min(width - 0.5, x(event.at)));
+      // A projected run-out is a warning about what is coming, so its mark is amber, not red.
+      const color = event.after === "credits" ? colors.ok : colors.low;
       return (
-        <G key={`reset-${event.at}`} testID={id("reset")}>
-          <Rect
-            x={at - 0.5}
-            y={-head}
-            width={1}
-            height={height + head + leader}
-            fill={colors.mark}
-          />
-          {mini ? null : (
-            <Path d={`M${at - 3},${-head} L${at + 3},${-head} L${at},2.2 Z`} fill={colors.mark} />
-          )}
-        </G>
-      );
-    }
-    // A projected run-out is a warning about what is coming, so its mark is amber, not red.
-    const color = event.after === "credits" ? colors.ok : colors.low;
-    return (
-      <G key={`out-${event.at}`} testID={id("runs-out")}>
-        {mini ? null : <Rect x={at - 0.5} y={height} width={1} height={leader} fill={color} />}
         <Circle
+          key={`out-${event.at}`}
+          testID={id("runs-out")}
           cx={mini ? Math.max(2, at) : at}
           cy={height - 1}
           r={mini ? 1.9 : 2.6}
@@ -299,39 +372,47 @@ function LaneArt({
           stroke={colors.cut}
           strokeWidth={mini ? 0.7 : 1}
         />
-      </G>
-    );
-  });
+      );
+    });
 
-  const total = height + head + leader;
+  const total = height + 2 * margin;
   return (
     <Svg
       width={width}
       height={total}
-      viewBox={`0 ${-head} ${width} ${total}`}
+      viewBox={`0 ${-margin} ${width} ${total}`}
       {...decorativeSvgProps}
     >
       <Defs>
         <ClipPath id={clipId}>
-          <Rect x={0} y={0} width={width} height={height} rx={mini ? 2 : CORNER} />
+          <Rect x={0} y={0} width={width} height={height} rx={mini ? 2 : 0} />
         </ClipPath>
       </Defs>
-      <G clipPath={`url(#${clipId})`}>
-        <Rect x={0} y={0} width={width} height={height} fill={colors.ok} fillOpacity={0.1} />
-        {shapes}
-        {mini
-          ? null
-          : ticks?.map((tick) => (
+      {/* Day lines run the row's height, so they join from row to row like the now line. */}
+      {mini
+        ? null
+        : ticks
+            ?.filter((tick) => tick.at > 0)
+            .map((tick) => (
               <Rect
                 key={tick.at}
-                x={x(tick.at) - 0.5}
-                y={0}
+                x={tick.at * width - 0.5}
+                y={-margin}
                 width={1}
-                height={height}
-                fill={colors.cut}
-                fillOpacity={0.3}
+                height={total}
+                fill={colors.ok}
+                fillOpacity={0.09}
               />
             ))}
+      <G clipPath={`url(#${clipId})`}>
+        {mini ? (
+          <Rect x={0} y={0} width={width} height={height} fill={colors.ok} fillOpacity={0.1} />
+        ) : (
+          // A row's lane has no box, only a floor.
+          <Rect x={0} y={height - 0.5} width={width} height={0.5} fill={colors.ok} opacity={0.3} />
+        )}
+        {history}
+        {shapes}
         {models?.map((model) => (
           <G key={model.family} testID={id("model")}>
             {modelLine(model.runway, { x, y, height, mini, colors })}
@@ -343,6 +424,7 @@ function LaneArt({
         {meter}
       </G>
       {marks}
+      {nowLine}
     </Svg>
   );
 }
@@ -405,7 +487,7 @@ function modelLine(
   });
 }
 
-/** Crisp left-edge burst notch when a short 5h window dips below the 7-day lane. */
+/** A burst notch starts at now when the short window is tighter than the weekly lane. */
 function burstNotchArt(
   notch: BurstNotch,
   {
@@ -424,20 +506,28 @@ function burstNotchArt(
     id: (suffix: string) => string | undefined;
   },
 ) {
-  const notchEnd = Math.min(width, Math.max(8, x(notch.resetFraction)));
+  const notchStart = x(0);
+  const notchEnd = Math.min(width, Math.max(notchStart + 8, x(notch.resetFraction)));
   const notchColor = notch.tone === "danger" ? colors.bad : colors.low;
   const topY = notch.remaining <= 0 ? height - 2 : y(notch.remaining);
   return (
     <G testID={id("burst-notch")}>
       <Rect
-        x={0}
+        x={notchStart}
         y={topY}
-        width={notchEnd}
+        width={notchEnd - notchStart}
         height={Math.max(2, height - topY)}
         fill={notchColor}
         fillOpacity={0.34}
       />
-      <Line x1={0} y1={topY} x2={notchEnd} y2={topY} stroke={notchColor} strokeWidth={1.6} />
+      <Line
+        x1={notchStart}
+        y1={topY}
+        x2={notchEnd}
+        y2={topY}
+        stroke={notchColor}
+        strokeWidth={1.6}
+      />
       <Line
         x1={notchEnd}
         y1={0}
@@ -455,12 +545,17 @@ function burstNotchArt(
 const ThemedLaneArt = withUnistyles(LaneArt, palette);
 
 /**
- * The next week on one account. Now is the left edge and height is what is left: the line falls
- * at the account's pace, hatching marks a stretch with nothing available, a pin marks each reset
- * that changes what can be used, and what follows a reset is a lighter, unused allowance.
+ * One account's week, and height is what is left. With `origin` at zero now is the left edge
+ * and the whole lane is the week ahead. Above zero a line marks now there: what the host recorded
+ * is drawn behind it and the projection ahead, where the line falls at the account's pace and
+ * hatching marks a stretch that is not known. A reset is where the fill steps, and what follows
+ * one is a lighter, unused allowance. The lane sits in a row taller than itself; the now line and
+ * the day lines fill that height.
  */
 export const RunwayLane = memo(function RunwayLane({
   runway,
+  past,
+  origin = 0,
   ticks,
   label,
   testID,
@@ -468,6 +563,8 @@ export const RunwayLane = memo(function RunwayLane({
   burstNotch,
 }: {
   runway: Runway;
+  past?: readonly RunwayPastPoint[];
+  origin?: number;
   ticks: readonly DayTick[];
   label: string;
   testID?: string;
@@ -489,6 +586,8 @@ export const RunwayLane = memo(function RunwayLane({
       {width > 0 ? (
         <ThemedLaneArt
           runway={runway}
+          past={past}
+          origin={origin}
           width={width}
           height={LANE_HEIGHT}
           ticks={ticks}
@@ -501,7 +600,7 @@ export const RunwayLane = memo(function RunwayLane({
   );
 });
 
-/** A lane at footer size: the same marks, without day cuts, pin heads or label ticks. */
+/** A lane at footer size, with now at its left edge and no day lines. */
 export const MiniLane = memo(function MiniLane({
   runway,
   width,
@@ -525,160 +624,49 @@ export const MiniLane = memo(function MiniLane({
   );
 });
 
-// Non-breaking spaces, so the copy measured on its own keeps the spaces it has between labels.
-const SEPARATOR = "\u00a0·\u00a0";
-const LABEL_LINE = 14;
-
-interface PlacedLabel {
-  key: string;
-  left: number;
-  line: number;
-  items: number[];
-}
-
-/**
- * Turns label boxes into what is drawn. Marks that share a label too wide for the lane take a
- * line each, under their own mark, so no label is cut off.
- */
-function placedLabels(
-  boxes: readonly LaneLabelBox[],
-  items: readonly { x: number; width: number }[],
-  laneWidth: number,
-): PlacedLabel[] {
-  return boxes.flatMap((box): PlacedLabel[] => {
-    if (box.items.length === 1 || box.width <= laneWidth) {
-      return [{ key: box.items.join("-"), left: box.left, line: 0, items: box.items }];
-    }
-    return box.items.map((item, line) => ({
-      key: String(item),
-      left: layoutLaneLabels([items[item]!], laneWidth)[0]!.left,
-      line,
-      items: [item],
-    }));
-  });
-}
-
-/**
- * The words under a lane, each beneath the mark it names. Text is measured before it is
- * placed, so the row stays empty for the frame that takes. The measured copies stay mounted,
- * unseen, so a font that loads late is measured again and the labels move to fit it.
- */
-export function LaneLabels({ labels, testID }: { labels: readonly LaneLabel[]; testID?: string }) {
-  const [width, setWidth] = useState(0);
-  const [measured, setMeasured] = useState<Record<string, number>>({});
-  const measureRow = useCallback((event: LayoutChangeEvent) => {
-    setWidth(Math.round(event.nativeEvent.layout.width));
-  }, []);
-  const record = useCallback((text: string, event: LayoutChangeEvent) => {
-    // Layout widths arrive rounded, so a label a fraction wider than reported would truncate.
-    const value = Math.ceil(event.nativeEvent.layout.width) + 1;
-    setMeasured((current) => (current[text] === value ? current : { ...current, [text]: value }));
-  }, []);
-  const texts = useMemo(
-    () => labels.map((label) => label.parts.map((part) => part.text).join("")),
-    [labels],
-  );
-  const needed = useMemo(() => [...new Set([...texts, SEPARATOR])], [texts]);
-  const ready = width > 0 && needed.every((text) => measured[text] !== undefined);
-  const placed = useMemo(() => {
-    if (!ready) return [];
-    const items = labels.map((label, index) => ({
-      x: label.at * width,
-      width: measured[texts[index]!]!,
-    }));
-    const boxes = layoutLaneLabels(items, width, { separator: measured[SEPARATOR]! });
-    return placedLabels(boxes, items, width);
-  }, [ready, labels, texts, measured, width]);
-  const lines = placed.reduce((most, label) => Math.max(most, label.line + 1), 1);
-  return (
-    <View
-      style={[styles.labels, { height: lines * LABEL_LINE }]}
-      onLayout={measureRow}
-      testID={testID}
-    >
-      <View style={styles.measuring} pointerEvents="none" {...hiddenProps}>
-        {needed.map((text) => (
-          <MeasuredText key={text} text={text} onMeasure={record} />
-        ))}
-      </View>
-      {placed.map((label) => (
-        <Text
-          key={label.key}
-          style={[
-            styles.label,
-            { left: label.left, top: label.line * LABEL_LINE, maxWidth: width - label.left },
-          ]}
-          numberOfLines={1}
-          testID={testID ? `${testID}-label` : undefined}
-        >
-          {label.items.map((item, position) => (
-            <Text key={item}>
-              {position > 0 ? <Text style={styles.labelMuted}>{SEPARATOR}</Text> : null}
-              {labels[item]!.parts.map((part) => (
-                <Text
-                  key={part.text}
-                  style={[
-                    part.tone === "warning" && styles.labelWarning,
-                    part.tone === "danger" && styles.labelDanger,
-                    part.tone === "muted" && styles.labelMuted,
-                  ]}
-                >
-                  {part.text}
-                </Text>
-              ))}
-            </Text>
-          ))}
-        </Text>
-      ))}
-    </View>
-  );
-}
-
-function MeasuredText({
-  text,
-  onMeasure,
-}: {
-  text: string;
-  onMeasure: (text: string, event: LayoutChangeEvent) => void;
-}) {
-  const measure = useCallback(
-    (event: LayoutChangeEvent) => onMeasure(text, event),
-    [onMeasure, text],
-  );
-  return (
-    <Text style={styles.label} numberOfLines={1} onLayout={measure}>
-      {text}
-    </Text>
-  );
-}
-
 /** Estimated half-width of a day name at the axis size; a label only needs to clear its cell. */
 const DAY_HALF_WIDTH = 9;
 const NOW_WIDTH = 22;
+/** Half the width of the head under "Now". */
+const NOW_HEAD = 3;
 const DAY_LABEL_WIDTH = 32;
 
 /**
- * The shared day axis above every lane: "Now", then each local midnight. A day's name sits
- * mid-day and slides within its own day to clear "Now" and the right edge, so the first day
- * keeps its name in the evening.
+ * The shared day axis above every lane: "Now" where the lanes put it, and each local midnight.
+ * A day's name sits mid-day and slides within its own day to clear "Now" and the lane's edges;
+ * a day without that room, usually the one now is in, goes unnamed. Away from the left edge "Now"
+ * points down at the line the rows draw beneath it.
  */
-export function DayAxis({ ticks }: { ticks: readonly DayTick[] }) {
+export function DayAxis({ ticks, now = 0 }: { ticks: readonly DayTick[]; now?: number }) {
   const [width, setWidth] = useState(0);
   const measure = useCallback((event: LayoutChangeEvent) => {
     setWidth(Math.round(event.nativeEvent.layout.width));
   }, []);
+  // At the left edge "Now" starts there; anywhere else it is centred over the lanes' pins.
+  const nowLeft =
+    now > 0 ? Math.max(0, Math.min(width - NOW_WIDTH, now * width - NOW_WIDTH / 2)) : 0;
   const names = useMemo(() => {
     if (width <= 0) return [];
+    // Centres a day name cannot take without touching "Now".
+    const taken = [nowLeft - 4 - DAY_HALF_WIDTH, nowLeft + NOW_WIDTH + 4 + DAY_HALF_WIDTH] as const;
     return ticks.flatMap((tick, index) => {
-      const start = tick.at * width;
+      const start = Math.max(0, tick.at) * width;
       const end = Math.min(1, ticks[index + 1]?.at ?? 1) * width;
-      const lowest = Math.max(start + DAY_HALF_WIDTH + 2, NOW_WIDTH + 4 + DAY_HALF_WIDTH);
+      const lowest = start + DAY_HALF_WIDTH + 2;
       const highest = end - DAY_HALF_WIDTH - 2;
       if (highest < lowest) return [];
-      const centre = Math.max(lowest, Math.min(highest, tick.center * width));
+      let centre = Math.max(lowest, Math.min(highest, tick.center * width));
+      if (centre > taken[0] && centre < taken[1]) {
+        const sides = [taken[0], taken[1]].filter((side) => side >= lowest && side <= highest);
+        if (!sides.length) return [];
+        const middle = centre;
+        centre = sides.reduce((best, side) =>
+          Math.abs(side - middle) < Math.abs(best - middle) ? side : best,
+        );
+      }
       return [{ key: tick.at, label: tick.label, left: centre - DAY_LABEL_WIDTH / 2 }];
     });
-  }, [ticks, width]);
+  }, [ticks, width, nowLeft]);
   return (
     <View
       style={styles.axis}
@@ -686,10 +674,15 @@ export function DayAxis({ ticks }: { ticks: readonly DayTick[] }) {
       accessibilityElementsHidden
       importantForAccessibility="no"
     >
-      <Text style={[styles.axisText, styles.now]}>Now</Text>
-      {ticks.map((tick) => (
-        <View key={tick.at} style={[styles.tick, { left: `${tick.at * 100}%` }]} />
-      ))}
+      {width > 0 ? <Text style={[styles.axisText, styles.now, { left: nowLeft }]}>Now</Text> : null}
+      {width > 0 && now > 0 ? (
+        <View style={[styles.nowHead, { left: now * width - NOW_HEAD }]} />
+      ) : null}
+      {ticks
+        .filter((tick) => tick.at > 0)
+        .map((tick) => (
+          <View key={tick.at} style={[styles.tick, { left: `${tick.at * 100}%` }]} />
+        ))}
       {names.map((name) => (
         <Text
           key={name.key}
@@ -769,22 +762,9 @@ export function LaneSwatch({ sample }: { sample: LaneSample }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  lane: { height: LANE_HEIGHT + PIN_HEAD + LEADER },
-  labels: { height: LABEL_LINE, marginTop: 1 },
-  label: {
-    position: "absolute",
-    top: 0,
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm - 1,
-    lineHeight: LABEL_LINE,
-    fontVariant: ["tabular-nums"],
-  },
-  // Spans the row, so a measured label is bounded by the lane like a placed one.
-  measuring: { position: "absolute", top: 0, left: 0, right: 0, height: LABEL_LINE, opacity: 0 },
-  labelWarning: { color: theme.colors.statusWarning },
-  labelDanger: { color: theme.colors.destructive },
-  labelMuted: { color: theme.colors.foregroundExtraMuted },
-  axis: { height: 16, marginBottom: 1 },
+  lane: { height: LANE_ROW_HEIGHT },
+  // No space beneath: the head under "Now" meets the first row's line.
+  axis: { height: 16 },
   axisText: {
     color: theme.colors.foregroundExtraMuted,
     fontSize: 10,
@@ -792,7 +772,20 @@ const styles = StyleSheet.create((theme) => ({
     textAlign: "center",
     fontVariant: ["tabular-nums"],
   },
-  now: { position: "absolute", left: 0, top: 0, textAlign: "left" },
+  now: { position: "absolute", top: 0, width: NOW_WIDTH, color: theme.colors.foreground },
+  // A downward triangle drawn with borders.
+  nowHead: {
+    position: "absolute",
+    bottom: 0,
+    width: 0,
+    height: 0,
+    borderLeftWidth: NOW_HEAD,
+    borderRightWidth: NOW_HEAD,
+    borderTopWidth: 4,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderTopColor: theme.colors.foreground,
+  },
   dayLabel: { position: "absolute", top: 0, width: DAY_LABEL_WIDTH },
   tick: {
     position: "absolute",

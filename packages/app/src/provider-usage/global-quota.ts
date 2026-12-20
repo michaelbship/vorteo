@@ -427,15 +427,34 @@ export interface QuotaFreshness {
 }
 
 /**
- * "Live · 40s ago" while readings are current, "Stale · 12m ago" once they pass the shared
- * display threshold or the last refresh failed.
+ * "Live · oldest reading 40s ago" while readings are current, "Stale · oldest reading 12m ago"
+ * once one passes the shared display threshold or the last refresh failed.
+ *
+ * The age is the oldest healthy reading's, not the list's. The Host stamps the list when it
+ * assembles it, even from readings it reused while an account was rate-limited or between polls,
+ * so the list's own time only says the Host answered and read "0s ago" on nearly every poll.
  */
 export function quotaFreshness(view: ProviderUsageView, now: number): QuotaFreshness | null {
   if (view.kind !== "ready") return null;
-  const age = now - Date.parse(view.payload.fetchedAt);
+  const age = now - oldestReadingAt(view.payload);
   if (!Number.isFinite(age)) return null;
   const stale = age > PROVIDER_USAGE_DISPLAY_STALE_MS || Boolean(view.refreshError);
-  return { stale, label: `${stale ? "Stale" : "Live"} · ${formatAge(age)}` };
+  return { stale, label: `${stale ? "Stale" : "Live"} · oldest reading ${formatAge(age)}` };
+}
+
+/**
+ * When the oldest reading on show was taken. An account that is failing or disconnected says so
+ * on its own row, so it does not age the whole list; one that reports no time of its own counts
+ * as read when the list was assembled.
+ */
+function oldestReadingAt(payload: { fetchedAt: string; providers: readonly ProviderUsage[] }) {
+  let oldest = Date.parse(payload.fetchedAt);
+  for (const provider of payload.providers) {
+    if (provider.status !== "available" || provider.authRecovery || provider.refreshError) continue;
+    const readAt = provider.fetchedAt ? Date.parse(provider.fetchedAt) : NaN;
+    if (Number.isFinite(readAt) && readAt < oldest) oldest = readAt;
+  }
+  return oldest;
 }
 
 function formatAge(ms: number): string {

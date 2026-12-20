@@ -1071,9 +1071,15 @@ export function createHostedAgentClient(input: {
 
 /** An account switch carries a native session between account homes, outside the session host. */
 function nativeSessionCarry(inner: AgentClient): {
-  [K in "locateNativeSession" | "carryNativeSession" | "describeServiceBackend"]: AgentClient[K];
+  [K in
+    | "locateNativeSession"
+    | "carryNativeSession"
+    | "describeServiceBackend"
+    | "resumeAppliesInstructions"]: AgentClient[K];
 } {
   return {
+    // The host launches the carried session from the config the daemon resumes it with.
+    resumeAppliesInstructions: inner.resumeAppliesInstructions,
     locateNativeSession: inner.locateNativeSession?.bind(inner),
     describeServiceBackend: inner.describeServiceBackend?.bind(inner),
     carryNativeSession: inner.carryNativeSession?.bind(inner),

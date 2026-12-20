@@ -12,6 +12,7 @@ import type {
   AgentFeature,
   AgentModelDefinition,
   AgentMode,
+  AgentPromptInput,
   AgentSession,
   AgentSessionConfig,
   AgentStreamEvent,
@@ -34,6 +35,8 @@ function makeFakeClient(options: {
   features?: AgentFeature[];
 }) {
   const created: AgentSessionConfig[] = [];
+  const prompts: AgentPromptInput[] = [];
+  const listeners = new Set<(event: AgentStreamEvent) => void>();
   let available = options.available ?? true;
   const catalog: ProviderCatalog = {
     provider: options.provider,
@@ -65,8 +68,15 @@ function makeFakeClient(options: {
           }),
         };
       },
-      subscribe(_listener: (event: AgentStreamEvent) => void) {
-        return () => {};
+      async startTurn(prompt) {
+        prompts.push(prompt);
+        return { turnId: `turn-${prompts.length}` };
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
       },
       streamHistory() {
         return {
@@ -138,6 +148,12 @@ function makeFakeClient(options: {
   return {
     client,
     created,
+    prompts,
+    completeTurn(turnId: string) {
+      for (const listener of listeners) {
+        listener({ type: "turn_completed", provider: options.provider, turnId });
+      }
+    },
     setAvailable(next: boolean) {
       available = next;
     },
@@ -616,8 +632,25 @@ describe("cross-provider rescue via switchAgentProfileCommand", () => {
         modeId: "full-access",
         featureValues: {},
       });
-      expect(harness.codex.created[0]?.systemPrompt).toContain("Finish the migration script.");
-      expect(harness.manager.getAgent(agent.id)?.config.usageLimitHold).toBeUndefined();
+      expect(harness.codex.created[0]?.systemPrompt).toContain("This thread moved from claude");
+      expect(harness.codex.created[0]?.systemPrompt).not.toContain("Finish the migration script.");
+      const switched = harness.manager.getAgent(agent.id);
+      const pendingContext = switched?.profileSwitches?.at(-1)?.pendingContext;
+      expect(pendingContext).toContain("Finish the migration script.");
+      expect(switched?.config.usageLimitHold).toBeUndefined();
+
+      const prompt = "Continue the work.";
+      const stream = harness.manager.streamAgent(agent.id, prompt);
+      try {
+        expect(await stream.next()).toMatchObject({ value: { type: "turn_started" } });
+        expect(harness.codex.prompts).toEqual([`${pendingContext}\n\n${prompt}`]);
+        harness.codex.completeTurn("turn-1");
+        for await (const _event of stream) {
+          // Drain provider completion before closing the test session.
+        }
+      } finally {
+        await stream.return(undefined);
+      }
 
       const journal = await harness.manager.readJournal(agent.id);
       expect(journal.some((entry) => entry.text.includes("Rescuing from Claude usage limit"))).toBe(

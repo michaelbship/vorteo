@@ -1,5 +1,46 @@
 # Vorteo changelog
 
+## 26.12.1900 - 2026-12-19
+
+- Hold work and send urgent notifications when an account signs out, open live preview links in your browser, preserve quota history and cache freshness, and improve compaction and Quotas display.
+
+### Fixes
+
+- Keep recorded quota history across Host updates. Each update used to erase it, so the quota charts never showed more than the time since the last update.
+- Keep a signed-out account held when its usage reading is only a repeat from a rate-limit back-off, so its queues are not released without proof.
+- Stop a failure left over from an old sign-in from holding an account you have just reconnected.
+- Show the signed-out notice only once work is actually held, not after a single refused usage check.
+- Refuse threads, workers and turns that agents start on a signed-out account, while your own sends still go through.
+- Deliver the sign-out alert when the sign-out is found while the daemon is starting.
+- Keep an interrupt sent to a thread on a signed-out account waiting for the sign-in instead of losing it and leaving its sender without an answer.
+- Stop the daemon from retrying a held message without end while it shuts down; the sender is told the message was not delivered.
+- Keep the Host quota cache intact instead of discarding it every few seconds, stop automated background refreshes from hammering rate-limited accounts, and stamp accurate per-account reading times so clients can display honest freshness.
+- Open live preview links in your browser again. Since 26.12.1706 a running preview could open inside Vorteo, in a sandboxed frame that kept it from behaving like the full application it is.
+
+### Maintenance
+
+- Check the compaction and quota history fixes together.
+- Include `fetchedAt` in the two signed-out usage observer test fixtures so they match `ProviderUsageService` stamping `fetchedAt` onto available readings on `main`.
+- Give the server test fixtures the question notification hook and the per-socket gates the server now asks for.
+- Include the stop-turn switch capability in the client handshake test.
+
+### Features
+
+- Stop sending work to an account whose sign-in has died. Queues, schedules, automatic resumes and messages from other threads wait until you sign in again, then continue by themselves.
+- Show one notice above the message box that names the signed-out account, with **Reconnect** and **Switch account**.
+- Send an urgent notification to every phone and browser you have subscribed the moment any connected account signs out, once per sign-out.
+
+### Live tweaks
+
+- A switch that starts a new session now sizes its recorded context to the smallest context window a thread on the target account has reported for the model, when that is below the catalog size. A handoff sized for a 1,000,000 token catalog window on an account served 200,000 left the session compacting every few minutes. Daemon change; awaits installation.
+- Sort Quotas popover accounts to match the thread profile picker, center runway lanes on now with one-line rows and hover states, flatten the Best now header with balanced vertical margins, report oldest reading age, retire the Usage page link into Host settings, and tighten sidebar footer hover pills.
+- The Question notifications setting now says in one sentence which Host's threads will notify the device, without the transport detail.
+- The context an account switch records for a new session no longer sits in the session's instructions, which every turn resends whole and no compaction shortens. The instructions keep a short note; the record is sent once at the start of the next message the session accepts, is hidden from the thread, and is summarized by the provider's compaction like any other message. A slash command leaves it for the following message, and a record still owed survives a daemon restart and a later carry. A thread switched earlier keeps its record in its instructions until its next switch: one that starts a new session replaces it, and one that carries a Claude session moves it into the next message. A carried Codex session keeps it, because Codex may keep the instructions a session began with. A session that later cannot resume loses the record with the rest of its conversation. Tests: the profile-switch, agent-messages, agent-manager, provider wrapper and hosted client suites. Daemon change; needs an install.
+- A phone can install the app from a Lab's live interface again. The page now asks the browser to send the owner's session when it fetches the web app manifest; without it the browser was answered with the app page and reported that the app cannot be installed.
+- A switch's recorded context is hidden from the thread only under the token that switch drew, so the same markers typed into any message stay as typed and keep their indentation. A message that opens with a path, such as /Users/someone/file.ts, now carries the record; only a slash command defers it.
+- A running turn that compacts several times now keeps earlier work between its compaction dividers instead of stacking the dividers above one merged work row.
+- Sending messages while a thread compacts no longer leaves a "Compacting..." divider spinning under each one. An interrupted compaction never reports its boundary, so the app now retires its marker when a newer attempt starts or the turn ends.
+
 ## 26.12.1801 - 2026-12-18
 
 - Find out when a tab is running an older interface and choose when to reload.

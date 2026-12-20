@@ -781,6 +781,7 @@ function wrapClientProvider(
           inner.locateNativeSession!({ ...handle, provider: inner.provider }, launchEnv)
       : undefined,
     describeServiceBackend: inner.describeServiceBackend?.bind(inner),
+    resumeAppliesInstructions: inner.resumeAppliesInstructions,
     carryNativeSession: inner.carryNativeSession
       ? async (source, launchEnv) => {
           const carried = await inner.carryNativeSession!(

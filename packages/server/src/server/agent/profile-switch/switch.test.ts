@@ -43,7 +43,11 @@ import { readCarriedInstructions } from "./context.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { resolveAndValidateCreateAgentMode } from "../create-agent-mode.js";
 import { AgentManager } from "../agent-manager.js";
-import { formatAgentMessage, formatOwnerCommandBody } from "../agent-messages/index.js";
+import {
+  formatAgentMessage,
+  formatOwnerCommandBody,
+  projectAgentMessages,
+} from "../agent-messages/index.js";
 import { OwnerCommandLedger } from "../../owner-command/owner-command-ledger.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { claudeProjectDirSync } from "../providers/claude/project-dir.js";
@@ -279,6 +283,7 @@ class FakeClient implements AgentClient {
   locateNativeSession?: AgentClient["locateNativeSession"];
   carryNativeSession?: AgentClient["carryNativeSession"];
   describeServiceBackend?: AgentClient["describeServiceBackend"];
+  resumeAppliesInstructions?: boolean;
   catalog: ProviderCatalog = { models: [], modes: [] };
   features: AgentFeature[] = [];
   availabilityCalls = 0;
@@ -1317,13 +1322,15 @@ test("a switch keeps the thread, carries recorded context and replays every segm
       config: { provider: "claude", cwd: workdir },
       reason: "quota",
       carriedContextChars: 0,
-      carryContext: (context) => `carried: ${context}`,
+      carryContext: (context) => ({ instructions: "carried", record: context }),
     });
 
     expect(switched.id).toBe(agent.id);
     expect(switched.provider).toBe("claude");
     expect(switched.config.quotaPausedAt).toBeUndefined();
-    const carried = claude.created.at(-1)?.systemPrompt ?? "";
+    // The session's instructions hold only the note; the record waits for its first message.
+    expect(claude.created.at(-1)?.systemPrompt).toBe("carried");
+    const carried = owedRecord(manager, agent.id);
     expect(carried.indexOf("fix the parser")).toBeGreaterThan(0);
     expect(carried.indexOf("parser fixed on codex")).toBeGreaterThan(
       carried.indexOf("fix the parser"),
@@ -1334,7 +1341,7 @@ test("a switch keeps the thread, carries recorded context and replays every segm
       reason: "quota",
       from: { provider: "codex" },
       to: { provider: "claude" },
-      carriedContextChars: carried.length - "carried: ".length,
+      carriedContextChars: carried.length,
     });
     await manager.flush();
     const record = await storage.get(agent.id);
@@ -1496,7 +1503,7 @@ async function switchWithinFamily(
     config: { provider: second.provider, cwd: workdir, ...options?.targetConfig },
     reason: "manual",
     carriedContextChars: 0,
-    carryContext: (text) => `recorded: ${text}`,
+    carryContext: (text) => ({ instructions: "recorded", record: `recorded: ${text}` }),
   });
   await manager.flush();
   const record = (await storage.get(agent.id))?.profileSwitches?.at(-1);
@@ -1550,7 +1557,8 @@ test.each([
         expect(record.marker).not.toHaveProperty("handoff");
         return;
       }
-      expect(scenario.created.at(-1)?.systemPrompt).toBe(RECORDED);
+      expect(scenario.created.at(-1)?.systemPrompt).toBe("recorded");
+      expect(record.pendingContext).toBe(RECORDED);
       expect(record.marker.carriedContextChars).toBe(RECORDED.length - "recorded: ".length);
       expect(record.marker).not.toHaveProperty("nativeSession");
     } finally {
@@ -1559,6 +1567,23 @@ test.each([
     }
   },
 );
+
+test("a carry to a provider that applies instructions on resume takes an earlier record in a message", async () => {
+  const scenario = await switchWithinFamily("carried", async ({ second }) => {
+    second.resumeAppliesInstructions = true;
+  });
+  const { manager, switched, record, cleanup } = scenario;
+  try {
+    // The note stays in the instructions, and the record waits for the next message.
+    expect(switched.config.systemPrompt).toContain("This thread moved from A to B");
+    expect(switched.config.systemPrompt).not.toContain("user_message:\nearlier");
+    expect(recordedContext(record.pendingContext ?? "")).toBe("user_message:\nearlier");
+    expect(record.marker).toMatchObject({ nativeSession: true });
+  } finally {
+    await manager.flush();
+    cleanup();
+  }
+});
 
 test("a carried switch whose host may still be opening fails instead of opening again", async () => {
   const { workdir, manager, codex, second, cleanup } = await fixture();
@@ -1580,7 +1605,7 @@ test("a carried switch whose host may still be opening fails instead of opening 
         config: { provider: second.provider, cwd: workdir },
         reason: "manual",
         carriedContextChars: 0,
-        carryContext: (text) => `recorded: ${text}`,
+        carryContext: (text) => ({ instructions: "recorded", record: `recorded: ${text}` }),
       }),
     ).rejects.toThrow(SessionHostOpeningError);
     expect(second.created).toHaveLength(createdBefore);
@@ -1876,7 +1901,7 @@ function offeredSwitch(manager: AgentManager, agentId: string): string | undefin
 const CHOOSE_RECORDED_CONTEXT = {
   reason: "manual",
   carriedContextChars: 0,
-  carryContext: (text: string) => `recorded: ${text}`,
+  carryContext: (text: string) => ({ instructions: "recorded", record: `recorded: ${text}` }),
   recordedContextOnly: true,
 } as const;
 
@@ -2231,11 +2256,12 @@ test.each([false, true])(
       expect(manager.getAgent(agent.id)?.persistence?.sessionId).toBe(replacement?.id);
       expect(replacement?.history).toEqual([]);
       const handed = second.created.at(-1)?.systemPrompt ?? "";
-      if (storedSource) expect(handed).toBe(`recorded: ${recorded}`);
+      const owed = (await storage.get(agent.id))?.profileSwitches?.at(-1)?.pendingContext ?? "";
+      if (storedSource) expect(owed).toBe(`recorded: ${recorded}`);
       else {
         // It names the account the conversation came from, not the one it stays on.
         expect(handed).toContain("moved from codex (model) to codex-second");
-        expect(handed).toContain(recorded);
+        expect(owed).toContain(recorded);
       }
       expect((await owner.queue.read(agent.id)).items).toEqual([]);
       const switches = (await storage.get(agent.id))?.profileSwitches ?? [];
@@ -2278,7 +2304,8 @@ interface NonNativeSwitchFixtureOptions {
 /**
  * A thread on `codex` switched to its sibling account `codex-second` when neither client has a
  * carry hook, as for Kimi, Cursor, Copilot and every other provider without native carry. The
- * new session gets only the recorded handoff, so this returns the system prompt it was handed.
+ * new session gets only the recorded handoff, so this returns the system prompt it was handed
+ * and the record its first message will carry.
  */
 async function switchWithoutNativeCarry({
   targetCatalog = [],
@@ -2359,7 +2386,17 @@ async function switchWithoutNativeCarry({
   expect(result.outcome).toBe("switched");
   expect(second.resumed).toEqual([]);
   expect(second.created).toHaveLength(1);
-  return { ...context, agent, handed: second.created[0]?.systemPrompt ?? "" };
+  return {
+    ...context,
+    agent,
+    handed: second.created[0]?.systemPrompt ?? "",
+    owed: owedRecord(manager, agent.id),
+  };
+}
+
+/** The record the latest switch still owes its new session's first message. */
+function owedRecord(manager: AgentManager, agentId: string): string {
+  return manager.getAgent(agentId)?.profileSwitches?.at(-1)?.pendingContext ?? "";
 }
 
 const NO_ITEMS = {
@@ -2370,22 +2407,21 @@ const NO_ITEMS = {
   compactionSummaries: 0,
 };
 
-function recordedContext(handed: string): string {
-  const match =
-    /<recorded-context-([0-9a-f]{32})>\n([\s\S]*)\n<\/recorded-context-\1>\n<\/profile-switch-handoff-\1>$/.exec(
-      handed,
-    );
-  if (!match) throw new Error("Expected a bounded record in the switch instructions");
+function recordedContext(owed: string): string {
+  const match = /^<recorded-context-([0-9a-f]{32})>\n([\s\S]*)\n<\/recorded-context-\1>$/.exec(
+    owed,
+  );
+  if (!match) throw new Error("Expected a bounded record for the new session's first message");
   return match[2];
 }
 
 test("a switch without native carry hands over messages and tool outcomes without inputs or outputs", () =>
   withProviderHome(async (env) => {
-    const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry({
+    const { manager, agent, handed, owed, cleanup } = await switchWithoutNativeCarry({
       fixtureParent: env.HOME,
     });
     try {
-      const context = recordedContext(handed);
+      const context = recordedContext(owed);
       const order = [
         "What does notes.txt say?",
         "tool_call shell (completed, exit 0)",
@@ -2394,8 +2430,8 @@ test("a switch without native carry hands over messages and tool outcomes withou
       const positions = order.map((text) => context.indexOf(text));
       expect(positions).toEqual(positions.toSorted((left, right) => left - right));
       expect(positions[0]).toBeGreaterThanOrEqual(0);
-      expect(handed).not.toContain("cat notes.txt");
-      expect(handed).not.toContain(CODE_WORD);
+      expect(handed + owed).not.toContain("cat notes.txt");
+      expect(handed + owed).not.toContain(CODE_WORD);
       const marker = (await manager.getTimelineRows(agent.id)).at(-1)?.item;
       expect(marker).toMatchObject({
         type: "profile_switch",
@@ -2413,7 +2449,7 @@ test("a switch without native carry hands over messages and tool outcomes withou
   }));
 
 test("a thread switched with recorded context reloads unchanged and keeps its instructions", async () => {
-  const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry();
+  const { manager, agent, second, handed, owed, cleanup } = await switchWithoutNativeCarry();
   try {
     const before = (await manager.getTimelineRows(agent.id)).map((row) => row.item);
     expect(before.at(-1)).toMatchObject({ type: "profile_switch", handoff: { shortened: 0 } });
@@ -2423,6 +2459,35 @@ test("a thread switched with recorded context reloads unchanged and keeps its in
     const instructions = readCarriedInstructions(manager.getAgent(agent.id)?.config.systemPrompt);
     expect(handed).toMatch(/<\/profile-switch-handoff-[0-9a-f]{32}>$/);
     expect(instructions).toBe(handed);
+
+    // The record rides the session's first message, where the provider can compact it, and is
+    // then owed no more. A command goes as typed and leaves it for the next message; a path
+    // is a message, though it starts with a slash too.
+    const sent = () =>
+      second.history.flatMap((item) => (item.type === "user_message" ? [item.text] : []));
+    const path = "  /Users/someone/project/file.ts is broken";
+    // The same markers typed by hand, under a token no switch drew.
+    const typed = "<recorded-context-a>\nexample\n</recorded-context-a>\n\n  kept";
+    second.script.outcomes.push({ local: "" }, { reply: "Looking." }, { reply: "Noted." });
+    await manager.runAgent(agent.id, "/status");
+    expect(sent()).toEqual(["/status"]);
+    expect(owedRecord(manager, agent.id)).toBe(owed);
+    await manager.runAgent(agent.id, path);
+    expect(sent()).toEqual(["/status", `${owed}\n\n${path}`]);
+    expect(owedRecord(manager, agent.id)).toBe("");
+    expect(handed).not.toContain(recordedContext(owed));
+    await manager.runAgent(agent.id, typed);
+    // Replayed from the session, the thread shows each message as it was typed: without the
+    // switch's record, with its own indentation, and with markers the owner wrote.
+    await manager.reloadAgentSession(agent.id, undefined, { rehydrateFromDisk: true });
+    await manager.hydrateTimelineFromProvider(agent.id);
+    const shown = (await manager.getTimelineRows(agent.id)).flatMap((row) =>
+      row.item.type === "user_message" ? [row.item.text] : [],
+    );
+    expect(shown.slice(-3)).toEqual(["/status", path, typed]);
+    // A thread no switch touched takes nothing off a message.
+    const unswitched = { type: "user_message" as const, text: owed };
+    expect(projectAgentMessages(unswitched)).toEqual([unswitched]);
   } finally {
     await manager.closeAgent(agent.id);
     cleanup();
@@ -2479,7 +2544,7 @@ test.each([
 ])(
   "a switch whose target catalog reports $reports hands over $budget characters",
   async ({ catalog, budget, useDefault, reportedWindowTokens }) => {
-    const { manager, agent, handed, cleanup } = await switchWithoutNativeCarry({
+    const { manager, agent, owed, cleanup } = await switchWithoutNativeCarry({
       targetCatalog: catalog,
       question: "x".repeat(40_000),
       useDefault,
@@ -2487,7 +2552,7 @@ test.each([
     });
     try {
       const marker = (await manager.getTimelineRows(agent.id)).at(-1)?.item;
-      const record = recordedContext(handed);
+      const record = recordedContext(owed);
       expect(record.length).toBeLessThanOrEqual(budget);
       expect(marker).toMatchObject({
         type: "profile_switch",
@@ -2542,8 +2607,8 @@ test("successive worker recoveries replace the record and preserve standing inst
     expect(prompt.startsWith(rules + "\n\n")).toBe(true);
     expect(prompt).not.toContain(EARLIER_SWITCH);
     expect(prompt).toContain("Review account\nSecond line");
-    expect(prompt.match(/^<recorded-context-/gm)).toHaveLength(1);
-    const record = recordedContext(prompt);
+    expect(prompt).not.toMatch(/^<recorded-context-/m);
+    const record = recordedContext(owedRecord(manager, agent.id));
     expect(record).toContain("codex");
     expect(record.length).toBeLessThanOrEqual(3_200);
     expect((await manager.getTimelineRows(agent.id)).at(-1)?.item).toMatchObject({
@@ -2586,9 +2651,10 @@ test("recorded-context recoveries keep one handoff record, and a native carry ke
     expect(result.outcome).toBe("switched");
     return manager.getAgent(agent.id)?.config.systemPrompt ?? "";
   };
+  const owed = () => owedRecord(manager, agent.id);
   const records = (prompt: string) => ({
     handoffs: prompt.match(/^<profile-switch-handoff-[0-9a-f]{32}>$/gm)?.length ?? 0,
-    contexts: prompt.match(/^<recorded-context(?:-[0-9a-f]{32})?>$/gm)?.length ?? 0,
+    contexts: owed().match(/^<recorded-context(?:-[0-9a-f]{32})?>$/gm)?.length ?? 0,
     standing: prompt.split(standing).length - 1,
   });
   const one = { handoffs: 1, contexts: 1, standing: 1 };
@@ -2602,7 +2668,8 @@ test("recorded-context recoveries keep one handoff record, and a native carry ke
     const first = await switchTo(second);
     expect(await lastSwitchNative()).toBe(false);
     expect(records(first)).toEqual(one);
-    expect(recordedContext(first)).toContain("fix the parser");
+    expect(first).not.toContain("fix the parser");
+    expect(recordedContext(owed())).toContain("fix the parser");
 
     for (const client of [codex, second]) {
       client.locateNativeSession = async (handle) => ({
@@ -2629,7 +2696,7 @@ test("recorded-context recoveries keep one handoff record, and a native carry ke
       prompt = await switchTo(target, offer);
       expect(records(prompt)).toEqual(one);
       expect(target.created.at(-1)?.systemPrompt).toBe(prompt);
-      const record = recordedContext(prompt);
+      const record = recordedContext(owed());
       expect(record).toContain("fix the parser");
       expect(record).toContain(`round ${round + 1}`);
       expect(record).not.toContain("profile-switch-handoff");
@@ -2640,7 +2707,8 @@ test("recorded-context recoveries keep one handoff record, and a native carry ke
     expect(await lastSwitchNative()).toBe(true);
     expect(records(final)).toEqual(one);
     expect(readCarriedInstructions(final)).toBe(readCarriedInstructions(prompt));
-    expect(recordedContext(final)).toContain("fix the parser");
+    // No message reached the session since its record was drawn, so the carry still owes it.
+    expect(recordedContext(owed())).toContain("fix the parser");
   } finally {
     owner.queue.close();
     await manager.closeAgent(agent.id);
@@ -3155,8 +3223,9 @@ test.each([false, true])(
       );
       // Standing instructions, such as a Factory charter, lead the new session's prompt.
       expect(codex.created.at(-1)?.systemPrompt).toMatch(/^You are the Foreman\.\n\n/);
-      expect(codex.created.at(-1)?.systemPrompt).toContain("Preserve my approved plan");
-      expect(codex.created.at(-1)?.systemPrompt).toContain("The next step is validation");
+      const owed = reader.getAgent(id)?.profileSwitches?.at(-1)?.pendingContext;
+      expect(owed).toContain("Preserve my approved plan");
+      expect(owed).toContain("The next step is validation");
       expect(reader.getAgent(id)).toMatchObject({
         workspaceId: "retained-workspace",
         tasks: before?.tasks,
@@ -3876,7 +3945,7 @@ test("realistic fake lifecycle carries the model in both directions including an
         featureValues: { fast_mode: false, chrome: false },
       });
       expect(client.created.at(-1)?.thinkingOptionId).toBeUndefined();
-      expect(client.created.at(-1)?.systemPrompt).toContain("Remember the first turn");
+      expect(owedRecord(manager, agentId)).toContain("Remember the first turn");
       expect(await client.sessions.at(-1)?.getCurrentMode()).toBe("acceptEdits");
       await manager.flush();
       expect((await storage.get(agentId))?.config).toMatchObject({
@@ -3892,7 +3961,7 @@ test("realistic fake lifecycle carries the model in both directions including an
         to: client.provider,
       });
       if (client === source) {
-        expect(client.created.at(-1)?.systemPrompt).toContain("The second turn completed");
+        expect(owedRecord(manager, agentId)).toContain("The second turn completed");
       }
       if (client === target) {
         run = manager.runAgent(agentId, "Continue the second turn");
@@ -4341,7 +4410,7 @@ test.each([
         config: { provider: "claude", cwd: workdir, model },
         reason: "manual",
         carriedContextChars: 0,
-        carryContext: (context) => context,
+        carryContext: (context) => ({ instructions: "moved", record: context }),
       });
       expect(visibleText(await readHistory(manager, agent.id)).includes(VAULT_OUTPUT)).toBe(
         earlier,
