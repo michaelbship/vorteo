@@ -1,0 +1,324 @@
+import type { Logger } from "pino";
+import { describe, expect, test, vi } from "vitest";
+
+import type { StoredAgentRecord } from "../agent/agent-storage.js";
+import type { ActiveWorkspaceRef, ArchiveResult } from "../workspace-archive-service.js";
+import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import {
+  releaseWorktreeIfUnused,
+  type ReleaseDependencies,
+  type ReleaseOptions,
+  type ReleaseOutcome,
+} from "./release.js";
+
+const WORKSPACE_ID = "ws-worktree";
+const CWD = "/tmp/paseo/worktrees/repo/branch";
+const PASEO_HOME = "/tmp/paseo";
+
+function createWorkspace(overrides?: Partial<ActiveWorkspaceRef>): ActiveWorkspaceRef {
+  return {
+    workspaceId: WORKSPACE_ID,
+    cwd: CWD,
+    kind: "worktree",
+    worktreeRoot: CWD,
+    isPaseoOwnedWorktree: true,
+    mainRepoRoot: "/tmp/repo",
+    ...overrides,
+  };
+}
+
+function createRecord(overrides: Partial<StoredAgentRecord> & { id: string }): StoredAgentRecord {
+  return {
+    cwd: "/tmp/elsewhere",
+    archivedAt: null,
+    ...overrides,
+  } as StoredAgentRecord;
+}
+
+function createSnapshot(
+  git?: Partial<WorkspaceGitRuntimeSnapshot["git"]>,
+): WorkspaceGitRuntimeSnapshot {
+  return {
+    cwd: CWD,
+    git: {
+      isGit: true,
+      repoRoot: "/tmp/repo",
+      mainRepoRoot: "/tmp/repo",
+      currentBranch: "feature",
+      headSha: "head",
+      remoteUrl: "https://github.com/acme/repo.git",
+      isPaseoOwnedWorktree: true,
+      isDirty: false,
+      baseRef: "main",
+      aheadBehind: { ahead: 0, behind: 0 },
+      upstreamRef: "origin/feature",
+      aheadOfOrigin: 0,
+      behindOfOrigin: 0,
+      hasRemote: true,
+      diffStat: { additions: 0, deletions: 0 },
+      ...git,
+    },
+    forge: {
+      featuresEnabled: true,
+      authState: "authenticated",
+      pullRequest: null,
+      error: null,
+    },
+  };
+}
+
+function createLogger(): Logger {
+  const logger = {
+    child: () => logger,
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+  };
+  return logger as unknown as Logger;
+}
+
+interface HarnessInput {
+  threadFoldersEnabled?: (() => boolean) | null;
+  workspaces?: ActiveWorkspaceRef[];
+  retainedFactory?: ActiveWorkspaceRef[];
+  records?: StoredAgentRecord[];
+  recordsOnSecondList?: StoredAgentRecord[];
+  getSnapshot?: () => Promise<WorkspaceGitRuntimeSnapshot | null>;
+  ownershipAllowed?: boolean;
+  archiveByScope?: () => Promise<ArchiveResult>;
+}
+
+function createHarness(input: HarnessInput = {}) {
+  const records = input.records ?? [];
+  let listCalls = 0;
+  const list = vi.fn(async () => {
+    listCalls += 1;
+    if (listCalls > 1 && input.recordsOnSecondList) {
+      return input.recordsOnSecondList;
+    }
+    return records;
+  });
+  const getSnapshot = vi.fn(input.getSnapshot ?? (async () => createSnapshot()));
+  const options: ReleaseOptions = {
+    paseoHome: PASEO_HOME,
+    daemonConfigStore: {} as ReleaseOptions["daemonConfigStore"],
+    workspaceGitService: { getSnapshot } as unknown as ReleaseOptions["workspaceGitService"],
+    github: {} as ReleaseOptions["github"],
+    agentManager: {} as ReleaseOptions["agentManager"],
+    agentStorage: { list } as unknown as ReleaseOptions["agentStorage"],
+    terminalManager: {} as ReleaseOptions["terminalManager"],
+    findWorkspaceIdForCwd: vi.fn(async () => null),
+    listActiveWorkspaces: vi.fn(async () => input.workspaces ?? [createWorkspace()]),
+    ...(input.retainedFactory
+      ? { listRetainedFactoryWorkspaces: vi.fn(async () => input.retainedFactory ?? []) }
+      : {}),
+    getAutoArchivedChangeRequestUrl: vi.fn(async () => null),
+    archiveWorkspaceRecord: vi.fn(async () => undefined),
+    markWorkspaceArchiving: vi.fn(),
+    clearWorkspaceArchiving: vi.fn(),
+    emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => undefined),
+    ...(input.threadFoldersEnabled === null
+      ? {}
+      : { threadFoldersEnabled: input.threadFoldersEnabled ?? (() => true) }),
+  };
+  const archiveByScope = vi.fn(
+    input.archiveByScope ??
+      (async (): Promise<ArchiveResult> => ({
+        archivedAgentIds: [],
+        archivedWorkspaceIds: [WORKSPACE_ID],
+        removedDirectory: true,
+      })),
+  );
+  const isPaseoOwnedWorktreeCwd = vi.fn(async () => ({
+    allowed: input.ownershipAllowed ?? true,
+  }));
+  const deps: ReleaseDependencies = {
+    archiveByScope: archiveByScope as unknown as ReleaseDependencies["archiveByScope"],
+    isPaseoOwnedWorktreeCwd:
+      isPaseoOwnedWorktreeCwd as unknown as ReleaseDependencies["isPaseoOwnedWorktreeCwd"],
+    killTerminalsForWorkspace:
+      vi.fn() as unknown as ReleaseDependencies["killTerminalsForWorkspace"],
+  };
+  const log = createLogger();
+  return { archiveByScope, deps, getSnapshot, isPaseoOwnedWorktreeCwd, list, log, options };
+}
+
+async function run(harness: ReturnType<typeof createHarness>): Promise<ReleaseOutcome> {
+  return releaseWorktreeIfUnused({
+    workspaceId: WORKSPACE_ID,
+    options: harness.options,
+    log: harness.log,
+    deps: harness.deps,
+  });
+}
+
+async function expectKept(input: HarnessInput, reason: string): Promise<void> {
+  const harness = createHarness(input);
+  const outcome = await run(harness);
+  expect(harness.archiveByScope).not.toHaveBeenCalled();
+  expect(outcome).toEqual({ kind: "kept", reason });
+}
+
+describe("releaseWorktreeIfUnused", () => {
+  test("K0: the rule is off when threadFoldersEnabled is absent", async () => {
+    await expectKept({ threadFoldersEnabled: null }, "feature-off");
+  });
+
+  test("K0: the rule is off when threadFoldersEnabled returns false", async () => {
+    await expectKept({ threadFoldersEnabled: () => false }, "feature-off");
+  });
+
+  test("K1: a worktree made by hand is kept", async () => {
+    await expectKept({ ownershipAllowed: false }, "not-vorteo-made");
+  });
+
+  test("K2a: a dirty worktree is kept", async () => {
+    await expectKept({ getSnapshot: async () => createSnapshot({ isDirty: true }) }, "dirty");
+  });
+
+  test("K2b: a worktree whose dirtiness is unknown is kept", async () => {
+    await expectKept({ getSnapshot: async () => createSnapshot({ isDirty: null }) }, "dirty");
+  });
+
+  test("K2c: a worktree with unpushed commits is kept", async () => {
+    await expectKept(
+      { getSnapshot: async () => createSnapshot({ aheadOfOrigin: 2 }) },
+      "not-pushed",
+    );
+  });
+
+  test("K2d: a worktree with no upstream is kept", async () => {
+    await expectKept(
+      { getSnapshot: async () => createSnapshot({ aheadOfOrigin: null }) },
+      "not-pushed",
+    );
+  });
+
+  test("K3a: another unarchived thread with this workspaceId keeps the worktree", async () => {
+    await expectKept(
+      { records: [createRecord({ id: "other", workspaceId: WORKSPACE_ID })] },
+      "thread-inside",
+    );
+  });
+
+  test("K3b: an unarchived thread of another record working inside the worktree keeps it", async () => {
+    await expectKept(
+      {
+        records: [createRecord({ id: "planner", workspaceId: "ws-other", cwd: `${CWD}/plans` })],
+      },
+      "thread-inside",
+    );
+  });
+
+  test("K3c: a thread in a sibling directory with the same prefix is not inside", async () => {
+    const harness = createHarness({
+      records: [createRecord({ id: "sibling", workspaceId: "ws-other", cwd: `${CWD}-other` })],
+    });
+    const outcome = await run(harness);
+    expect(outcome).toEqual({ kind: "released" });
+    expect(harness.archiveByScope).toHaveBeenCalledTimes(1);
+  });
+
+  test("K3d: a thread that appears while git is read keeps the worktree", async () => {
+    const harness = createHarness({
+      records: [],
+      recordsOnSecondList: [createRecord({ id: "late", workspaceId: WORKSPACE_ID })],
+    });
+    const outcome = await run(harness);
+    expect(harness.archiveByScope).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ kind: "kept", reason: "thread-inside" });
+    expect(harness.list).toHaveBeenCalledTimes(2);
+  });
+
+  test("K4: a local checkout record is not a worktree", async () => {
+    await expectKept({ workspaces: [createWorkspace({ kind: "local_checkout" })] }, "not-worktree");
+  });
+
+  test("K4: a directory record is not a worktree", async () => {
+    await expectKept({ workspaces: [createWorkspace({ kind: "directory" })] }, "not-worktree");
+  });
+
+  test("K5: a record retained by a factory is kept", async () => {
+    await expectKept(
+      { retainedFactory: [createWorkspace({ workspaceId: "ws-factory" })] },
+      "factory",
+    );
+  });
+
+  test("K6a: a worktree whose git state cannot be read is kept", async () => {
+    await expectKept(
+      {
+        getSnapshot: async () => {
+          throw new Error("git failed");
+        },
+      },
+      "git-unreadable",
+    );
+  });
+
+  test("K6b: a worktree with no snapshot is kept", async () => {
+    await expectKept({ getSnapshot: async () => null }, "git-unreadable");
+  });
+
+  test("K11: a protected record is kept", async () => {
+    await expectKept({ workspaces: [createWorkspace({ protected: true })] }, "protected");
+  });
+
+  test("K12: a record that is not active is kept", async () => {
+    await expectKept({ workspaces: [] }, "not-found");
+  });
+
+  test("K13: a failed archive keeps the worktree and still resolves", async () => {
+    const harness = createHarness({
+      archiveByScope: async () => {
+        throw new Error("archive failed");
+      },
+    });
+    const outcome = await run(harness);
+    expect(outcome).toEqual({ kind: "kept", reason: "archive-failed" });
+    expect(harness.archiveByScope).toHaveBeenCalledTimes(1);
+    expect(harness.log.warn).toHaveBeenCalled();
+  });
+
+  test("K14: a clean, pushed, Vorteo-made worktree with no thread inside is released", async () => {
+    const harness = createHarness();
+    const outcome = await run(harness);
+    expect(outcome).toEqual({ kind: "released" });
+    expect(harness.archiveByScope).toHaveBeenCalledTimes(1);
+    expect(harness.archiveByScope.mock.calls[0]?.[1]).toEqual({
+      scope: { kind: "workspace", workspaceId: WORKSPACE_ID },
+      requestId: "last-thread-archived",
+    });
+    expect(harness.getSnapshot).toHaveBeenCalledWith(CWD, {
+      force: true,
+      afterInFlight: true,
+      reason: "last-thread-archived",
+    });
+  });
+
+  test("K15: archived and internal threads with this workspaceId are not inside", async () => {
+    const harness = createHarness({
+      records: [
+        createRecord({
+          id: "archived",
+          workspaceId: WORKSPACE_ID,
+          archivedAt: "2026-12-20T00:00:00Z",
+        }),
+        createRecord({ id: "internal", workspaceId: WORKSPACE_ID, internal: true }),
+      ],
+    });
+    const outcome = await run(harness);
+    expect(outcome).toEqual({ kind: "released" });
+    expect(harness.archiveByScope).toHaveBeenCalledTimes(1);
+  });
+
+  test("X1: a failed read before git is checked keeps the worktree and still resolves", async () => {
+    const harness = createHarness();
+    harness.options.listActiveWorkspaces = vi.fn(async () => {
+      throw new Error("registry unreadable");
+    });
+    const outcome = await run(harness);
+    expect(harness.archiveByScope).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ kind: "kept", reason: "check-failed" });
+  });
+});
