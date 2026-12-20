@@ -9,6 +9,9 @@ import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
+import { ArtifactLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
+import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
@@ -277,24 +280,26 @@ function ModalQuestionCard({
       testID={`open-questions-modal-item-${entry.question.id}`}
     >
       <SidebarSurfaceContext.Provider value={false}>
-        <OpenQuestion
-          serverId={entry.serverId}
-          question={entry.question}
-          tasks={entry.tasks}
-          first
-          canAnswer={canAnswer}
-          pending={pending}
-          onAnswer={onAnswer}
-          canDismiss={canDismiss}
-          dismissing={dismissing}
-          onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
-          onShowTasks={entry.onShowTasks}
-          context={entry.context}
-          forgeContext={entry.forgeContext}
-          position={position}
-          highlighted={false}
-          testIDPrefix="modal-open-question"
-        />
+        <ArtifactLinkProvider serverId={entry.serverId} agentId={entry.agentId} lazy>
+          <OpenQuestion
+            serverId={entry.serverId}
+            question={entry.question}
+            tasks={entry.tasks}
+            first
+            canAnswer={canAnswer}
+            pending={pending}
+            onAnswer={onAnswer}
+            canDismiss={canDismiss}
+            dismissing={dismissing}
+            onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
+            onShowTasks={entry.onShowTasks}
+            context={entry.context}
+            forgeContext={entry.forgeContext}
+            position={position}
+            highlighted={false}
+            testIDPrefix="modal-open-question"
+          />
+        </ArtifactLinkProvider>
       </SidebarSurfaceContext.Provider>
     </View>
   );
@@ -348,6 +353,19 @@ export function ExpandedOpenQuestionsModal({
     }
   }, [initialFocusedKey, visible]);
 
+  // The sheet renders outside this tree; carry the link opener into it.
+  const openArtifactLink = useArtifactLinkOpener();
+  const contextBridge = useMemo<ContextBridge | null>(
+    () =>
+      openArtifactLink
+        ? (content) => (
+            <ArtifactLinkContext.Provider value={openArtifactLink}>
+              {content}
+            </ArtifactLinkContext.Provider>
+          )
+        : null,
+    [openArtifactLink],
+  );
   const bucketCounts = useMemo(() => computeBucketCounts(entries), [entries]);
   const needle = filterText.trim().toLowerCase();
   const filtered = useMemo(
@@ -433,6 +451,7 @@ export function ExpandedOpenQuestionsModal({
       desktopHeight="92%"
       scrollable={false}
       contentStyle={styles.sheetContentFlush}
+      contextBridge={contextBridge}
       testID={testID}
     >
       <View style={styles.root}>

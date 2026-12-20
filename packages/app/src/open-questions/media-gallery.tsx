@@ -11,6 +11,8 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ClipPlayer } from "@/components/clip-player";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
+import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
+import { ArtifactLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
 import { Button } from "@/components/ui/button";
 import { LinkedText } from "@/components/ui/linked-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -597,6 +599,19 @@ export function QuestionMediaGalleryModal({
     [headerSubtitle, question.question, showAllGrid, slides.length, toggleGrid],
   );
 
+  const openArtifactLink = useArtifactLinkOpener();
+  const contextBridge = useMemo<ContextBridge | null>(
+    () =>
+      openArtifactLink
+        ? (content) => (
+            <ArtifactLinkContext.Provider value={openArtifactLink}>
+              {content}
+            </ArtifactLinkContext.Provider>
+          )
+        : null,
+    [openArtifactLink],
+  );
+
   if (!current) return null;
 
   return (
@@ -609,6 +624,7 @@ export function QuestionMediaGalleryModal({
       desktopHeight="92%"
       scrollable={false}
       contentStyle={styles.sheetContentFlush}
+      contextBridge={contextBridge}
       testID="question-media-gallery"
     >
       <View ref={setArrowScope} style={styles.root}>

@@ -788,3 +788,10 @@ Remove each gate after six months (2027-06-14 and 2027-06-15), once the supporte
 - `COMPAT(pluginBuiltinProviders)`, added 2026-12-19: `plugin.list.request` accepts optional `includeBuiltinProviders`, sent only to daemons that advertise `pluginBuiltinProviders`; list items for loaded built-ins carry `builtin: true`. Older daemons never receive the field.
 
 Remove each gate after the supported daemon floor includes it (2027-12-17).
+
+## Artifact change notices
+
+Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a session event category. `SessionEventSubscriptionSchema` gains `"previews.changed"` and the notice's payload gains an optional `subscriptionId`, which the daemon adds for subscribed modern sockets as it does for other events. The client's `observePreviewChanges()` subscribes only when the capability is present and returns `null` otherwise, and `observeEvents(["previews.changed"])` refuses before transmission when the capability is absent, because an owned-subscription daemon without it would reject the unknown event name together with the rest of the request. `COMPAT(previewsChangedEvents)` marks the schema entry, the capability, the client guard, and that null path.
+
+- Old app, new daemon: clients without owned subscriptions receive the notice implicitly, because `legacyWantsEvent` returns `true` by default for unlisted categories. Their schema accepts the payload because `subscriptionId` is optional.
+- New app, old daemon: a broadcast-era daemon broadcasts the notice and the app's existing listener reads it. An owned-subscription daemon without `previewsChangedEvents` receives no subscription request; cards update on mount and after their own actions.

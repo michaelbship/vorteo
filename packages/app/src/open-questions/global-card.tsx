@@ -30,6 +30,7 @@ import { useShallow } from "zustand/shallow";
 import { usePanelStore } from "@/stores/panel-store";
 import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
+import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -315,12 +316,18 @@ function GlobalOpenQuestionsModal({
       approvals.length > 0 ? (
         <View style={styles.modalApprovals}>
           {approvals.map((approval, index) => (
-            <ApprovalItem
+            <ArtifactLinkProvider
               key={approval.key}
-              approval={approval}
-              first={index === 0}
-              onBeforeNavigate={beforeModalNavigate}
-            />
+              serverId={approval.serverId}
+              agentId={approval.agentId}
+              lazy
+            >
+              <ApprovalItem
+                approval={approval}
+                first={index === 0}
+                onBeforeNavigate={beforeModalNavigate}
+              />
+            </ArtifactLinkProvider>
           ))}
         </View>
       ) : null,
@@ -447,12 +454,18 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
             testID="global-open-questions-card"
           >
             {approvals.map((approval, index) => (
-              <ApprovalItem
+              <ArtifactLinkProvider
                 key={approval.key}
-                approval={approval}
-                first={index === 0}
-                onBeforeNavigate={onBeforeNavigate}
-              />
+                serverId={approval.serverId}
+                agentId={approval.agentId}
+                lazy
+              >
+                <ApprovalItem
+                  approval={approval}
+                  first={index === 0}
+                  onBeforeNavigate={onBeforeNavigate}
+                />
+              </ArtifactLinkProvider>
             ))}
             {threads.map((thread, index) => (
               <ThreadQuestionGroup
@@ -528,31 +541,33 @@ function ThreadQuestionGroup({
   );
   const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
   return (
-    <View
-      style={!first && [taskCardStyles.separator, sectionDividerBleedStyle(bleed)]}
-      testID={`global-open-questions-thread-${thread.agentId}`}
-    >
-      {thread.questions.map((question, index) => (
-        <GlobalQuestion
-          key={question.id}
-          serverId={thread.serverId}
-          question={question}
-          tasks={thread.tasks}
-          first={index === 0}
-          canAnswer={canAnswer}
-          pending={pendingId === question.id}
-          onAnswer={answer}
-          canDismiss={canDismiss}
-          dismissing={dismissingId === question.id}
-          onDismiss={dismissSupported ? dismiss : undefined}
-          onShowTasks={showTasks}
-          forgeContext={thread.forgeContext}
-          threadTitle={thread.threadTitle}
-          origin={index === 0 ? origin : ""}
-          onOpen={openQuestion}
-        />
-      ))}
-    </View>
+    <ArtifactLinkProvider serverId={thread.serverId} agentId={thread.agentId} lazy>
+      <View
+        style={!first && [taskCardStyles.separator, sectionDividerBleedStyle(bleed)]}
+        testID={`global-open-questions-thread-${thread.agentId}`}
+      >
+        {thread.questions.map((question, index) => (
+          <GlobalQuestion
+            key={question.id}
+            serverId={thread.serverId}
+            question={question}
+            tasks={thread.tasks}
+            first={index === 0}
+            canAnswer={canAnswer}
+            pending={pendingId === question.id}
+            onAnswer={answer}
+            canDismiss={canDismiss}
+            dismissing={dismissingId === question.id}
+            onDismiss={dismissSupported ? dismiss : undefined}
+            onShowTasks={showTasks}
+            forgeContext={thread.forgeContext}
+            threadTitle={thread.threadTitle}
+            origin={index === 0 ? origin : ""}
+            onOpen={openQuestion}
+          />
+        ))}
+      </View>
+    </ArtifactLinkProvider>
   );
 }
 

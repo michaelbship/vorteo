@@ -4718,6 +4718,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "hub.execution.agent.stream",
   "sidebar.state.changed",
   "schedule.changed",
+  // COMPAT(previewsChangedEvents): added December 2026; request only when the host advertises it.
+  "previews.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -5648,6 +5650,8 @@ export const ServerInfoStatusPayloadSchema = z
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
         artifactsV2: z.boolean().optional(),
+        // COMPAT(previewsChangedEvents): added December 2026; gates the previews.changed event subscription.
+        previewsChangedEvents: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),

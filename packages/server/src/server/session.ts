@@ -14337,6 +14337,7 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "hub.execution.agent.stream",
   "sidebar.state.changed",
   "schedule.changed",
+  "previews.changed",
 ]);
 
 const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {

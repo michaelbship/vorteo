@@ -50,7 +50,12 @@ describe("Paseo tool display", () => {
   });
 
   it("recognizes every Paseo namespace format", () => {
-    for (const name of ["mcp__paseo__kill_agent", "paseo.kill_agent", "paseo_remote.kill_agent"]) {
+    for (const name of [
+      "mcp__paseo__kill_agent",
+      "paseo.kill_agent",
+      "paseo_remote.kill_agent",
+      "mcp_paseo_kill_agent",
+    ]) {
       expect(display(name, { agentId: "agt_1" })?.displayName).toBe("Kill agent");
     }
   });
@@ -58,6 +63,7 @@ describe("Paseo tool display", () => {
   it("returns null outside the Paseo namespace, including speak", () => {
     expect(display("Bash", {})).toBeNull();
     expect(display("mcp__paseo__speak", { text: "hi" })).toBeNull();
+    expect(display("mcp_paseo_speak", { text: "hi" })).toBeNull();
   });
 
   it("humanizes a Paseo tool that has no catalog entry", () => {

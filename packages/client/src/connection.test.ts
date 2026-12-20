@@ -16,6 +16,7 @@ function connection(
     sidebarStateEvents?: boolean;
     sidebarStateConditionalRead?: boolean;
     scheduleEvents?: boolean;
+    previewsChangedEvents?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -62,6 +63,7 @@ function connection(
                     ? { sidebarStateConditionalRead: true }
                     : {}),
                   ...(options.scheduleEvents ? { scheduleEvents: true } : {}),
+                  ...(options.previewsChangedEvents ? { previewsChangedEvents: true } : {}),
                 },
               },
             },
@@ -1170,5 +1172,50 @@ test("observeEvents guards sidebar.state.changed and schedule.changed on daemon 
   } finally {
     await olderOwned.client.close();
     await capable.client.close();
+  }
+});
+
+// Hosts before owned subscriptions broadcast artifact changes to every socket; owned-subscription
+// hosts without the capability would reject the unknown event and every other event in the request.
+test.each([
+  ["a host that advertises artifact change events", { previewsChangedEvents: true }, true],
+  ["an owned-subscription host without them", {}, false],
+  ["a broadcast-only host", { ownedSubscriptions: false, broadcasts: true }, false],
+])("artifact change demand on %s", async (_label, options, demanded) => {
+  const h = connection(options);
+  try {
+    const connected = h.client.connect();
+    h.open();
+    await connected;
+    const observation = h.client.observePreviewChanges();
+    await observation?.ready;
+    const requests = h.sent.filter(
+      (frame) => frame.message?.type === "session.events.set_subscription.request",
+    );
+    expect([observation !== null, requests.map((frame) => frame.message?.events)]).toEqual(
+      demanded ? [true, [["previews.changed"]]] : [false, []],
+    );
+    const changes: number[] = [];
+    h.client.on("previews.changed", ({ payload }) => changes.push(payload.revision));
+    h.receive({ type: "previews.changed", payload: { revision: 7 } });
+    expect(changes).toEqual([7]);
+    await observation?.release();
+  } finally {
+    await h.client.close();
+  }
+});
+
+test("observeEvents guards previews.changed on daemon capabilities before sending", async () => {
+  const olderOwned = connection({ ownedSubscriptions: true });
+  try {
+    const connected = olderOwned.client.connect();
+    olderOwned.open();
+    await connected;
+    const sentBefore = olderOwned.sent.length;
+    const sub = olderOwned.client.observeEvents(["previews.changed"]);
+    await expect(sub.ready).rejects.toThrow("Update the host to observe artifact changes.");
+    expect(olderOwned.sent.length).toBe(sentBefore);
+  } finally {
+    await olderOwned.client.close();
   }
 });
