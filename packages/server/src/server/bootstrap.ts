@@ -295,6 +295,7 @@ import {
 } from "./config.js";
 import { resolvePaseoToolPolicy } from "./agent/paseo-tool-policy.js";
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
+import { ComputerUseBroker } from "./computer-use/broker.js";
 import { startEmbeddedHeadlessHost } from "./browser-tools/embedded-headless-host.js";
 import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
@@ -662,6 +663,7 @@ export interface PaseoDaemon {
   serviceProxy: ServiceProxySubsystem;
   scriptRuntimeStore: WorkspaceScriptRuntimeStore;
   browserToolsBroker: BrowserToolsBroker;
+  computerUseBroker: ComputerUseBroker;
   start(): Promise<void>;
   /** onStep names each awaited shutdown stage. */
   stop(options?: { onStep?: (step: string) => void; keepTerminals?: boolean }): Promise<void>;
@@ -948,6 +950,7 @@ export async function createPaseoDaemon(
   });
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
   const browserToolsBroker = new BrowserToolsBroker({});
+  const computerUseBroker = new ComputerUseBroker({ logger });
   // Read at startup; changing daemon.browserTools.headlessHost requires a restart.
   const embeddedHeadlessHost = startEmbeddedHeadlessHost({
     broker: browserToolsBroker,
@@ -2920,6 +2923,7 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createAgentCommandDependencies.createPaseoWorktree,
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
     browserToolsBroker,
+    computerUseBroker,
     paseoToolPolicy:
       runtime.paseoToolPolicy ??
       (runtime.callerAgentId ? agentManager.getPaseoToolPolicy(runtime.callerAgentId) : undefined),
@@ -3559,6 +3563,7 @@ export async function createPaseoDaemon(
     serviceProxy,
     scriptRuntimeStore,
     browserToolsBroker,
+    computerUseBroker,
     start,
     stop,
     getListenTarget: () => boundListenTarget,
