@@ -287,6 +287,7 @@ function createVoiceAssistantWebSocketServer(params: {
     setAgentAttentionCallback() {},
     setOwnerCommandRecords() {},
     subscribe: () => () => {},
+    countActiveProviderSubagents: () => 0,
     getMetricsSnapshot: () => ({
       total: 0,
       byLifecycle: {},

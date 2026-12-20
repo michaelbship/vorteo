@@ -488,6 +488,7 @@ describe("generic provider account session & websocket wiring", () => {
         subscribe: vi.fn(() => () => {}),
         setAgentAttentionCallback: vi.fn(),
         setOwnerCommandRecords: vi.fn(),
+        countActiveProviderSubagents: vi.fn(() => 0),
         getMetricsSnapshot: vi.fn(() => ({
           total: 0,
           byLifecycle: {},
