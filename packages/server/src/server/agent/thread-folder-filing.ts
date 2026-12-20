@@ -27,9 +27,7 @@ import { assertNoReservedLabels, isOwnerAppClient } from "./lead-launch/fence.js
  * | F3  | An agent sends the folder label in `labels` on a tool call            | Refuse  | agent tools, reserved-label check |
  * | F4  | An agent creates a thread and names no folder                         | The new thread takes the caller's folder, or none | folderLabelForNewThread |
  * | F5  | An agent creates a thread and names a folder                          | Allow   | folderLabelForNewThread |
- * | F6  | An agent files itself or a thread whose recorded creator it is        | Allow   | assertAgentMayFileThread |
- * | F7  | An agent files any other thread, or one that cannot be found          | Refuse  | assertAgentMayFileThread |
- * | F8  | The calling agent is not a loaded thread                              | Refuse  | assertAgentMayFileThread; create paths refuse it already |
+ * | F6  | An agent files a thread that already exists                           | Not offered: `update_agent` has no `folderId` (the tool catalog's size limit), and F3 refuses the label | — |
  * | F9  | The folder id is not a string, or is longer than 200 characters       | Refuse; an empty string is the top level | parseFolderIdArgument |
  * | F10 | The folder id names no folder (removed, or its Host is off)           | Stored as given; readers follow forwards, and an id nobody knows leaves the thread filed by rule | not checked here |
  * | F11 | The owner files an archived or stored thread                          | Allow, as F1; the label reaches the stored record and survives restore | session |
@@ -44,8 +42,7 @@ import { assertNoReservedLabels, isOwnerAppClient } from "./lead-launch/fence.js
  * | F13 | An agent removes, renames or archives a folder                        | Not offered as a tool | — |
  * | F14 | A tool call with no calling agent names a folder                      | Allow, as for every reserved label | agent tools |
  *
- * Every agent row rests on `callerAgentId`, which the caller declares itself (#525). The creator
- * in F6 is the daemon-recorded `createdByAgentId`, never the parent label an agent can edit.
+ * Every agent row rests on `callerAgentId`, which the caller declares itself (#525).
  */
 
 export class ThreadFolderRefusal extends Error {
@@ -63,23 +60,6 @@ export function parseFolderIdArgument(folderId: unknown): string {
       `folderId must be ${THREAD_FOLDER_ID_MAX_LENGTH} characters or fewer.`,
     );
   return folderId.trim();
-}
-
-/** Rows F6 to F8, for an agent that names a folder for an existing thread. */
-export function assertAgentMayFileThread(input: {
-  callerAgentId: string;
-  callerLoaded: boolean;
-  target: { id: string; createdByAgentId?: string | null } | null | undefined;
-}): void {
-  if (!input.callerLoaded)
-    throw new ThreadFolderRefusal(`Caller agent ${input.callerAgentId} is not running.`);
-  const target = input.target;
-  if (
-    target &&
-    (target.id === input.callerAgentId || target.createdByAgentId === input.callerAgentId)
-  )
-    return;
-  throw new ThreadFolderRefusal("You can file only yourself or a thread you created in a folder.");
 }
 
 /**

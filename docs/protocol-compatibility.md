@@ -599,10 +599,11 @@ any label it is given, so turning the capability off leaves only inert data.
 The label is reserved. The owner's app sets or clears it with `update_agent_request`; an empty
 value means the top level, because label writes merge by key and cannot remove one. Every other
 client, and an agent that sends it in `labels`, is refused. Agents use the optional `folderId`
-argument of `create_agent` and `update_agent` instead: a new thread takes its starter's folder
-unless one is named, an empty `folderId` is the top level, and a starter the owner put at the top
-level hands that on. An agent files only itself or a thread whose recorded creator it is. A
-folder id that names no folder is stored as given; a reader follows forwards, and an id nobody
+argument of `create_agent` instead: a new thread takes its starter's folder unless one is named,
+an empty `folderId` is the top level, and a starter the owner put at the top level hands that
+on. `update_agent` has no `folderId`, because the agent tool catalog has a size limit: an agent
+files a thread only when it creates it, and the owner's app moves any thread. The argument has
+no description in the tool schema for the same reason. A folder id that names no folder is stored as given; a reader follows forwards, and an id nobody
 knows leaves the thread filed by rule. A `sidebar.state.change.request` from anyone but the
 owner's app, as the owner, loses its `folderPlaces` and `startingPlaces` and otherwise applies.
 `folderForward` is the Host's: it is dropped from every client's change, the owner's included,

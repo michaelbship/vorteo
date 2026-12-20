@@ -80,15 +80,7 @@ import {
   type LeadLaunchOption,
   type LeadLaunchRecord,
 } from "../lead-launch/model.js";
-import {
-  THREAD_FOLDER_ID_LABEL,
-  THREAD_FOLDER_ID_MAX_LENGTH,
-} from "@getpaseo/protocol/agent-labels";
-import {
-  assertAgentMayFileThread,
-  assertFolderIdStaysLocal,
-  parseFolderIdArgument,
-} from "../thread-folder-filing.js";
+import { assertFolderIdStaysLocal } from "../thread-folder-filing.js";
 import {
   assertNoReservedLabels,
   checkPresetFence,
@@ -1091,22 +1083,6 @@ function createToolCatalog(
       request,
     );
 
-  /** The folder label an update_agent call may write, checked by thread-folder-filing.ts. */
-  const folderLabelForUpdate = async (
-    agentId: string,
-    folderId: unknown,
-  ): Promise<Record<string, string> | null> => {
-    if (folderId === undefined) return null;
-    const parsed = parseFolderIdArgument(folderId);
-    if (callerAgentId)
-      assertAgentMayFileThread({
-        callerAgentId,
-        callerLoaded: Boolean(agentManager.getAgent(callerAgentId)),
-        target: agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId)),
-      });
-    return { [THREAD_FOLDER_ID_LABEL]: parsed };
-  };
-
   /** The destination daemon does not know this caller's worker preset; check it here. */
   const fenceRemoteCreate = async (
     name: string,
@@ -1766,13 +1742,9 @@ function createToolCatalog(
       "Required provider/model pair, for example codex/gpt-5.4.",
     ),
     labels: z.record(z.string(), z.string()).optional(),
-    folderId: z
-      .string()
-      .max(THREAD_FOLDER_ID_MAX_LENGTH)
-      .optional()
-      .describe(
-        "Sidebar folder for the new thread, on this daemon only. Defaults to your folder; empty is the top.",
-      ),
+    // No description and no schema limit: the tool catalog's size limit leaves no room. The
+    // filing table (thread-folder-filing.ts) checks the value.
+    folderId: z.string().optional(),
     settings: CreateAgentSettingsInputSchema.optional(),
     initialPrompt: z.string().trim().min(1, "initialPrompt is required"),
   };
@@ -3642,24 +3614,15 @@ function createToolCatalog(
         agentId: z.string(),
         name: z.string().optional(),
         labels: z.record(z.string(), z.string()).optional(),
-        folderId: z
-          .string()
-          .max(THREAD_FOLDER_ID_MAX_LENGTH)
-          .optional()
-          .describe(
-            "Sidebar folder for yourself or a thread you created, on this daemon; empty is the top.",
-          ),
         settings: UpdateAgentSettingsInputSchema.optional(),
       },
       outputSchema: {
         success: z.boolean(),
       },
     },
-    async ({ agentId, name, labels, folderId, settings }) => {
+    async ({ agentId, name, labels, settings }) => {
       assertAgentCanSetFeatures(settings?.features);
       if (callerAgentId) assertNoReservedLabels(labels);
-      const folderLabel = await folderLabelForUpdate(agentId, folderId);
-      const labelsToWrite = folderLabel ? { ...labels, ...folderLabel } : labels;
       await presetFence("update_agent", {
         kind: "change",
         targetAgentId: agentId,
@@ -3688,7 +3651,7 @@ function createToolCatalog(
         }
       }
 
-      await updateAgentCommand({ agentManager }, { agentId, name, labels: labelsToWrite });
+      await updateAgentCommand({ agentManager }, { agentId, name, labels });
 
       return {
         content: [],
