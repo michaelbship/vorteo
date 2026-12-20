@@ -2,7 +2,11 @@ import type { Logger } from "pino";
 import { describe, expect, test, vi } from "vitest";
 
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
-import type { ActiveWorkspaceRef, ArchiveResult } from "../workspace-archive-service.js";
+import type {
+  ActiveWorkspaceRef,
+  ArchiveByScopeRequest,
+  ArchiveResult,
+} from "../workspace-archive-service.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 import {
   releaseWorktreeIfUnused,
@@ -83,6 +87,8 @@ interface HarnessInput {
   retainedFactory?: ActiveWorkspaceRef[];
   records?: StoredAgentRecord[];
   recordsOnSecondList?: StoredAgentRecord[];
+  recordsOnThirdList?: StoredAgentRecord[];
+  workspaceLock?: null;
   getSnapshot?: () => Promise<WorkspaceGitRuntimeSnapshot | null>;
   ownershipAllowed?: boolean;
   archiveByScope?: () => Promise<ArchiveResult>;
@@ -93,11 +99,16 @@ function createHarness(input: HarnessInput = {}) {
   let listCalls = 0;
   const list = vi.fn(async () => {
     listCalls += 1;
+    if (listCalls > 2 && input.recordsOnThirdList) {
+      return input.recordsOnThirdList;
+    }
     if (listCalls > 1 && input.recordsOnSecondList) {
       return input.recordsOnSecondList;
     }
     return records;
   });
+  // Set only when the fake archive passed the lock hook and tore the record down.
+  const teardown = { done: false };
   const getSnapshot = vi.fn(input.getSnapshot ?? (async () => createSnapshot()));
   const options: ReleaseOptions = {
     paseoHome: PASEO_HOME,
@@ -117,17 +128,29 @@ function createHarness(input: HarnessInput = {}) {
     markWorkspaceArchiving: vi.fn(),
     clearWorkspaceArchiving: vi.fn(),
     emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => undefined),
+    ...(input.workspaceLock === null
+      ? {}
+      : {
+          workspaceLock: {
+            withLock: <T>(_workspaceId: string, fn: () => Promise<T>) => fn(),
+          },
+        }),
     ...(input.threadFoldersEnabled === null
       ? {}
       : { threadFoldersEnabled: input.threadFoldersEnabled ?? (() => true) }),
   };
   const archiveByScope = vi.fn(
     input.archiveByScope ??
-      (async (): Promise<ArchiveResult> => ({
-        archivedAgentIds: [],
-        archivedWorkspaceIds: [WORKSPACE_ID],
-        removedDirectory: true,
-      })),
+      (async (_dependencies: unknown, request: ArchiveByScopeRequest): Promise<ArchiveResult> => {
+        // As archiveByScope does: the hook runs under the lock, before any teardown.
+        await request.assertNoThreads?.(WORKSPACE_ID);
+        teardown.done = true;
+        return {
+          archivedAgentIds: [],
+          archivedWorkspaceIds: [WORKSPACE_ID],
+          removedDirectory: true,
+        };
+      }),
   );
   const isPaseoOwnedWorktreeCwd = vi.fn(async () => ({
     allowed: input.ownershipAllowed ?? true,
@@ -140,7 +163,16 @@ function createHarness(input: HarnessInput = {}) {
       vi.fn() as unknown as ReleaseDependencies["killTerminalsForWorkspace"],
   };
   const log = createLogger();
-  return { archiveByScope, deps, getSnapshot, isPaseoOwnedWorktreeCwd, list, log, options };
+  return {
+    archiveByScope,
+    deps,
+    getSnapshot,
+    isPaseoOwnedWorktreeCwd,
+    list,
+    log,
+    options,
+    teardown,
+  };
 }
 
 async function run(harness: ReturnType<typeof createHarness>): Promise<ReleaseOutcome> {
@@ -288,7 +320,9 @@ describe("releaseWorktreeIfUnused", () => {
     expect(harness.archiveByScope.mock.calls[0]?.[1]).toEqual({
       scope: { kind: "workspace", workspaceId: WORKSPACE_ID },
       requestId: "last-thread-archived",
+      assertNoThreads: expect.any(Function),
     });
+    expect(harness.teardown.done).toBe(true);
     expect(harness.getSnapshot).toHaveBeenCalledWith(CWD, {
       force: true,
       afterInFlight: true,
@@ -310,6 +344,22 @@ describe("releaseWorktreeIfUnused", () => {
     const outcome = await run(harness);
     expect(outcome).toEqual({ kind: "released" });
     expect(harness.archiveByScope).toHaveBeenCalledTimes(1);
+  });
+
+  test("K3e: a thread that appears after the last list and before the archive keeps the worktree", async () => {
+    const harness = createHarness({
+      records: [],
+      recordsOnSecondList: [],
+      recordsOnThirdList: [createRecord({ id: "late", workspaceId: WORKSPACE_ID })],
+    });
+    const outcome = await run(harness);
+    expect(outcome).toEqual({ kind: "kept", reason: "thread-inside" });
+    expect(harness.teardown.done).toBe(false);
+    expect(harness.list).toHaveBeenCalledTimes(3);
+  });
+
+  test("X2: without the record's lifecycle lock the worktree is kept", async () => {
+    await expectKept({ workspaceLock: null }, "no-lock");
   });
 
   test("X1: a failed read before git is checked keeps the worktree and still resolves", async () => {

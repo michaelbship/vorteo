@@ -7,6 +7,7 @@ import {
   archiveByScope,
   type ActiveWorkspaceRef,
   killTerminalsForWorkspace,
+  WorkspaceNotEmptyError,
 } from "../workspace-archive-service.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
@@ -28,7 +29,8 @@ export type KeptReason =
   | "dirty"
   | "not-pushed"
   | "archive-failed"
-  | "check-failed";
+  | "check-failed"
+  | "no-lock";
 
 export type ReleaseOutcome = { kind: "released" } | { kind: "kept"; reason: KeptReason };
 
@@ -111,6 +113,10 @@ async function checkAndRelease(input: {
 
   if (options.threadFoldersEnabled?.() !== true) {
     return kept("feature-off", context);
+  }
+  // The last "no thread inside" check runs under the record's lifecycle lock; refuse without one.
+  if (!options.workspaceLock) {
+    return kept("no-lock", context);
   }
 
   const workspace = (await options.listActiveWorkspaces()).find(
@@ -215,9 +221,21 @@ async function archiveWorktree(input: {
       {
         scope: { kind: "workspace", workspaceId },
         requestId: REQUEST_ID,
+        // Runs under the record's lifecycle lock, immediately before teardown.
+        assertNoThreads: async () => {
+          const inside = (await options.agentStorage.list())
+            .filter((record) => worksInside(record, workspace))
+            .map((record) => record.id);
+          if (inside.length > 0) {
+            throw new WorkspaceNotEmptyError(workspaceId, inside);
+          }
+        },
       },
     );
   } catch (error) {
+    if (error instanceof WorkspaceNotEmptyError) {
+      return kept("thread-inside", { workspaceId, log });
+    }
     log.warn({ err: error, workspaceId, cwd }, "Worktree kept: archive after last thread failed");
     return kept("archive-failed", { workspaceId, log });
   }
