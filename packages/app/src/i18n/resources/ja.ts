@@ -3439,7 +3439,15 @@ export const ja: TranslationResources = {
         browserTitleBar: "ブラウザのタイトルバー",
         browserTitleBarHidden: "非表示",
         browserTitleBarShown: "表示",
-        browserTitleBarUnavailable: "利用不可",
+        browserTitleBarFullscreen: "全画面表示",
+        browserTitleBarFullscreenHint:
+          "全画面表示を終了すると、インストールしたアプリのウィンドウでタイトルバーの矢印を使えます。",
+        browserTitleBarMinimal: "再読み込みしてVorteoを開き直す",
+        browserTitleBarMinimalHint:
+          "このウィンドウを再読み込みして閉じ、アプリアイコンからVorteoを起動します。タイトルバーの矢印を押すと、通常のウィンドウのままタイトルバーを隠せます。",
+        browserTitleBarTab: "アプリのウィンドウで開く",
+        browserTitleBarUnsupported: "対応ブラウザーを使用",
+        browserTitleBarDesktopApp: "Vorteo が管理",
         browserTitleBarHiddenHint:
           "Vorteo の上部の行がこのウィンドウの最上部になっています。タイトルバーを再表示するには、右上の矢印をクリックしてください。",
         browserTitleBarShownHint:

@@ -3429,7 +3429,14 @@ export const zhCN: TranslationResources = {
         browserTitleBar: "浏览器标题栏",
         browserTitleBarHidden: "已隐藏",
         browserTitleBarShown: "已显示",
-        browserTitleBarUnavailable: "不可用",
+        browserTitleBarFullscreen: "全屏",
+        browserTitleBarFullscreenHint: "退出全屏模式后，即可使用已安装应用窗口标题栏上的箭头。",
+        browserTitleBarMinimal: "刷新并重新打开 Vorteo",
+        browserTitleBarMinimalHint:
+          "刷新并关闭此窗口，然后通过应用图标启动 Vorteo。点击标题栏上的箭头即可隐藏标题栏，无需进入全屏模式。",
+        browserTitleBarTab: "在应用窗口中打开",
+        browserTitleBarUnsupported: "使用支持的浏览器",
+        browserTitleBarDesktopApp: "由 Vorteo 管理",
         browserTitleBarHiddenHint:
           "Vorteo 的顶部行位于此窗口的最上方。要重新显示标题栏，请点击右上角的箭头。",
         browserTitleBarShownHint:

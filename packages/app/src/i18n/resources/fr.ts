@@ -3498,7 +3498,15 @@ export const fr: TranslationResources = {
         browserTitleBar: "Barre de titre du navigateur",
         browserTitleBarHidden: "Masquée",
         browserTitleBarShown: "Affichée",
-        browserTitleBarUnavailable: "Non disponible",
+        browserTitleBarFullscreen: "Plein écran",
+        browserTitleBarFullscreenHint:
+          "Quittez le plein écran pour utiliser la flèche de la barre de titre dans la fenêtre de l’application installée.",
+        browserTitleBarMinimal: "Rechargez et rouvrez Vorteo",
+        browserTitleBarMinimalHint:
+          "Rechargez cette fenêtre, fermez-la, puis lancez Vorteo depuis son icône. La flèche de la barre de titre permet de la masquer sans passer en plein écran.",
+        browserTitleBarTab: "Ouvrir dans la fenêtre de l’application",
+        browserTitleBarUnsupported: "Utiliser un navigateur compatible",
+        browserTitleBarDesktopApp: "Gérée par Vorteo",
         browserTitleBarHiddenHint:
           "La rangée supérieure de Vorteo est le haut de cette fenêtre. Pour réafficher la barre de titre, cliquez sur la flèche en haut à droite.",
         browserTitleBarShownHint:

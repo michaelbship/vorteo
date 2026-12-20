@@ -3467,7 +3467,15 @@ export const ar: TranslationResources = {
         browserTitleBar: "شريط عنوان المتصفح",
         browserTitleBarHidden: "مخفي",
         browserTitleBarShown: "ظاهر",
-        browserTitleBarUnavailable: "غير متاح",
+        browserTitleBarFullscreen: "ملء الشاشة",
+        browserTitleBarFullscreenHint:
+          "اخرج من وضع ملء الشاشة لاستخدام سهم شريط العنوان في نافذة التطبيق المثبّت.",
+        browserTitleBarMinimal: "أعد تحميل Vorteo ثم افتحه مجددًا",
+        browserTitleBarMinimalHint:
+          "أعد تحميل هذه النافذة وأغلقها، ثم شغّل Vorteo من أيقونة التطبيق. استخدم السهم في شريط العنوان لإخفائه مع إبقاء النافذة في الوضع العادي.",
+        browserTitleBarTab: "افتح في نافذة التطبيق",
+        browserTitleBarUnsupported: "استخدم متصفحًا متوافقًا",
+        browserTitleBarDesktopApp: "يديره Vorteo",
         browserTitleBarHiddenHint:
           "الصف العلوي في Vorteo هو أعلى هذه النافذة. لإظهار شريط العنوان مرة أخرى، انقر على السهم في أعلى اليمين.",
         browserTitleBarShownHint:

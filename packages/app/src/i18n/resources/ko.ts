@@ -3422,7 +3422,15 @@ export const ko: TranslationResources = {
         browserTitleBar: "브라우저 제목 표시줄",
         browserTitleBarHidden: "숨김",
         browserTitleBarShown: "표시",
-        browserTitleBarUnavailable: "사용할 수 없음",
+        browserTitleBarFullscreen: "전체 화면",
+        browserTitleBarFullscreenHint:
+          "설치된 앱 창에서 제목 표시줄의 화살표를 사용하려면 전체 화면을 종료하세요.",
+        browserTitleBarMinimal: "새로고침 후 Vorteo 다시 열기",
+        browserTitleBarMinimalHint:
+          "이 창을 새로고침하고 닫은 다음 앱 아이콘으로 Vorteo를 실행하세요. 일반 창에서 제목 표시줄의 화살표를 누르면 제목 표시줄을 숨길 수 있습니다.",
+        browserTitleBarTab: "앱 창에서 열기",
+        browserTitleBarUnsupported: "지원되는 브라우저 사용",
+        browserTitleBarDesktopApp: "Vorteo에서 관리",
         browserTitleBarHiddenHint:
           "Vorteo의 상단 행이 이 창의 맨 위입니다. 제목 표시줄을 다시 표시하려면 오른쪽 위의 화살표를 클릭하세요.",
         browserTitleBarShownHint:

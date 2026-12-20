@@ -72,13 +72,18 @@ describe("browser title bar", () => {
         isNative: false,
         isElectron: false,
         overlay: overlay(true),
-        installedWindow: true,
+        displayMode: "window-controls-overlay",
         viewportWidth: 1200,
         ...input,
       }).kind;
+    // A window installed while the manifest was unavailable keeps minimal UI until reopened.
+    expect(read({ displayMode: "minimal-ui", overlay: overlay(false) })).toBe("minimal-ui");
     expect(read({})).toBe("hidden");
-    expect(read({ overlay: overlay(false) })).toBe("shown");
-    expect(read({ installedWindow: false, overlay: overlay(false) })).toBe("browser-tab");
+    expect(read({ displayMode: "standalone", overlay: overlay(false) })).toBe("shown");
+    expect(read({ displayMode: "browser", overlay: overlay(false) })).toBe("browser-tab");
+    // Full screen masks standalone and overlay display modes even with the overlay enabled.
+    expect(read({ displayMode: "fullscreen" })).toBe("fullscreen");
+    expect(read({ displayMode: "fullscreen", overlay: overlay(false) })).toBe("fullscreen");
     expect(read({ overlay: undefined })).toBe("unsupported");
     // Electron's own title bar overlay reports through the same API.
     expect(read({ isElectron: true })).toBe("desktop-app");
