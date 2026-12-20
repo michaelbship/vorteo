@@ -10,7 +10,7 @@ interface TidyNoticeProps {
 }
 
 export function TidyNotice({ count, onTidy, onDismiss }: TidyNoticeProps) {
-  if (count === 0) return null;
+  if (count <= 0) return null;
 
   return (
     <View style={styles.notice}>

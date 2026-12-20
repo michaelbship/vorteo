@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { TreeFolder, TreeState } from "@/folders-view/model/tree-wire";
+import { placeKey, placeOptions } from "./folder-menu-model";
 import { FOLDER_SAVE_FAILED, SET_PREFERRED_PLACE_LABEL } from "./words";
 
 type FolderPlace = TreeState["folderPlaces"][string];
@@ -24,10 +25,6 @@ interface SetPlaceDialogProps {
   onClose: () => void;
 }
 
-function directoryKey(place: FolderPlace): string {
-  return JSON.stringify([place.serverId, place.path]);
-}
-
 const HEADER = { title: SET_PREFERRED_PLACE_LABEL };
 
 export function SetPlaceDialog({
@@ -38,16 +35,13 @@ export function SetPlaceDialog({
   onClose,
 }: SetPlaceDialogProps) {
   const { t } = useTranslation();
-  const [selected, setSelected] = useState(() => (current === null ? null : directoryKey(current)));
+  const [selected, setSelected] = useState(() => (current === null ? null : placeKey(current)));
   const [failed, setFailed] = useState(false);
-  const options = useMemo(
-    () =>
-      directories.map((directory) => {
-        const id = directoryKey(directory);
-        return { id, value: id, label: directory.label, directory };
-      }),
-    [directories],
-  );
+  const options = useMemo(() => placeOptions(directories, current), [directories, current]);
+  const choose = useCallback((id: string | null) => {
+    setSelected(id);
+    setFailed(false);
+  }, []);
   const selectedOption = options.find((option) => option.id === selected) ?? null;
 
   const save = useCallback(() => {
@@ -94,7 +88,7 @@ export function SetPlaceDialog({
           value={selected}
           selectedDisplay={selectedOption}
           options={options}
-          onChange={setSelected}
+          onChange={choose}
           size="md"
           placeholder={t("common.actions.select")}
           emptyText={t("common.empty.noResults")}
