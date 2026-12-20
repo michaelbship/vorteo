@@ -7,7 +7,6 @@ import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
 import { FolderMenu } from "@/folders-view/dialogs/folder-menu";
 import { NewButton } from "@/folders-view/dialogs/new-button";
-import type { PlaceDirectory } from "@/folders-view/dialogs/set-place-dialog";
 import { TidyNotice } from "@/folders-view/dialogs/tidy-notice";
 import { FOLDER_SAVE_FAILED, MOVE_UNDO_FAILED } from "@/folders-view/dialogs/words";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
@@ -45,6 +44,7 @@ import {
   useTidyNoticeDismissal,
 } from "./folder-requests";
 import { MoveThreadButton } from "./move-thread-button";
+import { placeDirectories } from "./place-directories";
 import {
   commitTidyPatches,
   finishTidy,
@@ -146,23 +146,6 @@ function useStartThreadInFolder(onBeforeNavigate?: () => void) {
     },
     [onBeforeNavigate, serverId, useWorkspaceContext, workspace],
   );
-}
-
-/** One entry for each daemon and directory among the Spaces, by label. */
-export function placeDirectories(
-  entries: ReadonlyMap<string, SidebarWorkspaceEntry>,
-): PlaceDirectory[] {
-  const byKey = new Map<string, PlaceDirectory>();
-  for (const entry of entries.values()) {
-    const key = JSON.stringify([entry.serverId, entry.workspaceDirectory]);
-    if (byKey.has(key)) continue;
-    byKey.set(key, {
-      serverId: entry.serverId,
-      path: entry.workspaceDirectory,
-      label: entry.workspaceDirectoryLabel,
-    });
-  }
-  return [...byKey.values()].sort((left, right) => left.label.localeCompare(right.label));
 }
 
 /** A thread's daemon is not connected, so its title cannot be written now. */
@@ -362,7 +345,10 @@ export function useFolderSidebarControls({
     },
     [toast],
   );
-  const directories = useMemo(() => placeDirectories(workspaceEntries), [workspaceEntries]);
+  const directories = useMemo(
+    () => placeDirectories(workspaceEntries.values()),
+    [workspaceEntries],
+  );
 
   const renderFolderMenu = useCallback(
     (node: FolderTreeFolderNode<FolderSidebarThread>) => (

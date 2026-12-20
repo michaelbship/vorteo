@@ -15,6 +15,7 @@ import {
 } from "@/folders-view/dialogs/words";
 import { setStartingPlace, useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { startingPlaceChoices, type StartingPlaceChoice } from "./starting-place-choices";
@@ -31,8 +32,14 @@ export function StartingPlaceCard({ serverId }: { serverId: string }) {
   const current = useSidebarFolderStore((state) => state.startingPlaces?.[serverId]?.path ?? null);
   const workspaces = useSessionStore((state) => state.sessions[serverId]?.workspaces);
   const choices = useMemo(
-    () => startingPlaceChoices(workspaces?.values() ?? [], STARTING_PLACE_NONE),
-    [workspaces],
+    () =>
+      startingPlaceChoices(
+        Array.from(workspaces?.values() ?? [], (workspace) =>
+          createSidebarWorkspaceEntry({ serverId, workspace }),
+        ),
+        STARTING_PLACE_NONE,
+      ),
+    [serverId, workspaces],
   );
   const choose = useCallback(
     (path: string | null) => {

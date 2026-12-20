@@ -1,4 +1,5 @@
-import { shortenPath } from "@/utils/shorten-path";
+import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import { placeDirectories } from "@/folders-view/list/place-directories";
 
 export interface StartingPlaceChoice {
   /** Null clears the starting place. */
@@ -6,26 +7,21 @@ export interface StartingPlaceChoice {
   label: string;
 }
 
-interface ChoiceWorkspace {
-  workspaceDirectory: string;
-  worktreeSlug?: string | null;
-}
+type ChoiceEntry = Pick<
+  SidebarWorkspaceEntry,
+  "serverId" | "workspaceDirectory" | "workspaceDirectoryLabel"
+>;
 
 /**
- * "None" first, then each distinct directory of the daemon's Spaces, by label. A directory is
- * labelled as the folder's place dialog labels it: its worktree slug, else its shortened path.
+ * "None" first, then each distinct directory of the daemon's Spaces, labelled and ordered as the
+ * folder's place dialog offers them.
  */
 export function startingPlaceChoices(
-  workspaces: Iterable<ChoiceWorkspace>,
+  entries: Iterable<ChoiceEntry>,
   noneLabel: string,
 ): StartingPlaceChoice[] {
-  const byPath = new Map<string, string>();
-  for (const { workspaceDirectory, worktreeSlug } of workspaces) {
-    if (workspaceDirectory.length === 0 || byPath.has(workspaceDirectory)) continue;
-    byPath.set(workspaceDirectory, worktreeSlug ?? shortenPath(workspaceDirectory));
-  }
-  const directories = [...byPath]
-    .map(([path, label]) => ({ path, label }))
-    .sort((left, right) => left.label.localeCompare(right.label));
-  return [{ path: null, label: noneLabel }, ...directories];
+  return [
+    { path: null, label: noneLabel },
+    ...placeDirectories(entries).map(({ path, label }) => ({ path, label })),
+  ];
 }

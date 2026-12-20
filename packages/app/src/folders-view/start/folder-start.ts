@@ -3,6 +3,7 @@ import type {
   CreateWorkspaceRequestOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import { resolveForwardedFolder } from "@getpaseo/protocol/sidebar-folders";
+import type { SidebarFolderPlace } from "@getpaseo/protocol/sidebar-state";
 import type { StartFromFolder } from "@/folders-view/dialogs/start-from-folder";
 import type { SidebarStructure } from "@/folders-view/model/structure";
 import type { TreeState } from "@/folders-view/model/tree-wire";
@@ -101,4 +102,18 @@ export function labelledWorkspaceAgent(
   labels: Record<string, string>,
 ): WorkspaceAgent {
   return { ...agent, labels: { ...agent.labels, ...labels } };
+}
+
+/**
+ * The owner's pick in the sheet, as the resolver's `picked`: only on the daemon it was made on. A
+ * pick never carries to another daemon the sheet is switched to.
+ */
+export function sheetPickedPlace(input: {
+  pickedOn: string | null;
+  serverId: string;
+  selectedSourceDirectory: string | null;
+}): SidebarFolderPlace | null {
+  const { pickedOn, serverId, selectedSourceDirectory } = input;
+  if (pickedOn !== serverId || !selectedSourceDirectory) return null;
+  return { serverId, path: selectedSourceDirectory };
 }

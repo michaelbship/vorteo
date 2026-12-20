@@ -1,5 +1,5 @@
 import type { SidebarFolderPlace } from "@getpaseo/protocol/sidebar-state";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { startFromFolder, type StartFromFolder } from "@/folders-view/dialogs/start-from-folder";
 import { NEW_THREAD_TITLE } from "@/folders-view/dialogs/words";
@@ -8,7 +8,7 @@ import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarStructure } from "../state/use-sidebar-structure";
-import { folderStartFolder } from "./folder-start";
+import { folderStartFolder, sheetPickedPlace } from "./folder-start";
 
 export interface FolderStart {
   /** The tree folder the thread is filed in, after any forward. */
@@ -86,14 +86,17 @@ export function useStartSheetFolderMode(input: {
   defaultTitle: string;
 }): { folderStart: FolderStart | null; title: string; notePickedProject: () => void } {
   const { serverId, selectedSourceDirectory } = input;
-  const [ownerPicked, setOwnerPicked] = useState(false);
+  // The daemon the owner's pick was made on; switching the sheet to another daemon drops it.
+  const [pickedOn, setPickedOn] = useState<string | null>(null);
+  useEffect(() => {
+    setPickedOn((current) => (current === null || current === serverId ? current : null));
+  }, [serverId]);
   const picked = useMemo(
-    () =>
-      ownerPicked && selectedSourceDirectory ? { serverId, path: selectedSourceDirectory } : null,
-    [ownerPicked, selectedSourceDirectory, serverId],
+    () => sheetPickedPlace({ pickedOn, serverId, selectedSourceDirectory }),
+    [pickedOn, selectedSourceDirectory, serverId],
   );
   const folderStart = useFolderStart({ folderId: input.folderId, serverId, picked });
-  const notePickedProject = useCallback(() => setOwnerPicked(true), []);
+  const notePickedProject = useCallback(() => setPickedOn(serverId), [serverId]);
   return {
     folderStart,
     title: folderStart ? NEW_THREAD_TITLE : input.defaultTitle,

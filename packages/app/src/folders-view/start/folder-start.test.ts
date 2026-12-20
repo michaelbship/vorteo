@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { startFromFolder } from "@/folders-view/dialogs/start-from-folder";
-import { folderStartFolder, folderThreadOptions, planFolderStart } from "./folder-start";
+import {
+  folderStartFolder,
+  folderThreadOptions,
+  planFolderStart,
+  sheetPickedPlace,
+} from "./folder-start";
 
 const tree = {
   treeFolders: {
@@ -120,6 +125,17 @@ describe("folderThreadOptions", () => {
       labels: { [THREAD_FOLDER_ID_LABEL]: "kitchen" },
       reuseDirectoryRecord: true,
       idempotencyKey: "draft-1:thread",
+    });
+  });
+});
+
+describe("sheetPickedPlace", () => {
+  it("drops a pick made on another daemon than the sheet now targets", () => {
+    const pick = { pickedOn: "demo", selectedSourceDirectory: "/redwood/oak" };
+    expect(sheetPickedPlace({ ...pick, serverId: "studio" })).toBeNull();
+    expect(sheetPickedPlace({ ...pick, serverId: "demo" })).toEqual({
+      serverId: "demo",
+      path: "/redwood/oak",
     });
   });
 });
