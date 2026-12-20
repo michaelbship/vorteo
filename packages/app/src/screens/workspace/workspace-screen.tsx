@@ -71,6 +71,7 @@ import { WorkspaceScriptsButton } from "@/screens/workspace/scripts";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { useToast } from "@/contexts/toast-context";
+import { PhoneThreadCardsSheet } from "@/phone-layout/thread-cards-sheet";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
@@ -3856,6 +3857,15 @@ function WorkspaceScreenContent({
     },
   );
 
+  const centerWithThreadCards = (
+    <PhoneThreadCardsSheet
+      serverId={focusedEnvironmentId}
+      tab={activeTabDescriptor}
+      focused={isRouteFocused}
+    >
+      {workspaceCenterColumn}
+    </PhoneThreadCardsSheet>
+  );
   const renderedWorkspaceScreen = (
     <RenderProfile id="WorkspaceScreenContent">
       <View style={containerStyle}>
@@ -3883,7 +3893,7 @@ function WorkspaceScreenContent({
               onReorderTabsInPane={handleReorderTabsInPane}
               onSplitPane={handleSplitPane}
             >
-              {workspaceCenterColumn}
+              {centerWithThreadCards}
             </WorkspaceTabDragScope>
           </FloatingPanelPortalHostNameProvider>
           <FloatingPanelPortalHost name={workspaceFloatingPanelPortalHostName} />

@@ -16,6 +16,8 @@ export const LAYOUT_SETTINGS = {
   threadOrder: ["urgency", "newest"],
   /** A sidebar row picked up as soon as it moves, or after a press and hold. */
   rowDrag: ["atOnce", "pressAndHold"],
+  /** The composer at compact widths: docked with card tiles above, or floating with a row of cards. */
+  composer: ["docked", "floating"],
 } as const satisfies Record<string, readonly [string, string, ...string[]]>;
 
 export type LayoutSettingKey = keyof typeof LAYOUT_SETTINGS;

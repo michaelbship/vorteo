@@ -19,6 +19,7 @@ import { QuotaNotice, useLegacyQuotaRecovery } from "@/profile-switch/quota-noti
 import { updateUsageLimitExpansion } from "@/usage-limit/model";
 import { QueueDragScrollContext, useQueueDragScroll } from "@/message-queue/drag-scroll";
 import { AgentTaskCards, AgentQueueCards } from "./task-cards";
+import { usePhoneThreadCardRoute } from "@/phone-layout/hooks";
 import { JumpToLatest } from "./jump-to-latest";
 
 import { isQuotaExhaustionMessage } from "./quota-notice";
@@ -202,8 +203,14 @@ interface WorkspaceStreamColumnsInput {
   contentMaxWidth: number;
 }
 
-function resolveCardsHost(inline: string | null, sidebar: string | null) {
-  return inline ?? sidebar;
+function selectThreadCardsHost(
+  usesPhoneSheet: boolean,
+  phoneHost: string | null,
+  inlineHost: string | null,
+  sidebarHost: string | null,
+) {
+  if (usesPhoneSheet) return phoneHost;
+  return inlineHost ?? sidebarHost;
 }
 
 function useWorkspaceStreamColumns({
@@ -1585,7 +1592,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // The composer asks for the Queue card when it queues a message (#720).
     useQueueReviewRequests(serverId, agentId, reviewMessages);
     const inlineCardsHost = useInlineCardsHost(agentId);
-    const cardsPortalHost = resolveCardsHost(inlineCardsHost, workspaceCardHost);
+    const phone = usePhoneThreadCardRoute(
+      { serverId: resolvedServerId, agentId },
+      Boolean(composer),
+    );
+    const cardsPortalHost = selectThreadCardsHost(
+      phone.inPhoneSheet,
+      phone.hostName,
+      inlineCardsHost,
+      workspaceCardHost,
+    );
     const inlineCards = useMemo(
       () =>
         inlineCardsHost ? (
@@ -1596,19 +1612,22 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         ) : null,
       [inlineCardsHost],
     );
-    const taskCards = useMemo(() => {
-      if (trailingCards) return trailingCards;
-      if (!shouldRenderTaskCards(showTaskCards, serverId)) return null;
-      return (
-        <AgentTaskCards
-          serverId={serverId!}
-          agentId={agentId}
-          workspaceId={context.workspaceId}
-          cwd={context.cwd}
-          hasWorkspaceCards={Boolean(workspaceCardHost)}
-          onReviewMessages={reviewMessages}
-        />
-      );
+    const { taskCards, inlineTaskCards } = useMemo(() => {
+      // Keep one complete group for the sheet, including the existing workspace detail tiles.
+      let cards = trailingCards;
+      if (!cards && shouldRenderTaskCards(showTaskCards, serverId)) {
+        cards = (
+          <AgentTaskCards
+            serverId={serverId!}
+            agentId={agentId}
+            workspaceId={context.workspaceId}
+            cwd={context.cwd}
+            hasWorkspaceCards={Boolean(workspaceCardHost && !phone.inPhoneSheet)}
+            onReviewMessages={reviewMessages}
+          />
+        );
+      }
+      return { taskCards: cards, inlineTaskCards: phone.inPhoneSheet ? null : cards };
     }, [
       trailingCards,
       showTaskCards,
@@ -1617,6 +1636,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       context.workspaceId,
       context.cwd,
       workspaceCardHost,
+      phone.inPhoneSheet,
       reviewMessages,
     ]);
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
@@ -1635,7 +1655,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         // An approval stops the thread, so it stays with the conversation in every layout.
         pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
-        taskCards: splitColumns ? inlineCards : taskCards,
+        taskCards: splitColumns ? inlineCards : inlineTaskCards,
         queueCards:
           shouldRenderTaskCards(showTaskCards, serverId) && !trailingCards ? (
             <CardDisclosureLayoutContext value="inline">
@@ -1657,7 +1677,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       splitColumns,
       inlineCardsHost,
       inlineCards,
-      taskCards,
+      inlineTaskCards,
       showTaskCards,
       serverId,
       trailingCards,
@@ -1784,7 +1804,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 </View>
               )}
             </AssistantSelectionCopySurface>
-            {taskCards}
+            {inlineTaskCards}
           </StreamColumns>
         </StreamToolProviders>
       </ChatFind>

@@ -1,5 +1,6 @@
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useMobileComposerLayout, COMPOSER_CORNER_INSET } from "../mobile-layout";
+import { usePhoneComposerCapsule, usePhoneComposerRow } from "@/phone-layout/hooks";
 import { useKeyboardFocusSurface } from "@/keyboard";
 import type { SendShortcut } from "@/hooks/use-settings";
 import {
@@ -1435,12 +1436,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const isCompact = useIsCompactFormFactor();
 
     const touch = useVortonTouch();
-    const mobileComposer = useMobileComposerLayout();
     const editingSession = useComposerEditingSession(inputMode, props.editingSession);
     const isFullscreen = useComposerFullscreen(editingSession);
+    const capsule = usePhoneComposerCapsule(inputMode, isFullscreen);
+    const mobileComposer = useMobileComposerLayout(capsule);
     const showMobileQueue = useMemo(
-      () => (touch || isFullscreen) && Boolean(onQueue) && !readOnly,
-      [touch, isFullscreen, onQueue, readOnly],
+      () => (touch || isFullscreen || capsule) && Boolean(onQueue) && !readOnly,
+      [touch, isFullscreen, capsule, onQueue, readOnly],
     );
     const showSubmitModifiers = supportsSubmitModifiers({
       isWeb,
@@ -2023,12 +2025,21 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const shouldHandleWebKeyPress = isWeb;
     const shouldSubmitOnEnter = isWeb && !isCompact;
 
+    const hasSendableContent = hasSendableComposerContent({
+      hasText: hasLiveText,
+      attachments,
+      hasExternalContent,
+    });
+    const phoneRow = usePhoneComposerRow({
+      enabled: capsule,
+      fullscreen: isFullscreen,
+      hasSendableContent,
+      allowEmptySubmit,
+      canQueue: showMobileQueue,
+      isSubmitLoading,
+    });
     const primaryAction = resolvePrimaryAction({
-      hasSendableContent: hasSendableComposerContent({
-        hasText: hasLiveText,
-        attachments,
-        hasExternalContent,
-      }),
+      hasSendableContent,
       allowEmptySubmit,
       isAgentRunning,
       isSubmitLoading,
@@ -2255,6 +2266,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         readOnly && styles.inputWrapperReadOnly,
         inputWrapperStyle,
         mobileComposer.enabled && styles.mobileInputSurface,
+        phoneRow.floating && styles.phoneDockSurface,
         { opacity: surfacePresentation.input.opacity },
       ],
       [
@@ -2265,6 +2277,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         surfacePresentation.input.opacity,
         mobileComposer.enabled,
         mobileComposer.bottomPadding,
+        phoneRow.floating,
         isFullscreen,
         isCompact,
       ],
@@ -2283,6 +2296,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         styles.textInput,
         mode.isMonospace && styles.textInputMonospace,
         mobileComposer.enabled && !isFullscreen && styles.mobileTextInput,
+        phoneRow.floating && styles.phoneDockDraft,
         dictationDraftClearanceStyle,
         isFullscreen ? styles.fullscreenTextInput : composerHeightStyle,
         showFullscreenButton && !isFullscreen && styles.fullscreenTriggerInset,
@@ -2292,6 +2306,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         dictationDraftClearanceStyle,
         mode.isMonospace,
         mobileComposer.enabled,
+        phoneRow.floating,
         isFullscreen,
         showFullscreenButton,
       ],
@@ -2379,7 +2394,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const mobileQueueButton = useMemo(
       () =>
-        showMobileQueue ? (
+        phoneRow.showQueue ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Queue message"
@@ -2400,7 +2415,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             />
           </Pressable>
         ) : null,
-      [showMobileQueue, isSendButtonDisabled, handleQueueMessage, buttonIconSize, highlightQueue],
+      [
+        phoneRow.showQueue,
+        isSendButtonDisabled,
+        handleQueueMessage,
+        buttonIconSize,
+        highlightQueue,
+      ],
     );
     const queueRecordingAction = useMemo(
       () => (onQueue && !readOnly ? handleAcceptAndQueueRecording : undefined),
@@ -2411,7 +2432,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         <PrimaryAction
           kind={isFullscreen ? "send" : buttonKind}
           activeActionContent={activeActionContent}
-          shouldShow
+          shouldShow={phoneRow.showSend}
           canPressLoadingButton={canPressLoadingButton}
           onSubmitLoadingPress={onSubmitLoadingPress}
           onDefaultSendAction={isFullscreen ? handleSendMessage : handleButtonAction}
@@ -2446,6 +2467,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleButtonAction,
         props.submitDisabledReason,
         activeActionContent,
+        phoneRow.showSend,
         canPressLoadingButton,
         onSubmitLoadingPress,
         handleLongPressSend,
@@ -2783,6 +2805,17 @@ const styles = StyleSheet.create((theme: Theme) => ({
     borderRadius: 0,
     paddingTop: 10,
     gap: theme.spacing[1],
+  },
+  phoneDockSurface: {
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.borderAccent,
+    borderRadius: 26,
+    paddingHorizontal: theme.spacing[2],
+    ...theme.shadow.md,
+  },
+  // The draft owns its tap area between the cards and the action row.
+  phoneDockDraft: {
+    paddingVertical: theme.spacing[3],
   },
   // Aligns the placeholder's left edge with the visual left edge of the 44px touch attach "+" icon.
   mobileTextInput: {

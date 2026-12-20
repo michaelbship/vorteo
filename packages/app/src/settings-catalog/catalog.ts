@@ -1053,6 +1053,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: device,
   },
   {
+    id: "appearance.composer",
+    pane: "appearance.appearance",
+    label: "Composer on small screens",
+    labelKey: "settings.appearance.layoutSettings.composer.label",
+    hintKey: "settings.appearance.layoutSettings.composer.hint",
+    keywords: ["layout", "composer", "small screen", "phone", "floating", "docked", "cards"],
+    scope: device,
+  },
+  {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
     label: "Workspace status line",

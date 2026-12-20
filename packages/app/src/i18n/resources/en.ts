@@ -3916,6 +3916,13 @@ export const en = {
           atOnce: "Drag at once",
           pressAndHold: "Press and hold",
         },
+        composer: {
+          label: "Composer on small screens",
+          hint: "Docked at the bottom with card tiles above, or floating with a row of cards.",
+          docked: "Docked",
+          floating: "Floating",
+          cards: "Thread cards",
+        },
       },
       layout: {
         title: "Layout",

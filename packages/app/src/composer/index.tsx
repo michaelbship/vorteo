@@ -14,6 +14,8 @@ import { LegacyQueueImport } from "@/message-queue/legacy-import";
 
 import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
 import { useMobileComposerLayout, MOBILE_COMPOSER_MARGIN } from "./mobile-layout";
+import { usePhoneComposerCapsule } from "@/phone-layout/hooks";
+import { PhoneComposerThreadRow } from "@/phone-layout/thread-row";
 import { useVortonTouch } from "@/vorton-touch";
 import { GoalBar } from "@/goals/goal-bar";
 import { GoalDetails } from "@/goals/goal-details";
@@ -2544,7 +2546,8 @@ function ComposerContentImpl({
         : inputWrapperStyle,
     [agentControls, isCompactLayout, inputWrapperStyle],
   );
-  const mobileComposer = useMobileComposerLayout();
+  const capsule = usePhoneComposerCapsule(inputMode, isFullscreen);
+  const mobileComposer = useMobileComposerLayout(capsule);
   const { isActiveComposer } = useComposerKeyboardScope();
   const insets = useSafeAreaInsets();
   const measureNoticeClearance = useFloatingNoticeClearance(
@@ -2609,6 +2612,16 @@ function ComposerContentImpl({
       t,
     ],
   );
+
+  const composerAttachmentSlot = useMemo(() => {
+    if (!capsule) return attachmentTray;
+    return (
+      <>
+        <PhoneComposerThreadRow serverId={serverId} agentId={agentId} />
+        {attachmentTray}
+      </>
+    );
+  }, [agentId, attachmentTray, capsule, serverId]);
 
   const autocompleteConfiguration = useMemo(
     () => ({
@@ -2870,7 +2883,7 @@ function ComposerContentImpl({
                   onFocusChange={handleFocusChange}
                   onHeightChange={handleComposerHeightChange}
                   inputWrapperStyle={draftInputWrapperStyle}
-                  attachmentSlot={attachmentTray}
+                  attachmentSlot={composerAttachmentSlot}
                   inputMode={inputMode}
                   readOnly={readOnly}
                   textReplacement={textReplacement}
