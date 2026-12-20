@@ -3,6 +3,7 @@ import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
 
 import { archiveIfSafe, type AutoArchiveArchiveOptions } from "./archive-if-safe.js";
+import { archiveThreadsIfSafe } from "./archive-threads-if-safe.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
   WorkspaceGitSubscription,
@@ -14,6 +15,7 @@ export interface AutoArchiveOnMergeOptions extends AutoArchiveArchiveOptions {
 
 export interface AutoArchiveOnMergeDependencies {
   archiveIfSafe: typeof archiveIfSafe;
+  archiveThreadsIfSafe: typeof archiveThreadsIfSafe;
   resolvePath: typeof resolve;
 }
 
@@ -21,6 +23,7 @@ const OPEN_PULL_REQUEST_LATCH_MAX = 1_024;
 
 const defaultDependencies: AutoArchiveOnMergeDependencies = {
   archiveIfSafe,
+  archiveThreadsIfSafe,
   resolvePath: resolve,
 };
 
@@ -90,12 +93,21 @@ export function setupAutoArchiveOnMerge(
         (workspace) => deps.resolvePath(workspace.cwd) === snapshotCwd,
       );
       for (const workspace of attachedWorkspaces) {
-        await deps.archiveIfSafe({
-          workspaceId: workspace.workspaceId,
-          snapshot: freshSnapshot,
-          options,
-          log,
-        });
+        if (options.threadFoldersEnabled?.() === true) {
+          await deps.archiveThreadsIfSafe({
+            workspaceId: workspace.workspaceId,
+            snapshot: freshSnapshot,
+            options,
+            log,
+          });
+        } else {
+          await deps.archiveIfSafe({
+            workspaceId: workspace.workspaceId,
+            snapshot: freshSnapshot,
+            options,
+            log,
+          });
+        }
       }
     })()
       .catch((error) => {
