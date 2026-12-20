@@ -1,5 +1,6 @@
 import type { FolderSidebarActions, ThreadRef } from "@/folders-view/model/actions";
 import { parseTreeFolderEntry, type TreeState } from "@/folders-view/model/tree-wire";
+import { MOVE_FAILED, MOVE_INTO_ITSELF, MOVE_TARGET_GONE } from "./words";
 
 export const MOVE_UNDO_MS = 7000;
 
@@ -19,13 +20,17 @@ interface MoveDestinationsInput {
   order: (folderId: string | null) => readonly string[];
   moving: MovingEntry;
   search: string;
+  /** The top level's name as the picker shows it, so a search can find it. */
+  topLevelName: string;
 }
 
 export function moveDestinations(input: MoveDestinationsInput): MoveDestination[] {
-  const { tree, parents, order, moving, search } = input;
-  const query = search.toLowerCase();
+  const { tree, parents, order, moving, search, topLevelName } = input;
+  const query = search.trim().toLowerCase();
   const destinations: MoveDestination[] = [];
-  if (query === "") destinations.push({ folderId: null, name: "Top level", depth: 0 });
+  if (topLevelName.toLowerCase().includes(query)) {
+    destinations.push({ folderId: null, name: topLevelName, depth: 0 });
+  }
 
   const seen = new Set<string>();
   function walk(parent: string | null, depth: number) {
@@ -87,6 +92,11 @@ export async function settleMove(result: MoveActionResult): Promise<boolean> {
 interface PrepareMoveInput extends CheckMoveInput {
   actions: Pick<FolderSidebarActions, "moveFolder" | "moveThread">;
   thread: ThreadRef | null;
+  /**
+   * Where the entry is now, read live: a folder's parent, or the folder a thread's stored label
+   * names (null is the top); undefined when the folder is gone or the thread has no label.
+   */
+  place: () => string | null | undefined;
 }
 
 type PreparedMove =
@@ -96,6 +106,7 @@ type PreparedMove =
 export function prepareMove(input: PrepareMoveInput): PreparedMove {
   const refusal = checkMove(input);
   if (refusal !== null) return { refusal };
+  const before = input.place();
 
   async function applyTo(targetFolderId: string | null): Promise<boolean> {
     try {
@@ -118,6 +129,56 @@ export function prepareMove(input: PrepareMoveInput): PreparedMove {
     apply: () => applyTo(input.to),
     // KNOWN-LIMITATION(folder-move-undo-explicit-label): Undo restores the drawn folder as an
     // explicit label. The wire has no way to remove the label and restore filing by rule.
-    undo: input.from === input.to ? null : () => applyTo(input.from),
+    undo: input.from === input.to ? null : undoMove,
   };
+
+  /**
+   * Moves the entry back only while it is still where the move put it. A device that has not yet
+   * heard of its own move still reads the place it started from, which counts as there too.
+   * Anywhere else, or gone, means something newer moved it: Undo then does nothing.
+   */
+  async function undoMove(): Promise<boolean> {
+    const now = input.place();
+    if (now === undefined || (now !== input.to && now !== before)) return false;
+    return applyTo(input.from);
+  }
+}
+
+export interface MoveSubmitEffects {
+  /** False once the picker has closed; nothing of its own is called after that. */
+  isOpen: () => boolean;
+  showError: (words: string) => void;
+  setPending: (pending: boolean) => void;
+  onMoved: (result: { undo: () => Promise<boolean> }) => void;
+  onClose: () => void;
+}
+
+const REFUSAL_WORDS = {
+  "target-gone": MOVE_TARGET_GONE,
+  "into-itself": MOVE_INTO_ITSELF,
+} as const;
+
+/** What the picker's Move button does with a prepared move. */
+export async function submitPreparedMove(
+  plan: PreparedMove,
+  effects: MoveSubmitEffects,
+): Promise<void> {
+  if (plan.refusal === "same-place") {
+    effects.onClose();
+    return;
+  }
+  if (plan.refusal !== null) {
+    effects.showError(REFUSAL_WORDS[plan.refusal]);
+    return;
+  }
+  effects.setPending(true);
+  const moved = await plan.apply();
+  if (!effects.isOpen()) return;
+  effects.setPending(false);
+  if (!moved) {
+    effects.showError(MOVE_FAILED);
+    return;
+  }
+  if (plan.undo !== null) effects.onMoved({ undo: plan.undo });
+  effects.onClose();
 }
