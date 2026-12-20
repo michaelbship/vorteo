@@ -442,22 +442,6 @@ async function validateWorkspacePathsAtApply(
   return { ok: true, resolvedCwd: cwdCheck.resolvedPath };
 }
 
-async function indexExistingHostWorkspacesByCwd(
-  existing: readonly PersistedWorkspaceRecord[],
-  budget: ApplyBudget,
-): Promise<Map<string, PersistedWorkspaceRecord>> {
-  const existingByCwd = new Map<string, PersistedWorkspaceRecord>();
-  for (const ws of existing) {
-    if (!advanceImportWindow(budget)) break;
-    const resolved = await resolvePathPreservingMissingTail(ws.cwd);
-    const prev = existingByCwd.get(resolved);
-    if (!prev || (prev.archivedAt !== null && ws.archivedAt === null)) {
-      existingByCwd.set(resolved, ws);
-    }
-  }
-  return existingByCwd;
-}
-
 async function mergeImportedWorkspaces(input: {
   paseoHome: string;
   importId: string;
@@ -471,6 +455,10 @@ async function mergeImportedWorkspaces(input: {
   workspaceIdRemap: Map<string, string>;
   mergedWorkspaceIds: Set<string>;
 }> {
+  // Workspaces are identified by `workspaceId`, never by their folder: a project holds many
+  // workspaces that all share one `cwd`, each with its own title and conversations. Only an
+  // identical id is a duplicate, so incoming workspaces are matched on id alone. Projects are
+  // the folder-identified records, and `mergeImportedProjects` matches those by path.
   const workspaceIdRemap = new Map<string, string>();
   const workspacesFile = path.join(input.paseoHome, "projects", "workspaces.json");
   const existingRaw = await readExistingRegistryOrThrow(workspacesFile);
@@ -483,7 +471,6 @@ async function mergeImportedWorkspaces(input: {
     return { added: 0, workspaceIdRemap, mergedWorkspaceIds: existingIds };
   }
 
-  const existingByCwd = await indexExistingHostWorkspacesByCwd(existing, input.budget);
   const merged = [...existing];
   let added = 0;
   let processed = 0;
@@ -509,11 +496,6 @@ async function mergeImportedWorkspaces(input: {
       input.skippedItems.push(`workspace ${candidate.workspaceId}: ${pathCheck.reason}`);
       continue;
     }
-    const existingCwdMatch = existingByCwd.get(pathCheck.resolvedCwd);
-    if (existingCwdMatch) {
-      workspaceIdRemap.set(candidate.workspaceId, existingCwdMatch.workspaceId);
-      continue;
-    }
     const remappedProjectId = input.projectIdRemap.get(candidate.projectId);
     const next = sanitizeImportedWorkspaceRecord({
       parsed: candidate,
@@ -525,7 +507,6 @@ async function mergeImportedWorkspaces(input: {
     });
     merged.push(next);
     existingIds.add(next.workspaceId);
-    existingByCwd.set(pathCheck.resolvedCwd, next);
     added += 1;
   }
 

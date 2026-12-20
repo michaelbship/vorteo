@@ -2482,6 +2482,23 @@ describe("Legacy Dev container migration", () => {
           cwd: "/workspace/demo",
           kind: "directory",
           displayName: "demo",
+          title: "File the quarterly return",
+          worktreeRoot: null,
+          mainRepoRoot: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+        // A second task workspace in the SAME folder: a project holds many of these, so neither
+        // the Host workspace above nor its sibling may swallow it.
+        {
+          workspaceId: "wks_dev_demo_2",
+          projectId: "prj_dev_active",
+          projectMembership: { key: "host:srv_dev:/workspace/demo", name: "demo" },
+          cwd: "/workspace/demo",
+          kind: "directory",
+          displayName: "demo",
+          title: "Chase the missing receipts",
           worktreeRoot: null,
           mainRepoRoot: null,
           createdAt: nowIso,
@@ -2538,7 +2555,8 @@ describe("Legacy Dev container migration", () => {
     const cleanRes = clean.migration!.result!;
     expect(cleanRes.conflictsCount).toBe(0);
     expect(cleanRes.projectsMigrated).toBe(1);
-    expect(cleanRes.workspacesMatchedExisting).toBe(1);
+    // A Dev workspace sharing a Host workspace's folder is still its own workspace.
+    expect(cleanRes.workspacesMatchedExisting).toBe(0);
     expect(cleanRes.workspacesSkippedExisting).toBe(0);
     expect(cleanRes.registryImportPending).toBe(true);
 
@@ -2558,12 +2576,13 @@ describe("Legacy Dev container migration", () => {
     }
 
     // Apply on Host startup and verify active Dev project was NOT folded into archived Host project,
-    // same-cwd Dev workspace WAS folded into existing Host workspace, and host:srv_dev: keys were re-keyed.
+    // the same-cwd Dev workspace was imported as its own workspace rather than folded into the
+    // existing Host one, and host:srv_dev: keys were re-keyed.
     const applied = await applyPendingDevRegistryImportOnHostStartup(f.hostHome);
     expect(applied).toMatchObject({
       applied: true,
       projectsAdded: 1,
-      workspacesAdded: 0,
+      workspacesAdded: 2,
       labelsAdded: 0,
       conversationsAdded: 1,
     });
@@ -2584,7 +2603,17 @@ describe("Legacy Dev container migration", () => {
       path.join(f.hostHome, "projects", "workspaces.json"),
       silentLogger,
     ).list();
-    expect(workspaces.map((w) => w.workspaceId)).toEqual(["wks_host_dup_cwd"]);
+    // Every Dev workspace keeps its own identity and title; none is folded away by folder.
+    expect(workspaces.map((w) => w.workspaceId)).toEqual([
+      "wks_host_dup_cwd",
+      "wks_dev_demo",
+      "wks_dev_demo_2",
+    ]);
+    expect(workspaces.map((w) => w.title)).toEqual([
+      null,
+      "File the quarterly return",
+      "Chase the missing receipts",
+    ]);
 
     // Rerunning migrate-data after Host renamed/moved conv-1 via AgentStorage MUST produce 0 conflicts
     // and NOT create a stale duplicate file at agents/conv-1.json!
