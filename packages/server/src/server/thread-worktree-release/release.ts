@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Logger } from "pino";
 
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
@@ -172,11 +172,35 @@ async function worksInsideByRealPath(
   if (worksInside(record, workspace) || realWorktree === null) {
     return true;
   }
-  try {
-    return isSameOrInside(await realpathOf(record.cwd), realWorktree);
-  } catch {
-    return true;
+  const realCwd = await realPathOfDeepestExisting(record.cwd, realpathOf);
+  return realCwd === null || isSameOrInside(realCwd, realWorktree);
+}
+
+// A folder that no longer exists cannot be a link, but a folder above it can: resolve the
+// deepest folder that still exists and append the rest. Null when that fails too, or on any
+// error other than "not found"; the caller then counts the thread as inside.
+async function realPathOfDeepestExisting(
+  path: string,
+  realpathOf: ReleaseDependencies["realpath"],
+): Promise<string | null> {
+  let current = resolve(path);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      return join(await realpathOf(current), ...missing.toReversed());
+    } catch (error) {
+      const parent = dirname(current);
+      if (!isNotFound(error) || parent === current) {
+        return null;
+      }
+      missing.push(basename(current));
+      current = parent;
+    }
   }
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
 function kept(reason: KeptReason, context: { workspaceId: string; log: Logger }): ReleaseOutcome {
@@ -194,24 +218,52 @@ export async function releaseWorktreeIfUnused(input: {
 }): Promise<ReleaseOutcome> {
   const { workspaceId, options, log } = input;
   // One release per record at a time; an overlapping one would archive a record restored meanwhile.
-  const running = releasesInFlight.get(options.agentStorage) ?? new Set<string>();
+  const running = releasesInFlight.get(options.agentStorage) ?? new Map<string, ReleaseRun>();
   releasesInFlight.set(options.agentStorage, running);
-  if (running.has(workspaceId)) {
+  const current = running.get(workspaceId);
+  if (current) {
+    // Remembered: the running release checks once more if it ends with a thread inside.
+    current.askedAgain = true;
     return kept("already-running", { workspaceId, log });
   }
-  running.add(workspaceId);
+  const run: ReleaseRun = { askedAgain: false };
+  running.set(workspaceId, run);
   try {
-    return await checkAndRelease(input);
-  } catch (error) {
-    log.warn({ err: error, workspaceId }, "Worktree kept: a check after the last thread failed");
-    return kept("check-failed", { workspaceId, log });
+    let outcome = await checkOnce(input);
+    // Never after a release that archived the record, so a record restored meanwhile stays.
+    while (run.askedAgain && outcome.kind === "kept" && outcome.reason === "thread-inside") {
+      run.askedAgain = false;
+      outcome = await checkOnce(input);
+    }
+    return outcome;
   } finally {
     running.delete(workspaceId);
   }
 }
 
+async function checkOnce(input: {
+  workspaceId: string;
+  options: ReleaseOptions;
+  log: Logger;
+  deps?: ReleaseDependencies;
+}): Promise<ReleaseOutcome> {
+  try {
+    return await checkAndRelease(input);
+  } catch (error) {
+    input.log.warn(
+      { err: error, workspaceId: input.workspaceId },
+      "Worktree kept: a check after the last thread failed",
+    );
+    return kept("check-failed", { workspaceId: input.workspaceId, log: input.log });
+  }
+}
+
+interface ReleaseRun {
+  askedAgain: boolean;
+}
+
 // Keyed by the daemon's storage object, as the thread-archived listener is.
-const releasesInFlight = new WeakMap<object, Set<string>>();
+const releasesInFlight = new WeakMap<object, Map<string, ReleaseRun>>();
 
 async function checkAndRelease(input: {
   workspaceId: string;
