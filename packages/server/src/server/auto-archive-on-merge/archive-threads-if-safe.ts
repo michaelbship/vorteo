@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
 import { archiveAgentCommand } from "../agent/lifecycle-command.js";
-import { worksInside } from "../thread-worktree-release/release.js";
+import { checkWorktreeRecord, worksInside } from "../thread-worktree-release/release.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
 import type { AutoArchiveArchiveOptions } from "./archive-if-safe.js";
@@ -90,6 +90,15 @@ export async function archiveThreadsIfSafe(input: {
 
   let threads: StoredAgentRecord[];
   try {
+    // The release's own record checks: a protected or Factory-held worktree keeps its threads.
+    const recordCheck = await checkWorktreeRecord(options, workspaceId);
+    if (recordCheck.kind === "kept") {
+      log.info(
+        { workspaceId, cwd, reason: recordCheck.reason },
+        "Merged pull request: threads kept because of the worktree's record",
+      );
+      return NOT_ELIGIBLE;
+    }
     if ((await options.getAutoArchivedChangeRequestUrl(workspaceId)) === pullRequest.url) {
       return NOT_ELIGIBLE;
     }
@@ -110,11 +119,33 @@ export async function archiveThreadsIfSafe(input: {
     return { kind: "kept-working" };
   }
 
+  return archiveInOrder({ threads, workspaceId, cwd, options, log, deps });
+}
+
+async function archiveInOrder(input: {
+  threads: readonly StoredAgentRecord[];
+  workspaceId: string;
+  cwd: string;
+  options: AutoArchiveArchiveOptions;
+  log: Logger;
+  deps: ArchiveThreadsIfSafeDependencies;
+}): Promise<ArchiveThreadsOutcome> {
+  const { threads, workspaceId, cwd, options, log, deps } = input;
   for (const record of threads) {
     try {
+      // A thread may have started, asked or waited since the check above.
+      const fresh = await options.agentStorage.get(record.id);
+      if (!fresh || isWorkingOrWaiting(fresh, options.agentManager.getAgent(record.id))) {
+        log.info(
+          { workspaceId, cwd, agentId: record.id },
+          "Merged pull request: a thread started working; the rest are kept",
+        );
+        return { kind: "kept-working" };
+      }
       await deps.archiveAgentCommand(
         { agentManager: options.agentManager, agentStorage: options.agentStorage, logger: log },
         record.id,
+        { guardOpenQuestions: true },
       );
     } catch (error) {
       log.warn(

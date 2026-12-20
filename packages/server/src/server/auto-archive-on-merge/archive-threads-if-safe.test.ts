@@ -83,22 +83,35 @@ function createHarness(input: {
   live?: Record<string, LiveAgent>;
   ownershipAllowed?: boolean;
   failArchiveFor?: string;
+  retainedFactory?: boolean;
+  onArchive?: (agentId: string, live: Map<string, LiveAgent>) => void;
 }) {
   const live = new Map(Object.entries(input.live ?? {}));
+  const worktree = { workspaceId: WORKSPACE_ID, cwd: CWD, kind: "worktree" };
   const options = {
     paseoHome: "/tmp/paseo",
-    agentStorage: { list: vi.fn(async () => input.records) },
+    agentStorage: {
+      list: vi.fn(async () => input.records),
+      get: vi.fn(async (id: string) => input.records.find((record) => record.id === id) ?? null),
+    },
     agentManager: { getAgent: (id: string) => live.get(id) ?? null },
+    listActiveWorkspaces: vi.fn(async () => [worktree]),
+    ...(input.retainedFactory
+      ? { listRetainedFactoryWorkspaces: vi.fn(async () => [worktree]) }
+      : {}),
     getAutoArchivedChangeRequestUrl: vi.fn(async () => null),
   } as unknown as AutoArchiveArchiveOptions;
   const archivedIds: string[] = [];
-  const archiveAgentCommand = vi.fn(async (_dependencies: unknown, agentId: string) => {
-    archivedIds.push(agentId);
-    if (agentId === input.failArchiveFor) {
-      throw new Error("archive failed");
-    }
-    return { agentId, archivedAt: "2026-12-20T00:00:00Z", record: null };
-  });
+  const archiveAgentCommand = vi.fn(
+    async (_dependencies: unknown, agentId: string, _options?: unknown) => {
+      archivedIds.push(agentId);
+      input.onArchive?.(agentId, live);
+      if (agentId === input.failArchiveFor) {
+        throw new Error("archive failed");
+      }
+      return { agentId, archivedAt: "2026-12-20T00:00:00Z", record: null };
+    },
+  );
   const deps: ArchiveThreadsIfSafeDependencies = {
     isPaseoOwnedWorktreeCwd: vi.fn(async () => ({
       allowed: input.ownershipAllowed ?? true,
@@ -179,6 +192,7 @@ describe("archiveThreadsIfSafe", () => {
     });
     await run(harness);
     expect(harness.archivedIds).toEqual(["a", "b"]);
+    expect(harness.archiveAgentCommand.mock.calls[0]?.[2]).toEqual({ guardOpenQuestions: true });
   });
 
   test("K17: a failed archive stops before the next thread and still resolves", async () => {
@@ -215,5 +229,23 @@ describe("archiveThreadsIfSafe", () => {
     });
     await expect(run(harness)).resolves.toEqual({ kind: "archived", agentIds: [] });
     expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
+  });
+
+  test("K24: a Factory-held worktree keeps its threads", async () => {
+    const harness = createHarness({ records: [createRecord({ id: "a" })], retainedFactory: true });
+    await expect(run(harness)).resolves.toEqual({ kind: "not-eligible" });
+    expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
+  });
+
+  test("K25: a thread that starts working after the check is not archived", async () => {
+    const harness = createHarness({
+      records: [createRecord({ id: "a" }), createRecord({ id: "b" })],
+      live: { a: idle(), b: idle() },
+      onArchive: (agentId, live) => {
+        if (agentId === "a") live.set("b", { lifecycle: "running", pendingPermissions: new Map() });
+      },
+    });
+    await expect(run(harness)).resolves.toEqual({ kind: "kept-working" });
+    expect(harness.archivedIds).toEqual(["a"]);
   });
 });

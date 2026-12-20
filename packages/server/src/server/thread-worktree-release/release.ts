@@ -71,6 +71,44 @@ export function worksInside(
   return isSameOrInside(record.cwd, worktree.cwd);
 }
 
+export type WorktreeRecordCheck =
+  | { kind: "ok"; workspace: ActiveWorkspaceRef }
+  | { kind: "kept"; reason: "not-found" | "not-worktree" | "protected" | "factory" };
+
+// The record checks the release and the merged pull request rule share: an active worktree
+// record that is not protected and not held by a Factory.
+export async function checkWorktreeRecord(
+  options: Pick<
+    AutoArchiveArchiveOptions,
+    "listActiveWorkspaces" | "listRetainedFactoryWorkspaces"
+  >,
+  workspaceId: string,
+): Promise<WorktreeRecordCheck> {
+  const workspace = (await options.listActiveWorkspaces()).find(
+    (candidate) => candidate.workspaceId === workspaceId,
+  );
+  if (!workspace) {
+    return { kind: "kept", reason: "not-found" };
+  }
+  if (workspace.kind !== "worktree") {
+    return { kind: "kept", reason: "not-worktree" };
+  }
+  if (workspace.protected === true) {
+    return { kind: "kept", reason: "protected" };
+  }
+  if (options.listRetainedFactoryWorkspaces) {
+    const retained = await options.listRetainedFactoryWorkspaces();
+    if (
+      retained.some(
+        (candidate) => candidate.workspaceId === workspaceId || candidate.cwd === workspace.cwd,
+      )
+    ) {
+      return { kind: "kept", reason: "factory" };
+    }
+  }
+  return { kind: "ok", workspace };
+}
+
 async function hasThreadInside(
   options: ReleaseOptions,
   workspace: ActiveWorkspaceRef,
@@ -119,28 +157,11 @@ async function checkAndRelease(input: {
     return kept("no-lock", context);
   }
 
-  const workspace = (await options.listActiveWorkspaces()).find(
-    (candidate) => candidate.workspaceId === workspaceId,
-  );
-  if (!workspace) {
-    return kept("not-found", context);
+  const recordCheck = await checkWorktreeRecord(options, workspaceId);
+  if (recordCheck.kind === "kept") {
+    return kept(recordCheck.reason, context);
   }
-  if (workspace.kind !== "worktree") {
-    return kept("not-worktree", context);
-  }
-  if (workspace.protected === true) {
-    return kept("protected", context);
-  }
-  if (options.listRetainedFactoryWorkspaces) {
-    const retained = await options.listRetainedFactoryWorkspaces();
-    if (
-      retained.some(
-        (candidate) => candidate.workspaceId === workspaceId || candidate.cwd === workspace.cwd,
-      )
-    ) {
-      return kept("factory", context);
-    }
-  }
+  const { workspace } = recordCheck;
 
   const ownership = await deps.isPaseoOwnedWorktreeCwd(workspace.cwd, {
     paseoHome: options.paseoHome,
