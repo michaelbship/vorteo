@@ -894,6 +894,7 @@ function RootStack() {
         <Stack.Screen name="settings/profiles/[profileId]" />
         <Stack.Screen name="new" />
         <Stack.Screen name="open-project" />
+        <Stack.Screen name="build-queue" />
         <Stack.Screen name="sessions" />
         <Stack.Screen name="schedules" />
         <Stack.Screen name="questions" />

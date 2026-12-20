@@ -3000,6 +3000,11 @@ export const es: TranslationResources = {
     reload: "Recargar",
   },
   buildQueue: {
+    emptyTitle: "No se está compilando nada",
+    emptyDetail:
+      "Cuando un hilo inicia una compilación o una prueba, aparece aquí mientras se ejecuta o espera su turno.",
+    goBack: "Volver",
+    fullPage: "Abrir la cola de compilación a página completa",
     counts: "{{running}} en curso · {{waiting}} en espera",
     holdsUp: "retiene {{n}} hilos",
     holdsUpOne: "retiene 1 hilo",
