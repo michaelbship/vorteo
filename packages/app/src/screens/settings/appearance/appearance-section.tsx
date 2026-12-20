@@ -609,6 +609,20 @@ export function AppearanceSection() {
           />
         </View>
       </SettingsSection>
+      <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
+        <View style={settingsStyles.card}>
+          <ContentWidthRow
+            value={settings.contentMaxWidth}
+            onChange={handleContentMaxWidthChange}
+          />
+          {isWeb ? (
+            <View style={settingsStyles.rowBorder}>
+              <BrowserTitleBarRow />
+            </View>
+          ) : null}
+          <LayoutSettingRows />
+        </View>
+      </SettingsSection>
       <SettingsSection title={t("settings.appearance.fonts.title")} trailing={fontsReset}>
         <View style={settingsStyles.card}>
           {showInterfaceFontFamilyRow ? (
@@ -672,20 +686,6 @@ export function AppearanceSection() {
             onCommit={commitCodeSize}
           />
           <DataSaverOverrideRow />
-        </View>
-      </SettingsSection>
-      <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
-        <View style={settingsStyles.card}>
-          <ContentWidthRow
-            value={settings.contentMaxWidth}
-            onChange={handleContentMaxWidthChange}
-          />
-          {isWeb ? (
-            <View style={settingsStyles.rowBorder}>
-              <BrowserTitleBarRow />
-            </View>
-          ) : null}
-          <LayoutSettingRows />
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.statusLine.title")} trailing={statusLineReset}>
