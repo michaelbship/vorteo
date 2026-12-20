@@ -1,8 +1,4 @@
-import {
-  questionOptions,
-  type AgentQuestion,
-  type QuestionInput,
-} from "@getpaseo/protocol/agent-questions";
+import { questionOptions, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { Clock, Image as ImageIcon, ListTodo } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
@@ -25,7 +21,12 @@ import {
 } from "./card";
 import { QuestionForgeSummaryBadge } from "./forge-links";
 import { extractQuestionForgeLinks, type QuestionForgeContext } from "./forge-references";
-import { collectQuestionGallerySlides } from "./media-gallery";
+import {
+  QuestionAskedTime,
+  questionInputKind,
+  questionKindLabel,
+  questionMediaCount,
+} from "./question-meta";
 
 const MODAL_ICON = <TaskCardIcon kind="question" />;
 const ThemedImageIcon = withUnistyles(ImageIcon);
@@ -67,27 +68,6 @@ export interface ExpandedQuestionEntry {
 
 type FilterBucket = "all" | "media" | "choice" | "multi" | "confirm" | "text" | "timed";
 
-function questionKind(input: QuestionInput | undefined): "choice" | "multi" | "confirm" | "text" {
-  return input?.kind ?? "text";
-}
-
-function kindShortLabel(kind: "choice" | "multi" | "confirm" | "text"): string {
-  switch (kind) {
-    case "choice":
-      return "Choice";
-    case "multi":
-      return "Multi-select";
-    case "confirm":
-      return "Confirm";
-    case "text":
-      return "Text";
-  }
-}
-
-function questionMediaCount(question: AgentQuestion): number {
-  return collectQuestionGallerySlides(question).length;
-}
-
 function matchesSearch(entry: ExpandedQuestionEntry, needle: string): boolean {
   if (!needle) return true;
   const q = entry.question;
@@ -116,7 +96,7 @@ function matchesBucket(question: AgentQuestion, bucket: FilterBucket): boolean {
   if (bucket === "all") return true;
   if (bucket === "media") return questionMediaCount(question) > 0;
   if (bucket === "timed") return Boolean(question.defaultAppliesAfter);
-  return questionKind(question.input) === bucket;
+  return questionInputKind(question.input) === bucket;
 }
 
 function computeBucketCounts(entries: readonly ExpandedQuestionEntry[]) {
@@ -131,7 +111,7 @@ function computeBucketCounts(entries: readonly ExpandedQuestionEntry[]) {
   };
   for (const entry of entries) {
     const q = entry.question;
-    counts[questionKind(q.input)] += 1;
+    counts[questionInputKind(q.input)] += 1;
     if (questionMediaCount(q) > 0) counts.media += 1;
     if (q.defaultAppliesAfter) counts.timed += 1;
   }
@@ -189,7 +169,7 @@ function RailItem({
   active: boolean;
   onJump: (key: string) => void;
 }) {
-  const kind = questionKind(entry.question.input);
+  const kind = questionInputKind(entry.question.input);
   const mediaCount = useMemo(() => questionMediaCount(entry.question), [entry.question]);
   const forgeLinks = useMemo(
     () => extractQuestionForgeLinks(entry.question, entry.forgeContext),
@@ -220,7 +200,7 @@ function RailItem({
       </View>
       <View style={styles.railMeta}>
         <View style={styles.kindTag}>
-          <Text style={styles.kindTagText}>{kindShortLabel(kind)}</Text>
+          <Text style={styles.kindTagText}>{questionKindLabel(kind)}</Text>
         </View>
         <QuestionForgeSummaryBadge links={forgeLinks} compact />
         {mediaCount > 0 ? (
@@ -240,6 +220,11 @@ function RailItem({
             <Text style={styles.metaChipText}>{String(blockCount)}</Text>
           </View>
         ) : null}
+        <QuestionAskedTime
+          askedAt={entry.question.askedAt}
+          compact
+          testID={`open-questions-modal-rail-asked-${entry.question.id}`}
+        />
       </View>
       {entry.railSubtitle ? (
         <Text style={styles.railSubtitle} numberOfLines={1}>
@@ -278,12 +263,7 @@ function ModalQuestionCard({
     ? entry.dismissState.pending
     : localDismiss.pendingId === entry.question.id;
   const onDismiss = entry.dismissState ? entry.dismissState.onDismiss : localDismiss.dismiss;
-  const kind = questionKind(entry.question.input);
-  const mediaCount = useMemo(() => questionMediaCount(entry.question), [entry.question]);
-  const forgeLinks = useMemo(
-    () => extractQuestionForgeLinks(entry.question, entry.forgeContext),
-    [entry.question, entry.forgeContext],
-  );
+  const position = useMemo(() => ({ index, total, active }), [active, index, total]);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       onLayoutCard(entry.key, event.nativeEvent.layout.y);
@@ -296,33 +276,6 @@ function ModalQuestionCard({
       style={[styles.decisionCard, active && styles.decisionCardActive]}
       testID={`open-questions-modal-item-${entry.question.id}`}
     >
-      <View style={styles.cardTopBar}>
-        <View style={styles.cardTopLeft}>
-          <View style={[styles.indexBadge, active && styles.indexBadgeActive]}>
-            <Text style={[styles.indexBadgeText, active && styles.indexBadgeTextActive]}>
-              {`${index + 1} / ${total}`}
-            </Text>
-          </View>
-          <View style={styles.kindTag}>
-            <Text style={styles.kindTagText}>{kindShortLabel(kind)}</Text>
-          </View>
-          <QuestionForgeSummaryBadge links={forgeLinks} />
-          {mediaCount > 0 ? (
-            <View style={styles.metaChip}>
-              <ThemedImageIcon size={13} uniProps={accentIcon} />
-              <Text style={styles.metaChipText}>
-                {mediaCount === 1 ? "1 image" : `${mediaCount} images`}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-        {entry.question.defaultAppliesAfter ? (
-          <View style={styles.metaChip}>
-            <ThemedClockIcon size={13} uniProps={mutedIcon} />
-            <Text style={styles.metaChipText}>Timed default</Text>
-          </View>
-        ) : null}
-      </View>
       <SidebarSurfaceContext.Provider value={false}>
         <OpenQuestion
           serverId={entry.serverId}
@@ -338,6 +291,7 @@ function ModalQuestionCard({
           onShowTasks={entry.onShowTasks}
           context={entry.context}
           forgeContext={entry.forgeContext}
+          position={position}
           highlighted={false}
           testIDPrefix="modal-open-question"
         />
@@ -364,6 +318,8 @@ export function ExpandedOpenQuestionsModal({
 }: {
   visible: boolean;
   onClose: () => void;
+  /** The host of a single thread's questions; unused while entries carry their own. */
+  serverId?: string;
   title?: string;
   entries: readonly ExpandedQuestionEntry[];
   answered?: readonly AgentQuestion[];
@@ -747,22 +703,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   decisionCardActive: {
     borderColor: theme.colors.accent,
-  },
-  cardTopBar: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    paddingTop: theme.spacing[2],
-    paddingBottom: theme.spacing[1],
-  },
-  cardTopLeft: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: theme.spacing[2],
   },
   emptyBox: {
     paddingVertical: theme.spacing[8],

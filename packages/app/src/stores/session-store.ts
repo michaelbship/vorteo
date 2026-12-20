@@ -75,6 +75,8 @@ export interface Agent {
   tasks?: TodoEntry[];
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+  /** Open questions currently under quiet supervisor review, kept out of Global Open Questions. */
+  triageQuestions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
   /** Background commands and monitors the provider reports; runtime state, never cached. */
   backgroundWork?: import("@getpaseo/protocol/agent-background-work").AgentBackgroundWorkItem[];
   /** Durable queued message count supplied by daemons advertising agentSnapshotBadgeCounts. */

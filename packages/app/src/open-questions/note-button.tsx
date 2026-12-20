@@ -10,12 +10,14 @@ export function NoteButton({
   label,
   open,
   disabled,
+  supportsMedia = false,
   onPress,
   testID,
 }: {
   label: string;
   open: boolean;
   disabled: boolean;
+  supportsMedia?: boolean;
   onPress: () => void;
   testID: string;
 }) {
@@ -32,13 +34,20 @@ export function NoteButton({
           onPress={onPress}
           // A full touch target on any touch device, as the question's delete button has.
           style={isTouch ? styles.touch : undefined}
-          accessibilityLabel={`Add a note to ${label}`}
+          accessibilityLabel={
+            supportsMedia ? `Add a note or photo to ${label}` : `Add a note to ${label}`
+          }
           accessibilityState={accessibilityState}
           testID={testID}
         />
       </TooltipTrigger>
       <TooltipContent side="top" offset={6}>
-        <TooltipText label="Add a note" description={`Words sent with ${label}`} />
+        <TooltipText
+          label={supportsMedia ? "Add a note or photo" : "Add a note"}
+          description={
+            supportsMedia ? `Words or photos sent with ${label}` : `Words sent with ${label}`
+          }
+        />
       </TooltipContent>
     </Tooltip>
   );

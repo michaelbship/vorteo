@@ -133,12 +133,21 @@ function projectBadgeCountFields(
   };
 }
 
+function projectAgentQuestionFields(
+  agent: Pick<Agent, "questions" | "triageQuestions">,
+): Pick<AgentSnapshotPayload, "questions" | "triageQuestions"> {
+  return {
+    questions: agent.questions,
+    ...(agent.triageQuestions?.length ? { triageQuestions: agent.triageQuestions } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
     tasks: agent.tasks,
     journal: agent.journal,
-    questions: agent.questions,
+    ...projectAgentQuestionFields(agent),
     backgroundWork: agent.backgroundWork,
     ...projectBadgeCountFields(agent),
     ...(agent.goalState ? { goalState: agent.goalState } : {}),
@@ -209,6 +218,7 @@ export function normalizeAgentSnapshot(
     tasks: snapshot.tasks,
     journal: snapshot.journal,
     questions: snapshot.questions,
+    triageQuestions: snapshot.triageQuestions,
     backgroundWork: snapshot.backgroundWork,
     ...(snapshot.queuedMessageCount !== undefined
       ? { queuedMessageCount: snapshot.queuedMessageCount }
@@ -340,6 +350,7 @@ export function mergeSummaryAgentDetail(existing: Agent | undefined, incoming: A
     ...incoming,
     journal,
     questions,
+    triageQuestions: incoming.triageQuestions,
     tasks,
     isSummary: true,
     summaryRevision: (existing.summaryRevision ?? 0) + 1,

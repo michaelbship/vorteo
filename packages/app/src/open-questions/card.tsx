@@ -1,30 +1,65 @@
-import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
+import type { AgentQuestion, QuestionAnswerUpload } from "@getpaseo/protocol/agent-questions";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, ListTodo, Maximize2 } from "lucide-react-native";
-import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useConversationHighlight } from "./conversation-target";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  ListTodo,
+  Maximize2,
+} from "lucide-react-native";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  openConversationTarget,
+  useConversationHighlight,
+  useConversationTargetStore,
+} from "./conversation-target";
 import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
+import { encodeAttachmentsForSend } from "@/attachments/service";
+import type { AttachmentMetadata } from "@/attachments/types";
 import { CardColumnContext } from "@/agent-stream/columns/card-column";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
-import { TaskCard, TaskCardAction, TaskCardHeader } from "@/agent-stream/task-card";
+import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
+import {
+  TaskCard,
+  TaskCardAction,
+  TaskCardActions,
+  TaskCardHeader,
+} from "@/agent-stream/task-card";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { CardDisclosureLayoutContext, useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { ActionFooter, ActionFooterLeading } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
-import { CountBadge } from "@/components/ui/count-badge";
 import { LinkedText } from "@/components/ui/linked-text";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { isNative, isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
+import { useHostRuntimeClient, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
+import type { SupportingCardUpdate } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
+import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
-import { formatMessageTimestamp, formatTimeAgo } from "@/utils/time";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { formatTimeAgo } from "@/utils/time";
+import { useVortonTouch } from "@/vorton-touch";
 import { QuestionAnswerControls } from "./answer-controls";
+import { AnsweredMediaStrip } from "./answer-media-strip";
+import { clearQuestionDraftAttachments } from "./drafts";
+import { QuestionReviewTrail } from "./escalation-ui";
 import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expanded-modal";
 import { QuestionForgeLinks } from "./forge-links";
 import {
@@ -33,13 +68,44 @@ import {
   resolveQuestionForgeContext,
   type QuestionForgeContext,
 } from "./forge-references";
-import { useVisibleInlineQuestionIds } from "./inline-visibility";
-import { answeredFrom, blockedTasks, groupQuestions, type ComposedAnswer } from "./model";
+import {
+  collectGlobalOpenQuestions,
+  collectThreadApprovals,
+  collectThreadQuestions,
+  countOtherWaitingGlobalItems,
+  selectNextGlobalQuestionTarget,
+  type QuestionHostInput,
+} from "./global-model";
+import {
+  inlineVisibilityThreadKey,
+  useTriageDockOverrideIds,
+  useTriageOverrideOwner,
+  useTriageOverrideStore,
+  useVisibleInlineQuestionIds,
+  type TriageOverrideSurface,
+} from "./inline-visibility";
+import {
+  answeredMetaText,
+  blockedTasks,
+  groupQuestions,
+  nextQuestionDisclosureTransition,
+  questionDisclosureThreadKey,
+  supervisorAnswerLabel,
+  triageReviewerLabel,
+  type ComposedAnswer,
+  type QuestionDisclosureTracker,
+} from "./model";
 import { QuestionDescription } from "./question-description";
+import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
+import { collapseThreadOpenQuestions, onGoToThreadFromGlobal } from "./single-slot";
 
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
 const EMPTY_TASKS: TodoEntry[] = [];
 const HEADING_ICON = <TaskCardIcon kind="question" />;
+const ThemedClockIcon = withUnistyles(Clock);
+const mutedTriageIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const TRIAGE_CLOCK_LEADING = <ThemedClockIcon size={13} uniProps={mutedTriageIcon} />;
+const TOUCH_TARGET_BUTTON_STYLE = { minHeight: 44, minWidth: 44 } as const;
 
 export interface AnswerInput extends ComposedAnswer {
   questionId: string;
@@ -49,21 +115,25 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   const column = useContext(CardColumnContext);
   const inheritedLayout = useContext(CardDisclosureLayoutContext);
   const layout = inheritedLayout ?? (column ? "sidebar" : "inline");
+  const [expanded, setExpanded] = useCardDisclosure("questions");
   const visibleInline = useVisibleInlineQuestionIds(serverId, agentId);
-  const { supported, questions, tasks, readOnly, agent, workspaces } = useSessionStore(
-    useShallow((state) => {
-      const session = state.sessions[serverId];
-      const current = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
-      return {
-        supported: session?.serverInfo?.features?.agentQuestions === true,
-        questions: current?.questions ?? EMPTY_QUESTIONS,
-        tasks: current?.tasks ?? EMPTY_TASKS,
-        readOnly: !current || current.archivedAt != null,
-        agent: current,
-        workspaces: session?.workspaces,
-      };
-    }),
-  );
+  const dockOverrideIds = useTriageDockOverrideIds(serverId, agentId);
+  const { supported, questions, triageQuestions, tasks, readOnly, agent, workspaces } =
+    useSessionStore(
+      useShallow((state) => {
+        const session = state.sessions[serverId];
+        const current = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
+        return {
+          supported: session?.serverInfo?.features?.agentQuestions === true,
+          questions: current?.questions ?? EMPTY_QUESTIONS,
+          triageQuestions: current?.triageQuestions ?? EMPTY_QUESTIONS,
+          tasks: current?.tasks ?? EMPTY_TASKS,
+          readOnly: !current || current.archivedAt != null,
+          agent: current,
+          workspaces: session?.workspaces,
+        };
+      }),
+    );
   const forgeContext = useMemo(
     () => resolveQuestionForgeContext(agent, workspaces),
     [agent, workspaces],
@@ -78,13 +148,71 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
         : groups.open,
     [groups.open, layout, visibleInline],
   );
-  if (!supported || open.length + groups.answered.length === 0) return null;
+  // Keep a docked triage row mounted while the owner has its early-answer composer open in the
+  // dock so scrolling the inline timeline into view never drops the active form or focus.
+  const visibleTriage = useMemo(
+    () =>
+      layout === "inline" && visibleInline.size > 0
+        ? triageQuestions.filter(
+            (question) => !visibleInline.has(question.id) || dockOverrideIds.has(question.id),
+          )
+        : triageQuestions,
+    [dockOverrideIds, layout, triageQuestions, visibleInline],
+  );
+  // Register only when a bottom-docked ("inline") card is mounted, supported, and expanded so
+  // inline visibility handoffs never transfer ownership to an absent or collapsed dock.
+  useEffect(() => {
+    if (layout !== "inline" || !supported || !expanded) return;
+    const threadKey = inlineVisibilityThreadKey(serverId, agentId);
+    useTriageOverrideStore.getState().registerDock(threadKey);
+    return () => {
+      useTriageOverrideStore.getState().unregisterDock(threadKey);
+    };
+  }, [agentId, expanded, layout, serverId, supported]);
+  // Retire override entries whenever authoritative thread state removes a question from triage
+  // (resolution, promotion, withdrawal, deletion, or archiving) without disturbing scroll handoffs.
+  useEffect(() => {
+    const threadKey = inlineVisibilityThreadKey(serverId, agentId);
+    const activeIds = readOnly
+      ? new Set<string>()
+      : new Set(triageQuestions.map((question) => question.id));
+    useTriageOverrideStore.getState().pruneThread(threadKey, activeIds);
+  }, [agentId, readOnly, serverId, triageQuestions]);
+  const disclosureTrackerRef = useRef<QuestionDisclosureTracker | null>(null);
+  const [autoCollapseNonce, setAutoCollapseNonce] = useState(0);
+  const activeOpenCount = groups.open.length + triageQuestions.length;
+  // Auto-minimize when arriving on a thread with 0 open questions OR when the last open question
+  // finishes (`> 0 -> 0`), and auto-expand when open questions are waiting (`0 -> > 0` or arrival
+  // with open questions).
+  useEffect(() => {
+    const result = nextQuestionDisclosureTransition(disclosureTrackerRef.current, {
+      threadKey: questionDisclosureThreadKey(serverId, agentId),
+      openCount: activeOpenCount,
+      ready: supported && agent !== undefined,
+    });
+    disclosureTrackerRef.current = result.tracker;
+    if (result.action === "collapse") {
+      collapseThreadOpenQuestions();
+      useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId);
+      setAutoCollapseNonce((count) => count + 1);
+    } else if (result.action === "expand") {
+      setExpanded(true);
+    }
+  }, [activeOpenCount, agent, agentId, serverId, setExpanded, supported]);
+  if (!supported || open.length + visibleTriage.length + groups.answered.length === 0) {
+    return null;
+  }
   return (
     <OpenQuestionsContent
       serverId={serverId}
       agentId={agentId}
+      surface={layout === "inline" ? "dock" : "sidebar"}
+      expanded={expanded}
+      setExpanded={setExpanded}
+      autoCollapseNonce={autoCollapseNonce}
       open={open}
       allOpen={groups.open}
+      triageQuestions={visibleTriage}
       answered={groups.answered}
       tasks={tasks}
       readOnly={readOnly}
@@ -93,11 +221,109 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   );
 }
 
+type CardSessionState = ReturnType<typeof useSessionStore.getState>;
+type CardHostSession = NonNullable<CardSessionState["sessions"][string]>;
+type CardHostSources = Array<
+  string | CardHostSession["agents"] | CardHostSession["workspaces"] | boolean
+>;
+
+function selectCardWaitingSources(state: CardSessionState): CardHostSources {
+  const sources: CardHostSources = [];
+  for (const [id, session] of Object.entries(state.sessions)) {
+    const questionsSupported = session?.serverInfo?.features?.agentQuestions === true;
+    const approvalsSupported = session?.serverInfo?.features?.agentCreatedBy === true;
+    if (!questionsSupported && !approvalsSupported) continue;
+    sources.push(id, session.agents, session.workspaces, questionsSupported, approvalsSupported);
+  }
+  return sources;
+}
+
+/**
+ * Mounted only under the `desktop-jump-mobile-home` Lab Experiment on desktop so Stock pays zero
+ * selector cost. Lets the owner jump straight to the next waiting FIFO thread right from the
+ * right-hand question card without returning to the left sidebar.
+ */
+function NextWaitingThreadHeaderAction({
+  serverId,
+  agentId,
+}: {
+  serverId: string;
+  agentId: string;
+}) {
+  const sources = useSessionStore(useShallow(selectCardWaitingSources));
+  const hosts = useHosts();
+  const pending = usePendingArchiveState();
+  const { nextTarget, otherCount } = useMemo(() => {
+    const labels = new Map(hosts.map((host) => [host.serverId, host.label]));
+    const questionInputs: QuestionHostInput[] = [];
+    const approvalInputs: QuestionHostInput[] = [];
+    for (let index = 0; index < sources.length; index += 5) {
+      const hostId = sources[index] as string;
+      const agents = sources[index + 1] as CardHostSession["agents"];
+      const workspaces = sources[index + 2] as CardHostSession["workspaces"];
+      const questionsSupported = sources[index + 3] as boolean;
+      const approvalsSupported = sources[index + 4] as boolean;
+      const base: QuestionHostInput = {
+        serverId: hostId,
+        hostLabel: labels.get(hostId) ?? hostId,
+        agents: agents.values(),
+        workspaces,
+        pendingArchive: selectPendingArchiveAgentIds(pending, hostId),
+      };
+      if (questionsSupported) questionInputs.push(base);
+      if (approvalsSupported) approvalInputs.push({ ...base, approvalsSupported: true });
+    }
+    const threads = collectThreadQuestions(questionInputs);
+    const globalQuestions = collectGlobalOpenQuestions(threads);
+    const approvals = collectThreadApprovals(approvalInputs);
+    const exclude = { serverId, agentId };
+    return {
+      nextTarget: selectNextGlobalQuestionTarget(globalQuestions, approvals, exclude),
+      otherCount: countOtherWaitingGlobalItems(globalQuestions, approvals, exclude),
+    };
+  }, [agentId, hosts, pending, serverId, sources]);
+
+  const jumpToNext = useCallback(() => {
+    if (!nextTarget) return;
+    onGoToThreadFromGlobal();
+    openConversationTarget(
+      {
+        serverId: nextTarget.serverId,
+        agentId: nextTarget.agentId,
+        kind: nextTarget.kind,
+        id: nextTarget.id,
+        seq: nextTarget.seq,
+        epoch: nextTarget.epoch,
+      },
+      navigateToAgent,
+    );
+  }, [nextTarget]);
+
+  if (!nextTarget) return null;
+  const label = otherCount > 1 ? `Next (${otherCount})` : "Next";
+  return (
+    <TaskCardAction
+      leftIcon={ArrowUpRight}
+      onPress={jumpToNext}
+      accessibilityLabel={`Open next waiting question: ${nextTarget.threadTitle}`}
+      tooltipDescription={`${nextTarget.threadTitle} — ${nextTarget.summary}`}
+      testID="open-questions-next-waiting"
+    >
+      {label}
+    </TaskCardAction>
+  );
+}
+
 function OpenQuestionsContent({
   serverId,
   agentId,
+  surface,
+  expanded,
+  setExpanded,
+  autoCollapseNonce,
   open,
   allOpen,
+  triageQuestions,
   answered,
   tasks,
   readOnly,
@@ -105,26 +331,46 @@ function OpenQuestionsContent({
 }: {
   serverId: string;
   agentId: string;
+  surface: "dock" | "sidebar";
+  expanded: boolean;
+  setExpanded: (update: SupportingCardUpdate) => void;
+  autoCollapseNonce: number;
   open: AgentQuestion[];
   allOpen: AgentQuestion[];
+  triageQuestions: AgentQuestion[];
   answered: AgentQuestion[];
   tasks: TodoEntry[];
   readOnly: boolean;
   forgeContext?: QuestionForgeContext | null;
 }) {
-  const [expanded, setExpanded] = useCardDisclosure("questions");
-  const toggle = useCallback(() => setExpanded((value) => !value), [setExpanded]);
+  const toggle = useCallback(() => {
+    setExpanded(!expanded);
+  }, [expanded, setExpanded]);
   const [modalOpen, setModalOpen] = useState(false);
   const openModal = useCallback(() => setModalOpen(true), []);
   const closeModal = useCallback(() => setModalOpen(false), []);
   // "Open" in the global card lands here with its question expanded and highlighted (#660).
   const target = useConversationHighlight(serverId, agentId);
-  const focusedId = target?.kind === "question" ? target.id : null;
+  const rawFocusedId = target?.kind === "question" ? target.id : null;
+  const focusedIsOpen =
+    rawFocusedId !== null &&
+    (allOpen.some((question) => question.id === rawFocusedId) ||
+      triageQuestions.some((question) => question.id === rawFocusedId));
+  const focusedId = focusedIsOpen ? rawFocusedId : null;
   useEffect(() => {
-    if (focusedId) setExpanded(true);
+    if (focusedId) {
+      setExpanded(true);
+    }
   }, [focusedId, setExpanded]);
   const [showAnswered, setShowAnswered] = useState(false);
   const toggleAnswered = useCallback(() => setShowAnswered((value) => !value), []);
+  const lastCollapseNonceRef = useRef(autoCollapseNonce);
+  useEffect(() => {
+    if (autoCollapseNonce === lastCollapseNonceRef.current) return;
+    lastCollapseNonceRef.current = autoCollapseNonce;
+    setModalOpen(false);
+    setShowAnswered(false);
+  }, [autoCollapseNonce]);
   const { canAnswer, pendingId, answer } = useQuestionAnswer(serverId, agentId, readOnly);
   const {
     supported: dismissSupported,
@@ -170,17 +416,49 @@ function OpenQuestionsContent({
       tasks,
     ],
   );
-  const badge = useMemo(
-    () => (
-      <CountBadge
-        count={open.length}
-        label={String(open.length)}
-        accessibilityLabel={`${open.length} open questions`}
-        testID="open-questions-count"
+  const summary = useMemo<CardHeaderSummary>(() => {
+    if (open.length > 0) {
+      return {
+        pills: [
+          {
+            tone: "needs_input",
+            mark: "needs_input",
+            label: String(open.length),
+            accessibilityLabel: `${open.length} open questions`,
+            testID: "open-questions-count",
+          },
+        ],
+        accessibilityLabel: `${open.length} open questions`,
+      };
+    }
+    if (answered.length > 0) {
+      return {
+        pills: [
+          {
+            tone: "quiet",
+            mark: null,
+            label: `${answered.length} answered`,
+            narrowLabel: String(answered.length),
+            accessibilityLabel: `${answered.length} answered questions`,
+          },
+        ],
+        accessibilityLabel: `${answered.length} answered questions`,
+      };
+    }
+    return { pills: [], accessibilityLabel: "0 open questions" };
+  }, [answered.length, open.length]);
+  const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
+  const expandAction =
+    allOpen.length + answered.length > 0 ? (
+      <TaskCardAction
+        iconOnly
+        leftIcon={Maximize2}
+        onPress={openModal}
+        accessibilityLabel="Expand open questions"
+        tooltipDescription="Open in full-screen focus view"
+        testID="open-questions-expand"
       />
-    ),
-    [open.length],
-  );
+    ) : null;
   return (
     <>
       <SidebarSurfaceContext.Provider value>
@@ -191,17 +469,13 @@ function OpenQuestionsContent({
               title="Open questions"
               expanded={expanded}
               onPress={toggle}
-              count={badge}
+              count={triage}
               testID="open-questions-toggle"
             />
-            <TaskCardAction
-              iconOnly
-              leftIcon={Maximize2}
-              onPress={openModal}
-              accessibilityLabel="Expand open questions"
-              tooltipDescription="Open in full-screen focus view"
-              testID="open-questions-expand"
-            />
+            <TaskCardActions>
+              <NextWaitingThreadHeaderAction serverId={serverId} agentId={agentId} />
+              {expandAction}
+            </TaskCardActions>
           </TaskCardHeader>
           {expanded ? (
             <View>
@@ -222,13 +496,33 @@ function OpenQuestionsContent({
                   highlighted={question.id === focusedId}
                 />
               ))}
-              {open.length === 0 ? (
+              {triageQuestions.map((question, index) => (
+                <TriageQuestionItem
+                  key={question.id}
+                  serverId={serverId}
+                  agentId={agentId}
+                  surface={surface}
+                  question={question}
+                  tasks={tasks}
+                  first={open.length === 0 && index === 0}
+                  canAnswer={canAnswer}
+                  pending={pendingId === question.id}
+                  onAnswer={answer}
+                  canDismiss={canDismiss}
+                  dismissing={dismissingId === question.id}
+                  onDismiss={dismissSupported && !readOnly ? dismiss : undefined}
+                  forgeContext={forgeContext}
+                  readOnly={readOnly}
+                />
+              ))}
+              {open.length === 0 && triageQuestions.length === 0 ? (
                 <Text style={[styles.muted, styles.empty, taskCardStyles.proseInset]}>
                   No questions are waiting for you.
                 </Text>
               ) : null}
               {answered.length > 0 ? (
                 <AnsweredQuestions
+                  serverId={serverId}
                   answered={answered}
                   visible={showAnswered}
                   onToggle={toggleAnswered}
@@ -241,12 +535,70 @@ function OpenQuestionsContent({
       <ExpandedOpenQuestionsModal
         visible={modalOpen}
         onClose={closeModal}
+        serverId={serverId}
         entries={modalEntries}
         answered={answered}
         initialFocusedKey={focusedId}
       />
     </>
   );
+}
+
+const ANSWER_EXT_BY_MIME: Readonly<Record<string, string>> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/avif": ".avif",
+};
+
+function normalizedAnswerUploadFileName(attachment: AttachmentMetadata, mimeType: string): string {
+  const mime = mimeType.trim().toLowerCase();
+  const ext = ANSWER_EXT_BY_MIME[mime] ?? ".png";
+  const raw = attachment.fileName?.trim() || `image-${attachment.id}`;
+  const withoutExt = raw.replace(/\.[a-z0-9]+$/i, "");
+  return `${withoutExt || "image"}${ext}`;
+}
+
+async function uploadAnswerAttachments(
+  client: NonNullable<ReturnType<typeof useHostRuntimeClient>>,
+  serverId: string,
+  attachments: readonly AttachmentMetadata[],
+  cache: Map<string, QuestionAnswerUpload>,
+): Promise<QuestionAnswerUpload[]> {
+  const uploads: QuestionAnswerUpload[] = [];
+  for (const attachment of attachments) {
+    const cacheKey = `${serverId}:${attachment.id}`;
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      uploads.push(cached);
+      continue;
+    }
+    const encoded = await encodeAttachmentsForSend([attachment]);
+    const payload = encoded?.[0];
+    if (!payload) {
+      throw new Error("An attached photo could not be read for upload.");
+    }
+    const binary = atob(payload.data);
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    const result = await client.uploadFile({
+      fileName: normalizedAnswerUploadFileName(attachment, payload.mimeType),
+      mimeType: payload.mimeType,
+      bytes,
+    });
+    if (!result.file) {
+      throw new Error(result.error ?? "An attached photo could not be uploaded.");
+    }
+    const uploaded: QuestionAnswerUpload = {
+      id: result.file.id,
+      fileName: result.file.fileName,
+      mimeType: result.file.mimeType,
+      size: result.file.size,
+    };
+    cache.set(cacheKey, uploaded);
+    uploads.push(uploaded);
+  }
+  return uploads;
 }
 
 /**
@@ -257,11 +609,39 @@ export function useQuestionAnswer(serverId: string, agentId: string, readOnly: b
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const reportError = useReportActionError();
+  const uploadedCacheRef = useRef<Map<string, QuestionAnswerUpload>>(new Map());
   const mutation = useMutation({
-    mutationFn: async ({ questionId, answer, ...details }: AnswerInput) => {
+    mutationFn: async ({ questionId, answer, attachments, ...details }: AnswerInput) => {
       if (!client || !connected || readOnly)
         throw new Error("Reconnect to an active thread before answering.");
-      return client.answerAgentQuestion(agentId, questionId, answer, details);
+      const uploaded = attachments?.length
+        ? await uploadAnswerAttachments(client, serverId, attachments, uploadedCacheRef.current)
+        : undefined;
+      try {
+        return await client.answerAgentQuestion(agentId, questionId, answer, {
+          ...details,
+          ...(uploaded?.length ? { attachments: uploaded } : {}),
+        });
+      } catch (error) {
+        // Evict cached upload IDs if the server rejected or failed after uploads finished
+        // so a retry uploads fresh bytes rather than reusing a missing/rejected upload ID.
+        for (const attachment of attachments ?? []) {
+          uploadedCacheRef.current.delete(`${serverId}:${attachment.id}`);
+        }
+        throw error;
+      }
+    },
+    onSuccess: (_questions, variables) => {
+      for (const attachment of variables.attachments ?? []) {
+        uploadedCacheRef.current.delete(`${serverId}:${attachment.id}`);
+      }
+      clearQuestionDraftAttachments(variables.questionId);
+      useConversationTargetStore
+        .getState()
+        .clearQuestionHighlight(serverId, agentId, variables.questionId);
+      useTriageOverrideStore
+        .getState()
+        .close(inlineVisibilityThreadKey(serverId, agentId), variables.questionId);
     },
     onError: reportError,
     retry: false,
@@ -290,6 +670,13 @@ export function useQuestionDismiss(serverId: string, agentId: string, readOnly: 
       if (!client || !connected || readOnly)
         throw new Error("Reconnect to an active thread before deleting.");
       return client.dismissAgentQuestion(agentId, questionId);
+    },
+    onSuccess: (_questions, questionId) => {
+      clearQuestionDraftAttachments(questionId);
+      useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId, questionId);
+      useTriageOverrideStore
+        .getState()
+        .close(inlineVisibilityThreadKey(serverId, agentId), questionId);
     },
     onError: reportError,
     retry: false,
@@ -382,6 +769,7 @@ export function OpenQuestion({
   onShowTasks,
   context,
   forgeContext,
+  position,
   highlighted = false,
   testIDPrefix = "open-question",
 }: {
@@ -401,6 +789,8 @@ export function OpenQuestion({
   context?: ReactNode;
   /** Optional GitHub/forge repo and active pull request context for the asking thread. */
   forgeContext?: QuestionForgeContext | null;
+  /** Optional queue position indicator (`1 / N`) shown in the Expanded focus modal. */
+  position?: QuestionPositionBadge;
   /** Marks the question "Open" in the global card landed on. */
   highlighted?: boolean;
   /** Keeps test IDs unique when the same question also shows in its thread's card. */
@@ -428,10 +818,6 @@ export function OpenQuestion({
     (composed: ComposedAnswer) => onAnswer({ questionId: question.id, ...composed }),
     [onAnswer, question.id],
   );
-  const askedAt = new Date(question.askedAt);
-  const defaultAt = question.defaultAppliesAfter
-    ? formatMessageTimestamp(new Date(question.defaultAppliesAfter))
-    : null;
   return (
     <View
       style={[
@@ -444,6 +830,8 @@ export function OpenQuestion({
       accessibilityState={highlighted ? HIGHLIGHTED_STATE : undefined}
     >
       {context}
+      <QuestionMetaStrip question={question} position={position} testIDPrefix={testIDPrefix} />
+      <QuestionReviewTrail question={question} testIDPrefix={testIDPrefix} />
       <LinkedText selectable={isNative || undefined} style={styles.title} shorthand={shorthand}>
         {question.question}
       </LinkedText>
@@ -456,10 +844,6 @@ export function OpenQuestion({
       {blocks.length > 0 ? (
         <BlockedTasks blocks={blocks} onShowTasks={onShowTasks} testIDPrefix={testIDPrefix} />
       ) : null}
-      <Text selectable={isNative || undefined} style={styles.meta}>
-        {`Asked ${formatTimeAgo(askedAt)}`}
-        {defaultAt ? ` · Recommended default applies after ${defaultAt}` : ""}
-      </Text>
       <QuestionAnswerControls
         serverId={serverId}
         question={question}
@@ -519,11 +903,155 @@ function BlockedTasks({
   );
 }
 
+/**
+ * Calm in-chat presentation for a child thread's question currently climbing through supervisors.
+ * Keeps the chat quiet by default while offering an optional early "Answer now" override.
+ */
+export function TriageQuestionItem({
+  serverId,
+  agentId,
+  surface = "sidebar",
+  question,
+  tasks,
+  first,
+  canAnswer,
+  pending,
+  onAnswer,
+  canDismiss = false,
+  dismissing = false,
+  onDismiss,
+  forgeContext,
+  readOnly = false,
+  testIDPrefix = "triage-question",
+}: {
+  serverId?: string;
+  agentId?: string;
+  surface?: TriageOverrideSurface;
+  question: AgentQuestion;
+  tasks: readonly TodoEntry[];
+  first: boolean;
+  canAnswer: boolean;
+  pending: boolean;
+  onAnswer: (input: AnswerInput) => void;
+  canDismiss?: boolean;
+  dismissing?: boolean;
+  onDismiss?: (questionId: string) => Promise<unknown>;
+  forgeContext?: QuestionForgeContext | null;
+  readOnly?: boolean;
+  testIDPrefix?: string;
+}) {
+  const isTouch = useVortonTouch();
+  const reviewerTitle = useSessionStore((state) =>
+    serverId && question.reviewerAgentId
+      ? (state.sessions[serverId]?.agents.get(question.reviewerAgentId)?.title ?? null)
+      : null,
+  );
+  const pillLabel = triageReviewerLabel(reviewerTitle);
+  const threadKey = inlineVisibilityThreadKey(serverId ?? "", agentId ?? "");
+  const overrideOwner = useTriageOverrideOwner(serverId, agentId, question.id);
+  const openOverride = useCallback(() => {
+    useTriageOverrideStore.getState().open(threadKey, question.id, surface);
+  }, [question.id, surface, threadKey]);
+  const closeOverride = useCallback(() => {
+    useTriageOverrideStore.getState().close(threadKey, question.id);
+  }, [question.id, threadKey]);
+
+  const isExpanded = overrideOwner === surface && !readOnly;
+
+  useEffect(() => {
+    if (readOnly && overrideOwner) {
+      closeOverride();
+    }
+  }, [closeOverride, overrideOwner, readOnly]);
+
+  const shorthand = useMemo(() => createQuestionForgeShorthand(forgeContext), [forgeContext]);
+  const actionButtonStyle = isTouch ? TOUCH_TARGET_BUTTON_STYLE : undefined;
+  const overrideContext = useMemo(
+    () => (
+      <View style={styles.triageOverrideHeader}>
+        <View style={styles.triageHeaderRow}>
+          <View style={styles.triagePillSlot} testID={`${testIDPrefix}-pill-${question.id}`}>
+            <StatusBadge label={pillLabel} variant="muted" leading={TRIAGE_CLOCK_LEADING} />
+          </View>
+          <Button
+            variant="ghost"
+            size="md"
+            style={actionButtonStyle}
+            onPress={closeOverride}
+            testID={`${testIDPrefix}-hide-${question.id}`}
+          >
+            Hide
+          </Button>
+        </View>
+        <Text selectable={isNative || undefined} style={styles.triageOverrideHint}>
+          Answering now sends your answer straight to this thread.
+        </Text>
+      </View>
+    ),
+    [actionButtonStyle, closeOverride, pillLabel, question.id, testIDPrefix],
+  );
+
+  if (isExpanded) {
+    return (
+      <OpenQuestion
+        serverId={serverId}
+        question={question}
+        tasks={tasks}
+        first={first}
+        canAnswer={canAnswer}
+        pending={pending}
+        onAnswer={onAnswer}
+        canDismiss={canDismiss}
+        dismissing={dismissing}
+        onDismiss={onDismiss}
+        context={overrideContext}
+        forgeContext={forgeContext}
+        testIDPrefix={testIDPrefix}
+      />
+    );
+  }
+
+  return (
+    <View
+      style={[styles.triageRow, taskCardStyles.proseInset, !first && taskCardStyles.separator]}
+      testID={`${testIDPrefix}-${question.id}`}
+    >
+      <View style={styles.triageHeaderRow}>
+        <View style={styles.triagePillSlot} testID={`${testIDPrefix}-pill-${question.id}`}>
+          <StatusBadge label={pillLabel} variant="muted" leading={TRIAGE_CLOCK_LEADING} />
+        </View>
+        {!readOnly ? (
+          <Button
+            variant="ghost"
+            size="md"
+            style={actionButtonStyle}
+            onPress={openOverride}
+            accessibilityLabel={`Answer now: ${question.question}`}
+            testID={`${testIDPrefix}-answer-now-${question.id}`}
+          >
+            Answer now
+          </Button>
+        ) : null}
+      </View>
+      <LinkedText
+        selectable={isNative || undefined}
+        style={styles.triageTitle}
+        shorthand={shorthand}
+      >
+        {question.question}
+      </LinkedText>
+      <QuestionReviewTrail question={question} testIDPrefix={testIDPrefix} />
+    </View>
+  );
+}
+
 export function AnsweredQuestions({
+  serverId,
   answered,
   visible,
   onToggle,
 }: {
+  serverId?: string;
   answered: readonly AgentQuestion[];
   visible: boolean;
   onToggle: () => void;
@@ -542,37 +1070,42 @@ export function AnsweredQuestions({
         {`Answered (${answered.length})`}
       </Button>
       {visible
-        ? answered.map((question) => (
-            <View
-              key={question.id}
-              style={[styles.question, taskCardStyles.proseInset]}
-              testID={`answered-question-${question.id}`}
-            >
-              <LinkedText selectable={isNative || undefined} style={styles.answeredTitle}>
-                {question.question}
-              </LinkedText>
-              <Text selectable={isNative || undefined} style={styles.muted}>
-                <Text style={styles.label}>Answer: </Text>
-                <LinkedText>{question.answer}</LinkedText>
-              </Text>
-              {question.answeredAt ? (
-                <Text selectable={isNative || undefined} style={styles.meta}>
-                  {answeredMeta(question)}
+        ? answered.map((question) => {
+            const supervisor = supervisorAnswerLabel(question);
+            return (
+              <View
+                key={question.id}
+                style={[styles.question, taskCardStyles.proseInset]}
+                testID={`answered-question-${question.id}`}
+              >
+                <LinkedText selectable={isNative || undefined} style={styles.answeredTitle}>
+                  {question.question}
+                </LinkedText>
+                <Text selectable={isNative || undefined} style={styles.muted}>
+                  <Text style={styles.label}>
+                    {supervisor ? `Answered by ${supervisor}: ` : "Answer: "}
+                  </Text>
+                  <LinkedText>{question.answer}</LinkedText>
                 </Text>
-              ) : null}
-            </View>
-          ))
+                <AnsweredMediaStrip
+                  media={question.answerMedia}
+                  serverId={serverId}
+                  testIDPrefix={`answered-question-media-${question.id}`}
+                />
+                {question.answeredAt ? (
+                  <Text selectable={isNative || undefined} style={styles.meta}>
+                    {answeredMetaText(
+                      question,
+                      formatTimeAgo(new Date(question.answeredAt ?? question.askedAt)),
+                    )}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })
         : null}
     </View>
   );
-}
-
-function answeredMeta(question: AgentQuestion): string {
-  const when = `Answered ${formatTimeAgo(new Date(question.answeredAt ?? question.askedAt))}`;
-  const source = answeredFrom(question.answeredBy);
-  const answered = source ? `${when} from ${source}` : when;
-  // Delivery is recorded when the thread receives the answer, not when it is saved.
-  return question.answerDeliveredAt ? answered : `${answered}. Queued for the thread`;
 }
 
 const HIGHLIGHTED_STATE = { selected: true };
@@ -613,6 +1146,30 @@ const styles = StyleSheet.create((theme) => ({
   },
   answered: { paddingTop: theme.spacing[1], alignItems: "flex-start" },
   answeredToggle: { marginLeft: theme.spacing[1] },
+  triageRow: { gap: theme.spacing[1], paddingVertical: theme.spacing[2] },
+  triageHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    flexWrap: "wrap",
+  },
+  triagePillSlot: {
+    flexShrink: 1,
+  },
+  triageTitle: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  triageOverrideHeader: {
+    gap: theme.spacing[1],
+  },
+  triageOverrideHint: {
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.sm,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
   confirmContent: { gap: theme.spacing[2] },
   confirmQuestion: {
     color: theme.colors.foreground,

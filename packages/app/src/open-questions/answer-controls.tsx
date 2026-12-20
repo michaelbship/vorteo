@@ -1,13 +1,24 @@
 import {
+  isAllowedQuestionAnswerImageMime,
+  QUESTION_ANSWER_MAX_ATTACHMENT_BYTES,
+  QUESTION_ANSWER_MAX_ATTACHMENTS,
   questionAllowsOther,
   questionOptions,
   type AgentQuestion,
   type QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
-import { CheckSquare, Sparkles, Square, Trash2 } from "lucide-react-native";
-import { useCallback, useMemo, useState } from "react";
+import { CheckSquare, Image as ImageIcon, Sparkles, Square, Trash2 } from "lucide-react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import {
+  deleteAttachments,
+  persistAttachmentFromBlob,
+  persistAttachmentFromDataUrl,
+  persistAttachmentFromFileUri,
+} from "@/attachments/service";
+import type { AttachmentMetadata } from "@/attachments/types";
+import { normalizeNativePastedImages, type NativePastedFile } from "@/composer/native-pasted-image";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { LinkedText } from "@/components/ui/linked-text";
@@ -15,11 +26,17 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { isNative, isWeb } from "@/constants/platform";
 import type { ForgeShorthand } from "@/git/forge-shorthand";
+import { useReportActionError } from "@/hooks/use-action-error";
+import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
+import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import { usePreviewsHttpBase } from "@/previews/use-previews";
+import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
 import { useIsOnSidebarSurface } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
+import { QuestionAnswerMediaInput } from "./answer-media-input";
+import { DraftAnswerMediaStrip } from "./answer-media-strip";
 import { EVERY_CARD, sameComposer, useQuestionDraft, type DraftComposer } from "./drafts";
 import {
   collectQuestionGallerySlides,
@@ -41,9 +58,224 @@ const MULTILINE_THRESHOLD = 60;
 const NOTE_MAX_LENGTH = 2000;
 const ANSWER_MAX_LENGTH = 4000;
 const ThemedTrash = withUnistyles(Trash2);
+const ThemedImageIcon = withUnistyles(ImageIcon);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const DISABLED_STATE = { disabled: true };
 const ENABLED_STATE = { disabled: false };
+
+function useQuestionAnswerMediaSupported(
+  serverId: string | undefined,
+  askedBy: string | undefined,
+): boolean {
+  // COMPAT(agentQuestionAnswerMedia): added December 2026; hide photo controls on older daemons.
+  return useSessionStore((state) =>
+    Boolean(
+      askedBy !== "daemon:lead-launch" &&
+      serverId &&
+      state.sessions[serverId]?.serverInfo?.features?.agentQuestionAnswerMedia === true,
+    ),
+  );
+}
+
+async function persistPickedQuestionPhoto(
+  image: PickedImageAttachmentInput,
+): Promise<AttachmentMetadata> {
+  if (image.source.kind === "blob") {
+    return persistAttachmentFromBlob({
+      blob: image.source.blob,
+      mimeType: image.mimeType,
+      fileName: image.fileName,
+    });
+  }
+  if (image.source.kind === "data_url") {
+    return persistAttachmentFromDataUrl({
+      dataUrl: image.source.dataUrl,
+      mimeType: image.mimeType,
+      fileName: image.fileName,
+    });
+  }
+  return persistAttachmentFromFileUri({
+    uri: image.source.uri,
+    mimeType: image.mimeType,
+    fileName: image.fileName,
+  });
+}
+
+function useDraftAnswerPhotos({
+  enabled,
+  disabled,
+  attachments,
+  addAttachments,
+}: {
+  enabled: boolean;
+  disabled: boolean;
+  attachments: readonly AttachmentMetadata[];
+  addAttachments: (items: readonly AttachmentMetadata[]) => void;
+}) {
+  const [processing, setProcessing] = useState(false);
+  const processingRef = useRef(false);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+  const reportError = useReportActionError();
+  const { pickImages } = useImageAttachmentPicker(reportError);
+
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+    },
+    [],
+  );
+
+  const invalidate = useCallback(() => {
+    generationRef.current += 1;
+  }, []);
+
+  const addPickedPhotos = useCallback(
+    (images: PickedImageAttachmentInput[]) => {
+      if (!enabled || disabled || processingRef.current || images.length === 0) return;
+      const room = Math.max(0, QUESTION_ANSWER_MAX_ATTACHMENTS - attachments.length);
+      if (room === 0) {
+        reportError(
+          new Error(`Attach at most ${QUESTION_ANSWER_MAX_ATTACHMENTS} images per answer.`),
+        );
+        return;
+      }
+      const batch = images.slice(0, room);
+      if (images.length > room) {
+        reportError(
+          new Error(`Only ${QUESTION_ANSWER_MAX_ATTACHMENTS} images can be attached per answer.`),
+        );
+      }
+      const runGeneration = generationRef.current;
+      processingRef.current = true;
+      setProcessing(true);
+      void (async () => {
+        const persisted: AttachmentMetadata[] = [];
+        const isStale = () => !mountedRef.current || generationRef.current !== runGeneration;
+        try {
+          for (const image of batch) {
+            if (isStale()) break;
+            const saved = await persistPickedQuestionPhoto(image);
+            if (isStale()) {
+              await deleteAttachments([saved]);
+              break;
+            }
+            if (!isAllowedQuestionAnswerImageMime(saved.mimeType)) {
+              await deleteAttachments([saved]);
+              reportError(
+                new Error(
+                  "Only PNG, JPEG, GIF, WebP, and AVIF images can be attached to question answers.",
+                ),
+              );
+              continue;
+            }
+            if ((saved.byteSize ?? 0) > QUESTION_ANSWER_MAX_ATTACHMENT_BYTES) {
+              await deleteAttachments([saved]);
+              reportError(new Error("Attached images must be 25 MB or smaller."));
+              continue;
+            }
+            persisted.push(saved);
+          }
+          if (isStale()) {
+            if (persisted.length > 0) await deleteAttachments(persisted);
+          } else if (persisted.length > 0) {
+            addAttachments(persisted);
+          }
+        } catch (error) {
+          if (persisted.length > 0) {
+            await deleteAttachments(persisted);
+          }
+          if (!isStale()) reportError(error);
+        } finally {
+          processingRef.current = false;
+          if (mountedRef.current) setProcessing(false);
+        }
+      })();
+    },
+    [addAttachments, attachments.length, disabled, enabled, reportError],
+  );
+
+  const pickPhotos = useCallback(() => {
+    if (!enabled || disabled || processingRef.current) return;
+    void pickImages()
+      .then((images) => {
+        if (images?.length) addPickedPhotos(images);
+        return;
+      })
+      .catch(reportError);
+  }, [addPickedPhotos, disabled, enabled, pickImages, reportError]);
+
+  const pasteNativeImages = useCallback(
+    (files: readonly NativePastedFile[]) => {
+      if (!enabled || disabled) return;
+      try {
+        addPickedPhotos(normalizeNativePastedImages(files));
+      } catch (error) {
+        reportError(error);
+      }
+    },
+    [addPickedPhotos, disabled, enabled, reportError],
+  );
+
+  return {
+    processing,
+    invalidate,
+    pickPhotos,
+    addPickedPhotos,
+    pasteNativeImages,
+    reportError,
+  };
+}
+
+function AttachPhotoButton({
+  disabled,
+  onPress,
+  testID,
+}: {
+  disabled: boolean;
+  onPress: () => void;
+  testID: string;
+}) {
+  const isTouch = useVortonTouch();
+  const onSidebarSurface = useIsOnSidebarSurface();
+  const buttonStyle = useMemo(
+    () => [
+      styles.attachPhotoButton,
+      isTouch ? styles.attachPhotoButtonTouch : styles.attachPhotoButtonDesktop,
+      !disabled &&
+        (onSidebarSurface
+          ? styles.attachPhotoButtonSidebarHoverable
+          : styles.attachPhotoButtonHoverable),
+      disabled && styles.deleteButtonDisabled,
+    ],
+    [disabled, isTouch, onSidebarSurface],
+  );
+  return (
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          onPress={onPress}
+          disabled={disabled}
+          style={buttonStyle}
+          accessibilityRole="button"
+          accessibilityLabel="Add photo"
+          accessibilityState={disabled ? DISABLED_STATE : ENABLED_STATE}
+          testID={testID}
+        >
+          {isWeb ? (
+            <ImageIcon size={15} color="currentColor" />
+          ) : (
+            <ThemedImageIcon size={15} uniProps={mutedIcon} />
+          )}
+        </PressHighlight>
+      </TooltipTrigger>
+      <TooltipContent side="top" offset={6}>
+        <TooltipText label="Add photo" description="Attach, paste, or drop screenshots" />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 interface ControlsProps {
   serverId?: string;
@@ -118,7 +350,82 @@ export function QuestionAnswerControls(props: ControlsProps) {
   return kind === "text" ? <TextAnswer {...props} /> : <OptionAnswer {...props} />;
 }
 
+function TextAnswerActions({
+  questionId,
+  canAnswer,
+  pending,
+  processing,
+  hasAnswer,
+  edited,
+  mediaSupported,
+  attachDisabled,
+  canDismiss,
+  dismissing,
+  onSend,
+  onPickPhoto,
+  onReset,
+  onRequestDismiss,
+  testIDPrefix,
+}: {
+  questionId: string;
+  canAnswer: boolean;
+  pending: boolean;
+  processing: boolean;
+  hasAnswer: boolean;
+  edited: boolean;
+  mediaSupported: boolean;
+  attachDisabled: boolean;
+  canDismiss: boolean;
+  dismissing: boolean;
+  onSend: () => void;
+  onPickPhoto: () => void;
+  onReset: () => void;
+  onRequestDismiss?: () => void;
+  testIDPrefix: string;
+}) {
+  return (
+    <View style={styles.footerActions}>
+      <Button
+        variant="default"
+        size="md"
+        disabled={!canAnswer || pending || processing || !hasAnswer}
+        loading={pending}
+        onPress={onSend}
+        testID={`${testIDPrefix}-send-${questionId}`}
+      >
+        {edited ? "Send answer" : "Accept recommendation"}
+      </Button>
+      {mediaSupported ? (
+        <AttachPhotoButton
+          disabled={attachDisabled}
+          onPress={onPickPhoto}
+          testID={`${testIDPrefix}-attach-photo-${questionId}`}
+        />
+      ) : null}
+      {edited ? (
+        <Button
+          variant="ghost"
+          size="md"
+          onPress={onReset}
+          testID={`${testIDPrefix}-reset-${questionId}`}
+        >
+          Reset
+        </Button>
+      ) : null}
+      {onRequestDismiss ? (
+        <DeleteQuestionButton
+          questionId={questionId}
+          disabled={!canDismiss || pending || dismissing}
+          onPress={onRequestDismiss}
+          testIDPrefix={testIDPrefix}
+        />
+      ) : null}
+    </View>
+  );
+}
+
 function TextAnswer({
+  serverId,
   question,
   canAnswer,
   pending,
@@ -129,73 +436,184 @@ function TextAnswer({
   testIDPrefix,
 }: ControlsProps) {
   const recommended = question.recommendedDefault;
+  const mediaSupported = useQuestionAnswerMediaSupported(serverId, question.askedBy);
   // Shared with every other card showing this question, such as the left sidebar's.
-  const { text: draft, textResetKey, setText } = useQuestionDraft(question.id, recommended);
+  const {
+    text: draft,
+    textResetKey,
+    setText,
+    attachments,
+    addAttachments,
+    removeAttachment,
+    clearAttachments,
+  } = useQuestionDraft(question.id, recommended);
   const setDraft = useCallback((value: string) => setText(value), [setText]);
+  const photos = useDraftAnswerPhotos({
+    enabled: mediaSupported,
+    disabled: !canAnswer || pending,
+    attachments,
+    addAttachments,
+  });
   const multiline =
     (question.input?.kind === "text" && question.input.multiline === true) ||
     recommended.length > MULTILINE_THRESHOLD ||
     // A line break in the default shows as one: a single-line input would drop it.
     recommended.includes("\n");
-  const composed = composeTextAnswer(question, draft);
-  const edited = composed.source === "edited";
+  const composed = composeTextAnswer(question, draft, attachments);
+  const edited = composed.source === "edited" || attachments.length > 0;
+  const busy = !canAnswer || pending || photos.processing;
   const send = useCallback(() => {
-    if (composed.answer) onAnswer(composed);
-  }, [composed, onAnswer]);
-  const reset = useCallback(() => setText(recommended, EVERY_CARD), [recommended, setText]);
+    if (composed.answer && !photos.processing) onAnswer(composed);
+  }, [composed, onAnswer, photos.processing]);
+  const reset = useCallback(() => {
+    photos.invalidate();
+    setText(recommended, EVERY_CARD);
+    clearAttachments();
+  }, [clearAttachments, photos, recommended, setText]);
   return (
-    <View style={styles.stack}>
-      <FormTextInput
-        size="md"
-        initialValue={draft}
-        resetKey={textResetKey}
-        onChangeText={setDraft}
-        onSubmitEditing={multiline ? undefined : send}
-        editable={canAnswer}
-        multiline={multiline}
-        selectTextOnFocus
-        maxLength={ANSWER_MAX_LENGTH}
-        accessibilityLabel={`Answer: ${question.question}`}
-        testID={`${testIDPrefix}-answer-${question.id}`}
-      />
-      <View style={styles.footerActions}>
-        <Button
-          variant="default"
+    <QuestionAnswerMediaInput
+      enabled={mediaSupported}
+      add={photos.addPickedPhotos}
+      disabled={busy}
+      onError={photos.reportError}
+    >
+      <View style={styles.stack}>
+        <FormTextInput
           size="md"
-          disabled={!canAnswer || !composed.answer}
-          loading={pending}
-          onPress={send}
-          testID={`${testIDPrefix}-send-${question.id}`}
-        >
-          {edited ? "Send answer" : "Accept recommendation"}
-        </Button>
-        {edited ? (
-          <Button
-            variant="ghost"
-            size="md"
-            onPress={reset}
-            testID={`${testIDPrefix}-reset-${question.id}`}
-          >
-            Reset
-          </Button>
-        ) : null}
-        {onRequestDismiss ? (
-          <DeleteQuestionButton
-            questionId={question.id}
-            disabled={!canDismiss || pending || dismissing}
-            onPress={onRequestDismiss}
-            testIDPrefix={testIDPrefix}
+          initialValue={draft}
+          resetKey={textResetKey}
+          onChangeText={setDraft}
+          onSubmitEditing={multiline ? undefined : send}
+          onPasteImages={mediaSupported ? photos.pasteNativeImages : undefined}
+          onPasteError={mediaSupported ? photos.reportError : undefined}
+          editable={canAnswer}
+          multiline={multiline}
+          selectTextOnFocus
+          maxLength={ANSWER_MAX_LENGTH}
+          accessibilityLabel={`Answer: ${question.question}`}
+          testID={`${testIDPrefix}-answer-${question.id}`}
+        />
+        {mediaSupported ? (
+          <DraftAnswerMediaStrip
+            attachments={attachments}
+            disabled={busy}
+            onRemove={removeAttachment}
+            testIDPrefix={`${testIDPrefix}-draft-media-${question.id}`}
           />
         ) : null}
+        <TextAnswerActions
+          questionId={question.id}
+          canAnswer={canAnswer}
+          pending={pending}
+          processing={photos.processing}
+          hasAnswer={Boolean(composed.answer)}
+          edited={edited}
+          mediaSupported={mediaSupported}
+          attachDisabled={busy || attachments.length >= QUESTION_ANSWER_MAX_ATTACHMENTS}
+          canDismiss={canDismiss}
+          dismissing={dismissing}
+          onSend={send}
+          onPickPhoto={photos.pickPhotos}
+          onReset={reset}
+          onRequestDismiss={onRequestDismiss}
+          testIDPrefix={testIDPrefix}
+        />
       </View>
+    </QuestionAnswerMediaInput>
+  );
+}
+
+interface ComposerMediaProps {
+  supported: boolean;
+  attachments: readonly AttachmentMetadata[];
+  processing: boolean;
+  onPick: () => void;
+  onAdd: (images: PickedImageAttachmentInput[]) => void;
+  onPasteNative: (files: readonly NativePastedFile[]) => void;
+  onRemove: (id: string) => void;
+  onError: (message: string) => void;
+}
+
+function AnswerComposerFooter({
+  media,
+  attachDisabled,
+  onSend,
+  onCancel,
+  ready,
+  pending,
+  sendLabel,
+  testID,
+}: {
+  media?: ComposerMediaProps;
+  attachDisabled: boolean;
+  onSend?: () => void;
+  onCancel?: () => void;
+  ready: boolean;
+  pending: boolean;
+  sendLabel?: string;
+  testID: string;
+}) {
+  const showAttach = Boolean(media?.supported);
+  if (!onSend) {
+    if (!showAttach || !media) return null;
+    return (
+      <View style={styles.composerAttachOnly}>
+        <AttachPhotoButton
+          disabled={attachDisabled}
+          onPress={media.onPick}
+          testID={`${testID}-attach-photo`}
+        />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.composerActions}>
+      {showAttach && media ? (
+        <View style={styles.composerLeading}>
+          <AttachPhotoButton
+            disabled={attachDisabled}
+            onPress={media.onPick}
+            testID={`${testID}-attach-photo`}
+          />
+        </View>
+      ) : null}
+      {onCancel ? (
+        <Button variant="ghost" size="md" onPress={onCancel} testID={`${testID}-cancel`}>
+          Cancel
+        </Button>
+      ) : null}
+      <Button
+        variant="default"
+        size="md"
+        disabled={!ready}
+        loading={pending}
+        onPress={onSend}
+        testID={`${testID}-send`}
+      >
+        {sendLabel ?? "Send"}
+      </Button>
     </View>
   );
 }
+
+const NOOP_ADD = (_images: PickedImageAttachmentInput[]) => {};
+const NOOP_ERROR = (_message: string) => {};
 
 /**
  * The one answer box, opened under whatever it belongs to: an option's note, the Other answer, or
  * a tick-box selection's note. Its Send names the answer it sends.
  */
+const EMPTY_MEDIA_PROPS: ComposerMediaProps = {
+  supported: false,
+  attachments: [],
+  processing: false,
+  onPick: () => {},
+  onAdd: NOOP_ADD,
+  onPasteNative: () => {},
+  onRemove: () => {},
+  onError: NOOP_ERROR,
+};
+
 function AnswerComposer({
   label,
   placeholder,
@@ -210,6 +628,7 @@ function AnswerComposer({
   onChangeText,
   onSend,
   onCancel,
+  media = EMPTY_MEDIA_PROPS,
   testID,
 }: {
   label: string;
@@ -225,9 +644,12 @@ function AnswerComposer({
   onChangeText: (value: string) => void;
   onSend?: () => void;
   onCancel?: () => void;
+  media?: ComposerMediaProps;
   testID: string;
 }) {
-  const ready = canAnswer && !pending && (!required || value.trim().length > 0);
+  const busy = !canAnswer || pending || media.processing;
+  const hasContent = value.trim().length > 0 || media.attachments.length > 0;
+  const ready = !busy && (!required || hasContent);
   const submit = useCallback(() => {
     if (ready) onSend?.();
   }, [onSend, ready]);
@@ -237,42 +659,51 @@ function AnswerComposer({
     },
     [onCancel],
   );
+  const attachDisabled = busy || media.attachments.length >= QUESTION_ANSWER_MAX_ATTACHMENTS;
   return (
-    <View style={styles.composer}>
-      <FormTextInput
-        size="md"
-        initialValue={value}
-        resetKey={resetKey}
-        onChangeText={onChangeText}
-        onSubmitEditing={onSend ? submit : undefined}
-        editable={canAnswer}
-        autoFocus={autoFocus}
-        onKeyPress={onCancel ? cancelOnEscape : undefined}
-        maxLength={maxLength}
-        placeholder={placeholder}
-        accessibilityLabel={label}
-        testID={testID}
-      />
-      {onSend ? (
-        <View style={styles.composerActions}>
-          {onCancel ? (
-            <Button variant="ghost" size="md" onPress={onCancel} testID={`${testID}-cancel`}>
-              Cancel
-            </Button>
-          ) : null}
-          <Button
-            variant="default"
-            size="md"
-            disabled={!ready}
-            loading={pending}
-            onPress={submit}
-            testID={`${testID}-send`}
-          >
-            {sendLabel ?? "Send"}
-          </Button>
-        </View>
-      ) : null}
-    </View>
+    <QuestionAnswerMediaInput
+      enabled={media.supported}
+      add={media.onAdd}
+      disabled={busy}
+      onError={media.onError}
+    >
+      <View style={styles.composer}>
+        <FormTextInput
+          size="md"
+          initialValue={value}
+          resetKey={resetKey}
+          onChangeText={onChangeText}
+          onSubmitEditing={onSend ? submit : undefined}
+          onPasteImages={media.supported ? media.onPasteNative : undefined}
+          onPasteError={media.supported ? media.onError : undefined}
+          editable={canAnswer}
+          autoFocus={autoFocus}
+          onKeyPress={onCancel ? cancelOnEscape : undefined}
+          maxLength={maxLength}
+          placeholder={placeholder}
+          accessibilityLabel={label}
+          testID={testID}
+        />
+        {media.supported ? (
+          <DraftAnswerMediaStrip
+            attachments={media.attachments}
+            disabled={busy}
+            onRemove={media.onRemove}
+            testIDPrefix={`${testID}-media`}
+          />
+        ) : null}
+        <AnswerComposerFooter
+          media={media}
+          attachDisabled={attachDisabled}
+          onSend={onSend ? submit : undefined}
+          onCancel={onCancel}
+          ready={ready}
+          pending={pending}
+          sendLabel={sendLabel}
+          testID={testID}
+        />
+      </View>
+    </QuestionAnswerMediaInput>
   );
 }
 
@@ -286,6 +717,7 @@ interface ComposerState {
   pending: boolean;
   onChangeText: (value: string) => void;
   onClose: () => void;
+  media: ComposerMediaProps;
 }
 
 function OptionAnswer({
@@ -318,8 +750,22 @@ function OptionAnswer({
     [question.recommendedOptionIds],
   );
   const multi = input?.kind === "multi";
+  const mediaSupported = useQuestionAnswerMediaSupported(serverId, question.askedBy);
   const draft = useQuestionDraft(question.id, question.recommendedDefault);
-  const { setSelected, setComposer, setComposerText } = draft;
+  const {
+    setSelected,
+    setComposer,
+    setComposerText,
+    attachments,
+    addAttachments,
+    removeAttachment,
+  } = draft;
+  const photos = useDraftAnswerPhotos({
+    enabled: mediaSupported,
+    disabled: !canAnswer || pending,
+    attachments,
+    addAttachments,
+  });
   // A box for an option the agent has since removed is treated as closed.
   const composer = useMemo<DraftComposer>(() => {
     const open = draft.composer;
@@ -332,33 +778,43 @@ function OptionAnswer({
 
   const toggleComposer = useCallback(
     (next: Exclude<DraftComposer, null>) =>
-      setComposer((current) => (sameComposer(current, next) ? null : next)),
-    [setComposer],
+      setComposer((current) => {
+        if (sameComposer(current, next)) {
+          photos.invalidate();
+          return null;
+        }
+        return next;
+      }),
+    [photos, setComposer],
   );
-  const closeComposer = useCallback(() => setComposer(() => null), [setComposer]);
+  const closeComposer = useCallback(() => {
+    photos.invalidate();
+    setComposer(() => null);
+  }, [photos, setComposer]);
   const openNote = useCallback(
     (optionId: string) => toggleComposer({ kind: "note", optionId }),
     [toggleComposer],
   );
-  // Typed words are never dropped by a tap. Words in an open box go with whichever answer is
-  // sent: its Send, the answer button itself, another one-tap answer, or Select in the picture
-  // view. An answer that needs words opens its box instead, taking any typed words with it.
+  // Typed words and attached photos are never dropped by a tap. Anything in an open box goes with
+  // whichever answer is sent: its Send, the answer button itself, another one-tap answer, or
+  // Select in the picture view. An answer that needs words opens its box instead, taking any
+  // typed words or photos with it.
   const choose = useCallback(
     (id: string) => {
+      if (photos.processing) return;
       const option = options.find((item) => item.id === id);
       if (!option) return;
-      const words =
-        composer?.kind === "note" || composer?.kind === "other"
-          ? text.slice(0, NOTE_MAX_LENGTH)
-          : "";
+      const hasBox = composer?.kind === "note" || composer?.kind === "other";
+      const words = hasBox ? text.slice(0, NOTE_MAX_LENGTH) : "";
+      const attached = hasBox ? attachments : [];
       const ownBox = composer?.kind === "note" && composer.optionId === id;
-      if (option.needsNote && !(ownBox && words.trim())) {
+      if (option.needsNote && !(ownBox && (words.trim() || attached.length > 0))) {
         setComposer(() => ({ kind: "note", optionId: id }));
         return;
       }
-      onAnswer(composeOptionAnswer(question, [id], words));
+      onAnswer(composeOptionAnswer(question, [id], words, attached));
     },
-    [composer, onAnswer, options, question, setComposer, text],
+    [attachments, composer, onAnswer, options, photos.processing, question, setComposer, text],
   );
   const sendNote = useCallback(() => {
     if (composer?.kind === "note") choose(composer.optionId);
@@ -371,28 +827,51 @@ function OptionAnswer({
       }),
     [recommended, setSelected],
   );
-  const submitMulti = useCallback(
-    () =>
-      onAnswer(
-        composeOptionAnswer(
-          question,
-          selected,
-          composer?.kind === "selection" ? text.slice(0, NOTE_MAX_LENGTH) : "",
-        ),
+  const submitMulti = useCallback(() => {
+    if (photos.processing) return;
+    onAnswer(
+      composeOptionAnswer(
+        question,
+        selected,
+        composer?.kind === "selection" ? text.slice(0, NOTE_MAX_LENGTH) : "",
+        composer?.kind === "selection" ? attachments : [],
       ),
-    [composer, onAnswer, question, selected, text],
-  );
+    );
+  }, [attachments, composer, onAnswer, photos.processing, question, selected, text]);
   const sendOther = useCallback(() => {
-    const composed = composeTextAnswer(question, text);
+    if (photos.processing) return;
+    const composed = composeTextAnswer(question, text, attachments);
     if (composed.answer) onAnswer(composed);
-  }, [onAnswer, question, text]);
+  }, [attachments, onAnswer, photos.processing, question, text]);
   const openOther = useCallback(() => toggleComposer({ kind: "other" }), [toggleComposer]);
   const openSelectionNote = useCallback(
     () => toggleComposer({ kind: "selection" }),
     [toggleComposer],
   );
 
-  const disabled = !canAnswer || pending;
+  const disabled = !canAnswer || pending || photos.processing;
+  const media = useMemo<ComposerMediaProps>(
+    () => ({
+      supported: mediaSupported,
+      attachments,
+      processing: photos.processing,
+      onPick: photos.pickPhotos,
+      onAdd: photos.addPickedPhotos,
+      onPasteNative: photos.pasteNativeImages,
+      onRemove: removeAttachment,
+      onError: photos.reportError,
+    }),
+    [
+      attachments,
+      mediaSupported,
+      photos.addPickedPhotos,
+      photos.pasteNativeImages,
+      photos.pickPhotos,
+      photos.processing,
+      photos.reportError,
+      removeAttachment,
+    ],
+  );
   const composerState = useMemo<ComposerState>(
     () => ({
       composer,
@@ -403,6 +882,7 @@ function OptionAnswer({
       pending,
       onChangeText: setComposerText,
       onClose: closeComposer,
+      media,
     }),
     [
       canAnswer,
@@ -410,6 +890,7 @@ function OptionAnswer({
       composer,
       draft.composerOpenedHere,
       draft.composerResetKey,
+      media,
       pending,
       setComposerText,
       text,
@@ -515,6 +996,7 @@ function SelectionActions({
           label="your selection"
           open={open}
           disabled={!composerState.canAnswer}
+          supportsMedia={composerState.media.supported}
           onPress={onOpenNote}
           testID={`${testIDPrefix}-add-note-${question.id}`}
         />
@@ -531,6 +1013,7 @@ function SelectionActions({
           canAnswer={composerState.canAnswer}
           pending={composerState.pending}
           onChangeText={composerState.onChangeText}
+          media={composerState.media}
           testID={`${testIDPrefix}-note-${question.id}`}
         />
       ) : null}
@@ -603,6 +1086,7 @@ function OtherAnswerFooter({
           onChangeText={composerState.onChangeText}
           onSend={onSendOther}
           onCancel={composerState.onClose}
+          media={composerState.media}
           testID={`${testIDPrefix}-other-answer-${question.id}`}
         />
       ) : null}
@@ -651,6 +1135,7 @@ function OptionWithNote({
           label={answerName(option)}
           open={open}
           disabled={!composerState.canAnswer}
+          supportsMedia={composerState.media.supported}
           onPress={openNote}
           testID={`${testIDPrefix}-add-note-${question.id}-${option.id}`}
         />
@@ -690,6 +1175,7 @@ function OptionNoteBox({
       onChangeText={composerState.onChangeText}
       onSend={onSendNote}
       onCancel={composerState.onClose}
+      media={composerState.media}
       testID={`${testIDPrefix}-note-${question.id}-${option.id}`}
     />
   );
@@ -973,6 +1459,24 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
   }),
   deleteButtonDisabled: { opacity: 0.45 },
+  attachPhotoButton: {
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    ...(isWeb ? { userSelect: "none" as const } : {}),
+    _web: { color: theme.colors.foregroundMuted },
+  },
+  attachPhotoButtonDesktop: { width: 32, height: 32 },
+  attachPhotoButtonTouch: { width: 44, height: 44 },
+  attachPhotoButtonHoverable: hoverStyle({
+    backgroundColor: theme.colors.surface2,
+    color: theme.colors.foreground,
+  }),
+  attachPhotoButtonSidebarHoverable: hoverStyle({
+    backgroundColor: theme.colors.surfaceSidebarHover,
+    color: theme.colors.foreground,
+  }),
   optionList: { gap: theme.spacing[0.5] },
   // Non-clickable hover container that visually groups each option button, its preview thumbnail,
   // and its description as one clear row without making empty space a click target.
@@ -1018,6 +1522,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "flex-end",
     gap: theme.spacing[2],
+  },
+  composerLeading: {
+    marginRight: "auto",
+  },
+  composerAttachOnly: {
+    flexDirection: "row",
+    alignItems: "center",
   },
   optionCheckWrap: { flex: 1, minWidth: 0, gap: theme.spacing[0.5] },
   checkRow: {

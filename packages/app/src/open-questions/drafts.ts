@@ -1,5 +1,37 @@
+import { QUESTION_ANSWER_MAX_ATTACHMENTS } from "@getpaseo/protocol/agent-questions";
 import { useCallback, useId, useRef } from "react";
 import { create } from "zustand";
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
+import { deleteAttachments } from "@/attachments/service";
+import type { AttachmentMetadata } from "@/attachments/types";
+
+const EMPTY_ATTACHMENTS: AttachmentMetadata[] = [];
+const draftRetainers = new Map<string, () => void>();
+
+function retainDraftAttachment(questionId: string, attachmentId: string): void {
+  const key = `${questionId}:${attachmentId}`;
+  if (draftRetainers.has(key)) return;
+  draftRetainers.set(key, retainAttachmentForGarbageCollection(attachmentId));
+}
+
+function releaseDraftAttachment(questionId: string, attachmentId: string): void {
+  const key = `${questionId}:${attachmentId}`;
+  const release = draftRetainers.get(key);
+  if (!release) return;
+  draftRetainers.delete(key);
+  release();
+}
+
+function disposeDraftAttachments(
+  questionId: string,
+  attachments: readonly AttachmentMetadata[] | undefined,
+): void {
+  if (!attachments?.length) return;
+  for (const attachment of attachments) {
+    releaseDraftAttachment(questionId, attachment.id);
+  }
+  void deleteAttachments(attachments);
+}
 
 /**
  * Unsent answers, shared by every card that shows the same question. The left sidebar and the
@@ -39,6 +71,8 @@ export interface QuestionDraft {
   composerText?: TextField;
   /** The card that opened the box; only it takes the cursor. */
   composerOpener?: string;
+  /** Unsent local photos attached to this question's reply. */
+  attachments?: AttachmentMetadata[];
 }
 
 interface DraftStore {
@@ -55,6 +89,16 @@ export const useQuestionDraftStore = create<DraftStore>((set) => ({
 }));
 
 export const EVERY_CARD = "*";
+
+/** Releases and deletes any unsent draft images for a question after a successful answer. */
+export function clearQuestionDraftAttachments(questionId: string): void {
+  const current = useQuestionDraftStore.getState().drafts[questionId]?.attachments;
+  if (!current?.length) return;
+  useQuestionDraftStore
+    .getState()
+    .update(questionId, (draft) => ({ ...draft, attachments: undefined }));
+  disposeDraftAttachments(questionId, current);
+}
 
 function nextField(previous: TextField | undefined, value: string, writer: string): TextField {
   return { value, writer, version: (previous?.version ?? 0) + 1 };
@@ -94,20 +138,31 @@ export function useQuestionDraft(questionId: string, recommended: string) {
     [questionId, update],
   );
   const setComposer = useCallback(
-    (change: (current: DraftComposer) => DraftComposer) =>
+    (change: (current: DraftComposer) => DraftComposer) => {
+      let clearedAttachments: AttachmentMetadata[] | undefined;
       update(questionId, (current) => {
         const composer = change(current.composer ?? null);
         if (sameComposer(composer, current.composer ?? null)) return current;
-        // Moving to another box keeps the words typed so far; closing a box clears them everywhere.
+        // Moving to another box keeps the words and photos added so far; closing clears them everywhere.
+        if (composer === null && current.attachments?.length) {
+          clearedAttachments = current.attachments;
+        }
         return {
           ...current,
           composer,
           composerOpener: me,
           ...(composer === null
-            ? { composerText: nextField(current.composerText, "", EVERY_CARD) }
+            ? {
+                composerText: nextField(current.composerText, "", EVERY_CARD),
+                attachments: undefined,
+              }
             : {}),
         };
-      }),
+      });
+      if (clearedAttachments?.length) {
+        disposeDraftAttachments(questionId, clearedAttachments);
+      }
+    },
     [me, questionId, update],
   );
   const setComposerText = useCallback(
@@ -119,6 +174,48 @@ export function useQuestionDraft(questionId: string, recommended: string) {
       ),
     [me, questionId, update],
   );
+  const addAttachments = useCallback(
+    (incoming: readonly AttachmentMetadata[]) => {
+      if (incoming.length === 0) return;
+      let overflow: AttachmentMetadata[] = [];
+      update(questionId, (current) => {
+        const existing = current.attachments ?? [];
+        const existingIds = new Set(existing.map((item) => item.id));
+        const unique = incoming.filter((item) => !existingIds.has(item.id));
+        const room = Math.max(0, QUESTION_ANSWER_MAX_ATTACHMENTS - existing.length);
+        const accepted = unique.slice(0, room);
+        overflow = unique.slice(room);
+        for (const item of accepted) {
+          retainDraftAttachment(questionId, item.id);
+        }
+        if (accepted.length === 0) return current;
+        return { ...current, attachments: [...existing, ...accepted] };
+      });
+      if (overflow.length > 0) {
+        void deleteAttachments(overflow);
+      }
+    },
+    [questionId, update],
+  );
+  const removeAttachment = useCallback(
+    (attachmentId: string) => {
+      let removed: AttachmentMetadata | undefined;
+      update(questionId, (current) => {
+        const existing = current.attachments ?? [];
+        removed = existing.find((item) => item.id === attachmentId);
+        if (!removed) return current;
+        const remaining = existing.filter((item) => item.id !== attachmentId);
+        return { ...current, attachments: remaining.length > 0 ? remaining : undefined };
+      });
+      if (removed) {
+        disposeDraftAttachments(questionId, [removed]);
+      }
+    },
+    [questionId, update],
+  );
+  const clearAttachments = useCallback(() => {
+    clearQuestionDraftAttachments(questionId);
+  }, [questionId]);
 
   const composer = draft.composer ?? null;
   return {
@@ -133,6 +230,10 @@ export function useQuestionDraft(questionId: string, recommended: string) {
     composerOpenedHere: draft.composerOpener === me,
     composerResetKey: `${composerKey(composer)}:${composerVersion}`,
     setComposerText,
+    attachments: draft.attachments ?? EMPTY_ATTACHMENTS,
+    addAttachments,
+    removeAttachment,
+    clearAttachments,
   };
 }
 

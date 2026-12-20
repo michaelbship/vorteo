@@ -1,5 +1,13 @@
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
-import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
@@ -14,10 +22,13 @@ import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-si
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { useHosts } from "@/runtime/host-runtime";
 import { useShallow } from "zustand/shallow";
+import { usePanelStore } from "@/stores/panel-store";
+import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
@@ -29,18 +40,70 @@ import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expand
 import { clearQuestionFocusRequest, useQuestionFocusRequest } from "./focus-request";
 import { ApprovalItem } from "./approval-item";
 import {
+  collectGlobalOpenQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
   globalOpenQuestionCount,
+  selectNextGlobalQuestionTarget,
+  type NextGlobalQuestionTarget,
   type QuestionHostInput,
   type ThreadApproval,
   type ThreadQuestions,
 } from "./global-model";
 import { InstallationUpdateItem, useInstallationUpdate } from "./installation-update";
+import { onGlobalQuestionsExpanded, onGoToThreadFromGlobal } from "./single-slot";
 
 const HEADING_ICON = <TaskCardIcon kind="question" size={14} />;
 const ThemedMaximize = withUnistyles(Maximize2);
+const ThemedArrowUpRight = withUnistyles(ArrowUpRight);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+/**
+ * 1-click quick pill rendered as a DOM sibling (never nested inside another button).
+ * Jumps directly to the oldest-waiting FIFO question thread and opens its thread question card.
+ */
+function SidebarNextQuestionPill({
+  target,
+  onPress,
+}: {
+  target: NextGlobalQuestionTarget;
+  onPress: () => void;
+}) {
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation?.();
+      onPress();
+    },
+    [onPress],
+  );
+  const label = target.kind === "question" ? "Open next question" : "Open next approval";
+  const pillStyle = useMemo(() => [styles.nextQuestionPill, styles.nextQuestionPillHoverable], []);
+  return (
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          onPress={handlePress}
+          style={pillStyle}
+          accessibilityRole="button"
+          accessibilityLabel={`${label}: ${target.threadTitle}`}
+          testID="global-open-questions-next"
+        >
+          <Text style={styles.nextQuestionPillText} numberOfLines={1}>
+            Next
+          </Text>
+          {isWeb ? (
+            <ArrowUpRight size={11} color="currentColor" />
+          ) : (
+            <ThemedArrowUpRight size={11} uniProps={mutedIcon} />
+          )}
+        </PressHighlight>
+      </TooltipTrigger>
+      <TooltipContent side="top" offset={6}>
+        <TooltipText label={label} description={`${target.threadTitle} — ${target.summary}`} />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 /** Compact sidebar-row icon action matching the New Workspace / Focus buttons above. */
 function SidebarExpandQuestionsButton({ onPress }: { onPress: () => void }) {
@@ -167,6 +230,7 @@ function ModalQuestionContext({
 }) {
   const openInThread = useCallback(
     (target: AgentQuestion) => {
+      onGoToThreadFromGlobal();
       onBeforeNavigate();
       openConversationTarget(
         {
@@ -315,12 +379,54 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     return () => setTrailingContentShown(false);
   }, [hasUpdate, setTrailingContentShown]);
   const count = globalOpenQuestionCount(threads, approvals);
+  const isCompact = useIsCompactFormFactor();
+  const globalExpanded = usePanelStore(
+    (state) =>
+      state.supportingCardExpanded.globalQuestions ?? SUPPORTING_CARD_DEFAULTS.globalQuestions,
+  );
+  const prevGlobalExpandedRef = useRef<boolean | null>(null);
+  // Desktop: opening this card closes the thread's question card, so only one stays open.
+  useEffect(() => {
+    const previous = prevGlobalExpandedRef.current;
+    prevGlobalExpandedRef.current = globalExpanded;
+    if (previous === false && globalExpanded) {
+      onGlobalQuestionsExpanded({ isCompact });
+    }
+  }, [globalExpanded, isCompact]);
   const [modalOpen, setModalOpen] = useState(false);
   const openModal = useCallback(() => setModalOpen(true), []);
   const closeModal = useCallback(() => setModalOpen(false), []);
+  // The oldest waiting question across threads, or else the first waiting approval.
+  const nextTarget = useMemo(
+    () => selectNextGlobalQuestionTarget(collectGlobalOpenQuestions(threads), approvals),
+    [threads, approvals],
+  );
+  const openNextQuestion = useCallback(() => {
+    if (!nextTarget) return;
+    onGoToThreadFromGlobal();
+    onBeforeNavigate?.();
+    openConversationTarget(
+      {
+        serverId: nextTarget.serverId,
+        agentId: nextTarget.agentId,
+        kind: nextTarget.kind,
+        id: nextTarget.id,
+        seq: nextTarget.seq,
+        epoch: nextTarget.epoch,
+      },
+      navigateToAgent,
+    );
+  }, [nextTarget, onBeforeNavigate]);
   const headerActions = useMemo(
-    () => <SidebarExpandQuestionsButton onPress={openModal} />,
-    [openModal],
+    () => (
+      <>
+        {nextTarget ? (
+          <SidebarNextQuestionPill target={nextTarget} onPress={openNextQuestion} />
+        ) : null}
+        <SidebarExpandQuestionsButton onPress={openModal} />
+      </>
+    ),
+    [nextTarget, openNextQuestion, openModal],
   );
   if (count === 0 && !update) return null;
   return (
@@ -515,6 +621,27 @@ function QuestionContext({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  nextQuestionPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    height: 22,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.full,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface2,
+    flexShrink: 0,
+  },
+  nextQuestionPillHoverable: hoverStyle({
+    borderColor: theme.colors.borderAccent,
+    backgroundColor: theme.colors.surface3,
+  }),
+  nextQuestionPillText: {
+    color: theme.colors.foreground,
+    fontSize: 11,
+    fontWeight: theme.fontWeight.medium,
+  },
   trailingUpdate: { flexShrink: 0 },
   origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   originText: { flex: 1, minWidth: 0 },
