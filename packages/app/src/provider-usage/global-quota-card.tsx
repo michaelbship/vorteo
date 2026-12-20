@@ -5,7 +5,6 @@ import { withUnistyles } from "react-native-unistyles";
 import { GlobalCard } from "@/components/sidebar/global-card-shell";
 import type { Theme } from "@/styles/theme";
 import { useUsageHostId } from "@/usage/hosts";
-import { useOpenUsageScreen } from "@/usage/sidebar-item";
 import { attentionCount, quotaAccounts } from "./global-quota";
 import { QuotaAccountList } from "./quota-account-list";
 import { QuotaFooter } from "./quota-footer";
@@ -29,7 +28,6 @@ export function GlobalQuotaCard() {
   // Readings refresh every minute, so minute-precision countdowns only need the render time.
   const now = useMemo(() => (view.kind === "ready" ? Date.now() : 0), [view]);
   const accounts = useMemo(() => quotaAccounts(view, now), [view, now]);
-  const openUsage = useOpenUsageScreen();
   if (accounts.length === 0) return null;
   const attention = attentionCount(accounts);
   const countLabel =
@@ -46,7 +44,7 @@ export function GlobalQuotaCard() {
       testID="global-quota-card"
     >
       <QuotaAccountList accounts={accounts} serverId={serverId} view={view} now={now} />
-      <QuotaFooter view={view} onOpenUsage={openUsage} />
+      <QuotaFooter view={view} />
     </GlobalCard>
   );
 }

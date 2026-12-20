@@ -14,6 +14,21 @@ const accountOrder = new Intl.Collator("en", {
   sensitivity: "base",
 });
 
+/**
+ * The order accounts appear in the profile selector: by display name, with numbers compared as
+ * numbers so "Codex 2" precedes "Codex 10", then by provider ID. Other account lists reuse it so
+ * an account sits in the same place everywhere.
+ */
+export function compareAccounts(
+  left: { label: string; provider: string },
+  right: { label: string; provider: string },
+): number {
+  return (
+    accountOrder.compare(left.label, right.label) ||
+    accountOrder.compare(left.provider, right.provider)
+  );
+}
+
 export interface AccountPresets {
   provider: string;
   label: string;
@@ -80,11 +95,7 @@ export function accountPresets(input: {
   const query = input.query.trim().toLowerCase();
   // Daemons register the same accounts in different orders. Display names provide
   // a shared ordering even when environment-local provider IDs differ.
-  const orderedGroups = [...groups.values()].sort(
-    (left, right) =>
-      accountOrder.compare(left.label, right.label) ||
-      accountOrder.compare(left.provider, right.provider),
-  );
+  const orderedGroups = [...groups.values()].sort(compareAccounts);
   return orderedGroups.filter((group) => {
     const models = input.entries?.find((entry) => entry.provider === group.provider)?.models;
     const catalogTerms =
