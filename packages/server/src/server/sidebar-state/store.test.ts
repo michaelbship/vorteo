@@ -2,6 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { SidebarStateSchema } from "@getpaseo/protocol/sidebar-state";
 import { SidebarStateStore } from "./store.js";
 
 const directories: string[] = [];
@@ -597,6 +598,119 @@ test("reconcileWithRegistries leaves keys it does not know untouched", async () 
   ]);
   expect(cleaned.state?.childOrder?.["folder:fld_a"]).toEqual(["thread:thr_1"]);
   expect(cleaned.state?.childOrder?.["tree:thr_2"]).toEqual(["thread:thr_3"]);
+});
+
+// Every stored key that the folder sidebar added. The guard below fails when the protocol gains a
+// key that is in neither list, so a new key is sorted before the clean-up meets it.
+const SIDEBAR_KEYS_BEFORE_FOLDER_TREE = new Set([
+  "projectOrder",
+  "pinnedWorkspaceOrder",
+  "workspaceOrderByProject",
+  "collapsedProjects",
+  "collapsedWorkspaceGroups",
+  "collapsedPinned",
+  "groupMode",
+  "hostFilters",
+  "projectFilters",
+  "labelFilters",
+  "sidebarFolders",
+  "itemFolder",
+  "childOrder",
+  "collapsedFolders",
+]);
+const FOLDER_TREE_KEYS = [
+  "folderPlaces",
+  "startingPlaces",
+  "folderForward",
+  "treeFolders",
+  "treeOrder",
+  "treeCollapsed",
+  "treePinned",
+  "treeArchived",
+  "treeSetup",
+  "sidebarViewMode",
+] as const;
+
+test("the startup clean-up keeps every folder-tree key as stored", async () => {
+  expect(
+    Object.keys(SidebarStateSchema.shape).filter(
+      (key) => !SIDEBAR_KEYS_BEFORE_FOLDER_TREE.has(key),
+    ),
+  ).toEqual([...FOLDER_TREE_KEYS]);
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-tree-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const serverId = "srv_host";
+  const liveProjectKey = `host:${serverId}:/projects/app`;
+  const deletedProjectKey = `host:${serverId}:/projects/gone`;
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const tree = {
+    folderPlaces: {
+      "p:app": { serverId, path: "/projects/app" },
+      fld_gone: { serverId, path: "/projects/gone" },
+    },
+    startingPlaces: { [serverId]: { path: "/projects" }, srv_other: { path: "/work" } },
+    folderForward: { fld_old: "p:app", fld_older: null },
+    treeFolders: {
+      "p:app": { id: "p:app", name: "app", parentId: null, createdAt },
+      "p:gone": { id: "p:gone", name: "gone", parentId: null, createdAt },
+      fld_kitchen: { id: "fld_kitchen", name: "Kitchen", parentId: "p:app", createdAt },
+    },
+    treeOrder: {
+      root: ["folder:p:app", "folder:p:gone", `thread:${serverId}:thr_top`],
+      "folder:p:app": ["folder:fld_kitchen", `thread:${serverId}:thr_app`],
+      "folder:p:gone": [`thread:${serverId}:thr_gone`],
+      "folder:fld_kitchen": ["thread:srv_other:thr_remote"],
+    },
+    treeCollapsed: { "p:gone": true, fld_kitchen: false },
+    treePinned: { fld_kitchen: true },
+    treeArchived: { "p:gone": { at: createdAt, threads: [`thread:${serverId}:thr_gone`] } },
+    treeSetup: { [serverId]: { at: createdAt }, srv_other: { at: createdAt } },
+    sidebarViewMode: "folders",
+  };
+  await writeFile(
+    file,
+    JSON.stringify({
+      revision: 3,
+      state: {
+        projectOrder: [liveProjectKey, deletedProjectKey],
+        pinnedWorkspaceOrder: [],
+        workspaceOrderByProject: { [deletedProjectKey]: [`${serverId}:wks_gone`] },
+        collapsedProjects: { [deletedProjectKey]: true },
+        collapsedWorkspaceGroups: {},
+        collapsedPinned: false,
+        groupMode: "project" as const,
+        hostFilters: [],
+        projectFilters: [],
+        labelFilters: [],
+        ...tree,
+      },
+    }),
+  );
+  const store = new SidebarStateStore(file, { now: () => new Date("2026-12-20T00:00:00.000Z") });
+  const cleaned = await store.reconcileWithRegistries({
+    serverId,
+    projects: [
+      {
+        projectId: "prj_app",
+        rootPath: "/projects/app",
+        kind: "directory",
+        displayName: "app",
+        projectKey: liveProjectKey,
+        createdAt,
+        updatedAt: createdAt,
+        archivedAt: null,
+      },
+    ],
+    workspaces: [],
+  });
+
+  // The clean-up ran: it pruned the deleted project from today's lists.
+  expect(cleaned.revision).toBe(4);
+  expect(cleaned.state?.projectOrder).toEqual([liveProjectKey]);
+  for (const key of FOLDER_TREE_KEYS) expect(cleaned.state?.[key]).toEqual(tree[key]);
+  expect((await new SidebarStateStore(file).read()).state).toEqual(cleaned.state);
 });
 
 test("a file written with places and forwards is read back whole", async () => {
