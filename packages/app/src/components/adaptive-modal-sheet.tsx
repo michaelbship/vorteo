@@ -98,6 +98,9 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[6],
     pointerEvents: "auto" as const,
   },
+  desktopOverlayCompact: {
+    padding: theme.spacing[3],
+  },
   desktopOverlayEnd: {
     alignItems: "flex-end",
     justifyContent: "flex-start",
@@ -610,8 +613,16 @@ export interface AdaptiveModalSheetProps {
   desktopPlacement?: "center" | "end";
   /** Bound an author-owned list without changing content-sized first-party dialogs. */
   desktopHeight?: DimensionValue;
+  /**
+   * Outer shade margin around the centered desktop card. "compact" trims the margin
+   * so media dialogs fill almost the entire viewport while keeping the shaded frame and
+   * rounded corners, and lets `desktopHeight` exceed the card's usual height limit.
+   */
+  desktopEdgePadding?: "default" | "compact";
   /** Whether the host supplies the scroll container. Caller-owned lists still share sheet gestures. */
   scrollable?: boolean;
+  /** Whether dragging the sheet body pans the compact bottom sheet. Turn off for zoomable canvases. */
+  enableContentPanningGesture?: boolean;
   onScroll?: ScrollViewProps["onScroll"];
   presentation?: "push" | "replace";
   /** Full body viewport below the header, including space beyond the content. */
@@ -737,8 +748,10 @@ export function AdaptiveModalSheet({
   testID,
   desktopMaxWidth,
   desktopHeight,
+  desktopEdgePadding = "default",
   desktopPlacement,
   scrollable = true,
+  enableContentPanningGesture = true,
   onScroll,
   presentation,
   contentStyle,
@@ -791,13 +804,16 @@ export function AdaptiveModalSheet({
       styles.desktopCard,
       placementStyles(desktopPlacement).card,
       desktopHeight != null && { height: desktopHeight },
+      // Only full-window media dialogs may grow past the card's usual height limit.
+      desktopHeight != null && desktopEdgePadding === "compact" && { maxHeight: desktopHeight },
       desktopMaxWidth != null && { maxWidth: desktopMaxWidth },
     ],
-    [desktopMaxWidth, desktopHeight, desktopPlacement],
+    [desktopEdgePadding, desktopMaxWidth, desktopHeight, desktopPlacement],
   );
   const desktopOverlayStyle = useMemo(
     () => [
       styles.desktopOverlay,
+      desktopEdgePadding === "compact" && styles.desktopOverlayCompact,
       placementStyles(desktopPlacement).overlay,
       isWeb && {
         zIndex: modalLayer,
@@ -807,7 +823,7 @@ export function AdaptiveModalSheet({
         transitionTimingFunction: "ease",
       },
     ],
-    [desktopPlacement, isWebClosing, modalLayer],
+    [desktopEdgePadding, desktopPlacement, isWebClosing, modalLayer],
   );
 
   const handleOverlayKeyDown = useCallback(
@@ -857,6 +873,7 @@ export function AdaptiveModalSheet({
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
         enablePanDownToClose
+        enableContentPanningGesture={enableContentPanningGesture}
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior="extend"
