@@ -7308,18 +7308,11 @@ describe("preset fence (#360)", () => {
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 
-  // Rows F3 and F6 to F9 of the filing table in thread-folder-filing.ts. The tool's input schema
-  // refuses the F9 cases before parseFolderIdArgument, which guards callers that skip the schema.
+  // Row F3 of the filing table in thread-folder-filing.ts, on update_agent. Row F6: the tool has
+  // no folderId, so an existing thread is filed only by the owner's app.
   async function updateAgentAs(caller: string, args: Record<string, unknown>) {
     const { agentManager, agentStorage, spies } = createTestDeps();
-    const all: Record<string, ManagedAgent> = {
-      ...agents,
-      helper: {
-        ...thread("helper", {}),
-        createdByAgentId: "supervisor",
-      } as unknown as ManagedAgent,
-    };
-    spies.agentManager.getAgent.mockImplementation((id: string) => all[id] ?? null);
+    spies.agentManager.getAgent.mockImplementation((id: string) => agents[id] ?? null);
     spies.agentManager.updateAgentMetadata.mockResolvedValue({ labelWriteSkipped: false });
     const server = await createAgentMcpServer({
       agentManager,
@@ -7331,66 +7324,39 @@ describe("preset fence (#360)", () => {
     return { call: registeredTool(server, "update_agent").handler(args), spies };
   }
 
-  it.each([
-    ["F6: an agent files itself", "supervisor", "f1"],
-    ["F6: an agent files a thread it created", "helper", "f1"],
-    ["F6: an agent moves itself to the top", "supervisor", ""],
-  ] as const)("%s", async (_name, agentId, folderId) => {
-    const { call, spies } = await updateAgentAs("supervisor", { agentId, folderId });
-    await call;
-    expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalledWith(
-      agentId,
-      expect.objectContaining({ labels: { "vorteo.folder-id": folderId } }),
-    );
+  it("F3: an agent sends the folder label in labels", async () => {
+    const { call, spies } = await updateAgentAs("supervisor", {
+      agentId: "supervisor",
+      labels: { "vorteo.folder-id": "f1" },
+    });
+    await expect(call).rejects.toThrow("set only by the daemon");
+    expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 
+  // Row F9, on create_agent. The tool's schema sets no limit, so parseFolderIdArgument decides.
   it.each([
-    [
-      "F3: an agent sends the folder label in labels",
-      "supervisor",
-      { agentId: "supervisor", labels: { "vorteo.folder-id": "f1" } },
-      "set only by the daemon",
-    ],
-    [
-      "F7: an agent files a thread it did not create",
-      "supervisor",
-      { agentId: "other", folderId: "f1" },
-      "only yourself or a thread you created",
-    ],
-    [
-      "F7: an agent files a thread only a label calls its child",
-      "supervisor",
-      { agentId: "child", folderId: "f1" },
-      "only yourself or a thread you created",
-    ],
-    [
-      "F7: an agent files a thread that does not exist",
-      "supervisor",
-      { agentId: "missing", folderId: "f1" },
-      "only yourself or a thread you created",
-    ],
-    [
-      "F8: the caller is not a loaded thread",
-      "ghost",
-      { agentId: "ghost", folderId: "f1" },
-      "is not running",
-    ],
-    [
-      "F9: folderId is longer than 200 characters",
-      "supervisor",
-      { agentId: "supervisor", folderId: "f".repeat(201) },
-      "200 characters",
-    ],
-    [
-      "F9: folderId is not a string",
-      "supervisor",
-      { agentId: "supervisor", folderId: 7 },
-      "string",
-    ],
-  ] as const)("%s", async (_name, caller, args, refusal) => {
-    const { call, spies } = await updateAgentAs(caller, args);
-    await expect(call).rejects.toThrow(refusal);
-    expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
+    ["F9: folderId is longer than 200 characters", "f".repeat(201), "200 characters"],
+    ["F9: folderId is not a string", 7, "string"],
+  ] as const)("%s", async (_name, folderId, refusal) => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const caller = { ...thread("other", {}), cwd: REPO_CWD, workspaceId: "wks_other" };
+    spies.agentManager.getAgent.mockReturnValue(caller as unknown as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: "other",
+    });
+    await expect(
+      registeredTool(server, "create_agent").handler({
+        title: "Helper",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+        folderId,
+      }),
+    ).rejects.toThrow(refusal);
+    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
   });
 
   it("F4: a subagent takes the folder its starter was last saved in, not a filing that failed", async () => {
