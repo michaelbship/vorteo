@@ -6,6 +6,8 @@ export interface MergeMove {
   agentId: string;
   from: string;
   to: string;
+  /** The moving thread that started this one; it is not moved when that one is not. */
+  startedBy?: string;
 }
 
 export type MergePlan =
@@ -56,7 +58,16 @@ export function planMerge(input: PlanMergeInput): MergePlan {
     depth: countMovingParents(move.agentId, movingParents),
   }));
   byDepth.sort((left, right) => left.depth - right.depth);
-  return { kind: "plan", keep, moves: byDepth.map(({ move }) => move), emptied };
+  const ordered: MergeMove[] = [];
+  for (const { move } of byDepth) {
+    const startedBy = movingParents.get(move.agentId);
+    ordered.push(
+      startedBy === undefined
+        ? move
+        : { agentId: move.agentId, from: move.from, to: move.to, startedBy },
+    );
+  }
+  return { kind: "plan", keep, moves: ordered, emptied };
 }
 
 type PlannedMerge = Extract<MergePlan, { kind: "plan" }>;
@@ -67,13 +78,35 @@ export function samePlan(left: PlannedMerge, right: PlannedMerge): boolean {
   if (left.moves.length !== right.moves.length) return false;
   return left.moves.every((move, index) => {
     const other = right.moves[index];
-    return move.agentId === other.agentId && move.from === other.from && move.to === other.to;
+    return (
+      move.agentId === other.agentId &&
+      move.from === other.from &&
+      move.to === other.to &&
+      move.startedBy === other.startedBy
+    );
   });
+}
+
+/** COMPAT(agentMove): only a Host that advertises it moves threads between records. */
+export function hostMovesThreads(features: { agentMove?: boolean } | null | undefined): boolean {
+  return features?.agentMove === true;
 }
 
 interface ArchiveRecord {
   id: string;
   archivingAt: string | null;
+  protected?: boolean;
+  standing?: boolean;
+  setupStatus?: string | null;
+  scripts: readonly { lifecycle: string }[];
+}
+
+// Busy or held records are never offered as empty. Open terminals cannot be seen from here;
+// the confirmation says they close.
+function isIdleUnheldRecord(record: ArchiveRecord): boolean {
+  if (record.protected === true || record.standing === true) return false;
+  if (record.setupStatus === "running") return false;
+  return !record.scripts.some((script) => script.lifecycle === "running");
 }
 
 interface ArchiveEmptyRecordInput {
@@ -85,6 +118,6 @@ interface ArchiveEmptyRecordInput {
 export function mayArchiveEmptyRecord(input: ArchiveEmptyRecordInput): boolean {
   const { node, record, hasUnarchivedThread } = input;
   if (!node || !record || node.kind === "worktree") return false;
-  if (record.archivingAt || hasUnarchivedThread) return false;
+  if (record.archivingAt || hasUnarchivedThread || !isIdleUnheldRecord(record)) return false;
   return node.recordIds.indexOf(record.id) > 0;
 }

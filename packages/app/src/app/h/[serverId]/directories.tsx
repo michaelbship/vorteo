@@ -7,7 +7,12 @@ export default function HostDirectoriesRoute() {
   const serverId = useHostRouteServerId();
   return (
     <HostRouteBootstrapBoundary>
-      {serverId ? <DirectoriesScreen serverId={serverId} /> : <StartupSplashScreen />}
+      {/* Keyed so a switch to another Host starts with fresh feedback and no action in flight. */}
+      {serverId ? (
+        <DirectoriesScreen key={serverId} serverId={serverId} />
+      ) : (
+        <StartupSplashScreen />
+      )}
     </HostRouteBootstrapBoundary>
   );
 }

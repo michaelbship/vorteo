@@ -24,6 +24,13 @@ export const DIRECTORY_WORDS = {
   changed: "This directory changed. Check the list and try again.",
   loadingDirectory: "Wait for the directory to finish loading, then try again.",
   updatingDirectory: "Updating directory…",
+  archiveTerminalsClose: "Any open terminals in it close.",
+  starterNotMoved: "Not moved, because the thread that started it was not moved.",
+  stoppedDisconnected: "Not moved: the Host disconnected.",
+  updateHostToMerge: "Update this Host to merge directory records.",
+  nothingMoved: "No thread was moved.",
+  noDirectories: "No directories yet.",
+  loading: "Loading directories…",
 };
 
 export function threadCount(count: number): string {

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { mayArchiveEmptyRecord, planMerge, samePlan, type MergePlan } from "./merge-plan";
+import {
+  hostMovesThreads,
+  mayArchiveEmptyRecord,
+  planMerge,
+  samePlan,
+  type MergePlan,
+} from "./merge-plan";
 
 describe("planMerge", () => {
   it("P1 moves a starter before its subagent, both to the oldest record", () => {
@@ -17,7 +23,7 @@ describe("planMerge", () => {
       keep: "keep",
       moves: [
         { agentId: "starter", from: "secondary", to: "keep" },
-        { agentId: "helper", from: "secondary", to: "keep" },
+        { agentId: "helper", from: "secondary", to: "keep", startedBy: "starter" },
       ],
       emptied: ["secondary", "third"],
     });
@@ -98,7 +104,7 @@ describe("samePlan", () => {
 describe("mayArchiveEmptyRecord", () => {
   const emptyRecord = {
     node: { kind: "directory" as const, recordIds: ["keep", "secondary"] },
-    record: { id: "secondary", archivingAt: null },
+    record: { id: "secondary", archivingAt: null, scripts: [{ lifecycle: "stopped" }] },
     hasUnarchivedThread: false,
   };
 
@@ -126,5 +132,26 @@ describe("mayArchiveEmptyRecord", () => {
 
   it("P9 allows archive for a visible, secondary, empty directory record", () => {
     expect(mayArchiveEmptyRecord(emptyRecord)).toBe(true);
+  });
+
+  it("never offers a protected, standing or busy record as empty", () => {
+    const busyOrHeld = [
+      { ...emptyRecord.record, protected: true },
+      { ...emptyRecord.record, standing: true },
+      { ...emptyRecord.record, scripts: [{ lifecycle: "running" }] },
+      { ...emptyRecord.record, setupStatus: "running" },
+    ];
+    for (const record of busyOrHeld) {
+      expect(mayArchiveEmptyRecord({ ...emptyRecord, record }), JSON.stringify(record)).toBe(false);
+    }
+  });
+});
+
+describe("hostMovesThreads", () => {
+  it("offers Merge only to a Host that advertises agentMove", () => {
+    expect(hostMovesThreads(undefined)).toBe(false);
+    expect(hostMovesThreads({})).toBe(false);
+    expect(hostMovesThreads({ agentMove: false })).toBe(false);
+    expect(hostMovesThreads({ agentMove: true })).toBe(true);
   });
 });
