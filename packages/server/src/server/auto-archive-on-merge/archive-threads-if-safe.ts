@@ -40,11 +40,16 @@ function liveIsBusy(live: LiveThreadState): boolean {
   );
 }
 
+export interface ThreadRuntimeState {
+  live: LiveThreadState | null | undefined;
+  hasInFlightRun: boolean;
+}
+
 export function isWorkingOrWaiting(
   record: Pick<StoredAgentRecord, "id" | "lastStatus" | "questions" | "persistence">,
-  live: LiveThreadState | null | undefined,
-  hasInFlightRun = false,
+  state: ThreadRuntimeState,
 ): boolean {
+  const { live, hasInFlightRun } = state;
   if (hasInFlightRun || (live && liveIsBusy(live))) {
     return true;
   }
@@ -189,8 +194,10 @@ function threadIsBusy(record: StoredAgentRecord, options: AutoArchiveArchiveOpti
   try {
     const manager = options.agentManager;
     return (
-      isWorkingOrWaiting(record, manager.getAgent(record.id), manager.hasInFlightRun(record.id)) ||
-      hasBusyInternalChild(record.id, options)
+      isWorkingOrWaiting(record, {
+        live: manager.getAgent(record.id),
+        hasInFlightRun: manager.hasInFlightRun(record.id),
+      }) || hasBusyInternalChild(record.id, options)
     );
   } catch {
     return true;
