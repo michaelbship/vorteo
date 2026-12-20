@@ -5553,6 +5553,14 @@ Signed gate receipts protect against forgery by Dev containers. Agents running a
 
 Factory charges GitHub API mutations and private Git pushes against one allowance per authenticated viewer on each daemon. The allowance accounts for known enrolled machines, including paused projects and offline installations. Each daemon maintains its own history.
 
+### Browser tools
+
+Browser automation tools stay off by default until `browserTools.enabled` is turned on in daemon configuration. `browser_new_tab` and `browser_list_tabs` accept an optional `target` (`headless`, `desktop`, a specific `hostId`, or `auto`), prefer the daemon's headless browser over a reconnecting desktop app when `target` is omitted, and report connected hosts and the owning host visibly in each response.
+
+### Computer Use (`computer_*` thread tools)
+
+Threads with attached Nodes gain an owner-only **Computer Use** toggle (`computer_use`) handled directly by `AgentManager` across all providers; agent tools cannot enable it and schedules never inherit it. The Host registers `computer_targets`, `computer_call`, and `computer_stop` through a shared `ComputerUseBroker` that resolves targets by name or ID (`host` or an attached certificate-pinned Node), enforces one active controller per desktop target across threads, records structured audit entries, decodes binary `multipart/form-data` screenshots from `POST /v1/desktop/call` into MCP image blocks, and routes node browser tools (`browser_prepare`, `browser_navigate`, `page`, etc.) when the target Node's local browser automation switch is enabled. Source awaiting publication and live acceptance.
+
 ### Workers (`vorteo-worker` / `vorteo-node`)
 
 Owners can [share pinned Nodes](nodes.md) with current and future direct workers. Detached threads can manage access independently. Revocation reaches live and closed descendants until it meets an independent thread.

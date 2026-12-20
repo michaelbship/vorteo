@@ -16,8 +16,19 @@ export interface BrowserHostClient {
   sendBrowserAutomationRequest(request: BrowserAutomationExecuteRequest): void | Promise<void>;
 }
 
+export interface BrowserHostDescriptor {
+  id: string;
+  hostKind: string;
+  supportedCommands: readonly BrowserAutomationCommandName[];
+}
+
 export interface BrowserToolsExecuteInput {
   command: BrowserAutomationCommand;
+  /**
+   * Optional browser host target for `new_tab` or `list_tabs`: an exact host `id`,
+   * a `hostKind` such as `"headless"` or `"desktop"`, or `"auto"` (default).
+   */
+  target?: string;
   agentId?: string;
   cwd?: string;
   workspaceId?: string;
@@ -110,6 +121,30 @@ export class BrowserToolsBroker {
     return this.clients.size;
   }
 
+  public listHosts(): BrowserHostDescriptor[] {
+    return Array.from(this.clients.values(), ({ client }) => ({
+      id: client.id,
+      hostKind: client.hostKind,
+      supportedCommands: [...client.supportedCommands],
+    }));
+  }
+
+  public getHostForBrowserId(browserId: string): BrowserHostDescriptor | null {
+    const ownerClientId = this.browserHostByBrowserId.get(browserId);
+    if (!ownerClientId) {
+      return null;
+    }
+    const host = this.clients.get(ownerClientId);
+    if (!host) {
+      return null;
+    }
+    return {
+      id: host.client.id,
+      hostKind: host.client.hostKind,
+      supportedCommands: [...host.client.supportedCommands],
+    };
+  }
+
   public async execute(input: BrowserToolsExecuteInput): Promise<BrowserToolsResponsePayload> {
     const requestId = input.requestId ?? this.createRequestId();
 
@@ -133,11 +168,12 @@ export class BrowserToolsBroker {
     if (request.data.command.command === "list_tabs") {
       return this.executeListTabs({
         request: request.data,
+        target: input.target,
         timeoutMs: input.timeoutMs ?? this.defaultTimeoutMs,
       });
     }
 
-    const host = this.selectHostForCommand(request.data.command, requestId);
+    const host = this.selectHostForCommand(request.data.command, requestId, input.target);
     if (!host.ok) {
       return host.payload;
     }
@@ -202,11 +238,18 @@ export class BrowserToolsBroker {
 
   private async executeListTabs(params: {
     request: BrowserAutomationExecuteRequest;
+    target?: string;
     timeoutMs: number;
   }): Promise<BrowserToolsResponsePayload> {
-    const hosts = Array.from(this.clients.values());
-    if (hosts.length === 0) {
+    const allHosts = Array.from(this.clients.values());
+    if (allHosts.length === 0) {
       return this.noBrowserHostFailure(params.request.requestId);
+    }
+
+    const normalizedTarget = normalizeBrowserHostTarget(params.target);
+    const hosts = normalizedTarget ? this.matchHostsByTarget(normalizedTarget) : allHosts;
+    if (hosts.length === 0) {
+      return this.unknownBrowserHostTargetFailure(params.request.requestId, normalizedTarget!);
     }
 
     for (const host of hosts) {
@@ -267,11 +310,26 @@ export class BrowserToolsBroker {
   private selectHostForCommand(
     command: BrowserAutomationCommand,
     requestId: string,
+    target?: string,
   ):
     | { ok: true; value: RegisteredBrowserHost }
     | { ok: false; payload: BrowserToolsResponsePayload } {
     if (command.command === "new_tab") {
-      const host = this.selectMostRecentlyRegisteredHost();
+      const normalizedTarget = normalizeBrowserHostTarget(target);
+      if (normalizedTarget) {
+        const matched = this.matchHostsByTarget(normalizedTarget);
+        const selected = matched.at(-1) ?? null;
+        return selected
+          ? { ok: true, value: selected }
+          : {
+              ok: false,
+              payload:
+                this.clients.size === 0
+                  ? this.noBrowserHostFailure(requestId)
+                  : this.unknownBrowserHostTargetFailure(requestId, normalizedTarget),
+            };
+      }
+      const host = this.selectDefaultHost();
       return host
         ? { ok: true, value: host }
         : { ok: false, payload: this.noBrowserHostFailure(requestId) };
@@ -279,7 +337,7 @@ export class BrowserToolsBroker {
 
     const browserId = getBrowserIdForCommand(command);
     if (!browserId) {
-      const host = this.selectMostRecentlyRegisteredHost();
+      const host = this.selectDefaultHost();
       return host
         ? { ok: true, value: host }
         : { ok: false, payload: this.noBrowserHostFailure(requestId) };
@@ -312,7 +370,7 @@ export class BrowserToolsBroker {
     }
 
     if (this.clients.size === 1) {
-      const host = this.selectMostRecentlyRegisteredHost();
+      const host = this.selectDefaultHost();
       if (host) {
         return { ok: true, value: host };
       }
@@ -332,12 +390,65 @@ export class BrowserToolsBroker {
     };
   }
 
-  private selectMostRecentlyRegisteredHost(): RegisteredBrowserHost | null {
+  /**
+   * Default host order when no explicit target is specified: prefer a headless host over a
+   * desktop host so desktop reconnects do not silently steal background tabs. Within the same
+   * tier, pick the most recently registered host.
+   */
+  private selectDefaultHost(): RegisteredBrowserHost | null {
     let selected: RegisteredBrowserHost | null = null;
+    let selectedPriority = -1;
     for (const host of this.clients.values()) {
-      selected = host;
+      const priority = browserHostDefaultPriority(host.client.hostKind);
+      if (selected === null || priority >= selectedPriority) {
+        selected = host;
+        selectedPriority = priority;
+      }
     }
     return selected;
+  }
+
+  private matchHostsByTarget(target: string): RegisteredBrowserHost[] {
+    const exact = this.clients.get(target);
+    if (exact) {
+      return [exact];
+    }
+    const lower = target.toLowerCase();
+    const exactKindMatches: RegisteredBrowserHost[] = [];
+    for (const host of this.clients.values()) {
+      if (host.client.hostKind.trim().toLowerCase() === lower) {
+        exactKindMatches.push(host);
+      }
+    }
+    if (exactKindMatches.length > 0) {
+      return exactKindMatches;
+    }
+    if (lower === "headless") {
+      return Array.from(this.clients.values()).filter((host) =>
+        isHeadlessHostKind(host.client.hostKind),
+      );
+    }
+    if (lower === "desktop") {
+      return Array.from(this.clients.values()).filter((host) =>
+        isDesktopHostKind(host.client.hostKind),
+      );
+    }
+    return [];
+  }
+
+  private unknownBrowserHostTargetFailure(
+    requestId: string,
+    target: string,
+  ): BrowserToolsResponsePayload {
+    const available = this.listHosts()
+      .map((host) => `${host.hostKind} (${host.id})`)
+      .join(", ");
+    return browserToolsFailure({
+      requestId,
+      code: "browser_no_host",
+      message: `No browser automation host matches target "${target}". Connected browser hosts: ${available}.`,
+      retryable: false,
+    });
   }
 
   private unsupportedCommandFailure(params: {
@@ -468,6 +579,29 @@ function getBrowserIdForCommand(command: BrowserAutomationCommand): string | nul
 function describeBrowserHost(host: RegisteredBrowserHost): string {
   const hostKind = host.client.hostKind.trim();
   return hostKind || "browser host";
+}
+
+function normalizeBrowserHostTarget(target: string | undefined): string | null {
+  const trimmed = target?.trim();
+  if (!trimmed || trimmed.toLowerCase() === "auto") {
+    return null;
+  }
+  return trimmed;
+}
+
+function isHeadlessHostKind(hostKind: string): boolean {
+  return hostKind.trim().toLowerCase().includes("headless");
+}
+
+function isDesktopHostKind(hostKind: string): boolean {
+  return hostKind.trim().toLowerCase().includes("desktop");
+}
+
+function browserHostDefaultPriority(hostKind: string): number {
+  if (isHeadlessHostKind(hostKind)) {
+    return 2;
+  }
+  return 1;
 }
 
 function withBrowserToolsRequestId(
