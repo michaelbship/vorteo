@@ -17,6 +17,7 @@ import {
   persistAttachmentFromDataUrl,
   persistAttachmentFromFileUri,
 } from "@/attachments/service";
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { normalizeNativePastedImages, type NativePastedFile } from "@/composer/native-pasted-image";
 import { Button } from "@/components/ui/button";
@@ -109,11 +110,14 @@ async function persistPickedQuestionPhoto(
 }
 
 function useDraftAnswerPhotos({
+  draftKey,
   enabled,
   disabled,
   attachments,
   addAttachments,
 }: {
+  /** A pick that finishes after the draft key changed deletes its photos instead of adding them. */
+  draftKey: string;
   enabled: boolean;
   disabled: boolean;
   attachments: readonly AttachmentMetadata[];
@@ -132,6 +136,13 @@ function useDraftAnswerPhotos({
       generationRef.current += 1;
     },
     [],
+  );
+
+  useEffect(
+    () => () => {
+      generationRef.current += 1;
+    },
+    [draftKey],
   );
 
   const invalidate = useCallback(() => {
@@ -159,11 +170,14 @@ function useDraftAnswerPhotos({
       setProcessing(true);
       void (async () => {
         const persisted: AttachmentMetadata[] = [];
+        // Each saved photo is held from the moment it lands, so attachment clean-up never takes it.
+        const holds: (() => void)[] = [];
         const isStale = () => !mountedRef.current || generationRef.current !== runGeneration;
         try {
           for (const image of batch) {
             if (isStale()) break;
             const saved = await persistPickedQuestionPhoto(image);
+            holds.push(retainAttachmentForGarbageCollection(saved.id));
             if (isStale()) {
               await deleteAttachments([saved]);
               break;
@@ -195,6 +209,7 @@ function useDraftAnswerPhotos({
           }
           if (!isStale()) reportError(error);
         } finally {
+          for (const release of holds) release();
           processingRef.current = false;
           if (mountedRef.current) setProcessing(false);
         }
@@ -444,6 +459,7 @@ function TextAnswer({
 }: ControlsProps) {
   const recommended = question.recommendedDefault;
   const mediaSupported = useQuestionAnswerMediaSupported(serverId, question.askedBy);
+  const draftKey = questionDraftKey(serverId, question);
   // Shared with every other card showing this question, such as the left sidebar's.
   const {
     text: draft,
@@ -453,9 +469,10 @@ function TextAnswer({
     addAttachments,
     removeAttachment,
     clearAttachments,
-  } = useQuestionDraft(questionDraftKey(serverId, question), recommended);
+  } = useQuestionDraft(draftKey, recommended);
   const setDraft = useCallback((value: string) => setText(value), [setText]);
   const photos = useDraftAnswerPhotos({
+    draftKey,
     enabled: mediaSupported,
     disabled: !canAnswer || pending,
     attachments,
@@ -758,7 +775,8 @@ function OptionAnswer({
   );
   const multi = input?.kind === "multi";
   const mediaSupported = useQuestionAnswerMediaSupported(serverId, question.askedBy);
-  const draft = useQuestionDraft(questionDraftKey(serverId, question), question.recommendedDefault);
+  const draftKey = questionDraftKey(serverId, question);
+  const draft = useQuestionDraft(draftKey, question.recommendedDefault);
   const {
     setSelected,
     setComposer,
@@ -768,6 +786,7 @@ function OptionAnswer({
     removeAttachment,
   } = draft;
   const photos = useDraftAnswerPhotos({
+    draftKey,
     enabled: mediaSupported,
     disabled: !canAnswer || pending,
     attachments,
