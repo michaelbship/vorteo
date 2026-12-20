@@ -52,12 +52,30 @@ interface IconButtonChromeOptions {
 }
 
 /** "sidebar" gives icon actions the sidebar rows' calmer hover and selected fills. */
-export type IconButtonChromeScope = "default" | "header-island" | "sidebar";
+export type IconButtonChromeScope = "default" | "header-island" | "header-hairline" | "sidebar";
+
+export const headerHairlineTargetSize = { width: 44, height: 44 } as const;
+
+/** A theme with a docked frame frames a compact header's buttons; every other theme keeps the islands. */
+export function compactHeaderChromeScope(docked: boolean): IconButtonChromeScope {
+  return docked ? "header-hairline" : "header-island";
+}
 
 const IconButtonChromeContext = createContext<IconButtonChromeScope>("default");
 
 /** A container owns the chrome of its icon actions, including custom menu and badge triggers. */
 export const IconButtonChromeProvider = IconButtonChromeContext.Provider;
+
+export function useIconButtonChromeScope(): IconButtonChromeScope {
+  return useContext(IconButtonChromeContext);
+}
+
+export function iconButtonHairlineFrameStyle(state: IconButtonChromeState): StyleProp<ViewStyle> {
+  return [
+    styles.hairlineFrame,
+    state.pressed || state.open || state.active ? styles.highlighted : null,
+  ];
+}
 
 /** The same state callback works with Pressable, TooltipTrigger, and DropdownMenuTrigger. */
 export function useIconButtonChromeStyle({
@@ -67,12 +85,24 @@ export function useIconButtonChromeStyle({
   round,
   style,
   active,
-}: Omit<IconButtonChromeOptions, "state"> & { active?: boolean }) {
-  const scope = useContext(IconButtonChromeContext);
+  insetHeaderFrame = false,
+}: Omit<IconButtonChromeOptions, "state"> & { active?: boolean; insetHeaderFrame?: boolean }) {
+  const scope = useIconButtonChromeScope();
   const hairline = useIsHairlineAffordance();
   return useCallback(
-    (state: IconButtonChromeState) =>
-      iconButtonChromeStyle({
+    (state: IconButtonChromeState) => {
+      const interaction = { ...state, active: active || state.active };
+      if (scope === "header-hairline") {
+        // The child can supply the frame. By default the target supplies its own visible outline.
+        return [
+          styles.hairlineTarget,
+          !insetHeaderFrame && styles.hairlineOutline,
+          !insetHeaderFrame && highlightStyle(interaction, false, Boolean(disabled)),
+          style,
+          disabled && styles.disabled,
+        ];
+      }
+      return iconButtonChromeStyle({
         size: scope === "header-island" ? "large" : size,
         compact,
         disabled,
@@ -80,9 +110,10 @@ export function useIconButtonChromeStyle({
         style,
         sidebar: scope === "sidebar",
         hairline,
-        state: { ...state, active: active || state.active },
-      }),
-    [scope, size, compact, disabled, round, style, active, hairline],
+        state: interaction,
+      });
+    },
+    [scope, size, compact, disabled, round, style, active, hairline, insetHeaderFrame],
   );
 }
 
@@ -186,6 +217,31 @@ const styles = StyleSheet.create((theme) => ({
   },
   round: {
     borderRadius: theme.borderRadius.full,
+  },
+  hairlineTarget: {
+    ...headerHairlineTargetSize,
+    padding: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    outlineWidth: 0,
+    outlineColor: "transparent",
+  },
+  hairlineOutline: {
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
+  },
+  hairlineFrame: {
+    width: COMPACT_LARGE_ICON_BUTTON_SIZE,
+    height: COMPACT_LARGE_ICON_BUTTON_SIZE,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
   },
   // Interactive buttons only; the frame-only placeholders never draw it.
   hairlineResting: {
