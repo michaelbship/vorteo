@@ -36,6 +36,7 @@ export interface AutoArchiveArchiveOptions {
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
   emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
   workspaceLock?: WorkspaceLifecycleLock;
+  threadFoldersEnabled?: () => boolean;
 }
 
 export interface ArchiveIfSafeDependencies {

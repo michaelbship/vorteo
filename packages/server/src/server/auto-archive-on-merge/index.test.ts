@@ -242,3 +242,60 @@ test("does not read an observation when auto-archive is disabled", async () => {
   expect(getSnapshot).not.toHaveBeenCalled();
   expect(archiveIfSafe).not.toHaveBeenCalled();
 });
+
+function startMergeWatcher(input: {
+  autoArchiveAfterMerge: boolean;
+  threadFoldersEnabled?: () => boolean;
+}) {
+  let onSnapshotUpdated: ((snapshot: WorkspaceGitRuntimeSnapshot) => void) | null = null;
+  const getSnapshot = vi.fn(async () => createSnapshot("/repo/worktree"));
+  const options = {
+    logger: { child: () => ({ warn: vi.fn() }) } as unknown as Logger,
+    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: input.autoArchiveAfterMerge }) },
+    workspaceGitService: {
+      onSnapshotUpdated: (listener: (next: WorkspaceGitRuntimeSnapshot) => void) => {
+        onSnapshotUpdated = listener;
+        return { unsubscribe: vi.fn() };
+      },
+      getSnapshot,
+    },
+    listActiveWorkspaces: async () => [{ workspaceId: "workspace-a", cwd: "/repo/worktree" }],
+    ...(input.threadFoldersEnabled ? { threadFoldersEnabled: input.threadFoldersEnabled } : {}),
+  } as unknown as AutoArchiveOnMergeOptions;
+  const archiveIfSafe = vi.fn(async () => undefined);
+  const archiveThreadsIfSafe = vi.fn(async () => undefined);
+  setupAutoArchiveOnMerge(options, { archiveIfSafe, archiveThreadsIfSafe, resolvePath: resolve });
+  if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
+  const emit: (snapshot: WorkspaceGitRuntimeSnapshot) => void = onSnapshotUpdated;
+  emit(createSnapshot("/repo/worktree", "open"));
+  emit(createSnapshot("/repo/worktree"));
+  return { archiveIfSafe, archiveThreadsIfSafe, getSnapshot };
+}
+
+test("K10: with auto-archive off, neither the workspace nor the thread rule runs", async () => {
+  const watcher = startMergeWatcher({
+    autoArchiveAfterMerge: false,
+    threadFoldersEnabled: () => true,
+  });
+  await Promise.resolve();
+  expect(watcher.getSnapshot).not.toHaveBeenCalled();
+  expect(watcher.archiveIfSafe).not.toHaveBeenCalled();
+  expect(watcher.archiveThreadsIfSafe).not.toHaveBeenCalled();
+});
+
+test("K21: without thread folders a merged pull request runs the workspace rule", async () => {
+  for (const threadFoldersEnabled of [undefined, () => false]) {
+    const watcher = startMergeWatcher({ autoArchiveAfterMerge: true, threadFoldersEnabled });
+    await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(1));
+    expect(watcher.archiveThreadsIfSafe).not.toHaveBeenCalled();
+  }
+});
+
+test("K22: with thread folders a merged pull request runs the thread rule", async () => {
+  const watcher = startMergeWatcher({
+    autoArchiveAfterMerge: true,
+    threadFoldersEnabled: () => true,
+  });
+  await vi.waitFor(() => expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1));
+  expect(watcher.archiveIfSafe).not.toHaveBeenCalled();
+});
