@@ -1,13 +1,16 @@
 import { expect, it } from "vitest";
 import { startingPlaceChoices } from "./starting-place-choices";
 
-it("offers None first, then each distinct directory by label", () => {
+function entry(workspaceDirectory: string, workspaceDirectoryLabel: string) {
+  return { serverId: "demo", workspaceDirectory, workspaceDirectoryLabel };
+}
+
+it("offers None first, then each distinct directory with the place dialog's labels", () => {
   const choices = startingPlaceChoices(
     [
-      { workspaceDirectory: "/redwood/oak", worktreeSlug: "oak-st-kitchen" },
-      { workspaceDirectory: "/redwood/elm", worktreeSlug: "elm-ave-bathroom" },
-      { workspaceDirectory: "/redwood/oak", worktreeSlug: "oak-st-kitchen" },
-      { workspaceDirectory: "" },
+      entry("/redwood/oak", "oak-st-kitchen"),
+      entry("/redwood/elm", "elm-ave-bathroom"),
+      entry("/redwood/oak", "oak-st-kitchen"),
     ],
     "None",
   );
