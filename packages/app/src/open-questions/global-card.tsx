@@ -1,3 +1,4 @@
+import { router } from "expo-router";
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
 import {
   useCallback,
@@ -7,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -164,7 +166,7 @@ function selectQuestionSources(state: SessionState): HostQuestionSources {
 }
 
 /** Every thread's waiting questions on every connected host, answerable without opening it. */
-function useThreadQuestions(): ThreadQuestions[] {
+export function useThreadQuestions(): ThreadQuestions[] {
   const sources = useSessionStore(useShallow(selectQuestionSources));
   const hosts = useHosts();
   const pending = usePendingArchiveState();
@@ -196,7 +198,7 @@ function selectApprovalSources(state: SessionState): HostQuestionSources {
 }
 
 /** Tool approvals no supervising thread can answer, on every connected host (#659). */
-function useThreadApprovals(): ThreadApproval[] {
+export function useThreadApprovals(): ThreadApproval[] {
   const sources = useSessionStore(useShallow(selectApprovalSources));
   const hosts = useHosts();
   const pending = usePendingArchiveState();
@@ -257,61 +259,57 @@ function ModalQuestionContext({
   );
 }
 
-/** The All open questions modal over the global list, optionally opened on one question. */
-function GlobalOpenQuestionsModal({
-  threads,
-  approvals,
-  visible,
-  onClose,
-  onBeforeNavigate,
-  initialFocusedKey,
-}: {
-  threads: readonly ThreadQuestions[];
-  approvals: readonly ThreadApproval[];
-  visible: boolean;
-  onClose: () => void;
-  onBeforeNavigate?: () => void;
-  initialFocusedKey?: string | null;
-}) {
-  const beforeModalNavigate = useCallback(() => {
-    onClose();
-    onBeforeNavigate?.();
-  }, [onBeforeNavigate, onClose]);
-  const modalEntries = useMemo<ExpandedQuestionEntry[]>(() => {
-    const items: ExpandedQuestionEntry[] = [];
-    for (const thread of threads) {
-      const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
-      const railSubtitle = [thread.threadTitle, thread.projectLabel].filter(Boolean).join(" · ");
-      const showTasks = () => {
-        beforeModalNavigate();
-        navigateToAgent({ serverId: thread.serverId, agentId: thread.agentId });
-      };
-      for (const question of thread.questions) {
-        items.push({
-          key: `${thread.key}:${question.id}`,
+/**
+ * Every waiting question, oldest first across threads, and the waiting approvals, as the
+ * All open questions modal and the full-page view show them.
+ */
+export function useGlobalOpenQuestionsFeed(onBeforeNavigate?: () => void): {
+  entries: ExpandedQuestionEntry[];
+  approvals: ThreadApproval[];
+  approvalsContent: ReactNode;
+} {
+  const threads = useThreadQuestions();
+  const approvals = useThreadApprovals();
+  const beforeNavigate = useCallback(() => onBeforeNavigate?.(), [onBeforeNavigate]);
+  return useOpenQuestionEntries(threads, approvals, beforeNavigate);
+}
+
+function useOpenQuestionEntries(
+  threads: readonly ThreadQuestions[],
+  approvals: ThreadApproval[],
+  beforeNavigate: () => void,
+): { entries: ExpandedQuestionEntry[]; approvals: ThreadApproval[]; approvalsContent: ReactNode } {
+  const entries = useMemo<ExpandedQuestionEntry[]>(
+    () =>
+      collectGlobalOpenQuestions(threads).map(({ key, thread, question }) => {
+        const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
+        return {
+          key,
           serverId: thread.serverId,
           agentId: thread.agentId,
           question,
           tasks: thread.tasks,
           readOnly: false,
           forgeContext: thread.forgeContext,
-          onShowTasks: showTasks,
+          onShowTasks: () => {
+            beforeNavigate();
+            navigateToAgent({ serverId: thread.serverId, agentId: thread.agentId });
+          },
           context: (
             <ModalQuestionContext
               thread={thread}
               question={question}
               origin={origin}
-              onBeforeNavigate={beforeModalNavigate}
+              onBeforeNavigate={beforeNavigate}
             />
           ),
           searchContext: `${thread.threadTitle} ${origin}`,
-          railSubtitle,
-        });
-      }
-    }
-    return items;
-  }, [beforeModalNavigate, threads]);
-  const modalApprovals = useMemo(
+          railSubtitle: [thread.threadTitle, thread.projectLabel].filter(Boolean).join(" · "),
+        };
+      }),
+    [beforeNavigate, threads],
+  );
+  const approvalsContent = useMemo(
     () =>
       approvals.length > 0 ? (
         <View style={styles.modalApprovals}>
@@ -325,23 +323,75 @@ function GlobalOpenQuestionsModal({
               <ApprovalItem
                 approval={approval}
                 first={index === 0}
-                onBeforeNavigate={beforeModalNavigate}
+                onBeforeNavigate={beforeNavigate}
               />
             </ArtifactLinkProvider>
           ))}
         </View>
       ) : null,
-    [approvals, beforeModalNavigate],
+    [approvals, beforeNavigate],
+  );
+  return { entries, approvals, approvalsContent };
+}
+
+/** Opens the full-page Open questions view from the modal header. */
+function FullPageQuestionsButton({ onPress }: { onPress: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onPress={onPress}
+      accessibilityLabel="Open all open questions as a full page"
+      testID="global-open-questions-full-page"
+    >
+      Full page
+    </Button>
+  );
+}
+
+/** The All open questions modal over the global list, optionally opened on one question. */
+function GlobalOpenQuestionsModal({
+  threads,
+  approvals,
+  visible,
+  onClose,
+  onBeforeNavigate,
+  initialFocusedKey,
+}: {
+  threads: readonly ThreadQuestions[];
+  approvals: ThreadApproval[];
+  visible: boolean;
+  onClose: () => void;
+  onBeforeNavigate?: () => void;
+  initialFocusedKey?: string | null;
+}) {
+  const beforeModalNavigate = useCallback(() => {
+    onClose();
+    onBeforeNavigate?.();
+  }, [onBeforeNavigate, onClose]);
+  const { entries, approvalsContent } = useOpenQuestionEntries(
+    threads,
+    approvals,
+    beforeModalNavigate,
+  );
+  const openFullPage = useCallback(() => {
+    beforeModalNavigate();
+    router.navigate("/questions");
+  }, [beforeModalNavigate]);
+  const headerActions = useMemo(
+    () => <FullPageQuestionsButton onPress={openFullPage} />,
+    [openFullPage],
   );
   return (
     <ExpandedOpenQuestionsModal
       visible={visible}
       onClose={onClose}
       title="All open questions"
-      entries={modalEntries}
-      leadingContent={modalApprovals}
+      entries={entries}
+      leadingContent={approvalsContent}
       leadingCount={approvals.length}
       initialFocusedKey={initialFocusedKey}
+      headerActions={headerActions}
       testID="global-open-questions-modal"
     />
   );
