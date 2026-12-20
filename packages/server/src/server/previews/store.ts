@@ -199,6 +199,14 @@ function safeAnswerImageEntry(fileName: string, mimeType: string): string {
   return `${cleaned || "image"}${ext}`;
 }
 
+/** A photo frozen into private question media for an owner's answer. */
+export interface FrozenAnswerImage {
+  id: string;
+  mimeType: string;
+  sha256: string;
+  size: number;
+}
+
 export class PreviewStore {
   private index: Index | null = null;
   private tail: Promise<unknown> = Promise.resolve();
@@ -290,13 +298,14 @@ export class PreviewStore {
   /**
    * Freeze verified raster image bytes uploaded by the owner for a question answer.
    * Rejects SVG and spoofed/mismatched MIME headers by checking magic bytes against the
-   * raster allowlist before writing atomically into private question-media storage.
+   * raster allowlist before writing into private question-media storage; a failed write
+   * removes the partial directory.
    */
   async freezeQuestionAnswerImage(
     bytes: Buffer,
     declaredMimeType: string,
     fileName: string,
-  ): Promise<{ id: string; mimeType: string; sha256: string; size: number }> {
+  ): Promise<FrozenAnswerImage> {
     if (bytes.length === 0) throw new PreviewError("invalid", "Attached image file is empty.");
     if (bytes.length > QUESTION_MEDIA_MAX_BYTES)
       throw new PreviewError("too_large", "Question answer images must be 25 MB or smaller.");

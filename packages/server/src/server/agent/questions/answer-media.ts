@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import {
   isAllowedQuestionAnswerImageMime,
@@ -13,6 +13,21 @@ import { PreviewError } from "../../previews/store.js";
 import type { PreviewsService } from "../../previews/service.js";
 import { QuestionError } from "./model.js";
 
+function errorCode(error: unknown): string | undefined {
+  return error && typeof error === "object" && "code" in error
+    ? String((error as { code: unknown }).code)
+    : undefined;
+}
+
+/** A path that does not exist: the owner's upload is gone or was never there. */
+function isMissingFile(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+function isLinkRefusal(error: unknown): boolean {
+  return errorCode(error) === "ELOOP";
+}
 const MAX_TOTAL_ANSWER_MEDIA_BYTES = 50 * 1024 * 1024;
 
 function isSafeFileName(fileName: string): boolean {
@@ -74,13 +89,28 @@ async function readContainedUploadBytes(
     throw new QuestionError("invalid", "Question answer images must be between 1 byte and 25 MB.");
   }
 
+  // Links are refused outright, even ones that stay inside the upload folder.
+  const linked = await Promise.all(
+    [join(uploadRoot, upload.id), join(uploadRoot, upload.id, upload.fileName)].map((entry) =>
+      lstat(entry).then(
+        (stat) => stat.isSymbolicLink(),
+        () => false,
+      ),
+    ),
+  );
+  if (linked.some(Boolean)) {
+    throw new QuestionError("invalid", "Uploaded image references a link, which is not accepted.");
+  }
+
   let uploadDir: string;
   let source: string;
   try {
     uploadDir = await realpath(join(uploadRoot, upload.id));
     source = await realpath(join(uploadDir, upload.fileName));
-  } catch {
-    throw new QuestionError("invalid", "Uploaded image could not be found.");
+  } catch (error) {
+    if (isMissingFile(error))
+      throw new QuestionError("invalid", "Uploaded image could not be found.");
+    throw error;
   }
 
   if (!isContained(uploadRoot, uploadDir) || !isContained(uploadDir, source)) {
@@ -94,8 +124,11 @@ async function readContainedUploadBytes(
   let handle: Awaited<ReturnType<typeof open>>;
   try {
     handle = await open(source, flags);
-  } catch {
-    throw new QuestionError("invalid", "Uploaded image could not be opened.");
+  } catch (error) {
+    // O_NOFOLLOW refuses a link that appeared after the checks above.
+    if (isMissingFile(error) || isLinkRefusal(error))
+      throw new QuestionError("invalid", "Uploaded image could not be opened.");
+    throw error;
   }
 
   try {
@@ -150,8 +183,10 @@ export async function freezeUploadedAnswerMedia(
   let uploadRoot: string;
   try {
     uploadRoot = await realpath(join(uploadsHome, "uploads"));
-  } catch {
-    throw new QuestionError("invalid", "Uploaded image could not be found.");
+  } catch (error) {
+    if (isMissingFile(error))
+      throw new QuestionError("invalid", "Uploaded image could not be found.");
+    throw error;
   }
 
   const media: QuestionAnswerMedia[] = [];

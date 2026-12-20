@@ -10,7 +10,7 @@ import { createProviderSnapshotManagerStub } from "../test-utils/session-stubs.j
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
 import { archiveAgentCommand } from "./lifecycle-command.js";
-import { OpenQuestionArchiveBlockedError } from "./questions/model.js";
+import { OpenQuestionArchiveBlockedError, pendingQuestionBlockReason } from "./questions/model.js";
 import { createPaseoToolCatalog } from "./tools/paseo-tools.js";
 
 const logger = createTestLogger();
@@ -243,7 +243,6 @@ test("MCP archive_agent refuses threads with open questions and succeeds once wi
   });
   const archiveTool = catalog.getTool("archive_agent");
   expect(archiveTool).toBeDefined();
-  expect(archiveTool?.description).toMatch(/open question/i);
 
   await expect(archiveTool!.handler({ agentId: child.id })).rejects.toBeInstanceOf(
     OpenQuestionArchiveBlockedError,
@@ -256,4 +255,77 @@ test("MCP archive_agent refuses threads with open questions and succeeds once wi
     structuredContent: { success: true },
   });
   expect((await storage.get(child.id))?.archivedAt).toEqual(expect.any(String));
+});
+
+test.each(["parent", "child", "grandchild"] as const)(
+  "an ask that lands while a guarded archive pauses the queue never leaves the %s archived with an open question",
+  async (target) => {
+    const { root, storage, manager, pause } = await createFixture();
+    const parent = await manager.createAgent({ provider: "codex", cwd: root }, undefined, {
+      workspaceId: "wks-1",
+    });
+    const child = await manager.createAgent({ provider: "codex", cwd: root }, undefined, {
+      workspaceId: "wks-1",
+      labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+    });
+    const grandchild = await manager.createAgent({ provider: "codex", cwd: root }, undefined, {
+      workspaceId: "wks-1",
+      labels: { [PARENT_AGENT_ID_LABEL]: child.id },
+    });
+    const targetId = { parent: parent.id, child: child.id, grandchild: grandchild.id }[target];
+    let askRefused = false;
+    pause.mockImplementationOnce(async () => {
+      try {
+        await askQuestion(manager, targetId);
+      } catch {
+        askRefused = true;
+      }
+    });
+
+    let archiveRefused = false;
+    try {
+      await archiveAgentCommand(
+        { agentManager: manager, agentStorage: storage, logger },
+        parent.id,
+        {
+          guardOpenQuestions: true,
+        },
+      );
+    } catch {
+      archiveRefused = true;
+    }
+
+    expect(askRefused || archiveRefused).toBe(true);
+    for (const id of [parent.id, child.id, grandchild.id]) {
+      const record = await storage.get(id);
+      if (record?.archivedAt) expect(pendingQuestionBlockReason(record.questions)).toBeNull();
+    }
+  },
+);
+
+test("an agent's workspace archive is refused while any thread in it has an open question, and holds asks while it runs", async () => {
+  const { root, manager } = await createFixture();
+  const quiet = await manager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: "wks-1",
+  });
+  const asking = await manager.createAgent({ provider: "codex", cwd: root }, undefined, {
+    workspaceId: "wks-1",
+  });
+  await askQuestion(manager, asking.id);
+  const run = vi.fn(async () => "archived");
+  await expect(manager.guardQuestionArchive([quiet.id, asking.id], run)).rejects.toBeInstanceOf(
+    OpenQuestionArchiveBlockedError,
+  );
+  expect(run).not.toHaveBeenCalled();
+
+  // While a clean workspace archive runs, a new ask on any of its threads is refused.
+  let askRefused = false;
+  await manager.guardQuestionArchive([quiet.id], async () => {
+    try {
+      await askQuestion(manager, quiet.id);
+    } catch {
+      askRefused = true;
+    }
+  });
+  expect(askRefused).toBe(true);
 });

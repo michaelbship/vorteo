@@ -21,6 +21,12 @@ export class QueueAttachmentError extends Error {
 
 /** Uploaded files can be replaced or cleaned up independently of a queue. Only
  * the immutable captured copy may satisfy durable enqueue acknowledgement. */
+/** An attachment copied into the queue from a file the daemon already keeps, such as an answer photo. */
+export interface CapturedAttachmentSource {
+  attachment: QueueAttachment;
+  sourcePath: string;
+}
+
 export class QueueAttachmentStore {
   private readonly writes = new Map<string, Promise<void>>();
   private readonly root: string;
@@ -61,9 +67,7 @@ export class QueueAttachmentStore {
    * Capture attachments from already-durable host paths (such as frozen question-media files)
    * so crash recovery never depends on the transient uploads directory.
    */
-  async captureFromPaths(
-    entries: readonly { attachment: QueueAttachment; sourcePath: string }[],
-  ): Promise<void> {
+  async captureFromPaths(entries: readonly CapturedAttachmentSource[]): Promise<void> {
     let total = 0;
     for (const entry of entries) {
       const attachment = QueueAttachmentSchema.parse(entry.attachment);
@@ -100,13 +104,22 @@ export class QueueAttachmentStore {
   }
 
   private async captureOne(attachment: QueueAttachment): Promise<void> {
-    const validId = /^upload_[a-zA-Z0-9._-]+$/.test(attachment.id);
     const validName =
       attachment.fileName.length > 0 &&
       attachment.fileName !== "." &&
       attachment.fileName !== ".." &&
       basename(attachment.fileName) === attachment.fileName &&
       !attachment.fileName.includes("\\");
+    // An answer photo was already captured from its frozen copy (captureFromPaths); reuse it.
+    if (
+      validName &&
+      /^qmedia_[a-zA-Z0-9._-]+$/.test(attachment.id) &&
+      (await this.manifest(attachment))
+    ) {
+      await this.read(attachment);
+      return;
+    }
+    const validId = /^upload_[a-zA-Z0-9._-]+$/.test(attachment.id);
     if (!validId || !validName)
       throw new QueueAttachmentError("Invalid uploaded attachment reference.");
     if (await this.manifest(attachment)) {

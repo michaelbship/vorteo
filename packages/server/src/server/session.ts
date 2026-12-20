@@ -9082,6 +9082,7 @@ export class Session {
           ...(msg.attachments?.length
             ? { attachments: msg.attachments, uploadsHome: this.paseoHome }
             : {}),
+          ...(msg.shownFingerprint ? { shownFingerprint: msg.shownFingerprint } : {}),
         }),
         null,
       );

@@ -133,7 +133,21 @@ describe("freezeUploadedAnswerMedia security boundaries", () => {
         root,
         previews,
       ),
-    ).rejects.toThrow(/escapes the upload directory/);
+    ).rejects.toThrow(/escapes the upload directory|link/);
+
+    // A link to another photo inside the same upload folder is refused as well.
+    const inside = await writeUpload("upload_inside", "real.png", PNG_BYTES);
+    await symlink(
+      path.join(root, "uploads", "upload_inside", "real.png"),
+      path.join(root, "uploads", "upload_inside", "link.png"),
+    );
+    await expect(
+      freezeUploadedAnswerMedia(
+        [{ ...inside, fileName: "link.png", mimeType: "image/png" }],
+        root,
+        previews,
+      ),
+    ).rejects.toThrow(/link/);
 
     const valid = await writeUpload("upload_valid1", "shot.png", PNG_BYTES);
     await expect(
@@ -393,6 +407,18 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
       answeredBy: "browser:cid-1",
       source: "edited",
       attachments: [{ ...up1, mimeType: "image/png" }],
+      uploadsHome: root,
+    });
+    expect(await listQuestionMediaDirs()).toHaveLength(1);
+
+    // A retry after a lost reply uploads the same photo again under a new id: same answer.
+    const reupload = await writeUpload("upload_shot1b", "desktop.png", PNG_BYTES);
+    await manager.answerQuestion(agent.id, {
+      questionId: q1,
+      answer: "[1 image attached]",
+      answeredBy: "browser:cid-1",
+      source: "edited",
+      attachments: [{ ...reupload, mimeType: "image/png" }],
       uploadsHome: root,
     });
     expect(await listQuestionMediaDirs()).toHaveLength(1);

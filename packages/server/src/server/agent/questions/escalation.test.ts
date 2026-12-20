@@ -44,7 +44,7 @@ async function createEscalationFixture(options?: {
   now?: () => number;
   isProviderOutOfUse?: (provider: string) => boolean;
 }) {
-  const root = await mkdtemp(join(tmpdir(), "question-boss-climb-"));
+  const root = await mkdtemp(join(tmpdir(), "question-supervisor-climb-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const storage = new AgentStorage(join(root, "agents"), logger);
   await storage.initialize();
@@ -150,7 +150,7 @@ test("solo thread with no supervisor goes straight to owner inbox immediately", 
   expect(notifications).toEqual([]);
 });
 
-test("3-level boss climb stays out of owner inbox until past top boss and upgrades visual v2 on originator", async () => {
+test("3-level supervisor review stays out of owner inbox until past top supervisor and upgrades visual v2 on originator", async () => {
   const { root, storage, manager, previews, notifications, toolFor } =
     await createEscalationFixture();
 
@@ -250,7 +250,7 @@ test("3-level boss climb stays out of owner inbox until past top boss and upgrad
   const v2 = lineageVersions.find((v) => v.number === 2)!;
   expect(payload.triageQuestions?.[0]?.why).toContain(`vorteo-artifact:${v2.id}`);
 
-  // Coordinator passes past top boss -> NOW pops up in Global Open Questions, pinned to helper!
+  // Coordinator passes past top supervisor -> NOW pops up in Global Open Questions, pinned to helper!
   await toolFor(coord.id, "update_questions").handler({
     mutation: {
       operation: "escalate",
@@ -279,7 +279,7 @@ test("3-level boss climb stays out of owner inbox until past top boss and upgrad
 
 test("supervisor resolves child question directly and wakes helper with zero owner inbox noise", async () => {
   const { root, manager, queuedAnswers, toolFor } = await createEscalationFixture();
-  const boss = await manager.createAgent(
+  const supervisor = await manager.createAgent(
     { provider: "codex", cwd: root, title: "Coordinator" },
     undefined,
     { workspaceId: "wks-1" },
@@ -289,8 +289,8 @@ test("supervisor resolves child question directly and wakes helper with zero own
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const qid = randomUUID();
@@ -302,7 +302,7 @@ test("supervisor resolves child question directly and wakes helper with zero own
     recommendedDefault: "Dark",
   });
 
-  await toolFor(boss.id, "update_questions").handler({
+  await toolFor(supervisor.id, "update_questions").handler({
     mutation: {
       operation: "resolve",
       agentId: helper.id,
@@ -315,7 +315,7 @@ test("supervisor resolves child question directly and wakes helper with zero own
   expect(payload.triageQuestions).toBeUndefined();
   expect(payload.questions?.[0]).toMatchObject({
     status: "answered",
-    answeredBy: boss.id,
+    answeredBy: supervisor.id,
     answeredByRole: "supervisor",
     answeredByTitle: "Coordinator",
   });
@@ -326,18 +326,18 @@ test("supervisor resolves child question directly and wakes helper with zero own
 
 test("stall timeout auto-advances and archiving a supervisor immediately promotes to owner", async () => {
   const { root, manager, notifications } = await createEscalationFixture({ timeoutMs: 40 });
-  const topBoss = await manager.createAgent(
+  const topSupervisor = await manager.createAgent(
     { provider: "codex", cwd: root, title: "Coordinator" },
     undefined,
     { workspaceId: "wks-1" },
   );
-  const midBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Mid Boss" },
+  const midSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Mid Supervisor" },
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: topBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: topBoss.id },
+      createdByAgentId: topSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: topSupervisor.id },
     },
   );
   const helper = await manager.createAgent(
@@ -345,8 +345,8 @@ test("stall timeout auto-advances and archiving a supervisor immediately promote
     undefined,
     {
       workspaceId: "wks-2",
-      createdByAgentId: midBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: midBoss.id },
+      createdByAgentId: midSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: midSupervisor.id },
     },
   );
   const qid = randomUUID();
@@ -358,15 +358,15 @@ test("stall timeout auto-advances and archiving a supervisor immediately promote
     recommendedDefault: "Proceed",
   });
 
-  // Wait for midBoss stall timeout -> auto-advances to topBoss.
+  // Wait for midSupervisor stall timeout -> auto-advances to topSupervisor.
   await vi.waitFor(() => {
     const q = manager.getAgent(helper.id)?.questions?.find((item) => item.id === qid);
-    expect(q?.reviewerAgentId).toBe(topBoss.id);
+    expect(q?.reviewerAgentId).toBe(topSupervisor.id);
   });
-  expect(notifications.some((n) => n.recipientId === topBoss.id)).toBe(true);
+  expect(notifications.some((n) => n.recipientId === topSupervisor.id)).toBe(true);
 
-  // Archive topBoss -> immediately promotes to owner!
-  await manager.archiveAgent(topBoss.id);
+  // Archive topSupervisor -> immediately promotes to owner!
+  await manager.archiveAgent(topSupervisor.id);
   const finalQ = manager.getAgent(helper.id)?.questions?.find((item) => item.id === qid);
   expect(finalQ?.audience).toBe("owner");
   expect(finalQ?.escalatedToOwnerAt).toEqual(expect.any(String));
@@ -377,10 +377,10 @@ test("stall timeout auto-advances and archiving a supervisor immediately promote
   ]);
 });
 
-test("owner early answer supersedes in-flight boss review cleanly", async () => {
+test("owner early answer supersedes in-flight supervisor review cleanly", async () => {
   const { root, manager, queuedAnswers, toolFor } = await createEscalationFixture();
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -389,8 +389,8 @@ test("owner early answer supersedes in-flight boss review cleanly", async () => 
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const qid = randomUUID();
@@ -411,12 +411,12 @@ test("owner early answer supersedes in-flight boss review cleanly", async () => 
   expect(queuedAnswers[0]?.text).toContain("The owner answered your open question");
 
   await expect(
-    toolFor(boss.id, "update_questions").handler({
+    toolFor(supervisor.id, "update_questions").handler({
       mutation: {
         operation: "resolve",
         agentId: helper.id,
         id: qid,
-        answer: "Different boss answer",
+        answer: "Different supervisor answer",
       },
     }),
   ).rejects.toBeInstanceOf(QuestionError);
@@ -424,8 +424,8 @@ test("owner early answer supersedes in-flight boss review cleanly", async () => 
 
 test("restoreQuestionEscalationTimers auto-promotes questions whose supervisor became unavailable during downtime", async () => {
   const { root, storage, manager } = await createEscalationFixture();
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -434,8 +434,8 @@ test("restoreQuestionEscalationTimers auto-promotes questions whose supervisor b
     undefined,
     {
       workspaceId: "wks-2",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const qid = randomUUID();
@@ -443,14 +443,14 @@ test("restoreQuestionEscalationTimers auto-promotes questions whose supervisor b
     operation: "ask",
     id: qid,
     question: "Downtime check?",
-    why: "Simulates boss archived while daemon was stopped.",
+    why: "Simulates supervisor archived while daemon was stopped.",
     recommendedDefault: "Proceed",
   });
   await manager.flushForShutdown();
 
-  // Simulate boss archived on disk while daemon was offline, then a fresh manager restarts.
-  const bossRec = (await storage.get(boss.id))!;
-  await storage.upsert({ ...bossRec, archivedAt: new Date().toISOString() });
+  // Simulate supervisor archived on disk while daemon was offline, then a fresh manager restarts.
+  const supervisorRec = (await storage.get(supervisor.id))!;
+  await storage.upsert({ ...supervisorRec, archivedAt: new Date().toISOString() });
 
   const restarted = new AgentManager({
     clients: { codex: createTestAgentClient("codex") },
@@ -470,8 +470,8 @@ test("restoreQuestionEscalationTimers auto-promotes questions whose supervisor b
 
 test("stored-only (closed) child thread broadcasts promoted questions and clears triageQuestions", async () => {
   const { root, manager, toolFor } = await createEscalationFixture();
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -480,8 +480,8 @@ test("stored-only (closed) child thread broadcasts promoted questions and clears
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const qid = randomUUID();
@@ -489,7 +489,7 @@ test("stored-only (closed) child thread broadcasts promoted questions and clears
     operation: "ask",
     id: qid,
     question: "Closed-thread broadcast check?",
-    why: "Child closed while boss reviewed.",
+    why: "Child closed while supervisor reviewed.",
     recommendedDefault: "Proceed",
   });
   await manager.closeAgent(helper.id);
@@ -503,7 +503,7 @@ test("stored-only (closed) child thread broadcasts promoted questions and clears
   });
   onTestFinished(unsubscribe);
 
-  await toolFor(boss.id, "update_questions").handler({
+  await toolFor(supervisor.id, "update_questions").handler({
     mutation: { operation: "escalate", agentId: helper.id, id: qid, note: "Need owner." },
   });
 
@@ -519,8 +519,8 @@ test("stored-only (closed) child thread broadcasts promoted questions and clears
 
 test("failed or archived escalate with artifact leaves no orphaned artifact version on originator", async () => {
   const { root, storage, manager, previews, toolFor } = await createEscalationFixture();
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -529,8 +529,8 @@ test("failed or archived escalate with artifact leaves no orphaned artifact vers
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const qid = randomUUID();
@@ -550,7 +550,7 @@ test("failed or archived escalate with artifact leaves no orphaned artifact vers
     .spyOn(storage, "escalateQuestion")
     .mockRejectedValueOnce(new QuestionError("conflict", "Raced with concurrent answer."));
   await expect(
-    toolFor(boss.id, "update_questions").handler({
+    toolFor(supervisor.id, "update_questions").handler({
       mutation: {
         operation: "escalate",
         agentId: helper.id,
@@ -565,7 +565,7 @@ test("failed or archived escalate with artifact leaves no orphaned artifact vers
   // 2) Archived child: fails fast before publishing any artifact.
   await manager.archiveAgent(helper.id);
   await expect(
-    toolFor(boss.id, "update_questions").handler({
+    toolFor(supervisor.id, "update_questions").handler({
       mutation: {
         operation: "escalate",
         agentId: helper.id,
@@ -579,8 +579,8 @@ test("failed or archived escalate with artifact leaves no orphaned artifact vers
 
 test("answerQuestion omits sibling supervisor-stage open questions from its returned array", async () => {
   const { root, manager, toolFor } = await createEscalationFixture();
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -589,8 +589,8 @@ test("answerQuestion omits sibling supervisor-stage open questions from its retu
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const q1 = randomUUID();
@@ -605,13 +605,13 @@ test("answerQuestion omits sibling supervisor-stage open questions from its retu
   await manager.mutateQuestions(helper.id, {
     operation: "ask",
     id: q2,
-    question: "Sibling boss-review question?",
-    why: "Still under boss review.",
+    question: "Sibling supervisor-review question?",
+    why: "Still under supervisor review.",
     recommendedDefault: "Wait",
   });
 
   // Escalate only q1 to owner; q2 remains open in supervisor triage.
-  await toolFor(boss.id, "update_questions").handler({
+  await toolFor(supervisor.id, "update_questions").handler({
     mutation: { operation: "escalate", agentId: helper.id, id: q1 },
   });
 
@@ -624,20 +624,20 @@ test("answerQuestion omits sibling supervisor-stage open questions from its retu
   expect((await manager.readQuestions(helper.id)).map((q) => q.id)).toEqual([q1, q2]);
 });
 
-test("archiving a parent cascades same-workspace children without waking top boss", async () => {
+test("archiving a parent cascades same-workspace children without waking top supervisor", async () => {
   const { root, storage, manager, notifications } = await createEscalationFixture();
-  const topBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Top Boss" },
+  const topSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Top Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
-  const midBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Mid Boss" },
+  const midSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Mid Supervisor" },
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: topBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: topBoss.id },
+      createdByAgentId: topSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: topSupervisor.id },
     },
   );
   const child = await manager.createAgent(
@@ -645,31 +645,31 @@ test("archiving a parent cascades same-workspace children without waking top bos
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: midBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: midBoss.id },
+      createdByAgentId: midSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: midSupervisor.id },
     },
   );
   const qid = randomUUID();
   await manager.mutateQuestions(child.id, {
     operation: "ask",
     id: qid,
-    question: "Should cascade without waking top boss?",
-    why: "Same workspace child will archive with midBoss.",
+    question: "Should cascade without waking top supervisor?",
+    why: "Same workspace child will archive with midSupervisor.",
     recommendedDefault: "Yes",
   });
   expect(notifications).toHaveLength(1);
-  expect(notifications[0]?.recipientId).toBe(midBoss.id);
+  expect(notifications[0]?.recipientId).toBe(midSupervisor.id);
 
-  // Archiving midBoss cascades child in wks-1; topBoss must NOT be woken for the archived child.
-  await manager.archiveAgent(midBoss.id);
+  // Archiving midSupervisor cascades child in wks-1; topSupervisor must NOT be woken for the archived child.
+  await manager.archiveAgent(midSupervisor.id);
   expect((await storage.get(child.id))?.archivedAt).toBeDefined();
   expect(notifications).toHaveLength(1);
 });
 
 test("idempotent ask retry does not double-notify, and sync failure returns fresh post-fallback state", async () => {
   const { root, manager, notifications } = await createEscalationFixture();
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -678,8 +678,8 @@ test("idempotent ask retry does not double-notify, and sync failure returns fres
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const q1 = randomUUID();
@@ -719,8 +719,8 @@ test("prepareForShutdown suppresses stall timers and async failure fallback; sta
     timeoutMs: 60_000,
     now: () => fakeNow,
   });
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -729,8 +729,8 @@ test("prepareForShutdown suppresses stall timers and async failure fallback; sta
     undefined,
     {
       workspaceId: "wks-2",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const qid = randomUUID();
@@ -744,7 +744,7 @@ test("prepareForShutdown suppresses stall timers and async failure fallback; sta
 
   // During shutdown, async notification failure must NOT dump question into owner inbox.
   manager.prepareForShutdown();
-  await manager.handleSupervisorNotificationFailure(helper.id, qid, boss.id);
+  await manager.handleSupervisorNotificationFailure(helper.id, qid, supervisor.id);
   expect((await storage.get(helper.id))?.questions?.find((q) => q.id === qid)?.audience).toBe(
     "supervisor",
   );
@@ -772,18 +772,18 @@ test("prepareForShutdown suppresses stall timers and async failure fallback; sta
 
 test("skips quota-paused supervisors, survives cyclic parent labels, and reports supervisor-answered withdraw clearly", async () => {
   const { root, storage, manager, toolFor } = await createEscalationFixture();
-  const topBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Top Boss" },
+  const topSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Top Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
-  const pausedBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Paused Boss" },
+  const pausedSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Paused Supervisor" },
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: topBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: topBoss.id },
+      createdByAgentId: topSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: topSupervisor.id },
     },
   );
   const helper = await manager.createAgent(
@@ -791,26 +791,26 @@ test("skips quota-paused supervisors, survives cyclic parent labels, and reports
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: pausedBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: pausedBoss.id },
+      createdByAgentId: pausedSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: pausedSupervisor.id },
     },
   );
-  const pausedLive = manager.getAgent(pausedBoss.id)!;
+  const pausedLive = manager.getAgent(pausedSupervisor.id)!;
   pausedLive.config.quotaPausedAt = new Date().toISOString();
   const qid = randomUUID();
   await manager.mutateQuestions(helper.id, {
     operation: "ask",
     id: qid,
-    question: "Skip paused mid-boss?",
-    why: "Paused mid-boss should be skipped straight to topBoss.",
+    question: "Skip paused mid-supervisor?",
+    why: "Paused mid-supervisor should be skipped straight to topSupervisor.",
     recommendedDefault: "Yes",
   });
   expect(manager.getAgent(helper.id)?.questions?.find((q) => q.id === qid)?.reviewerAgentId).toBe(
-    topBoss.id,
+    topSupervisor.id,
   );
 
   // Supervisor resolves -> helper attempting to withdraw gets accurate supervisor wording.
-  await toolFor(topBoss.id, "update_questions").handler({
+  await toolFor(topSupervisor.id, "update_questions").handler({
     mutation: { operation: "resolve", agentId: helper.id, id: qid, answer: "Yes" },
   });
   await expect(
@@ -851,18 +851,18 @@ test("transient escalation write failure retries with bounded backoff without re
     timeoutMs: 25,
     retryDelaysMs: [20, 40, 80],
   });
-  const topBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Top Boss" },
+  const topSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Top Supervisor" },
     undefined,
     { workspaceId: "wks-retry" },
   );
-  const midBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Mid Boss" },
+  const midSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Mid Supervisor" },
     undefined,
     {
       workspaceId: "wks-retry",
-      createdByAgentId: topBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: topBoss.id },
+      createdByAgentId: topSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: topSupervisor.id },
     },
   );
   const helper = await manager.createAgent(
@@ -870,8 +870,8 @@ test("transient escalation write failure retries with bounded backoff without re
     undefined,
     {
       workspaceId: "wks-retry",
-      createdByAgentId: midBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: midBoss.id },
+      createdByAgentId: midSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: midSupervisor.id },
     },
   );
 
@@ -894,35 +894,35 @@ test("transient escalation write failure retries with bounded backoff without re
     recommendedDefault: "Retry",
   });
 
-  // Wait for first timeout attempt (fails once) + bounded retry (succeeds to topBoss).
+  // Wait for first timeout attempt (fails once) + bounded retry (succeeds to topSupervisor).
   await vi.waitFor(() => {
     const q = manager.getAgent(helper.id)?.questions?.find((item) => item.id === qid);
-    expect(q?.reviewerAgentId).toBe(topBoss.id);
+    expect(q?.reviewerAgentId).toBe(topSupervisor.id);
   });
   expect(failures).toBe(1);
-  // Top boss notified exactly once — no double notification.
+  // Top supervisor notified exactly once — no double notification.
   expect(
-    notifications.filter((n) => n.recipientId === topBoss.id && n.questionId === qid),
+    notifications.filter((n) => n.recipientId === topSupervisor.id && n.questionId === qid),
   ).toHaveLength(1);
 });
 
-test("R2-S5: synchronous notification failure followed by a failed fallback write binds retry to the new reviewer and reaches owner without duplicate delivery", async () => {
+test("synchronous notification failure followed by a failed fallback write binds retry to the new reviewer and reaches owner without duplicate delivery", async () => {
   const { root, storage, manager, notifications } = await createEscalationFixture({
     timeoutMs: 25,
     retryDelaysMs: [20, 40, 80],
   });
-  const topBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Top Boss" },
+  const topSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Top Supervisor" },
     undefined,
     { workspaceId: "wks-r2s5" },
   );
-  const midBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Mid Boss" },
+  const midSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Mid Supervisor" },
     undefined,
     {
       workspaceId: "wks-r2s5",
-      createdByAgentId: topBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: topBoss.id },
+      createdByAgentId: topSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: topSupervisor.id },
     },
   );
   const helper = await manager.createAgent(
@@ -930,16 +930,16 @@ test("R2-S5: synchronous notification failure followed by a failed fallback writ
     undefined,
     {
       workspaceId: "wks-r2s5",
-      createdByAgentId: midBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: midBoss.id },
+      createdByAgentId: midSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: midSupervisor.id },
     },
   );
 
   let topNotifyCalls = 0;
   manager.setQuestionEscalationNotifier(async (notification) => {
-    if (notification.recipientId === topBoss.id) {
+    if (notification.recipientId === topSupervisor.id) {
       topNotifyCalls += 1;
-      throw new Error("Simulated synchronous top-boss delivery error");
+      throw new Error("Simulated synchronous top-supervisor delivery error");
     }
     notifications.push(notification);
   });
@@ -947,7 +947,7 @@ test("R2-S5: synchronous notification failure followed by a failed fallback writ
   const originalEscalate = storage.escalateQuestion.bind(storage);
   let fallbackFailures = 0;
   vi.spyOn(storage, "escalateQuestion").mockImplementation(async (agentId, input) => {
-    if (input.reviewerAgentId === topBoss.id && fallbackFailures === 0) {
+    if (input.reviewerAgentId === topSupervisor.id && fallbackFailures === 0) {
       fallbackFailures += 1;
       throw new Error("EIO: transient fallback write failure");
     }
@@ -958,8 +958,8 @@ test("R2-S5: synchronous notification failure followed by a failed fallback writ
   await manager.mutateQuestions(helper.id, {
     operation: "ask",
     id: qid,
-    question: "R2-S5 fallback retry?",
-    why: "Must not strand topBoss when notification throws and fallback write fails once.",
+    question: "fallback retry?",
+    why: "Must not strand topSupervisor when notification throws and fallback write fails once.",
     recommendedDefault: "Escalate",
   });
 
@@ -971,17 +971,17 @@ test("R2-S5: synchronous notification failure followed by a failed fallback writ
   expect(topNotifyCalls).toBe(1);
   expect(fallbackFailures).toBe(1);
   expect(
-    notifications.filter((n) => n.recipientId === midBoss.id && n.questionId === qid),
+    notifications.filter((n) => n.recipientId === midSupervisor.id && n.questionId === qid),
   ).toHaveLength(1);
 });
 
-test("R3-S5: async supervisor notification failure schedules reviewer-bound retry when fallback write fails transiently", async () => {
+test("async supervisor notification failure schedules reviewer-bound retry when fallback write fails transiently", async () => {
   const { root, storage, manager } = await createEscalationFixture({
     timeoutMs: 600_000,
     retryDelaysMs: [20, 40, 80],
   });
-  const topBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Top Boss" },
+  const topSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Top Supervisor" },
     undefined,
     { workspaceId: "wks-r3s5" },
   );
@@ -990,8 +990,8 @@ test("R3-S5: async supervisor notification failure schedules reviewer-bound retr
     undefined,
     {
       workspaceId: "wks-r3s5",
-      createdByAgentId: topBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: topBoss.id },
+      createdByAgentId: topSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: topSupervisor.id },
     },
   );
 
@@ -999,7 +999,7 @@ test("R3-S5: async supervisor notification failure schedules reviewer-bound retr
   await manager.mutateQuestions(worker.id, {
     operation: "ask",
     id: qid,
-    question: "R3-S5 async delivery failure?",
+    question: "async delivery failure?",
     why: "Rejected async dispatch receipt must schedule bounded retry if fallback write fails once.",
     recommendedDefault: "Escalate",
   });
@@ -1007,7 +1007,7 @@ test("R3-S5: async supervisor notification failure schedules reviewer-bound retr
   const originalEscalate = storage.escalateQuestion.bind(storage);
   let fallbackFailures = 0;
   vi.spyOn(storage, "escalateQuestion").mockImplementation(async (agentId, input) => {
-    if (input.reviewerAgentId === topBoss.id && fallbackFailures === 0) {
+    if (input.reviewerAgentId === topSupervisor.id && fallbackFailures === 0) {
       fallbackFailures += 1;
       throw new Error("EIO: transient async fallback write failure");
     }
@@ -1016,7 +1016,7 @@ test("R3-S5: async supervisor notification failure schedules reviewer-bound retr
 
   // Simulate bootstrap async dispatch receipt rejection routing into handleSupervisorNotificationFailure.
   await expect(
-    manager.handleSupervisorNotificationFailure(worker.id, qid, topBoss.id),
+    manager.handleSupervisorNotificationFailure(worker.id, qid, topSupervisor.id),
   ).resolves.toBeUndefined();
   expect(fallbackFailures).toBe(1);
 
@@ -1028,10 +1028,10 @@ test("R3-S5: async supervisor notification failure schedules reviewer-bound retr
   });
 });
 
-test("guardrail 1: bypasses boss interception for owner-engaged threads, auto-extract, option media, and explicit audience: owner", async () => {
+test("bypasses supervisor interception for owner-engaged threads, auto-extract, option media, and explicit audience: owner", async () => {
   const { root, manager, notifications, toolFor } = await createEscalationFixture();
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -1040,8 +1040,8 @@ test("guardrail 1: bypasses boss interception for owner-engaged threads, auto-ex
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   // Owner has already chatted directly with engagedChild (sets live agent.lastUserMessageAt).
@@ -1069,8 +1069,8 @@ test("guardrail 1: bypasses boss interception for owner-engaged threads, auto-ex
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
   const qAuto = randomUUID();
@@ -1130,7 +1130,7 @@ test("guardrail 1: bypasses boss interception for owner-engaged threads, auto-ex
 
   // Supervisor resolve is strictly rejected on explicit-owner questions.
   await expect(
-    toolFor(boss.id, "update_questions").handler({
+    toolFor(supervisor.id, "update_questions").handler({
       mutation: {
         operation: "resolve",
         agentId: worker.id,
@@ -1167,7 +1167,7 @@ test("guardrail 1: bypasses boss interception for owner-engaged threads, auto-ex
   expect(afterUpdate.questions?.find((q) => q.id === qLaterMedia)?.audience).toBe("owner");
 });
 
-test("guardrail 2: skips closed/retired parents and out-of-use providers straight to live ancestor or owner", async () => {
+test("skips closed/retired parents and out-of-use providers straight to live ancestor or owner", async () => {
   const { root, manager, notifications } = await createEscalationFixture({
     isProviderOutOfUse: (provider) => provider === "claude",
   });
@@ -1177,7 +1177,7 @@ test("guardrail 2: skips closed/retired parents and out-of-use providers straigh
     { workspaceId: "wks-1" },
   );
   const outOfUseMid = await manager.createAgent(
-    { provider: "claude", cwd: root, title: "Disabled Provider Boss" },
+    { provider: "claude", cwd: root, title: "Disabled Provider Supervisor" },
     undefined,
     {
       workspaceId: "wks-1",
@@ -1264,10 +1264,10 @@ test("skips a parent whose account is signed out straight to the owner", async (
   expect(notifications).toHaveLength(0);
 });
 
-test("guardrail 4a: mid-flight quota hold, turn failure, and boss turn completion without action fail open immediately", async () => {
+test("mid-flight quota hold, turn failure, and supervisor turn completion without action fail open immediately", async () => {
   const { root, manager } = await createEscalationFixture({ timeoutMs: 60_000 });
-  const boss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss" },
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -1276,8 +1276,8 @@ test("guardrail 4a: mid-flight quota hold, turn failure, and boss turn completio
     undefined,
     {
       workspaceId: "wks-2",
-      createdByAgentId: boss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss.id },
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
     },
   );
 
@@ -1286,11 +1286,11 @@ test("guardrail 4a: mid-flight quota hold, turn failure, and boss turn completio
   await manager.mutateQuestions(worker.id, {
     operation: "ask",
     id: q1,
-    question: "Wait until boss actually receives notification?",
-    why: "Boss may be finishing an unrelated turn.",
+    question: "Wait until supervisor actually receives notification?",
+    why: "Supervisor may be finishing an unrelated turn.",
     recommendedDefault: "Yes",
   });
-  for await (const _ of manager.streamAgent(boss.id, "Unrelated work turn")) {
+  for await (const _ of manager.streamAgent(supervisor.id, "Unrelated work turn")) {
     // consume stream
   }
   expect(manager.getAgent(worker.id)?.questions?.find((q) => q.id === q1)?.audience).toBe(
@@ -1298,8 +1298,8 @@ test("guardrail 4a: mid-flight quota hold, turn failure, and boss turn completio
   );
 
   // 2) Once dispatched, finishing a turn without calling resolve/escalate auto-promotes immediately!
-  manager.markSupervisorQuestionDispatched(worker.id, q1, boss.id);
-  for await (const _ of manager.streamAgent(boss.id, "Prose reply forgetting tool call")) {
+  manager.markSupervisorQuestionDispatched(worker.id, q1, supervisor.id);
+  for await (const _ of manager.streamAgent(supervisor.id, "Prose reply forgetting tool call")) {
     // consume stream
   }
   await vi.waitFor(() => {
@@ -1313,11 +1313,11 @@ test("guardrail 4a: mid-flight quota hold, turn failure, and boss turn completio
   await manager.mutateQuestions(worker.id, {
     operation: "ask",
     id: q2,
-    question: "Fail-open on boss error?",
-    why: "Boss crashes mid-triage.",
+    question: "Fail-open on supervisor error?",
+    why: "Supervisor crashes mid-triage.",
     recommendedDefault: "Yes",
   });
-  for await (const _ of manager.streamAgent(boss.id, "emit a turn failure")) {
+  for await (const _ of manager.streamAgent(supervisor.id, "emit a turn failure")) {
     // consume stream
   }
   await vi.waitFor(() => {
@@ -1327,8 +1327,8 @@ test("guardrail 4a: mid-flight quota hold, turn failure, and boss turn completio
   });
 
   // 4) Mid-flight usage limit stop (usageLimitHold) immediately promotes without waiting for timeout.
-  const boss2 = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Boss 2" },
+  const supervisor2 = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor 2" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -1337,19 +1337,19 @@ test("guardrail 4a: mid-flight quota hold, turn failure, and boss turn completio
     undefined,
     {
       workspaceId: "wks-2",
-      createdByAgentId: boss2.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: boss2.id },
+      createdByAgentId: supervisor2.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor2.id },
     },
   );
   const q3 = randomUUID();
   await manager.mutateQuestions(worker2.id, {
     operation: "ask",
     id: q3,
-    question: "Fail-open on boss quota pause?",
-    why: "Boss hits usage limit mid-triage.",
+    question: "Fail-open on supervisor quota pause?",
+    why: "Supervisor hits usage limit mid-triage.",
     recommendedDefault: "Yes",
   });
-  for await (const _ of manager.streamAgent(boss2.id, "emit a usage limit stop")) {
+  for await (const _ of manager.streamAgent(supervisor2.id, "emit a usage limit stop")) {
     // consume stream
   }
   await vi.waitFor(() => {
@@ -1359,7 +1359,7 @@ test("guardrail 4a: mid-flight quota hold, turn failure, and boss turn completio
   });
 });
 
-test("guardrail 4b & 5: hard total wait cap skips extra hops, startup restore re-notifies live boss, and coarse fallback retry prevents orphaning", async () => {
+test("hard total wait cap skips extra hops, startup restore re-notifies live supervisor, and coarse fallback retry prevents orphaning", async () => {
   // 1) Total cap: 3-level chain with hop=50ms and totalCap=70ms promotes to owner by 70ms (not 100ms).
   const { root, storage, manager } = await createEscalationFixture({
     timeoutMs: 50,
@@ -1367,18 +1367,18 @@ test("guardrail 4b & 5: hard total wait cap skips extra hops, startup restore re
     retryDelaysMs: [10, 15],
     fallbackRetryMs: 20,
   });
-  const topBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Top Boss" },
+  const topSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Top Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
-  const midBoss = await manager.createAgent(
-    { provider: "codex", cwd: root, title: "Mid Boss" },
+  const midSupervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Mid Supervisor" },
     undefined,
     {
       workspaceId: "wks-1",
-      createdByAgentId: topBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: topBoss.id },
+      createdByAgentId: topSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: topSupervisor.id },
     },
   );
   const helper = await manager.createAgent(
@@ -1386,8 +1386,8 @@ test("guardrail 4b & 5: hard total wait cap skips extra hops, startup restore re
     undefined,
     {
       workspaceId: "wks-2",
-      createdByAgentId: midBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: midBoss.id },
+      createdByAgentId: midSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: midSupervisor.id },
     },
   );
 
@@ -1420,11 +1420,11 @@ test("guardrail 4b & 5: hard total wait cap skips extra hops, startup restore re
   expect(failuresRemaining).toBe(0);
   escalateSpy.mockRestore();
 
-  // 2) Startup restore re-notifies a live-eligible boss instead of silently idling until timeout.
+  // 2) Startup restore re-notifies a live-eligible supervisor instead of silently idling until timeout.
   const qRestore = randomUUID();
   const longFixture = await createEscalationFixture({ timeoutMs: 180_000, totalCapMs: 300_000 });
-  const liveBoss = await longFixture.manager.createAgent(
-    { provider: "codex", cwd: longFixture.root, title: "Live Boss" },
+  const liveSupervisor = await longFixture.manager.createAgent(
+    { provider: "codex", cwd: longFixture.root, title: "Live Supervisor" },
     undefined,
     { workspaceId: "wks-1" },
   );
@@ -1433,8 +1433,8 @@ test("guardrail 4b & 5: hard total wait cap skips extra hops, startup restore re
     undefined,
     {
       workspaceId: "wks-2",
-      createdByAgentId: liveBoss.id,
-      labels: { [PARENT_AGENT_ID_LABEL]: liveBoss.id },
+      createdByAgentId: liveSupervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: liveSupervisor.id },
     },
   );
   await longFixture.manager.mutateQuestions(child.id, {
@@ -1463,6 +1463,129 @@ test("guardrail 4b & 5: hard total wait cap skips extra hops, startup restore re
   });
 
   expect(restartedNotifications).toHaveLength(1);
-  expect(restartedNotifications[0]?.recipientId).toBe(liveBoss.id);
+  expect(restartedNotifications[0]?.recipientId).toBe(liveSupervisor.id);
   expect(restartedNotifications[0]?.questionId).toBe(qRestore);
+});
+
+test("a question leaving parent review by an owner-directed retry or a picture update reaches the owner once", async () => {
+  const { root, manager } = await createEscalationFixture();
+  const announced: string[] = [];
+  manager.setQuestionAskedCallback(({ question }) => {
+    announced.push(question.id);
+  });
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Supervisor" },
+    undefined,
+    { workspaceId: "wks-1" },
+  );
+  const helper = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Helper" },
+    undefined,
+    {
+      workspaceId: "wks-1",
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
+    },
+  );
+  const ask = {
+    operation: "ask" as const,
+    question: "Which layout?",
+    why: "Both work.",
+    recommendedDefault: "Left",
+  };
+  const retried = randomUUID();
+  await manager.mutateQuestions(helper.id, { ...ask, id: retried });
+  expect((await manager.readQuestions(helper.id))[0]?.audience).toBe("supervisor");
+  expect(announced).toEqual([]);
+
+  // The same ask again, now asking for the owner: the question goes to the owner, announced once.
+  await manager.mutateQuestions(helper.id, { ...ask, id: retried, audience: "owner" });
+  await manager.mutateQuestions(helper.id, { ...ask, id: retried, audience: "owner" });
+  const promoted = (await manager.readQuestions(helper.id)).find((item) => item.id === retried);
+  expect(promoted?.audience).toBe("owner");
+  expect(promoted?.reviewerAgentId).toBeUndefined();
+  expect(announced).toEqual([retried]);
+
+  // Adding pictures to options promotes the question; the owner is told then.
+  const pictured = randomUUID();
+  await manager.mutateQuestions(helper.id, { ...ask, id: pictured });
+  const image = join(root, "left.png");
+  await writeFile(
+    image,
+    Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52,
+    ]),
+  );
+  await manager.mutateQuestions(helper.id, {
+    operation: "update",
+    id: pictured,
+    input: {
+      kind: "choice",
+      options: [
+        { id: "left", label: "Left", media: [{ path: image }] },
+        { id: "right", label: "Right" },
+      ],
+    },
+    recommendedOptionIds: ["left"],
+  });
+  const updated = (await manager.readQuestions(helper.id)).find((item) => item.id === pictured);
+  expect(updated?.audience).toBe("owner");
+  expect(announced).toEqual([retried, pictured]);
+});
+
+test("a parent named only by a label an agent can write never reviews the thread's questions", async () => {
+  const { root, manager } = await createEscalationFixture();
+  const reviewer = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Would-be reviewer" },
+    undefined,
+    { workspaceId: "wks-1" },
+  );
+  const thread = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Labelled thread" },
+    undefined,
+    { workspaceId: "wks-1", labels: { [PARENT_AGENT_ID_LABEL]: reviewer.id } },
+  );
+  const qid = randomUUID();
+  await manager.mutateQuestions(thread.id, {
+    operation: "ask",
+    id: qid,
+    question: "Proceed?",
+    why: "Needs a decision.",
+    recommendedDefault: "Yes",
+  });
+  const saved = (await manager.readQuestions(thread.id)).find((item) => item.id === qid);
+  expect(saved?.audience).not.toBe("supervisor");
+  expect(saved?.reviewerAgentId).toBeUndefined();
+});
+
+test("a parent's answer to a closed child is saved, queued and reported as done", async () => {
+  const { root, manager, toolFor, queuedAnswers } = await createEscalationFixture();
+  const supervisor = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Parent" },
+    undefined,
+    { workspaceId: "wks-1" },
+  );
+  const child = await manager.createAgent(
+    { provider: "codex", cwd: root, title: "Closed child" },
+    undefined,
+    {
+      workspaceId: "wks-1",
+      createdByAgentId: supervisor.id,
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
+    },
+  );
+  const qid = randomUUID();
+  await manager.mutateQuestions(child.id, {
+    operation: "ask",
+    id: qid,
+    question: "Which port?",
+    why: "Routing detail.",
+    recommendedDefault: "8080",
+  });
+  await manager.closeAgent(child.id);
+  await toolFor(supervisor.id, "update_questions").handler({
+    mutation: { operation: "resolve", agentId: child.id, id: qid, answer: "8080" },
+  });
+  expect(queuedAnswers.map((item) => item.questionId)).toEqual([qid]);
 });

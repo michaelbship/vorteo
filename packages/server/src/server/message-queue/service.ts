@@ -1,18 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type {
-  QueueAttachment,
-  QueueItem,
-  QueueOperation,
-  QueueSnapshot,
-} from "@getpaseo/protocol/message-queue";
-import { QueueAttachmentStore } from "./attachments.js";
+import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
+import { QueueAttachmentStore, type CapturedAttachmentSource } from "./attachments.js";
 import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { answerMessageId } from "../agent/questions/model.js";
 
 interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
-  attachments?: readonly { attachment: QueueAttachment; sourcePath: string }[];
+  attachments?: readonly CapturedAttachmentSource[];
 }
 
 type QueueListener = (snapshot: QueueSnapshot) => void;
@@ -168,7 +163,6 @@ export class MessageQueueService {
         },
         undefined,
         options,
-        true,
       );
     });
   }
@@ -562,7 +556,6 @@ export class MessageQueueService {
     operation: QueueOperation,
     beforeCommit?: () => Promise<void>,
     options?: QueueMutationOptions,
-    preCapturedAttachments = false,
   ): Promise<QueueSnapshot> {
     await this.initialize();
     const generation = this.stopGenerations.get(agentId) ?? 0;
@@ -570,7 +563,7 @@ export class MessageQueueService {
     const releaseSuspension = pauseRequested ? this.delivery?.suspend(agentId) : undefined;
     let snapshot: QueueSnapshot;
     try {
-      if ((operation.kind === "enqueue" || operation.kind === "edit") && !preCapturedAttachments)
+      if (operation.kind === "enqueue" || operation.kind === "edit")
         await this.attachments.capture(operation.attachments);
       snapshot = await this.store.mutate(agentId, operation, beforeCommit, options);
     } catch (error) {

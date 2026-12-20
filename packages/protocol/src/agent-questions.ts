@@ -221,6 +221,49 @@ export const AgentQuestionSchema = z.object({
 });
 export type AgentQuestion = z.infer<typeof AgentQuestionSchema>;
 
+function compareKeys(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+/** JSON with object keys sorted, so equal values serialise alike whatever order built them. */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => compareKeys(left, right));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/**
+ * Identifies the version of a question the owner was shown: its wording, reason, recommendation
+ * and options. An answer carrying a different fingerprint was given to an earlier version.
+ */
+export function questionFingerprint(
+  question: Pick<
+    AgentQuestion,
+    "question" | "why" | "recommendedDefault" | "input" | "recommendedOptionIds"
+  >,
+): string {
+  const text = stableJson([
+    question.question,
+    question.why,
+    question.recommendedDefault,
+    question.input ?? null,
+    question.recommendedOptionIds ?? [],
+  ]);
+  // FNV-1a, 32 bits: stable across daemon and app without a crypto dependency.
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `q1-${hash.toString(16).padStart(8, "0")}-${text.length}`;
+}
+
 const QuestionFields = {
   question: z
     .string()
@@ -316,6 +359,9 @@ export const QuestionAnswerRequestSchema = z.object({
   source: QuestionAnswerSourceSchema.optional(),
   // COMPAT(agentQuestionAnswerMedia): added December 2026; sent only when daemon advertises agentQuestionAnswerMedia.
   attachments: z.array(QuestionAnswerUploadSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
+  // COMPAT(agentQuestionAnswerFingerprint): added December 2026; older daemons ignore it and
+  // accept the answer as before, older clients omit it and are not checked.
+  shownFingerprint: z.string().max(64).optional(),
 });
 export const QuestionAnswerResponseSchema = z.object({
   type: z.literal("agent.questions.answer.response"),

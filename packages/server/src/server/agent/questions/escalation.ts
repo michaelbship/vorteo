@@ -122,7 +122,7 @@ export function assertQuestionReviewDelivered(
   }
 }
 
-/** Formats the boss review prompt delivered when a child question climbs to a supervisor. */
+/** Formats the supervisor review prompt delivered when a child question climbs to a supervisor. */
 export function formatSupervisorQuestionPrompt(entry: ChildQuestionEntry): string {
   const { question } = entry;
   const who = entry.agentTitle ? `${entry.agentTitle} (${entry.agentId})` : entry.agentId;
@@ -155,7 +155,7 @@ export function formatSupervisorQuestionPrompt(entry: ChildQuestionEntry): strin
   return lines.join("\n");
 }
 
-/** Attaches a boss-upgraded artifact link (published onto the originator's gallery) within `why`'s size cap. */
+/** Attaches a supervisor-upgraded artifact link (published onto the originator's gallery) within `why`'s size cap. */
 export function mergeUpgradedArtifactIntoWhy(
   why: string,
   version: { id: string; title: string },

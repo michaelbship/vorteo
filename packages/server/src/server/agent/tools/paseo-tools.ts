@@ -2306,7 +2306,7 @@ function createToolCatalog(
     {
       title: "Archive workspace",
       description:
-        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
+        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains. Refuses on open questions.",
       inputSchema: {
         workspaceId: z.string().min(1),
         onlyIfEmpty: z.boolean().optional().describe("Refuse if any thread or terminal remains."),
@@ -2325,22 +2325,20 @@ function createToolCatalog(
         { listActiveWorkspaces: options.listActiveWorkspaces },
         workspaceId,
       );
-      const assertEmpty = async () => {
-        const contents = await listWorkspaceContents(
+      const readContents = () =>
+        listWorkspaceContents(
           { agentManager, agentStorage, terminalManager: terminalManager ?? null },
           workspace.workspaceId,
         );
+      const assertEmpty = (contents: Awaited<ReturnType<typeof readContents>>) => {
         if (contents.agentIds.length > 0 || contents.terminalIds.length > 0)
           throw new PaseoToolInputError(
             `Workspace ${workspaceId} is not empty, so nothing was archived. Threads still in it: ${contents.agentIds.join(", ") || "none"}. Terminals still in it: ${contents.terminalIds.length}.`,
           );
       };
-      if (onlyIfEmpty) await assertEmpty();
-      // No tool archives a held thread, also not through its workspace.
-      const contents = await listWorkspaceContents(
-        { agentManager, agentStorage, terminalManager: terminalManager ?? null },
-        workspace.workspaceId,
-      );
+      const contents = await readContents();
+      if (onlyIfEmpty) assertEmpty(contents);
+      // A workspace archive honors the import hold before fencing open questions.
       for (const agentId of contents.agentIds) {
         if (await importHoldOf(agentId)) {
           throw new ImportHoldError(
@@ -2348,18 +2346,20 @@ function createToolCatalog(
           );
         }
       }
-      const result = await archiveByScope(
-        archiveWorktreeDependencies(options, {
-          agentManager,
-          agentStorage,
-          terminalManager: terminalManager ?? null,
-          logger: childLogger,
-        }),
-        {
-          requestId: "mcp:archive_workspace",
-          scope: { kind: "workspace", workspaceId: workspace.workspaceId },
-          ...(onlyIfEmpty ? { assertEmpty } : {}),
-        },
+      const result = await agentManager.guardQuestionArchive(contents.agentIds, () =>
+        archiveByScope(
+          archiveWorktreeDependencies(options, {
+            agentManager,
+            agentStorage,
+            terminalManager: terminalManager ?? null,
+            logger: childLogger,
+          }),
+          {
+            requestId: "mcp:archive_workspace",
+            scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+            ...(onlyIfEmpty ? { assertEmpty: async () => assertEmpty(await readContents()) } : {}),
+          },
+        ),
       );
       return {
         content: [],
@@ -3534,7 +3534,7 @@ function createToolCatalog(
     {
       title: "Archive agent",
       description:
-        "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list. Refuses when it or a cascaded child has an open question.",
+        "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list. Refuses on open questions.",
       inputSchema: {
         agentId: z.string(),
       },

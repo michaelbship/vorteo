@@ -22,6 +22,7 @@ import {
   evaluateProseQuestionStageA,
   extractCompletedTurnForProseCheck,
   hasNewTurnTriggerAfterSeq,
+  limitToOneModelCall,
   normalizeExtractedQuestionToAskMutation,
   stripNonProseForQuestionScan,
   type OpenQuestionSummary,
@@ -382,6 +383,7 @@ describe("Prose question Stage B extraction and filing", () => {
               why: "All lanes are ready for unified rollout.",
               recommendedDefault: "Yes, ship together",
               input: { kind: "confirm", yesLabel: "Ship together", noLabel: "Hold" },
+              recommendedOptionIds: ["yes"],
             },
           ],
         };
@@ -847,5 +849,58 @@ describe("Prose question Stage B extraction and filing", () => {
       filedCount: 0,
     });
     expect(capturedSignal?.aborted).toBe(true);
+  });
+});
+
+describe("Prose question safety limits", () => {
+  it("never guesses a recommended option from ambiguous text and files a text card instead", () => {
+    const base = { question: "Ship it?", why: "Release waits.", recommendedDefault: "Not yet" };
+    for (const item of [
+      { ...base, input: { kind: "confirm" as const } },
+      { ...base, recommendedDefault: "لا", input: { kind: "confirm" as const } },
+      {
+        ...base,
+        recommendedDefault: "Go later because the tests are red",
+        input: {
+          kind: "choice" as const,
+          options: [
+            { id: "go", label: "Go" },
+            { id: "go-later", label: "Go later" },
+          ],
+        },
+      },
+    ]) {
+      const mutation = normalizeExtractedQuestionToAskMutation(item);
+      expect(mutation?.input).toBeUndefined();
+      expect(mutation?.recommendedOptionIds).toBeUndefined();
+      expect(mutation?.recommendedDefault).toBe(item.recommendedDefault);
+    }
+    // Explicit, valid ids are kept.
+    expect(
+      normalizeExtractedQuestionToAskMutation({
+        ...base,
+        input: { kind: "confirm" },
+        recommendedOptionIds: ["no"],
+      })?.recommendedOptionIds,
+    ).toEqual(["no"]);
+  });
+
+  it("treats full-width and Arabic question marks as questions", () => {
+    for (const reply of ["保存しますか？", "هل أحفظ؟"]) {
+      expect(
+        evaluateProseQuestionStageA(makeTurnInput({ assistantReply: reply })).shouldExtract,
+      ).toBe(true);
+    }
+  });
+
+  it("makes at most one model call per extraction even when another provider could follow", async () => {
+    let calls = 0;
+    const runner = limitToOneModelCall(async () => {
+      calls += 1;
+      throw new Error("unusable output");
+    });
+    await expect(runner()).rejects.toThrow("unusable output");
+    await expect(runner()).rejects.toThrow(/one model call/);
+    expect(calls).toBe(1);
   });
 });

@@ -14,6 +14,7 @@ import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import {
   generateStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
+  type StructuredAgentGenerationOptions,
   type StructuredGenerationLogger,
   type StructuredGenerationProvider,
 } from "../agent-response-loop.js";
@@ -144,8 +145,6 @@ const IMPLICIT_DECISION_PATTERNS: readonly RegExp[] = [
   /\blet\s+me\s+know\s+(?:which|whether|if\s+you\s+(?:want|prefer))\b/i,
 ];
 
-const NEGATIVE_CONFIRM_PREFIX = /^(?:no|nope|don't|do\s+not|cancel|skip|wait|hold|stop|keep)\b/i;
-
 export function stripNonProseForQuestionScan(text: string): string {
   return text
     .replace(/```[\s\S]*?```/g, " ")
@@ -195,7 +194,8 @@ export function evaluateProseQuestionStageA(input: ProseQuestionTurnInput): Stag
   if (input.openQuestions.length > 0 && isOpenQuestionCardReminder(tail)) {
     return { shouldExtract: false, reason: "open_card_reminder" };
   }
-  if (tail.includes("?")) {
+  // ASCII, full-width (CJK) and Arabic question marks.
+  if (/[?\uFF1F\u061F]/.test(tail)) {
     return { shouldExtract: true, tail, trigger: "question_mark" };
   }
   if (IMPLICIT_DECISION_PATTERNS.some((pattern) => pattern.test(tail))) {
@@ -347,11 +347,8 @@ function matchRecommendedOptionId(
       normalizeQuestionText(option.id) === normalized ||
       normalizeQuestionText(option.label) === normalized,
   );
-  if (exact) return exact.id;
-  const prefix = options.find((option) =>
-    normalized.startsWith(normalizeQuestionText(option.label)),
-  );
-  return prefix?.id ?? options[0]?.id;
+  // Only an exact match counts; anything looser files a plain text card instead of a guess.
+  return exact?.id;
 }
 
 type AskMutation = Extract<QuestionMutation, { operation: "ask" }>;
@@ -362,13 +359,9 @@ function normalizeConfirmQuestion(
   recommendedOptionIds: readonly string[] | undefined,
 ): AskMutation {
   const first = recommendedOptionIds?.[0];
-  let recommendedId: "yes" | "no";
-  if (first === "yes" || first === "no") {
-    recommendedId = first;
-  } else {
-    recommendedId = NEGATIVE_CONFIRM_PREFIX.test(base.recommendedDefault) ? "no" : "yes";
-  }
-  return { ...base, input, recommendedOptionIds: [recommendedId] };
+  // Without an explicit yes or no the recommendation stays text, never a guessed button.
+  if (first !== "yes" && first !== "no") return base;
+  return { ...base, input, recommendedOptionIds: [first] };
 }
 
 function normalizeChoiceQuestion(
@@ -623,6 +616,26 @@ export class ProseQuestionExtractor {
   }
 }
 
+/**
+ * The structured-generation loop tries the next provider after a failure; extraction allows one
+ * model call per turn, so later attempts fail before reaching a model.
+ */
+type StructuredRunner = <TResult>(
+  options: StructuredAgentGenerationOptions<TResult>,
+) => Promise<TResult>;
+
+export function limitToOneModelCall<Run extends (...args: never[]) => Promise<unknown>>(
+  run: Run,
+): Run {
+  let used = false;
+  const limited = async (...args: Parameters<Run>) => {
+    if (used) throw new Error("Prose question extraction makes at most one model call per turn.");
+    used = true;
+    return run(...args);
+  };
+  return limited as unknown as Run;
+}
+
 export function createProseQuestionExtractor(options: {
   agentManager: AgentManager;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
@@ -650,7 +663,7 @@ export function createProseQuestionExtractor(options: {
         prompt,
         signal,
         logger,
-        runner: async (runOptions) => {
+        runner: limitToOneModelCall<StructuredRunner>(async (runOptions) => {
           if (signal.aborted) {
             throw new Error("Prose question extraction aborted after timeout");
           }
@@ -664,7 +677,7 @@ export function createProseQuestionExtractor(options: {
           } finally {
             signal.removeEventListener("abort", onAbort);
           }
-        },
+        }),
       }),
     readOpenQuestions: async (agentId) => {
       const questions = await agentManager.readQuestions(agentId);

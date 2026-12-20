@@ -1,6 +1,10 @@
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
-import { QuestionMutationSchema, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
+import {
+  QuestionMutationSchema,
+  questionFingerprint,
+  type AgentQuestion,
+} from "@getpaseo/protocol/agent-questions";
 import {
   answerJournalEntryId,
   answerJournalText,
@@ -402,7 +406,7 @@ test("ask accepts an omitted id and generates a UUID while keeping explicit UUID
   });
 });
 
-test("fail-open guardrails: reject supervisor resolve on option media, auto-promote media updates, and bound deadlines", () => {
+test("reject supervisor resolve on option media, auto-promote media updates, and bound deadlines", () => {
   expect(QUESTION_GUIDANCE).toMatch(/audience "owner"/i);
   expect(DEFAULT_QUESTION_ESCALATION_TIMEOUT_MS).toBe(3 * 60_000);
   expect(DEFAULT_QUESTION_ESCALATION_TOTAL_CAP_MS).toBe(5 * 60_000);
@@ -419,7 +423,7 @@ test("fail-open guardrails: reject supervisor resolve on option media, auto-prom
   expect(() =>
     resolveQuestionBySupervisor(directOwner, {
       questionId: id,
-      supervisorAgentId: "boss-1",
+      supervisorAgentId: "supervisor-1",
       answer: "Nope",
       now: "2026-10-18T10:05:00.000Z",
     }),
@@ -437,12 +441,12 @@ test("fail-open guardrails: reject supervisor resolve on option media, auto-prom
   const routedWithMedia = mutateQuestions(
     [],
     { ...ask, input: mediaInput, recommendedOptionIds: ["a"] },
-    { ...context, routing: { audience: "supervisor", reviewerAgentId: "boss-1" } },
+    { ...context, routing: { audience: "supervisor", reviewerAgentId: "supervisor-1" } },
   );
   expect(() =>
     resolveQuestionBySupervisor(routedWithMedia, {
       questionId: id,
-      supervisorAgentId: "boss-1",
+      supervisorAgentId: "supervisor-1",
       answer: "Mock A",
       optionIds: ["a"],
       now: "2026-10-18T10:05:00.000Z",
@@ -452,7 +456,7 @@ test("fail-open guardrails: reject supervisor resolve on option media, auto-prom
   // Updating a supervisor-stage question to add option media immediately promotes it to owner.
   const routedText = mutateQuestions([], ask, {
     ...context,
-    routing: { audience: "supervisor", reviewerAgentId: "boss-1" },
+    routing: { audience: "supervisor", reviewerAgentId: "supervisor-1" },
   });
   const promotedByMediaUpdate = mutateQuestions(
     routedText,
@@ -487,7 +491,7 @@ test("fail-open guardrails: reject supervisor resolve on option media, auto-prom
   });
 
   // Review message ID helper & hardened supervisor prompt boundary.
-  const msgId = questionReviewMessageId(id, "boss-1");
+  const msgId = questionReviewMessageId(id, "supervisor-1");
   expect(isQuestionReviewMessageId(msgId)).toBe(true);
   expect(isQuestionReviewMessageId("other-message-id")).toBe(false);
   const prompt = formatSupervisorQuestionPrompt({
@@ -503,7 +507,7 @@ test("fail-open guardrails: reject supervisor resolve on option media, auto-prom
 test("owner early-answer overrides an in-flight supervisor review cleanly", () => {
   const routed = mutateQuestions([], ask, {
     ...context,
-    routing: { audience: "supervisor", reviewerAgentId: "boss-1" },
+    routing: { audience: "supervisor", reviewerAgentId: "supervisor-1" },
   });
   const answered = answerQuestion(routed, {
     questionId: id,
@@ -525,12 +529,12 @@ test("owner early-answer overrides an in-flight supervisor review cleanly", () =
 test("supervisor resolution answers the originator directly and keeps owner inbox quiet", () => {
   const routed = mutateQuestions([], ask, {
     ...context,
-    routing: { audience: "supervisor", reviewerAgentId: "boss-1" },
+    routing: { audience: "supervisor", reviewerAgentId: "supervisor-1" },
   });
   expect(() =>
     resolveQuestionBySupervisor(routed, {
       questionId: id,
-      supervisorAgentId: "wrong-boss",
+      supervisorAgentId: "wrong-supervisor",
       answer: "Wait until morning",
       now: "2026-10-18T10:05:00.000Z",
     }),
@@ -538,14 +542,14 @@ test("supervisor resolution answers the originator directly and keeps owner inbo
 
   const resolved = resolveQuestionBySupervisor(routed, {
     questionId: id,
-    supervisorAgentId: "boss-1",
+    supervisorAgentId: "supervisor-1",
     supervisorTitle: "Coordinator",
     answer: "Wait until morning",
     now: "2026-10-18T10:05:00.000Z",
   });
   expect(resolved.answered).toMatchObject({
     status: "answered",
-    answeredBy: "boss-1",
+    answeredBy: "supervisor-1",
     answeredByRole: "supervisor",
     answeredByTitle: "Coordinator",
     answer: "Wait until morning",
@@ -559,7 +563,7 @@ test("supervisor resolution answers the originator directly and keeps owner inbo
   expect(
     resolveQuestionBySupervisor(resolved.questions, {
       questionId: id,
-      supervisorAgentId: "boss-1",
+      supervisorAgentId: "supervisor-1",
       answer: "Wait until morning",
       now: "2026-10-18T10:06:00.000Z",
     }).questions,
@@ -587,7 +591,7 @@ test("supervisor-routed questions stay out of snapshotQuestions until promoted t
   // Archive guard still treats supervisor-stage open questions as blocking.
   expect(pendingQuestionBlockReason(routed)).toBe("open_question");
 
-  // Boss 1 reframes and climbs to Boss 2 (still out of owner inbox).
+  // Supervisor 1 reframes and climbs to Supervisor 2 (still out of owner inbox).
   const hop1 = escalateQuestion(routed, {
     questionId: id,
     reviewerAgentId: "task-1",
@@ -620,7 +624,7 @@ test("supervisor-routed questions stay out of snapshotQuestions until promoted t
     }),
   ).toThrow(QuestionError);
 
-  // Boss 2 passes past top boss -> flips into owner inbox, still pinned to originator.
+  // Supervisor 2 passes past top supervisor -> flips into owner inbox, still pinned to originator.
   const hop2 = escalateQuestion(hop1.questions, {
     questionId: id,
     reviewerAgentId: "coord-1",
@@ -639,4 +643,73 @@ test("supervisor-routed questions stay out of snapshotQuestions until promoted t
   expect(hop2.escalated.escalationTrail).toHaveLength(3);
   expect(snapshotQuestions(hop2.questions)).toHaveLength(1);
   expect(snapshotTriageQuestions(hop2.questions)).toBeUndefined();
+});
+
+test("an owner answer binds to the question version the owner saw", () => {
+  const supervisorContext = {
+    ...context,
+    routing: { audience: "supervisor" as const, reviewerAgentId: "supervisor" },
+  };
+  const confirm = {
+    ...ask,
+    question: "Keep the drafts?",
+    input: { kind: "confirm" as const },
+    recommendedOptionIds: ["yes"],
+  };
+  const original = mutateQuestions([], confirm, supervisorContext);
+  const shown = questionFingerprint(original[0]!);
+  // The reviewer rewrites the question before the owner's earlier reply arrives.
+  const { questions: rewritten } = escalateQuestion(original, {
+    questionId: id,
+    reviewerAgentId: "supervisor",
+    nextReviewerAgentId: null,
+    question: "Remove the drafts?",
+    now: "2026-10-18T10:05:00.000Z",
+  });
+  const stale = {
+    questionId: id,
+    answer: "Yes",
+    optionIds: ["yes"],
+    answeredBy: "browser:owner",
+    now: "2026-10-18T10:06:00.000Z",
+  };
+  expect(() => answerQuestion(rewritten, { ...stale, shownFingerprint: shown })).toThrow(
+    /changed after you opened it/,
+  );
+  // The same answer for the version now on screen, and an older client without a fingerprint.
+  const current = questionFingerprint(rewritten[0]!);
+  expect(answerQuestion(rewritten, { ...stale, shownFingerprint: current }).answered.answer).toBe(
+    "Yes",
+  );
+  expect(answerQuestion(rewritten, stale).answered.status).toBe("answered");
+  // An update by the asking thread changes the version too.
+  const updated = mutateQuestions(
+    original,
+    { operation: "update", id, why: "New reason." },
+    context,
+  );
+  expect(() => answerQuestion(updated, { ...stale, shownFingerprint: shown })).toThrow(
+    /changed after you opened it/,
+  );
+});
+
+test("escalation cannot reverse the recommendation of a question with options", () => {
+  const routed = mutateQuestions(
+    [],
+    { ...ask, input: { kind: "confirm" as const }, recommendedOptionIds: ["yes"] },
+    { ...context, routing: { audience: "supervisor" as const, reviewerAgentId: "supervisor" } },
+  );
+  const escalate = {
+    questionId: id,
+    reviewerAgentId: "supervisor",
+    nextReviewerAgentId: null,
+    now: "2026-10-18T10:05:00.000Z",
+  };
+  expect(() => escalateQuestion(routed, { ...escalate, recommendedDefault: "No" })).toThrow(
+    /recommended option/,
+  );
+  // Rewording the question itself stays allowed.
+  expect(escalateQuestion(routed, { ...escalate, why: "Clearer reason." }).escalated.why).toBe(
+    "Clearer reason.",
+  );
 });

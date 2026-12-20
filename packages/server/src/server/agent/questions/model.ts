@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   questionAllowsOther,
+  questionFingerprint,
   questionOptions,
   type AgentQuestion,
   type QuestionAnswerMedia,
+  type QuestionAnswerUpload,
   type QuestionAnswerSource,
   type QuestionAudience,
   type QuestionEscalationHop,
@@ -93,7 +95,7 @@ interface AskContext {
   askedSeq?: number;
   /** The timeline epoch that position belongs to. */
   askedEpoch?: string;
-  /** Optional initial supervisor climb routing when the thread has an active parent boss. */
+  /** Optional initial supervisor climb routing when the thread has an active parent supervisor. */
   routing?: InitialQuestionRouting;
 }
 
@@ -140,6 +142,8 @@ export interface OwnerAnswerInput {
   note?: string;
   source?: QuestionAnswerSource;
   answerMedia?: QuestionAnswerMedia[];
+  /** The version the owner answered; a different current version refuses the answer. */
+  shownFingerprint?: string;
 }
 
 interface OwnerAnswer extends OwnerAnswerInput {
@@ -399,6 +403,25 @@ function buildInitialRoutingFields(context: AskContext): Partial<AgentQuestion> 
   };
 }
 
+/** A repeated ask is idempotent; asking again for the owner takes it out of parent review. */
+function retryAsk(
+  questions: AgentQuestion[],
+  previous: AgentQuestion,
+  retry: AskedFields,
+  audience: "auto" | "owner" | undefined,
+  now: string,
+): AgentQuestion[] {
+  if (askedFields(previous) !== askedFields(retry))
+    throw new QuestionError(
+      "conflict",
+      "This question ID was already used for a different question. Ask with a fresh UUID.",
+    );
+  if (audience !== "owner" || previous.status !== "open" || previous.audience !== "supervisor")
+    return questions;
+  const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...rest } = previous;
+  return replaceQuestion(questions, { ...rest, audience: "owner", escalatedToOwnerAt: now });
+}
+
 /** Agents ask, revise, and withdraw. Only the owner's RPC can answer. */
 export function mutateQuestions(
   questions: AgentQuestion[],
@@ -411,14 +434,7 @@ export function mutateQuestions(
     const id = mutation.id ?? randomUUID();
     const askWithId: AskedFields = { ...mutation, id };
     const previous = mutation.id ? questions.find((item) => item.id === mutation.id) : undefined;
-    if (previous) {
-      if (askedFields(previous) !== askedFields(askWithId))
-        throw new QuestionError(
-          "conflict",
-          "This question ID was already used for a different question. Ask with a fresh UUID.",
-        );
-      return questions;
-    }
+    if (previous) return retryAsk(questions, previous, askWithId, mutation.audience, context.now);
     requireDefaultWindow(mutation.defaultAppliesAfter, context.now);
     if (questions.length >= MAX_QUESTIONS)
       throw new QuestionError("invalid", "This thread already has too many questions.");
@@ -520,14 +536,33 @@ function updateQuestion(
   return replaceQuestion(questions, updated);
 }
 
-/** Compare answer media by attachment identity for idempotent answer retries. */
-export function sameAnswerAttachmentIds(
+export type AnswerAttachmentIdentity = Pick<
+  QuestionAnswerUpload,
+  "id" | "fileName" | "mimeType" | "size"
+>;
+
+/**
+ * Whether a retried answer carries the same photos. A retry after a lost reply uploads the
+ * same file again under a new upload id, so the file's name, type and size also count as a match.
+ */
+export function sameAnswerAttachments(
   existing: readonly QuestionAnswerMedia[] | undefined,
-  incomingIds: readonly string[] | undefined,
+  incoming: readonly AnswerAttachmentIdentity[] | undefined,
 ): boolean {
-  const left = (existing ?? []).map((item) => item.attachmentId ?? item.id);
-  const right = incomingIds ?? [];
-  return left.length === right.length && left.every((id, index) => id === right[index]);
+  const left = existing ?? [];
+  const right = incoming ?? [];
+  return (
+    left.length === right.length &&
+    left.every((item, index) => {
+      const other = right[index]!;
+      if ((item.attachmentId ?? item.id) === other.id) return true;
+      return (
+        item.fileName === other.fileName &&
+        item.mimeType === other.mimeType &&
+        item.size === other.size
+      );
+    })
+  );
 }
 
 /** Repeating the same answer is idempotent so a lost response can be retried. */
@@ -539,14 +574,19 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
       "The agent withdrew this question; it no longer needs an answer.",
     );
   if (question.status === "answered") {
-    const incomingIds = (input.answerMedia ?? []).map((item) => item.attachmentId ?? item.id);
-    if (
-      question.answer !== input.answer ||
-      !sameAnswerAttachmentIds(question.answerMedia, incomingIds)
-    )
+    const incoming = input.answerMedia?.map((item) => ({
+      ...item,
+      id: item.attachmentId ?? item.id,
+    }));
+    if (question.answer !== input.answer || !sameAnswerAttachments(question.answerMedia, incoming))
       throw new QuestionError("conflict", "This question was already answered.");
     return { questions, answered: question };
   }
+  if (input.shownFingerprint && input.shownFingerprint !== questionFingerprint(question))
+    throw new QuestionError(
+      "conflict",
+      "This question changed after you opened it. Read the new version and answer again.",
+    );
   requireAnswerFits(question, input);
   const note = input.note?.trim();
   const { reviewerAgentId: _reviewer, reviewerAssignedAt: _assignedAt, ...base } = question;
@@ -566,7 +606,7 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
   return { questions: replaceQuestion(questions, answered), answered };
 }
 
-/** A supervising boss answers a child thread's open question directly, keeping the owner's inbox quiet. */
+/** A supervising supervisor answers a child thread's open question directly, keeping the owner's inbox quiet. */
 export function resolveQuestionBySupervisor(
   questions: AgentQuestion[],
   input: SupervisorAnswer,
@@ -647,7 +687,7 @@ function requireReframedField(
 }
 
 /**
- * Advances a supervisor-stage question up the boss ladder — applying any progressive reframing
+ * Advances a supervisor-stage question up the review ladder — applying any progressive reframing
  * while keeping it pinned to the originating thread. Passing `nextReviewerAgentId: null` flips
  * the question into the owner's Global Open Questions inbox.
  */
@@ -681,6 +721,12 @@ export function escalateQuestion(
     "recommendedDefault",
     MAX_RECOMMENDED_LENGTH,
   );
+  // The owner's buttons mark the recommended option by id; new text alone would contradict them.
+  if (nextDefault && questionOptions(question.input).length > 0)
+    throw new QuestionError(
+      "invalid",
+      "A question with options keeps its recommended option; explain a different view in why or note.",
+    );
   const note = trimBounded(input.note, MAX_NOTE_LENGTH);
   const reviewerTitle = trimBounded(input.reviewerTitle, MAX_TITLE_LENGTH);
   const trail = appendEscalationHop(question.escalationTrail, {

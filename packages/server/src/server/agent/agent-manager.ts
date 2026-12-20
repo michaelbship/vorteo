@@ -34,7 +34,7 @@ import {
   pendingQuestionBlockReason,
   QuestionError,
   questionHasOptionMedia,
-  sameAnswerAttachmentIds,
+  sameAnswerAttachments,
   snapshotQuestions,
   type InitialQuestionRouting,
 } from "./questions/model.js";
@@ -1814,6 +1814,8 @@ export class AgentManager {
     { originatorAgentId: string; questionId: string; reviewerId: string }
   >();
   private questionEscalationNotifier?: QuestionEscalationNotifier;
+  /** Threads a guarded archive is taking: new asks on them are refused until it ends. */
+  private readonly questionArchiveFences = new Map<string, number>();
   private readonly pendingWorkerCreations = new Map<string, number>();
   private readonly pendingReserveWrites = new Map<string, number>();
   private readonly failedReserveWrites = new Set<string>();
@@ -9339,6 +9341,72 @@ export class AgentManager {
     }
   }
 
+  /** The thread and every child a guarded archive of it would take with it. */
+  private async questionArchiveScope(agentId: string): Promise<string[]> {
+    const live = this.agents.get(agentId);
+    const stored = live
+      ? this.registry?.getLoadedRecord(agentId)
+      : await this.registry?.get(agentId);
+    const root = live ?? stored;
+    if (!root) return [agentId];
+    const records = this.registry
+      ? (await this.registry.list()).filter((record) => !record.archivedAt)
+      : [];
+    const seen = new Set<string>([agentId]);
+    const pending = this.cascadedChildrenForArchive(agentId, root, records);
+    while (pending.length > 0) {
+      const { id, record } = pending.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const liveChild = this.agents.get(id);
+      pending.push(
+        ...this.cascadedChildrenForArchive(
+          id,
+          record ?? { workspaceId: liveChild?.workspaceId },
+          records,
+        ),
+      );
+    }
+    return [...seen];
+  }
+
+  isQuestionArchiveFenced(agentId: string): boolean {
+    return (this.questionArchiveFences.get(agentId) ?? 0) > 0;
+  }
+
+  /**
+   * Holds every thread the archive would take before checking them, so a question asked at any
+   * point during the archive is either seen by the check or refused when it is written.
+   */
+  private withQuestionArchiveFence<T>(agentId: string, run: () => Promise<T>): Promise<T> {
+    return this.guardQuestionArchive([agentId], run);
+  }
+
+  /**
+   * For an archive an agent starts over several threads, such as a whole workspace: fences every
+   * thread and the children their archives take, refuses while any has an open question or an
+   * undelivered answer, and keeps new asks out until `run` ends.
+   */
+  async guardQuestionArchive<T>(agentIds: readonly string[], run: () => Promise<T>): Promise<T> {
+    const scope = new Set<string>();
+    for (const agentId of agentIds) {
+      for (const id of await this.questionArchiveScope(agentId)) scope.add(id);
+    }
+    for (const id of scope) {
+      this.questionArchiveFences.set(id, (this.questionArchiveFences.get(id) ?? 0) + 1);
+    }
+    try {
+      for (const agentId of agentIds) await this.assertNoOpenQuestionsForArchive(agentId);
+      return await run();
+    } finally {
+      for (const id of scope) {
+        const count = (this.questionArchiveFences.get(id) ?? 1) - 1;
+        if (count > 0) this.questionArchiveFences.set(id, count);
+        else this.questionArchiveFences.delete(id);
+      }
+    }
+  }
+
   private async assertThreadArchive(
     workspaceId: string,
     agentId: string,
@@ -9375,11 +9443,12 @@ export class AgentManager {
       return this.runLifecycleMutation(agentId, () => this.archiveAgentUnlocked(agentId));
     }
     // Checked again inside the lifecycle lock so a question opened meanwhile still refuses.
-    return this.runLifecycleMutation(agentId, async () => {
-      await this.assertNoOpenQuestionsForArchive(agentId);
-      await this.messageQueueControl?.pause(agentId);
-      return this.archiveAgentUnlocked(agentId);
-    });
+    return this.runLifecycleMutation(agentId, () =>
+      this.withQuestionArchiveFence(agentId, async () => {
+        await this.messageQueueControl?.pause(agentId);
+        return this.archiveAgentUnlocked(agentId);
+      }),
+    );
   }
 
   /**
@@ -10596,11 +10665,12 @@ export class AgentManager {
         this.archiveSnapshotUnlocked(agentId, archivedAt),
       );
     }
-    return this.runLifecycleMutation(agentId, async () => {
-      await this.assertNoOpenQuestionsForArchive(agentId);
-      await this.messageQueueControl?.pause(agentId);
-      return this.archiveSnapshotUnlocked(agentId, archivedAt);
-    });
+    return this.runLifecycleMutation(agentId, () =>
+      this.withQuestionArchiveFence(agentId, async () => {
+        await this.messageQueueControl?.pause(agentId);
+        return this.archiveSnapshotUnlocked(agentId, archivedAt);
+      }),
+    );
   }
 
   private async archiveSnapshotUnlocked(
@@ -11543,12 +11613,15 @@ export class AgentManager {
     this.questionEscalationNotifier = notifier;
   }
 
+  /**
+   * The thread that created this one, as the daemon recorded it. The parent label is not used:
+   * agents can write labels, and a reviewer may answer questions without the owner seeing them.
+   */
   private async resolveQuestionParentId(agentId: string): Promise<string | null> {
     const live = this.agents.get(agentId);
-    if (live) return live.createdByAgentId ?? getParentAgentIdFromLabels(live.labels);
+    if (live) return live.createdByAgentId ?? null;
     const stored = await this.registry?.get(agentId);
-    if (!stored) return null;
-    return stored.createdByAgentId ?? getParentAgentIdFromLabels(stored.labels);
+    return stored?.createdByAgentId ?? null;
   }
 
   private isProviderUnavailableForSupervisor(provider: AgentProvider | undefined): boolean {
@@ -12375,6 +12448,7 @@ export class AgentManager {
         askedEpoch,
         routing,
         ...(options?.askedBy ? { askedBy: options.askedBy } : {}),
+        refuseNewAsk: () => this.isQuestionArchiveFenced(agentId),
       });
     } catch (error) {
       await Promise.all(
@@ -12382,14 +12456,7 @@ export class AgentManager {
       );
       throw error;
     }
-    if (priorQuestion && mutation.operation === "update") {
-      const nextQuestion = questions.find((item) => item.id === mutation.id);
-      if (priorQuestion.audience === "supervisor" && nextQuestion?.audience !== "supervisor") {
-        this.clearQuestionEscalationTimer(agentId, mutation.id);
-      }
-    } else if (priorQuestion && mutation.operation === "withdraw") {
-      this.clearQuestionEscalationTimer(agentId, mutation.id);
-    }
+    const promoted = this.settleQuestionReview(agentId, mutation, priorQuestion, questions);
     // Retiring or trimming a question frees media no remaining question refers to.
     if (mutation.operation === "update" || mutation.operation === "withdraw") {
       await this.removeUnreferencedQuestionMedia(priorQuestions, questions);
@@ -12403,7 +12470,29 @@ export class AgentManager {
       );
       questions = await this.maybeNotifyNewSupervisorQuestion(agentId, questions, mutation.id);
     }
+    // A retry for the owner or an update with pictures can promote a question under review.
+    if (promoted) this.announcePromotedQuestion(agentId, promoted);
     return structuredClone(questions);
+  }
+
+  /**
+   * Stops the review timer when a question leaves parent review or is withdrawn, and returns the
+   * question when the change handed it to the owner.
+   */
+  private settleQuestionReview(
+    agentId: string,
+    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+    prior: import("@getpaseo/protocol/agent-questions").AgentQuestion | undefined,
+    questions: readonly import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): import("@getpaseo/protocol/agent-questions").AgentQuestion | null {
+    const id = mutation.id;
+    if (!prior || !id) return null;
+    const next = questions.find((item) => item.id === id);
+    const leftReview =
+      prior.status === "open" && prior.audience === "supervisor" && next?.audience !== "supervisor";
+    if (leftReview || mutation.operation === "withdraw")
+      this.clearQuestionEscalationTimer(agentId, id);
+    return leftReview && next ? next : null;
   }
 
   private async removeUnreferencedQuestionMedia(
@@ -12580,12 +12669,12 @@ export class AgentManager {
       );
     }
     if (existing?.status === "answered") {
-      const incomingIds =
-        input.attachments?.map((item) => item.id) ??
-        input.answerMedia?.map((item) => item.attachmentId ?? item.id);
+      const incoming =
+        input.attachments ??
+        input.answerMedia?.map((item) => ({ ...item, id: item.attachmentId ?? item.id }));
       if (
         existing.answer !== input.answer ||
-        !sameAnswerAttachmentIds(existing.answerMedia, incomingIds)
+        !sameAnswerAttachments(existing.answerMedia, incoming)
       ) {
         throw new QuestionError("conflict", "This question was already answered.");
       }
@@ -12721,9 +12810,9 @@ export class AgentManager {
     question: import("@getpaseo/protocol/agent-questions").AgentQuestion,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const queue = this.messageQueueControl;
-    const enqueueAnswer = queue?.queueQuestionAnswer?.bind(queue);
-    if (!queue || !enqueueAnswer)
+    if (!queue?.queueQuestionAnswer)
       throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
+    const enqueueAnswer = queue.queueQuestionAnswer.bind(queue);
     const messageId = answerMessageId(question.id);
     const fromOwnerApp = this.ownerAppTurn.getStore()?.agentId === agentId;
     // An acceptance committed before a crash cut off its record needs only the record.
@@ -12734,10 +12823,8 @@ export class AgentManager {
     // An expired request was closed by the daemon, not answered by the owner.
     const expired = question.answeredBy === LEAD_LAUNCH_EXPIRY_ACTOR;
     const mediaPaths = new Map<string, string>();
-    const queueAttachments: Array<{
-      attachment: import("@getpaseo/protocol/message-queue").QueueAttachment;
-      sourcePath: string;
-    }> = [];
+    const queueAttachments: import("../message-queue/attachments.js").CapturedAttachmentSource[] =
+      [];
     for (const item of question.answerMedia ?? []) {
       const resolved = await this.previews?.resolveQuestionMedia(item.id);
       if (!resolved?.file) {
@@ -12767,7 +12854,10 @@ export class AgentManager {
     await this.ownerAppTurn.exit(() =>
       enqueueAnswer(agentId, question.id, message, { ...hooks, attachments: queueAttachments }),
     );
-    return structuredClone(this.requireAgent(agentId).questions ?? []);
+    // A closed thread is not loaded; its saved record holds the answer just queued.
+    const live = this.agents.get(agentId);
+    if (live) return structuredClone(live.questions ?? []);
+    return structuredClone((await this.requireRegistry().get(agentId))?.questions ?? []);
   }
 
   /** Mark the answer delivered and journal it once the agent has actually received it. */

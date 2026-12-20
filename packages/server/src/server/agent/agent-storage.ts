@@ -780,6 +780,8 @@ export class AgentStorage {
       askedEpoch?: string;
       routing?: InitialQuestionRouting;
       askedBy?: string;
+      /** Checked inside the record write: true refuses a question that is not saved yet. */
+      refuseNewAsk?: () => boolean;
     } = {},
   ): Promise<AgentQuestion[]> {
     await this.load();
@@ -795,7 +797,17 @@ export class AgentStorage {
           ),
         );
         const questions = record.questions ?? [];
-        const { askedBy, ...timelinePosition } = position;
+        const { askedBy, refuseNewAsk, ...timelinePosition } = position;
+        if (
+          mutation.operation === "ask" &&
+          refuseNewAsk?.() &&
+          !questions.some((question) => question.id === mutation.id)
+        ) {
+          throw new QuestionError(
+            "conflict",
+            "This thread is being archived, so the question was not saved.",
+          );
+        }
         committed = mutateQuestions(questions, mutation, {
           askedBy: askedBy ?? agentId,
           now: new Date().toISOString(),

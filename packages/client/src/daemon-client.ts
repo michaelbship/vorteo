@@ -5569,17 +5569,25 @@ export class DaemonClient {
     return { gallery: result.gallery, ...(result.ticket ? { ticket: result.ticket } : {}) };
   }
 
-  private buildAnswerQuestionMessage(
-    agentId: string,
-    questionId: string,
-    answer: string,
+  private buildAnswerQuestionMessage({
+    agentId,
+    questionId,
+    answer,
+    typed,
+    attachments,
+    shownFingerprint,
+  }: {
+    agentId: string;
+    questionId: string;
+    answer: string;
     typed: {
       optionIds?: string[];
       note?: string;
       source?: import("@getpaseo/protocol/agent-questions").QuestionAnswerSource;
-    },
-    attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[],
-  ) {
+    };
+    attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+    shownFingerprint?: string;
+  }) {
     return {
       type: "agent.questions.answer.request" as const,
       agentId,
@@ -5589,6 +5597,7 @@ export class DaemonClient {
       ...(typed.note?.trim() ? { note: typed.note } : {}),
       ...(typed.source ? { source: typed.source } : {}),
       ...(attachments?.length ? { attachments } : {}),
+      ...(shownFingerprint ? { shownFingerprint } : {}),
     };
   }
 
@@ -5601,6 +5610,8 @@ export class DaemonClient {
       note?: string;
       source?: import("@getpaseo/protocol/agent-questions").QuestionAnswerSource;
       attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+      /** The version of the question the owner answered; see questionFingerprint. */
+      shownFingerprint?: string;
     },
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const features = this.lastServerInfoMessage?.features;
@@ -5613,13 +5624,14 @@ export class DaemonClient {
     const typed = features.agentQuestionInputs === true ? (details ?? {}) : {};
     const result =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.answer.response">({
-        message: this.buildAnswerQuestionMessage(
+        message: this.buildAnswerQuestionMessage({
           agentId,
           questionId,
           answer,
           typed,
-          details?.attachments,
-        ),
+          attachments: details?.attachments,
+          shownFingerprint: details?.shownFingerprint,
+        }),
       });
     if (result.error || !result.questions) throw new Error(result.error ?? "Answer unconfirmed");
     return result.questions;
