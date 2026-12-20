@@ -94,6 +94,7 @@ interface HarnessInput {
   ownershipAllowed?: boolean;
   realpath?: (path: string) => Promise<string>;
   archiveByScope?: () => Promise<ArchiveResult>;
+  list?: () => Promise<StoredAgentRecord[]>;
   liveAgents?: Array<{ id: string; cwd: string; workspaceId?: string; internal: boolean }>;
 }
 
@@ -101,6 +102,7 @@ function createHarness(input: HarnessInput = {}) {
   const records = input.records ?? [];
   let listCalls = 0;
   const list = vi.fn(async () => {
+    if (input.list) return input.list();
     listCalls += 1;
     if (listCalls > 2 && input.recordsOnThirdList) {
       return input.recordsOnThirdList;
@@ -491,6 +493,57 @@ describe("releaseWorktreeIfUnused", () => {
       },
       "feature-off",
     );
+  });
+
+  test("X9: a release asked for while one runs is run again when that one finds a thread inside", async () => {
+    // The merged path archives threads back to back: release A reads the list before the last
+    // archive, and release B, asked for meanwhile, finds A running.
+    let releaseFirstList: () => void = () => undefined;
+    const firstList = new Promise<void>((resolveFirstList) => {
+      releaseFirstList = resolveFirstList;
+    });
+    let lists = 0;
+    const harness = createHarness({
+      list: async () => {
+        lists += 1;
+        if (lists === 1) {
+          await firstList;
+          return [createRecord({ id: "last", workspaceId: WORKSPACE_ID })];
+        }
+        return [];
+      },
+    });
+    const first = run(harness);
+    const second = run(harness);
+    releaseFirstList();
+    expect(await second).toEqual({ kind: "kept", reason: "already-running" });
+    expect(await first).toEqual({ kind: "released" });
+    expect(harness.archiveByScope).toHaveBeenCalledTimes(1);
+  });
+
+  test("K3j: a deleted folder outside the worktree does not keep it; a deleted folder under a linked parent does", async () => {
+    function notFound(): Error {
+      return Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }
+    const released = createHarness({
+      records: [createRecord({ id: "stale", workspaceId: "ws-other", cwd: "/tmp/gone/deep" })],
+      realpath: async (path) => {
+        if (path === "/tmp/gone/deep" || path === "/tmp/gone") throw notFound();
+        return path;
+      },
+    });
+    expect(await run(released)).toEqual({ kind: "released" });
+
+    const kept = createHarness({
+      records: [
+        createRecord({ id: "linked", workspaceId: "ws-other", cwd: "/tmp/link-to-branch/deleted" }),
+      ],
+      realpath: async (path) => {
+        if (path === "/tmp/link-to-branch/deleted") throw notFound();
+        return path === "/tmp/link-to-branch" ? CWD : path;
+      },
+    });
+    expect(await run(kept)).toEqual({ kind: "kept", reason: "thread-inside" });
   });
 
   test("X1: a failed read before git is checked keeps the worktree and still resolves", async () => {
