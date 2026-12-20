@@ -18,6 +18,7 @@ export const TIDY_ITS_FOLDER = "Its folder";
 export const TIDY_ITS_THREAD = "Its thread";
 export const TIDY_NOW = "Tidy now";
 export const TIDY_NOT_NOW = "Not now";
+export const TIDY_NAME_BLANK = "Type a name, or untick this folder.";
 export const TIDY_NOTICE_ONE = "1 folder holds one thread.";
 export const TIDY_NOTICE_MANY = "{count} folders hold one thread each.";
 export const TIDY_SKIPPED = "Skipped {names}.";

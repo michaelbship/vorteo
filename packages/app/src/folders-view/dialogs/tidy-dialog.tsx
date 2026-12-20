@@ -20,7 +20,11 @@ import {
 import type { TreeState } from "@/folders-view/model/tree-wire";
 import type { Theme } from "@/styles/theme";
 import {
+  afterTidy,
+  blankNameRows,
+  canApplyTidy,
   initialTidyState,
+  namePlaceholder,
   shownName,
   tidyChoices,
   type TidyDialogState,
@@ -29,6 +33,7 @@ import {
   TIDY_INCOMPLETE,
   TIDY_ITS_FOLDER,
   TIDY_ITS_THREAD,
+  TIDY_NAME_BLANK,
   TIDY_NAME_SOURCE,
   TIDY_TITLE,
   TIDY_NOW,
@@ -106,8 +111,11 @@ function TidyDraft({ tree, treeState, complete, onApply, onClose }: TidyDialogPr
     setState((current) => ({ ...current, names: { ...current.names, [folderId]: name } }));
   }, []);
 
+  const canApply = canApplyTidy(state, complete);
+  const blank = useMemo(() => new Set(blankNameRows(state)), [state]);
+
   const apply = useCallback(() => {
-    if (!complete) return;
+    if (!canApply) return;
     const choices = {
       ...tidyChoices(state, new Date().toISOString()),
       complete,
@@ -117,10 +125,12 @@ function TidyDraft({ tree, treeState, complete, onApply, onClose }: TidyDialogPr
     onApply(plan);
     if (plan.skipped.length > 0) {
       setSkipped(plan.skipped);
+      // The folded rows leave the list; the rest are shown as they are now, for review.
+      setState(afterTidy(state, plan, findCandidates(tree, treeState, { complete })));
       return;
     }
     onClose();
-  }, [complete, onApply, onClose, state, tree, treeState]);
+  }, [canApply, complete, onApply, onClose, state, tree, treeState]);
 
   const footer = useMemo(
     () => (
@@ -130,12 +140,12 @@ function TidyDraft({ tree, treeState, complete, onApply, onClose }: TidyDialogPr
             {t("sidebar.folders.dialogs.cancel")}
           </Button>
         </ActionFooterLeading>
-        <Button onPress={apply} disabled={!complete} testID="folder-sidebar-tidy-apply">
+        <Button onPress={apply} disabled={!canApply} testID="folder-sidebar-tidy-apply">
           {TIDY_NOW}
         </Button>
       </ActionFooter>
     ),
-    [apply, complete, onClose, t],
+    [apply, canApply, onClose, t],
   );
 
   return (
@@ -159,7 +169,8 @@ function TidyDraft({ tree, treeState, complete, onApply, onClose }: TidyDialogPr
             candidate={candidate}
             checked={!state.keep.has(candidate.folderId)}
             name={shownName(candidate, state)}
-            untitledLabel={t("sidebar.threads.untitled")}
+            placeholder={namePlaceholder(candidate, state.naming) ?? t("sidebar.threads.untitled")}
+            blank={blank.has(candidate.folderId)}
             naming={state.naming}
             onToggle={toggle}
             onRename={rename}
@@ -186,7 +197,9 @@ interface TidyRowProps {
   candidate: TidyCandidate;
   checked: boolean;
   name: string | null;
-  untitledLabel: string;
+  /** The name the row keeps when its field is empty. */
+  placeholder: string;
+  blank: boolean;
   naming: TidyDialogState["naming"];
   onToggle: (folderId: string) => void;
   onRename: (folderId: string, name: string) => void;
@@ -196,7 +209,8 @@ function TidyRow({
   candidate,
   checked,
   name,
-  untitledLabel,
+  placeholder,
+  blank,
   naming,
   onToggle,
   onRename,
@@ -224,17 +238,24 @@ function TidyRow({
         )}
       </PressHighlight>
       {sameName ? (
-        <Text style={styles.name}>{name ?? untitledLabel}</Text>
+        <Text style={styles.name}>{name ?? placeholder}</Text>
       ) : (
-        <AdaptiveTextInput
-          initialValue={name ?? ""}
-          placeholder={name === null ? untitledLabel : undefined}
-          resetKey={naming}
-          onChangeText={rename}
-          accessibilityLabel={folderName}
-          style={styles.input}
-          testID={`folder-sidebar-tidy-name-${folderId}`}
-        />
+        <View style={styles.field}>
+          <AdaptiveTextInput
+            initialValue={name ?? ""}
+            placeholder={placeholder}
+            resetKey={naming}
+            onChangeText={rename}
+            accessibilityLabel={folderName}
+            style={styles.input}
+            testID={`folder-sidebar-tidy-name-${folderId}`}
+          />
+          {blank ? (
+            <Text role="alert" style={styles.error}>
+              {TIDY_NAME_BLANK}
+            </Text>
+          ) : null}
+        </View>
       )}
     </View>
   );
@@ -245,8 +266,9 @@ const styles = StyleSheet.create((theme) => ({
   row: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   check: { alignItems: "center", justifyContent: "center" },
   name: { color: theme.colors.foreground, fontSize: theme.fontSize.base, flex: 1 },
+  field: { flex: 1, minWidth: 0, gap: theme.spacing[1] },
+  error: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
   input: {
-    flex: 1,
     minWidth: 0,
     backgroundColor: theme.colors.surface0,
     borderColor: theme.colors.border,
