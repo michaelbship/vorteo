@@ -54,6 +54,7 @@ import {
 } from "./factory-review.js";
 import { validateProviderOptions } from "../../provider-options.js";
 import { usageLimitStopRowText } from "../../quota-error.js";
+import { SIGN_IN_REQUIRED_CODE } from "../../sign-in/signed-out-accounts.js";
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -1913,6 +1914,8 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly discoverModels: typeof discoverClaudeModels;
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
+  /** Every query appends the instructions from the session's config; the transcript holds none. */
+  readonly resumeAppliesInstructions = true;
 
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly logger: Logger;
@@ -3179,6 +3182,8 @@ class ClaudeAgentSession implements AgentSession {
   private activeTurnToolCalls = 0;
   /** Set when Claude rejects this turn for a usage limit; consumed by the turn's result. */
   private activeTurnUsageLimit: (UsageLimitReport & { stopped?: boolean }) | null = null;
+  /** Claude Code tagged a reply in the active turn as an authentication failure. */
+  private activeTurnSignInRejected = false;
   /**
    * The reply Claude Code writes when a turn stops on an API error ("You've hit your session
    * limit", "API Error: 529 ..."), held back until the result says whether the turn failed: a
@@ -3366,6 +3371,7 @@ class ClaudeAgentSession implements AgentSession {
     this.activeTurnHasAssistantText = false;
     this.activeTurnToolCalls = 0;
     this.activeTurnUsageLimit = null;
+    this.activeTurnSignInRejected = false;
     this.withheldErrorReply = [];
     this.contextUsage.beginTurn();
     this.transitionTurnState("foreground", "foreground turn started");
@@ -5112,6 +5118,12 @@ class ClaudeAgentSession implements AgentSession {
    * no stop, so they leave the turn alone.
    */
   private observeUsageLimit(message: SDKMessage): void {
+    // Claude Code reports a dead or rejected sign-in as a synthetic reply with this tag. The tag
+    // is the evidence; the reply's wording is never matched.
+    if (message.type === "assistant" && message.error === "authentication_failed") {
+      this.activeTurnSignInRejected = true;
+      return;
+    }
     if (message.type === "assistant" && message.error === "rate_limit") {
       this.activeTurnUsageLimit = { ...this.activeTurnUsageLimit, stopped: true };
       return;
@@ -5166,6 +5178,18 @@ class ClaudeAgentSession implements AgentSession {
       },
     });
     return true;
+  }
+
+  /**
+   * A failed turn whose sign-in Claude Code rejected carries the sign-in code, so the daemon
+   * holds the account instead of sending it the next queued message.
+   */
+  private buildResultFailedEvent(
+    errorMessage: string,
+    signInRejected: boolean,
+  ): Extract<AgentStreamEvent, { type: "turn_failed" }> {
+    const failure = this.buildTurnFailedEvent(errorMessage);
+    return signInRejected ? { ...failure, code: SIGN_IN_REQUIRED_CODE } : failure;
   }
 
   private buildTurnFailedEvent(
@@ -5341,6 +5365,7 @@ class ClaudeAgentSession implements AgentSession {
     this.activeTurnHasAssistantText = false;
     this.activeTurnToolCalls = 0;
     this.activeTurnUsageLimit = null;
+    this.activeTurnSignInRejected = false;
     this.contextUsage.beginTurn();
     this.notifySubscribers({ type: "turn_started", provider: "claude" });
     this.syncTurnState("autonomous turn started");
@@ -6366,6 +6391,8 @@ class ClaudeAgentSession implements AgentSession {
     events: AgentStreamEvent[],
   ): void {
     const usage = this.convertUsage(message);
+    const signInRejected = this.activeTurnSignInRejected;
+    this.activeTurnSignInRejected = false;
     if (this.appendUsageLimitStop(message, events, usage)) return;
     // Claude Code reports a turn that stopped on an API error (a usage limit, an overloaded or
     // rejected request) as `success` with `is_error`, carrying the error text in `result`.
@@ -6379,7 +6406,12 @@ class ClaudeAgentSession implements AgentSession {
         .trim();
       if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
       events.push(...this.sidechainTracker.finishAll("failed"));
-      events.push(this.buildTurnFailedEvent(resultText || withheldText || "Claude run failed"));
+      events.push(
+        this.buildResultFailedEvent(
+          resultText || withheldText || "Claude run failed",
+          signInRejected,
+        ),
+      );
       return;
     }
     const releasedErrorReply = this.withheldErrorReply.length > 0;
@@ -6418,7 +6450,7 @@ class ClaudeAgentSession implements AgentSession {
         : "Claude run failed";
     if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
     events.push(...this.sidechainTracker.finishAll("failed"));
-    events.push(this.buildTurnFailedEvent(errorMessage));
+    events.push(this.buildResultFailedEvent(errorMessage, signInRejected));
   }
 
   private releaseWithheldErrorReply(events: AgentStreamEvent[]): void {

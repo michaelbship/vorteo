@@ -267,13 +267,13 @@ it("upgrades a setup-token Claude binding in place only after the definition rec
   expect(claudeAccountUpgradedToFullSignIn(home)).toBe(false);
 
   definition.accountSetup.signIn = "full";
-  await expect(upgradeClaudeAccount(input)).resolves.toEqual(created);
+  await expect(upgradeClaudeAccount(input)).resolves.toEqual({ ...created, changed: true });
   expect(store.get().providers[providerId]).toEqual({
     ...before,
     env: { ...before.env, VORTEO_CLAUDE_SIGN_IN: "full" },
   });
   expect(claudeAccountUpgradedToFullSignIn(home)).toBe(true);
-  await expect(upgradeClaudeAccount(input)).resolves.toEqual(created);
+  await expect(upgradeClaudeAccount(input)).resolves.toEqual({ ...created, changed: false });
   await expect(createClaudeAccount({ ...input, signIn: "full" })).resolves.toEqual(created);
   await expect(createClaudeAccount(input)).rejects.toThrow("already in use");
 });
@@ -283,6 +283,7 @@ it("creates a missing binding as a full sign-in account when upgrading", async (
   const f = fixture();
   const creationId = randomUUID();
   const account = await upgradeClaudeAccount({ ...f, creationId, name: "Claude 2" });
+  expect(account.changed).toBe(true);
   expect(f.store.get().providers[account.providerId]?.env).toMatchObject({
     CLAUDE_CONFIG_DIR: path.join(f.paseoHome, "claude-accounts", account.providerId),
     VORTEO_CLAUDE_SIGN_IN: "full",

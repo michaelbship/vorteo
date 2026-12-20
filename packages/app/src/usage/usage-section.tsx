@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Alert } from "@/components/ui/alert";
@@ -18,6 +18,7 @@ export function UsageSection({
   view,
   display,
   onRefresh,
+  options,
   testID,
 }: {
   serverId: string;
@@ -25,6 +26,8 @@ export function UsageSection({
   view: UsageView;
   display: UsageDisplay;
   onRefresh: () => void;
+  /** Settings shown above the reports, such as whether usage is checked at all. */
+  options?: ReactNode;
   testID?: string;
 }) {
   const trailing = useMemo(
@@ -34,6 +37,7 @@ export function UsageSection({
 
   return (
     <SettingsSection title={title} testID={testID} trailing={trailing}>
+      {options}
       <UsageBody serverId={serverId} view={view} display={display} onRefresh={onRefresh} />
     </SettingsSection>
   );

@@ -90,7 +90,10 @@
     />
     <link rel="icon" type="image/png" href="/vorteo-favicon-fa002b83cde0.png" />
     <link rel="mask-icon" href="/vorteo-pinned-tab-fa002b83cde0.svg" color="#3b82f6" />
-    <link rel="manifest" href="/manifest-vorteo-a2d5836d6b64.json" />
+    <!-- Browsers fetch a manifest without cookies unless told otherwise. A Lab's live interface
+         serves this file only to the signed-in owner, so without use-credentials the browser
+         receives the app page instead and reports that the app cannot be installed. -->
+    <link rel="manifest" href="/manifest-vorteo-a2d5836d6b64.json" crossorigin="use-credentials" />
     <link
       rel="apple-touch-icon"
       sizes="1024x1024"

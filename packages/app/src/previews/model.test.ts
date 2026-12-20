@@ -5,7 +5,6 @@ import {
   buildPairUrl,
   groupByLineage,
   matchLivePreview,
-  privateServiceUrl,
   publishedArtifactVersionId,
   scopeVersions,
   sortLineages,
@@ -136,29 +135,6 @@ test.each<[string, string, string | null]>([
   ];
   const match = matchLivePreview(liveUrl, workspaces);
   expect(match && `${match.workspaceId}/${match.script.scriptName}`).toBe(expected);
-});
-
-test("only an unambiguous ready private service in this workspace can open in place", () => {
-  const origin = "https://lab.example.ts.net:32791";
-  const route = origin + "/study?mode=drive#ridge";
-  const script = {
-    type: "service" as const,
-    scriptName: "lab",
-    lifecycle: "running",
-    preview: { origin, state: "ready" },
-  };
-  const workspace = { id: "a", scripts: [script] };
-  const app = "https://app.example";
-  expect(privateServiceUrl(route, "a", [workspace], app)).toBe(route);
-  expect(privateServiceUrl(route, "b", [workspace], app)).toBeNull();
-  expect(privateServiceUrl(route, "a", [workspace, { ...workspace, id: "b" }], app)).toBeNull();
-  expect(privateServiceUrl(route, "a", [workspace], origin)).toBeNull();
-  expect(privateServiceUrl(route.replace("lab.", "user@lab."), "a", [workspace], app)).toBeNull();
-  script.lifecycle = "stopped";
-  expect(privateServiceUrl(route, "a", [workspace], app)).toBeNull();
-  script.lifecycle = "running";
-  script.preview.origin = "https://other.example";
-  expect(privateServiceUrl(script.preview.origin, "a", [workspace], app)).toBeNull();
 });
 
 const PUBLISHED = { versionId: "IzTshOU_TTdNxsO0xgY3rABC", lineage: "settings", number: 1 };

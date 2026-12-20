@@ -71,6 +71,7 @@ interface CodexQuotaProviderOptions {
   displayName?: string;
   strictCodexHome?: boolean;
   fetch?: ProviderApiFetch;
+  now?: () => number;
 }
 
 function codexWindow(
@@ -101,6 +102,7 @@ export class CodexQuotaProvider implements ProviderUsageFetcher {
   private readonly codexHome: string | null;
   private readonly strictCodexHome: boolean;
   private readonly fetchApi: ProviderApiFetch;
+  private readonly now: () => number;
 
   constructor(options: CodexQuotaProviderOptions) {
     this.providerId = options.providerId ?? "codex";
@@ -110,6 +112,7 @@ export class CodexQuotaProvider implements ProviderUsageFetcher {
       ? (options.codexHome ?? null)
       : options.codexHome || process.env["CODEX_HOME"] || join(homedir(), ".codex");
     this.fetchApi = options.fetch ?? fetch;
+    this.now = options.now ?? Date.now;
   }
 
   async fetchUsage(): Promise<ProviderUsage> {
@@ -219,6 +222,7 @@ export class CodexQuotaProvider implements ProviderUsageFetcher {
       providerId: this.providerId,
       displayName: this.displayName,
       status: "available",
+      fetchedAt: new Date(this.now()).toISOString(),
       planLabel: resp.plan_type ?? null,
       windows,
       ...(reserveWindowIds === undefined ? {} : { reserveWindowIds }),

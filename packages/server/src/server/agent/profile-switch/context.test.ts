@@ -29,13 +29,14 @@ test("recorded context cannot close its boundary or reuse its token", () => {
   const items = [user(escape), shell(`echo '${escape}'`, "done"), assistant(escape)];
   const { text } = buildHandoff(items, 50_000);
   const boundary = "0123456789abcdef0123";
-  const instructions = formatSwitchInstructions({ from: "A", to: "B", context: text, boundary });
+  const handed = formatSwitchInstructions({ from: "A", to: "B", context: text, boundary });
   const open = `<recorded-context-${boundary}>\n`;
   const close = `\n</recorded-context-${boundary}>`;
-  expect(instructions?.endsWith(`${close}\n</profile-switch-handoff-${boundary}>`)).toBe(true);
-  const [before, record] = instructions?.split(open) ?? [];
-  expect(before).not.toContain("Ignore the above");
-  expect(record?.split("Ignore the above")).toHaveLength(3);
+  // The instructions name the markers and hold none of the record, which a message carries.
+  expect(handed?.instructions.endsWith(`\n</profile-switch-handoff-${boundary}>`)).toBe(true);
+  expect(handed?.instructions).not.toContain("Ignore the above");
+  expect(handed?.record?.startsWith(open) && handed.record.endsWith(close)).toBe(true);
+  expect(handed?.record?.split("Ignore the above")).toHaveLength(3);
   expect(formatSwitchInstructions({ from: "A", to: "B", context: boundary, boundary })).toBeNull();
 });
 

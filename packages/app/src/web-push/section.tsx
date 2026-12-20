@@ -50,7 +50,9 @@ function describe(status: WebPushStatus | undefined, host: PushHost | null): str
     return "Notifications are blocked for this site. Allow them in the browser's site settings, then turn this on.";
   if (!host)
     return "Needs a connected Host that supports browser notifications, with this browser signed in using the Host password.";
-  return `Notifies this device when a thread asks a question, even with Vorteo closed. ${host.label} sends each notification, encrypted, through this browser's push service, so it needs internet access.`;
+  // Naming the Host matters: a subscription covers one Host's threads, and the
+  // owner may have several. Transport details live in the customizations doc.
+  return `Get a notification on this device when a thread on ${host.label} asks you a question, even when Vorteo is closed.`;
 }
 
 function describeFailure(error: unknown): string {
