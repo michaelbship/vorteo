@@ -107,6 +107,9 @@
         "autoArchiveAfterMerge": {
           "type": "boolean"
         },
+        "threadFolders": {
+          "type": "boolean"
+        },
         "enableTerminalAgentHooks": {
           "type": "boolean"
         },

@@ -295,8 +295,10 @@ import { normalizeClientMessageId } from "./client-message-id.js";
 import { createAgentForMessage, AgentCreationRequestError } from "./agent/create-agent/requests.js";
 import { resolveCreateAgentIntent, type CreateAgentIntent } from "./agent/create-agent/intent.js";
 import {
-  mayWriteSidebarPlaces,
-  withoutUnpermittedSidebarPlaces,
+  admitSidebarChange,
+  assertMayWriteFolderLabel,
+  mayWriteOwnerOnlySidebarKeys,
+  savedLabelsForFiling,
 } from "./agent/thread-folder-filing.js";
 import {
   archiveAgentCommand,
@@ -3061,6 +3063,14 @@ export class Session {
     return !msg.callerAgentId && !msg.origin && this.isOwnerAccountOrderSend();
   }
 
+  /** The owner's app, signed in as the owner: who may file threads and set places. */
+  private isOwnerAppAsOwner(): boolean {
+    return mayWriteOwnerOnlySidebarKeys({
+      clientType: this.currentClientType(),
+      principalId: this.principalId,
+    });
+  }
+
   private isServicePrincipal(): boolean {
     return this.principalId?.startsWith("service:") === true;
   }
@@ -3513,11 +3523,8 @@ export class Session {
       }
       case "sidebar.state.change.request": {
         if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
-        // Only the owner's app, as the owner, says where threads start (thread-folder-filing.ts).
-        const change = withoutUnpermittedSidebarPlaces(
-          msg.change,
-          mayWriteSidebarPlaces({ clientType: this.clientType, principalId: this.principalId }),
-        );
+        // Places, the folder set-up and folder archives are the owner's (thread-folder-filing.ts).
+        const change = admitSidebarChange(msg.change, { ownerApp: this.isOwnerAppAsOwner() });
         return this.sidebarState.change(change).then((snapshot) => {
           return this.emit({
             type: "sidebar.state.change.response",
@@ -5821,6 +5828,7 @@ export class Session {
   ): Promise<void> {
     // Only daemon code sets reserved labels; a CLI or other non-app client cannot (#360).
     if (!isOwnerAppClient(this.currentClientType())) assertNoReservedLabels(labels);
+    assertMayWriteFolderLabel(labels, this.isOwnerAppAsOwner());
     const cleanedNodeUpdates = extractDefinedNodeUpdates(nodeUpdates);
     if (cleanedNodeUpdates && !this.canMutateExecutionNodes(source)) {
       this.emit({
@@ -7892,6 +7900,7 @@ export class Session {
   ): Promise<void> {
     if (callerAgentId || !isOwnerAppClient(this.currentClientType()))
       assertNoReservedLabels(labels);
+    assertMayWriteFolderLabel(labels, this.isOwnerAppAsOwner());
     return this.sessionPresetFence("session_create_agent", callerAgentId, {
       kind: "launch",
       profileId: resolved.config.profileId ?? null,
@@ -8027,10 +8036,11 @@ export class Session {
             id: callerAgent.id,
             cwd: callerAgent.cwd,
             workspaceId: callerAgent.workspaceId,
-            labels: callerAgent.labels,
+            labels: await savedLabelsForFiling(this.agentStorage, callerAgent),
           }
         : null,
       labels: request.labels,
+      reuseDirectoryRecord: request.reuseDirectoryRecord,
       resolveWorkspace: async (workspaceId) => {
         if (createdWorktree?.workspace.workspaceId === workspaceId) {
           return { workspaceId, cwd: createdWorktree.workspace.cwd };
@@ -8041,13 +8051,14 @@ export class Session {
         }
         return { workspaceId, cwd: workspace.cwd };
       },
-      createWorkspace: async () => ({
+      createWorkspace: async ({ reuseDirectoryRecord }) => ({
         workspaceId: await this.workspaceProvisioning.resolveOrCreateWorkspaceIdForCreateAgent({
           createdWorktree: null,
           cwd: config.cwd,
           initialTitle: input.workspacePromptTitle,
           background: request.background,
           callerWorkspaceId: callerAgent?.workspaceId,
+          reuseDirectoryRecord,
         }),
         cwd: config.cwd,
       }),
@@ -8225,6 +8236,7 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "import_agent_request" }>,
   ): Promise<void> {
     if (!isOwnerAppClient(this.currentClientType())) assertNoReservedLabels(msg.labels);
+    assertMayWriteFolderLabel(msg.labels, this.isOwnerAppAsOwner());
     const normalized = normalizeImportAgentRequest(msg);
     if ("error" in normalized) {
       this.emit({

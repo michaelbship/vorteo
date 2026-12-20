@@ -6,7 +6,9 @@ import {
   validateSidebarTreePatch,
 } from "./sidebar-tree.js";
 
-const KeysSchema = z.array(z.string().min(1).max(8192)).max(10000);
+/** The most entries any saved order list may hold. */
+export const SIDEBAR_ORDER_LIMIT = 10000;
+const KeysSchema = z.array(z.string().min(1).max(8192)).max(SIDEBAR_ORDER_LIMIT);
 const FlagsSchema = z.record(z.string(), z.boolean());
 const FolderIdSchema = z.string().min(1).max(200);
 const ItemKeySchema = z.string().min(1).max(8192);
@@ -77,6 +79,7 @@ export const SidebarStateSchema = z.object({
   /** Keyed by daemon server id. */
   startingPlaces: z.record(PlaceServerIdSchema, SidebarStartingPlaceSchema).optional(),
   /** A removed folder's id maps to where its threads show now; `null` is the top level. */
+  // KNOWN-LIMITATION(folder-forward-growth): a forward is never pruned, so the record grows by one entry for each folder removed; accepted because only the Host writes forwards and it cannot know when no thread, on a daemon that may be off, still names the folder; to close: have each daemon report the folder ids its threads name and drop forwards none of them use.
   folderForward: z.record(FolderIdSchema, FolderIdSchema.nullable()).optional(),
   // COMPAT(threadFolders): added 2026-12-19. The folder sidebar's own tree, beside the scoped
   // folders above, which it never rewrites. Absent until a set-up or a folder-sidebar client
@@ -196,7 +199,7 @@ export function mergeSidebarStatePatch(
   if (right.startingPlaces)
     result.startingPlaces = { ...left.startingPlaces, ...right.startingPlaces };
   if (right.folderForward) result.folderForward = { ...left.folderForward, ...right.folderForward };
-  for (const key of TREE_RECORD_KEYS) mergeRecord(result, left, right, key);
+  mergeTreeRecords(result, left, right);
   const earlierPlacement = left.placeFirst && withoutReplacedLists(left.placeFirst, right);
   if (right.placeFirst) result.placeFirst = mergePlaceFirst(earlierPlacement, right.placeFirst);
   else if (earlierPlacement) result.placeFirst = earlierPlacement;
@@ -204,23 +207,20 @@ export function mergeSidebarStatePatch(
   return result;
 }
 
-const TREE_RECORD_KEYS = [
-  "treeFolders",
-  "treeOrder",
-  "treeCollapsed",
-  "treePinned",
-  "treeArchived",
-  "treeSetup",
-  "createIfAbsent",
-] as const;
-
-function mergeRecord<K extends (typeof TREE_RECORD_KEYS)[number]>(
+/** The folder sidebar's records merge by key, like the scoped folders' records. */
+function mergeTreeRecords(
   result: SidebarStatePatch,
   left: SidebarStatePatch,
   right: SidebarStatePatch,
-  key: K,
 ): void {
-  if (right[key]) result[key] = { ...left[key], ...right[key] } as SidebarStatePatch[K];
+  if (right.treeFolders) result.treeFolders = { ...left.treeFolders, ...right.treeFolders };
+  if (right.treeOrder) result.treeOrder = { ...left.treeOrder, ...right.treeOrder };
+  if (right.treeCollapsed) result.treeCollapsed = { ...left.treeCollapsed, ...right.treeCollapsed };
+  if (right.treePinned) result.treePinned = { ...left.treePinned, ...right.treePinned };
+  if (right.treeArchived) result.treeArchived = { ...left.treeArchived, ...right.treeArchived };
+  if (right.treeSetup) result.treeSetup = { ...left.treeSetup, ...right.treeSetup };
+  if (right.createIfAbsent)
+    result.createIfAbsent = { ...left.createIfAbsent, ...right.createIfAbsent };
 }
 
 /**
@@ -362,25 +362,85 @@ export function applySidebarStatePatch(
   const replaced = mergeSidebarStatePatch(state, replacements);
   // Placement runs after replacements, so a drag in the same patch keeps the keys it positioned.
   const merged = placeFirst ? applyPlaceFirst(replaced, placeFirst) : replaced;
-  const next = SidebarStateSchema.parse({
-    ...merged,
-    collapsedProjects: compactTrueFlags(merged.collapsedProjects),
-    collapsedWorkspaceGroups: compactTrueFlags(merged.collapsedWorkspaceGroups),
-    sidebarFolders: withoutRemovedKeys(merged.sidebarFolders),
-    itemFolder: withoutRemovedKeys(merged.itemFolder),
-    childOrder: withoutRemovedKeys(merged.childOrder),
-    collapsedFolders: compactOptionalTrueFlags(merged.collapsedFolders),
-    folderPlaces: withoutRemovedKeys(merged.folderPlaces),
-    startingPlaces: withoutRemovedKeys(merged.startingPlaces),
-    treeFolders: withoutRemovedKeys(merged.treeFolders),
-    treeOrder: withoutRemovedKeys(merged.treeOrder),
-    treeCollapsed: withoutRemovedKeys(merged.treeCollapsed),
-    treePinned: withoutRemovedKeys(merged.treePinned),
-    treeArchived: withoutRemovedKeys(merged.treeArchived),
-    treeSetup: withoutRemovedKeys(merged.treeSetup),
-  });
+  const next = SidebarStateSchema.parse(
+    boundSidebarOrders({
+      ...merged,
+      collapsedProjects: compactTrueFlags(merged.collapsedProjects),
+      collapsedWorkspaceGroups: compactTrueFlags(merged.collapsedWorkspaceGroups),
+      sidebarFolders: withoutRemovedKeys(merged.sidebarFolders),
+      itemFolder: withoutRemovedKeys(merged.itemFolder),
+      childOrder: withoutRemovedKeys(merged.childOrder),
+      collapsedFolders: compactOptionalTrueFlags(merged.collapsedFolders),
+      folderPlaces: withoutRemovedKeys(merged.folderPlaces),
+      startingPlaces: withoutRemovedKeys(merged.startingPlaces),
+      treeFolders: withoutRemovedKeys(merged.treeFolders),
+      treeOrder: withoutRemovedKeys(merged.treeOrder),
+      treeCollapsed: withoutRemovedKeys(merged.treeCollapsed),
+      treePinned: withoutRemovedKeys(merged.treePinned),
+      treeArchived: withoutRemovedKeys(merged.treeArchived),
+      treeSetup: withoutRemovedKeys(merged.treeSetup),
+    }),
+  );
   // A set-up runs after the patch's own edits and before repair, so repair sees what it made.
-  const prepared = createIfAbsent ? applySidebarTreeSetups(next, createIfAbsent) : next;
+  const prepared = createIfAbsent
+    ? applySidebarTreeSetups(next, createIfAbsent, patch.treeFolders)
+    : next;
   const repaired = normalizeSidebarFolders({ previous: state, patch, next: prepared });
-  return normalizeSidebarTree({ previous: state, patch, next: repaired });
+  const settled = normalizeSidebarTree({ previous: state, patch, next: repaired });
+  // The result is checked as a reader will check it, so nothing derived here can be saved and
+  // then refused on the next load. Parsing also puts the keys in one order, so an edit that
+  // changes nothing compares equal to what is stored.
+  return SidebarStateSchema.parse(boundSidebarOrders(settled));
+}
+
+/*
+ * Order lists and the limit. A client's own list is checked when it arrives. Repair, set-up and
+ * placement build lists on the Host, after that check, so they are bounded again before saving.
+ *
+ * | #  | Case                                                               | Result |
+ * | -- | ------------------------------------------------------------------ | ------ |
+ * | O1 | A client sends a list longer than the limit                        | Refused, as before |
+ * | O2 | Removing a folder moves its entries into a parent list that is full | The first 10,000 are kept; the rest lose their saved position |
+ * | O3 | A set-up adds folders to a list that is full                       | The same |
+ * | O4 | Placement puts new keys first in a list that is full               | The same |
+ * | O5 | A stored file already holds a longer list                          | Read with the first 10,000; the file is not refused |
+ * | O6 | The repaired state is invalid in any other way                     | The change is refused and nothing is written |
+ *
+ * An entry that loses its saved position is not lost: the item shows in its default order.
+ */
+const ORDER_LISTS = ["projectOrder", "pinnedWorkspaceOrder", "hostFilters", "projectFilters"];
+const ORDER_RECORDS = ["workspaceOrderByProject", "childOrder", "treeOrder"];
+
+function boundList(value: unknown): unknown {
+  return Array.isArray(value) && value.length > SIDEBAR_ORDER_LIMIT
+    ? value.slice(0, SIDEBAR_ORDER_LIMIT)
+    : value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function boundSidebarOrders(state: Record<string, unknown>): Record<string, unknown> {
+  const bounded = { ...state };
+  for (const key of ORDER_LISTS) if (key in bounded) bounded[key] = boundList(bounded[key]);
+  for (const key of ORDER_RECORDS) {
+    const record = bounded[key];
+    if (!isRecord(record)) continue;
+    bounded[key] = Object.fromEntries(
+      Object.entries(record).map(([container, entries]) => [container, boundList(entries)]),
+    );
+  }
+  return bounded;
+}
+
+/**
+ * Reads a stored snapshot. A file whose only fault is an order list over the limit (row O5) is
+ * read with that list bounded, so one long list cannot make the whole sidebar unreadable.
+ */
+export function parseStoredSidebarSnapshot(raw: unknown): SidebarStateSnapshot {
+  const strict = SidebarStateSnapshotSchema.safeParse(raw);
+  if (strict.success) return strict.data;
+  if (!isRecord(raw) || !isRecord(raw.state)) throw strict.error;
+  return SidebarStateSnapshotSchema.parse({ ...raw, state: boundSidebarOrders(raw.state) });
 }

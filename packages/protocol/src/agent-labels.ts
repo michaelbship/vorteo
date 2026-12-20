@@ -5,7 +5,8 @@ export const MIGRATED_FROM_DEV_LABEL = "vorteo.migrated-from-dev";
 export const MIGRATED_DEV_CONTINUE_NOTICED_LABEL = "vorteo.migrated-from-dev-noticed";
 /**
  * The sidebar folder a thread is filed in. Reserved: only the Host and the owner's app set it.
- * Absent or blank means the top level.
+ * Blank means the top level, by choice. Absent means nobody filed the thread: the folder sidebar
+ * then files it by rule (`resolveThreadTreeFolder`).
  */
 export const THREAD_FOLDER_ID_LABEL = "vorteo.folder-id";
 export const THREAD_FOLDER_ID_MAX_LENGTH = 200;
@@ -30,12 +31,22 @@ export function getParentAgentIdFromLabels(labels: Record<string, unknown> | nul
     : null;
 }
 
-/** The folder id a thread's labels name, or null for the top level. The folder may be gone. */
+/**
+ * The folder label as stored, trimmed: an id, `""` for a thread put at the top level, or
+ * `undefined` when the thread carries no folder label at all.
+ */
+export function getThreadFolderLabel(
+  labels: Record<string, unknown> | null | undefined,
+): string | undefined {
+  const folderId = labels?.[THREAD_FOLDER_ID_LABEL];
+  return typeof folderId === "string" ? folderId.trim() : undefined;
+}
+
+/** The folder id a thread's labels name, or null when they name none. The folder may be gone. */
 export function getThreadFolderId(
   labels: Record<string, unknown> | null | undefined,
 ): string | null {
-  const folderId = labels?.[THREAD_FOLDER_ID_LABEL];
-  return typeof folderId === "string" && folderId.trim().length > 0 ? folderId.trim() : null;
+  return getThreadFolderLabel(labels) || null;
 }
 
 export function isDelegatedAgent(agent: AgentLabelSource): boolean {

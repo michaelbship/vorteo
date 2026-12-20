@@ -626,3 +626,92 @@ test("a file written with places and forwards is read back whole", async () => {
   expect(saved.state?.childOrder).toEqual({ "folder:kept": ["thread:srv:t1"] });
   expect(JSON.parse(await readFile(file, "utf8"))).toEqual(saved);
 });
+
+test("the first set-up of the folder sidebar keeps a dated copy of the file", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const store = new SidebarStateStore(file, { now: () => new Date("2026-12-19T10:20:30.000Z") });
+  const at = "2026-12-19T00:00:00.000Z";
+  const setup = (id: string) => ({
+    at,
+    treeFolders: { [id]: { id, name: id, parentId: null, createdAt: at } },
+  });
+  const copies = async () =>
+    (await readdir(directory)).filter((name) => name.includes(".before-folders-"));
+
+  await store.change({ type: "initialize", state: { projectOrder: ["a", "b"] } });
+  const before = await readFile(file, "utf8");
+  await store.change({ type: "patch", patch: { createIfAbsent: { host: setup("p:a") } } });
+  expect(await copies()).toEqual(["sidebar.json.before-folders-2026-12-19T10-20-30-000Z"]);
+  expect(await readFile(path.join(directory, (await copies())[0]!), "utf8")).toBe(before);
+  // The same set-up again writes nothing, and a second daemon's set-up is not the first.
+  await store.change({ type: "patch", patch: { createIfAbsent: { host: setup("p:a") } } });
+  await store.change({ type: "patch", patch: { createIfAbsent: { dev: setup("p:b") } } });
+  expect(await copies()).toHaveLength(1);
+  const saved = await store.read();
+  expect(Object.keys(saved.state?.treeFolders ?? {}).sort()).toEqual(["p:a", "p:b"]);
+  expect(Object.keys(saved.state?.treeSetup ?? {}).sort()).toEqual(["dev", "host"]);
+
+  // A file that does not exist yet has nothing to copy.
+  const fresh = path.join(directory, "fresh.json");
+  await new SidebarStateStore(fresh).change({
+    type: "initialize",
+    state: { createIfAbsent: { host: setup("p:a") } },
+  });
+  expect((await readdir(directory)).filter((name) => name.startsWith("fresh.json"))).toEqual([
+    "fresh.json",
+  ]);
+});
+
+test("O5: a stored file with an order list over the limit is still read and can be changed", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const store = new SidebarStateStore(file);
+  await store.change({ type: "initialize", state: { projectOrder: ["a"] } });
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  stored.state.treeFolders = {
+    f: { id: "f", name: "Site", parentId: null, createdAt: "2026-12-19T00:00:00.000Z" },
+  };
+  stored.state.treeOrder = {
+    root: Array.from({ length: 10_005 }, (_, index) => `thread:srv:${index}`),
+  };
+  await writeFile(file, JSON.stringify(stored));
+
+  const read = await new SidebarStateStore(file).read();
+  expect(read.state?.treeOrder?.root).toHaveLength(10_000);
+  expect(read.state?.treeFolders?.f?.name).toBe("Site");
+  const changed = await new SidebarStateStore(file).change({
+    type: "patch",
+    patch: { projectOrder: ["b", "a"] },
+  });
+  expect(changed.state?.projectOrder).toEqual(["b", "a"]);
+  expect((await new SidebarStateStore(file).read()).state?.treeFolders?.f?.name).toBe("Site");
+});
+
+test("L1: sending the same set-up again writes nothing", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const events: number[] = [];
+  const store = new SidebarStateStore(file, {
+    onChanged: (snapshot) => events.push(snapshot.revision),
+  });
+  const at = "2026-12-19T00:00:00.000Z";
+  const patch = {
+    createIfAbsent: {
+      host: {
+        at,
+        treeFolders: { f: { id: "f", name: "Site", parentId: null, createdAt: at } },
+        folderPlaces: { f: { serverId: "host", path: "/work" } },
+      },
+    },
+  };
+  const first = await store.change({ type: "patch", patch });
+  const second = await new SidebarStateStore(file, {
+    onChanged: (snapshot) => events.push(snapshot.revision),
+  }).change({ type: "patch", patch });
+  expect(second.revision).toBe(first.revision);
+  expect(events).toEqual([first.revision]);
+});

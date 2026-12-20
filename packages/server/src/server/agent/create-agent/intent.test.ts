@@ -75,7 +75,8 @@ describe("resolveCreateAgentIntent", () => {
   // Rows F4 and F5 of the filing table in thread-folder-filing.ts. Both create paths end here.
   it.each([
     ["F4: no folderId takes the caller's folder", { callerFolder: "f-caller" }, "f-caller"],
-    ["F4: no folderId and an unfiled caller stays at the top", {}, undefined],
+    ["F4: no folderId and an unfiled caller records no folder", {}, undefined],
+    ["F4: a caller at the top gives its subagent the top", { callerFolder: "" }, ""],
     [
       "F4: a detached thread still takes the caller's folder",
       { callerFolder: "f-caller", detached: true },
@@ -89,8 +90,9 @@ describe("resolveCreateAgentIntent", () => {
     [
       "F5: an empty folderId files at the top, not with the caller",
       { callerFolder: "f-caller", folderId: "" },
-      undefined,
+      "",
     ],
+    ["F5: an empty folderId with no caller still records the top", { folderId: "" }, ""],
     ["F5: a folderId needs no caller", { folderId: "f-new", noCaller: true }, "f-new"],
     [
       "F1: the owner's app label is kept as sent",
@@ -112,7 +114,10 @@ describe("resolveCreateAgentIntent", () => {
             id: "parent-agent",
             cwd: "/parent",
             workspaceId: "workspace-parent",
-            labels: input.callerFolder ? { [THREAD_FOLDER_ID_LABEL]: input.callerFolder } : {},
+            labels:
+              input.callerFolder === undefined
+                ? {}
+                : { [THREAD_FOLDER_ID_LABEL]: input.callerFolder },
           },
       ...(input.folderId !== undefined ? { folderId: input.folderId } : {}),
       ...(input.label ? { labels: { [THREAD_FOLDER_ID_LABEL]: input.label } } : {}),
@@ -121,5 +126,32 @@ describe("resolveCreateAgentIntent", () => {
       createWorkspace: async () => ({ workspaceId: "workspace-created", cwd: "/created" }),
     });
     expect(intent.labels[THREAD_FOLDER_ID_LABEL]).toBe(expected);
+  });
+
+  it("passes reuseDirectoryRecord to the one place that makes a record, and nowhere else", async () => {
+    const seen: unknown[] = [];
+    const base = {
+      resolveWorkspace: async (workspaceId: string) => ({ workspaceId, cwd: "/unused" }),
+      createWorkspace: async (options?: unknown) => {
+        seen.push(options);
+        return { workspaceId: "workspace-created", cwd: "/created" };
+      },
+    };
+    await resolveCreateAgentIntent({ ...base, caller: null, reuseDirectoryRecord: true });
+    await resolveCreateAgentIntent({ ...base, caller: null });
+    expect(seen).toEqual([{ reuseDirectoryRecord: true }, { reuseDirectoryRecord: false }]);
+    // A named workspace or a caller's own workspace decides the record; the field is not read.
+    await resolveCreateAgentIntent({
+      ...base,
+      caller: null,
+      explicitWorkspaceId: "workspace-named",
+      reuseDirectoryRecord: true,
+    });
+    await resolveCreateAgentIntent({
+      ...base,
+      caller: { id: "parent-agent", cwd: "/parent", workspaceId: "workspace-parent" },
+      reuseDirectoryRecord: true,
+    });
+    expect(seen).toHaveLength(2);
   });
 });
