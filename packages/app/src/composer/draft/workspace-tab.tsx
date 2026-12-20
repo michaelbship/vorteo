@@ -89,6 +89,7 @@ interface AutoSubmitConfig {
   model: string | null;
   thinkingOptionId: string | null;
   featureValues: Record<string, unknown>;
+  labels?: Record<string, string>;
 }
 
 function resolveAutoSubmitConfig(
@@ -99,6 +100,7 @@ function resolveAutoSubmitConfig(
     model?: string | null;
     thinkingOptionId?: string | null;
     featureValues?: Record<string, unknown>;
+    labels?: Record<string, string>;
   } | null,
 ): AutoSubmitConfig | null {
   if (!pending) return null;
@@ -109,6 +111,7 @@ function resolveAutoSubmitConfig(
     model: pending.model ?? null,
     thinkingOptionId: pending.thinkingOptionId ?? null,
     featureValues: pending.featureValues ?? {},
+    ...(pending.labels ? { labels: pending.labels } : {}),
   };
 }
 
@@ -172,6 +175,7 @@ function buildDraftCreateAgentOptions(input: {
   imagesData: Awaited<ReturnType<typeof encodeImages>>;
   attachmentsArray: Parameters<DaemonClient["createAgent"]>[0]["attachments"];
   sendingClient: DaemonClient;
+  labels?: Record<string, string>;
 }): Parameters<DaemonClient["createAgent"]>[0] {
   return {
     idempotencyKey: input.draftId,
@@ -185,6 +189,7 @@ function buildDraftCreateAgentOptions(input: {
       ? { attachments: input.attachmentsArray }
       : {}),
     ...buildAttachedNodeOptions(input.serverId, input.sendingClient),
+    ...(input.labels ? { labels: input.labels } : {}),
   };
 }
 
@@ -278,6 +283,7 @@ export async function submitDraftCreateRequest(input: {
     imagesData,
     attachmentsArray,
     sendingClient,
+    labels: autoSubmitConfig?.labels,
   });
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation

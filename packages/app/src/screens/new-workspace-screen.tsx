@@ -183,6 +183,14 @@ import {
   upsertCreatedTerminalPayload,
 } from "./workspace/terminals/state";
 import { placeCreatedWorkspaceInFolder } from "@/sidebar-folders/actions";
+import {
+  folderThreadOptions,
+  labelledWorkspaceAgent,
+  planFolderStart,
+  type FolderStartRequest,
+} from "@/folders-view/start/folder-start";
+import { FolderStartLines } from "@/folders-view/start/folder-start-lines";
+import { useStartSheetFolderMode } from "@/folders-view/start/use-folder-start";
 import { captureWorkspaceDraftCleanup } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 
@@ -826,6 +834,8 @@ interface SubmitDraftInput {
   supportsForgeSearch: boolean;
   resolveClient: () => DaemonClient;
   isStillOnCreateScreen: () => boolean;
+  /** The folder label of a thread started from a folder; absent sends none. */
+  labels?: Record<string, string>;
 }
 
 type NewWorkspaceComposerState = NonNullable<
@@ -920,7 +930,11 @@ interface CreateChatAgentInput {
     withInitialAgent: boolean;
     agent?: CreateWorkspaceRequestOptions["agent"];
     onEvent?: (snapshot: CreationSnapshot) => void;
+    fileByLabel?: boolean;
   }) => Promise<WorkspaceCreationResult>;
+  /** How folder mode sends this thread; `today` outside it. */
+  folderPlan: FolderStartRequest;
+  navigateToThread: (workspaceId: string, agentId: string) => void;
   serverId: string;
   draftKey: string;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
@@ -1070,7 +1084,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   const images = await encodeImages(wirePayload.images);
   let navigated = false;
   let outcome: SubmitOutcome = "background";
-  const initialAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
+  const todayAgent: NonNullable<CreateWorkspaceRequestOptions["agent"]> = {
     config: buildWorkspaceDraftAgentConfig({
       provider,
       ...(composerState.selectedProfileId ? { profileId: composerState.selectedProfileId } : {}),
@@ -1087,6 +1101,12 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     images: images?.length ? images : undefined,
     attachments: wirePayload.attachments?.length ? wirePayload.attachments : undefined,
   };
+  const { folderPlan } = input;
+  // A worktree has its own workspace; in folder mode its first thread carries the label.
+  const initialAgent =
+    folderPlan.route === "create-workspace"
+      ? labelledWorkspaceAgent(todayAgent, folderPlan.labels)
+      : todayAgent;
   const execute = async (requestedAgent = initialAgent): Promise<AgentSnapshotPayload> => {
     const sendingClient = await guardDraftClientBeforeDispatch({
       serverId,
@@ -1096,11 +1116,42 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       disconnectedMessage: "Host disconnected",
     });
     const guardedAgent = withFreshAttachedNodeOptions(requestedAgent, serverId, sendingClient);
+    if (folderPlan.route === "create-agent") {
+      // Folder mode: a thread in the place's live workspace, filed by its label. The sheet opens it
+      // once the agent is ready, since an agent creation reports no workspace phase.
+      const created = await sendingClient.createAgent({
+        ...folderThreadOptions(guardedAgent, folderPlan),
+        onEvent: (snapshot) => {
+          if (navigated || snapshot.phase !== "agent_ready") return;
+          if (!snapshot.workspaceId || !snapshot.agentId) return;
+          navigated = true;
+          if (!input.isStillOnCreateScreen()) return;
+          outcome = "navigated";
+          input.navigateToThread(snapshot.workspaceId, snapshot.agentId);
+        },
+      });
+      if (!navigated && created.workspaceId && input.isStillOnCreateScreen()) {
+        navigated = true;
+        outcome = "navigated";
+        input.navigateToThread(created.workspaceId, created.id);
+      }
+      void rememberLaunchedProfile(
+        appQueryClient,
+        ...launchedProfile(
+          created,
+          requestedAgent.config?.profileId,
+          requestedAgent.config?.provider,
+        ),
+      );
+      clearAttachedNodes(serverId);
+      return created;
+    }
     const { agent } = await ensureWorkspace({
       cwd,
       prompt: text,
       attachments: workspaceNamingAttachments,
       withInitialAgent: true,
+      fileByLabel: folderPlan.route !== "today",
       agent: guardedAgent,
       onEvent: (snapshot) => {
         if (!snapshot.workspace || navigated) return;
@@ -1160,7 +1211,8 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       }),
   };
   await agentCreation.result;
-  if (outcome === "background") clearConsumedDraft();
+  // In folder mode no draft tab takes the draft over, so it is cleared here either way.
+  if (outcome === "background" || folderPlan.route === "create-agent") clearConsumedDraft();
   return outcome;
 }
 
@@ -1284,6 +1336,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): SubmitOutcome {
     ...(submission.featureValues ? { featureValues: submission.featureValues } : {}),
     allowEmptyText: true,
     agentCreation: input.agentCreation,
+    ...(input.labels ? { labels: input.labels } : {}),
   });
   clearDraft("sent");
   navigateToWorkspace({
@@ -1513,6 +1566,7 @@ interface FormPickerControl {
 interface NewWorkspaceFormStackInput {
   isCompact: boolean;
   isPending: boolean;
+  title: string;
   project: FormPickerControl & {
     options: ComboboxOptionType[];
     triggerLabel: string;
@@ -1559,7 +1613,7 @@ interface NewWorkspaceFormStackInput {
 function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const { isCompact, isPending, project, isolation, base, launch } = input;
+  const { isCompact, isPending, title, project, isolation, base, launch } = input;
 
   const isolationTriggerLabel = isolationLabel(t, isolation.effectiveIsolation);
   const addProjectAction = useMemo(
@@ -1586,7 +1640,7 @@ function useNewWorkspaceFormStack(input: NewWorkspaceFormStackInput) {
         onPress={project.open}
         disabled={isPending}
         badgePressableStyle={isCompact ? styles.compactProjectTrigger : badgePressableStyle}
-        heading={isCompact ? t("newWorkspace.title") : undefined}
+        heading={isCompact ? title : undefined}
         label={project.triggerLabel}
         tooltipLabel={t("newWorkspace.tooltips.project")}
         projectViewKey={project.selectedProject?.viewKey ?? null}
@@ -1846,6 +1900,18 @@ export function NewWorkspaceScreen({
     onManualProjectSelected: rememberManualProject,
     allowAllProjects: supportsWorkspaceMultiplicity,
   });
+  // Folder mode: a thread opened from a tree folder starts in the folder's place unless the owner
+  // picks a project here.
+  const {
+    folderStart,
+    title: screenTitle,
+    notePickedProject,
+  } = useStartSheetFolderMode({
+    folderId,
+    serverId: selectedServerId,
+    selectedSourceDirectory,
+    defaultTitle: t("newWorkspace.title"),
+  });
   const projectIconTargets = useMemo(
     () => buildNewWorkspaceProjectIconTargets(projects, selectedServerId),
     [projects, selectedServerId],
@@ -2018,10 +2084,16 @@ export function NewWorkspaceScreen({
       // multiplicity is off, any project when it's on); don't re-gate here on
       // canCreateWorktree or non-git projects become unselectable.
       selectProjectOption(id);
+      notePickedProject();
       setProjectPickerOpen(false);
       clearPickerSelectionForTargetChange(selectedProjectOptionId, id);
     },
-    [clearPickerSelectionForTargetChange, selectProjectOption, selectedProjectOptionId],
+    [
+      clearPickerSelectionForTargetChange,
+      notePickedProject,
+      selectProjectOption,
+      selectedProjectOptionId,
+    ],
   );
 
   const handleSelectWorkspaceHost = useCallback(
@@ -2113,6 +2185,8 @@ export function NewWorkspaceScreen({
       withInitialAgent: boolean;
       agent?: CreateWorkspaceRequestOptions["agent"];
       onEvent?: (snapshot: CreationSnapshot) => void;
+      /** In folder mode the thread's label files it, so the workspace is not placed here. */
+      fileByLabel?: boolean;
     }) => {
       if (creationResult.workspace) {
         return creationResult;
@@ -2171,7 +2245,7 @@ export function NewWorkspaceScreen({
         serverId: selectedServerId,
         createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
       });
-      if (folderId) {
+      if (folderId && !input.fileByLabel) {
         placeCreatedWorkspaceInFolder({
           folderId,
           projectKey: selectedProject.viewKey,
@@ -2247,10 +2321,19 @@ export function NewWorkspaceScreen({
           setRelatedDecisionPayload(payload);
           return "deferred";
         }
-        setPendingAction(isEmptyWorkspaceSubmission(payload) ? "empty" : "chat");
+        const launch = isEmptyWorkspaceSubmission(payload) ? "empty" : "chat";
+        const folderPlan = planFolderStart({
+          start: folderStart?.start ?? null,
+          launch,
+          createsWorktree: !supportsWorkspaceMultiplicity || effectiveIsolation === "worktree",
+          sheetDirectory: selectedSourceDirectory ?? "",
+          draftId: creationIdentity.draftId,
+        });
+        setPendingAction(launch);
         await composerState.persistFormPreferences();
         await updateFormPreferences({ launchTarget });
-        if (isEmptyWorkspaceSubmission(payload)) {
+        // In folder mode an empty send still creates a thread, so that a filed thread exists.
+        if (launch === "empty" && folderPlan.route !== "create-agent") {
           let outcome: SubmitOutcome = "background";
           await runCreateEmptyWorkspace({
             payload,
@@ -2278,6 +2361,15 @@ export function NewWorkspaceScreen({
           composerState,
           forkDraftSetup,
           ensureWorkspace,
+          folderPlan,
+          navigateToThread: (workspaceId, agentId) => {
+            leaveFullscreen();
+            navigateToWorkspace({
+              serverId: selectedServerId,
+              workspaceId,
+              target: { kind: "agent", agentId },
+            });
+          },
           serverId: selectedServerId,
           clearDraft: chatDraft.clear,
           draftKey,
@@ -2309,12 +2401,16 @@ export function NewWorkspaceScreen({
       creationIdentity,
       chatDraft.clear,
       draftKey,
+      effectiveIsolation,
       ensureWorkspace,
+      folderStart,
       forkDraftSetup,
       isStillOnCreateScreen,
       launchTarget,
       relatedDecisionPayload,
       relatedStrongMatch,
+      selectedSourceDirectory,
+      supportsWorkspaceMultiplicity,
       leaveFullscreen,
       selectedServerId,
       supportsForgeSearch,
@@ -2359,8 +2455,16 @@ export function NewWorkspaceScreen({
         await composerState.persistFormPreferences();
         if (!isStillOnCreateScreen()) return;
         // The chosen workspace owns the directory the chat runs in, so the isolation and branch
-        // picked for a new workspace no longer apply.
+        // picked for a new workspace no longer apply. In folder mode the thread carries its label.
+        const related = planFolderStart({
+          start: folderStart?.start ?? null,
+          launch: "related",
+          createsWorktree: false,
+          sheetDirectory: target.workspaceDirectory,
+          draftId: creationIdentity.draftId,
+        });
         submitWorkspaceDraft({
+          ...(related.route === "existing-workspace" ? { labels: related.labels } : {}),
           draftKey,
           draftContextScopeKey,
           resolveClient: withConnectedClient,
@@ -2394,6 +2498,7 @@ export function NewWorkspaceScreen({
       creationIdentity,
       draftContextScopeKey,
       draftKey,
+      folderStart,
       isStillOnCreateScreen,
       leaveFullscreen,
       relatedDecisionPayload,
@@ -2511,6 +2616,7 @@ export function NewWorkspaceScreen({
   const { fields: formStack, projectControl } = useNewWorkspaceFormStack({
     isCompact,
     isPending,
+    title: screenTitle,
     project: {
       anchorRef: projectPickerAnchorRef,
       open: openProjectPicker,
@@ -2672,7 +2778,7 @@ export function NewWorkspaceScreen({
         isCompact={isCompact}
         fullscreen={isComposerFullscreen}
         headerLeft={screenHeaderLeft}
-        title={t("newWorkspace.title")}
+        title={screenTitle}
         formStack={formStack}
         onImportSession={importSession.open}
         submitting={isPending}
@@ -2690,6 +2796,7 @@ export function NewWorkspaceScreen({
           onContinue={handleContinueInRelatedWorkspace}
           onCreateNew={handleCreateNewWorkspaceInstead}
         />
+        <FolderStartLines folderStart={folderStart} />
         {composer}
         {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
       </NewWorkspaceLayout>
