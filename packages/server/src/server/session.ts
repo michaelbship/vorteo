@@ -482,7 +482,12 @@ import {
   handleWorkspaceSetupStatusRequest as handleWorkspaceSetupStatusRequestMessage,
   handleWorkspaceSetupRunRequest as handleWorkspaceSetupRunRequestMessage,
 } from "./worktree-session.js";
-import { archiveByScope, type ActiveWorkspaceRef } from "./workspace-archive-service.js";
+import {
+  archiveByScope,
+  assertNoUnarchivedThreads,
+  WorkspaceNotEmptyError,
+  type ActiveWorkspaceRef,
+} from "./workspace-archive-service.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { readWorkspacePreviewOrigin } from "./workspace-preview-origin.js";
 import {
@@ -12779,6 +12784,17 @@ export class Session {
       if (!existing) {
         throw new Error(`Workspace not found: ${request.workspaceId}`);
       }
+      const requireEmpty = request.requireEmpty === true;
+      if (requireEmpty) {
+        // The check is atomic only under the record's lifecycle lock; refuse without one.
+        if (!this.workspaceLock) {
+          throw new Error(
+            "This daemon cannot check that the workspace is empty while archiving it, so nothing was archived.",
+          );
+        }
+        // Refuse before setup is stopped; the same check repeats inside the lock below.
+        await assertNoUnarchivedThreads(this.agentStorage, existing.workspaceId);
+      }
 
       await archiveByScope(
         {
@@ -12809,6 +12825,12 @@ export class Session {
         {
           scope: { kind: "workspace", workspaceId: existing.workspaceId },
           requestId: request.requestId,
+          ...(requireEmpty
+            ? {
+                assertNoThreads: (workspaceId: string) =>
+                  assertNoUnarchivedThreads(this.agentStorage, workspaceId),
+              }
+            : {}),
         },
       );
 
@@ -12836,6 +12858,9 @@ export class Session {
           workspaceId: request.workspaceId,
           archivedAt: null,
           error: message,
+          ...(error instanceof WorkspaceNotEmptyError
+            ? { errorCode: "record_not_empty" as const }
+            : {}),
         },
       });
     }
