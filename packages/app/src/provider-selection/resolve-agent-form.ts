@@ -689,7 +689,7 @@ export function resolveAgentForm(
     case "SET_MODE_FROM_USER":
       return {
         ...state,
-        form: { ...state.form, modeId: action.modeId },
+        form: { ...state.form, profileId: undefined, modeId: action.modeId },
         userModified: { ...state.userModified, modeId: true },
       };
 

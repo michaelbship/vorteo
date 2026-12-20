@@ -1120,6 +1120,19 @@ describe("resolveAgentForm", () => {
   });
 
   describe("SET_MODE_FROM_USER", () => {
+    it("selects Manual when the owner changes a draft profile's mode", () => {
+      const state = makeState({
+        provider: "codex",
+        profileId: "shared-profile/codex/reviewer",
+        modeId: "full-access",
+      });
+      const next = resolveAgentForm(state, { type: "SET_MODE_FROM_USER", modeId: "auto" });
+
+      expect(next.form.profileId).toBeUndefined();
+      expect(next.form.modeId).toBe("auto");
+      expect(next.userModified.modeId).toBe(true);
+    });
+
     it("updates modeId and marks it modified", () => {
       const state = makeState({ provider: "codex", modeId: "auto" });
       const next = resolveAgentForm(state, { type: "SET_MODE_FROM_USER", modeId: "full-access" });
