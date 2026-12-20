@@ -5631,6 +5631,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionInputs: z.boolean().optional(),
         // COMPAT(agentQuestionMedia): added December 2026; option media thumbnails and gallery routes.
         agentQuestionMedia: z.boolean().optional(),
+        // COMPAT(agentQuestionAnswerMedia): added December 2026; gate photo/image attachments in Open Question answers.
+        agentQuestionAnswerMedia: z.boolean().optional(),
         // COMPAT(agentQuestionDismiss): added December 2026; gate owner delete-without-answering RPC.
         agentQuestionDismiss: z.boolean().optional(),
         // COMPAT(agentQuestionEscalation): added December 2026; daemon routes child questions through supervisor chain before owner inbox.

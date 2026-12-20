@@ -3,6 +3,7 @@ import {
   questionAllowsOther,
   questionOptions,
   type AgentQuestion,
+  type QuestionAnswerMedia,
   type QuestionAnswerSource,
   type QuestionAudience,
   type QuestionEscalationHop,
@@ -138,6 +139,7 @@ export interface OwnerAnswerInput {
   optionIds?: string[];
   note?: string;
   source?: QuestionAnswerSource;
+  answerMedia?: QuestionAnswerMedia[];
 }
 
 interface OwnerAnswer extends OwnerAnswerInput {
@@ -319,6 +321,7 @@ export function questionsForAgent(questions: AgentQuestion[]): AgentQuestion[] {
       answerOptionIds: _options,
       answerNote: _note,
       answerSource: _source,
+      answerMedia: _media,
       ...pending
     } = question;
     return pending;
@@ -517,6 +520,16 @@ function updateQuestion(
   return replaceQuestion(questions, updated);
 }
 
+/** Compare answer media by attachment identity for idempotent answer retries. */
+export function sameAnswerAttachmentIds(
+  existing: readonly QuestionAnswerMedia[] | undefined,
+  incomingIds: readonly string[] | undefined,
+): boolean {
+  const left = (existing ?? []).map((item) => item.attachmentId ?? item.id);
+  const right = incomingIds ?? [];
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
 /** Repeating the same answer is idempotent so a lost response can be retried. */
 export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): AnsweredQuestions {
   const question = requireQuestion(questions, input.questionId);
@@ -526,7 +539,11 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
       "The agent withdrew this question; it no longer needs an answer.",
     );
   if (question.status === "answered") {
-    if (question.answer !== input.answer)
+    const incomingIds = (input.answerMedia ?? []).map((item) => item.attachmentId ?? item.id);
+    if (
+      question.answer !== input.answer ||
+      !sameAnswerAttachmentIds(question.answerMedia, incomingIds)
+    )
       throw new QuestionError("conflict", "This question was already answered.");
     return { questions, answered: question };
   }
@@ -544,6 +561,7 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
     ...(input.optionIds?.length ? { answerOptionIds: input.optionIds } : {}),
     ...(note ? { answerNote: note } : {}),
     ...(input.source ? { answerSource: input.source } : {}),
+    ...(input.answerMedia?.length ? { answerMedia: input.answerMedia } : {}),
   };
   return { questions: replaceQuestion(questions, answered), answered };
 }
@@ -740,19 +758,34 @@ const SOURCE_TEXT: Record<QuestionAnswerSource, string> = {
  * supported app renders needsNote and so never sends such an answer bare.
  */
 function answerMissingNote(question: AgentQuestion): string | null {
-  if (question.answerNote || question.answerSource === "other") return null;
+  if (question.answerNote || question.answerMedia?.length || question.answerSource === "other")
+    return null;
   const [id, ...rest] = question.answerOptionIds ?? [];
   if (id === undefined || rest.length) return null;
   const option = questionOptions(question.input).find((item) => item.id === id);
   return option?.needsNote ? option.label : null;
 }
 
-export function answerMessage(question: AgentQuestion): string {
+export function answerMessage(
+  question: AgentQuestion,
+  mediaPaths?: ReadonlyMap<string, string>,
+): string {
   const lines = [`Question: ${question.question}`, `Answer: ${question.answer}`];
   if (question.answerOptionIds?.length)
     lines.push(`Selected option IDs: ${question.answerOptionIds.join(", ")}`);
   if (question.answerNote && !question.answer?.includes(question.answerNote))
     lines.push(`Note: ${question.answerNote}`);
+  if (question.answerMedia?.length) {
+    lines.push("Attached images:");
+    for (const item of question.answerMedia) {
+      const resolved = mediaPaths?.get(item.id);
+      lines.push(
+        resolved
+          ? `- ${item.fileName} (${item.mimeType}) — ${resolved}`
+          : `- ${item.fileName} (${item.mimeType})`,
+      );
+    }
+  }
   if (question.answeredByRole === "supervisor") {
     const label = question.answeredByTitle ?? question.answeredBy ?? "your supervisor";
     return `Your supervisor (${label}) answered your open question.\n\n${lines.join(

@@ -22,8 +22,49 @@ export function clipMime(path: string): string | undefined {
   return clipMimeTypes[path.match(/\.[a-z0-9]+$/i)?.[0].toLowerCase() ?? ""];
 }
 
-/** Unguessable token for media attached to a question option. */
+/** Unguessable token for media attached to a question option or answer. */
 export const QuestionMediaIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
+
+export const QUESTION_ANSWER_MAX_ATTACHMENTS = 12;
+export const QUESTION_ANSWER_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const QUESTION_ANSWER_IMAGE_MIME_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+] as const;
+
+const ALLOWED_ANSWER_IMAGE_MIMES = new Set<string>(QUESTION_ANSWER_IMAGE_MIME_TYPES);
+
+/** Raster image MIME allowlist for owner-uploaded question answer photos (excludes SVG). */
+export function isAllowedQuestionAnswerImageMime(mimeType: string): boolean {
+  return ALLOWED_ANSWER_IMAGE_MIMES.has(mimeType.trim().toLowerCase());
+}
+
+/** Reference to a file uploaded via `file.upload.request` and attached to a question answer. */
+export const QuestionAnswerUploadIdSchema = z
+  .string()
+  .max(200)
+  .regex(/^upload_[a-zA-Z0-9_-]+$/);
+
+export const QuestionAnswerUploadSchema = z.object({
+  id: QuestionAnswerUploadIdSchema,
+  fileName: z.string().min(1).max(500),
+  mimeType: z.string().min(1).max(200),
+  size: z.number().int().nonnegative().max(QUESTION_ANSWER_MAX_ATTACHMENT_BYTES),
+});
+export type QuestionAnswerUpload = z.infer<typeof QuestionAnswerUploadSchema>;
+
+/** Frozen image metadata persisted on an answered question (never contains raw host paths). */
+export const QuestionAnswerMediaSchema = z.object({
+  id: QuestionMediaIdSchema,
+  attachmentId: z.string().min(1).max(200).optional(),
+  fileName: z.string().min(1).max(500),
+  mimeType: z.string().min(1).max(100),
+  size: z.number().int().nonnegative().max(QUESTION_ANSWER_MAX_ATTACHMENT_BYTES),
+});
+export type QuestionAnswerMedia = z.infer<typeof QuestionAnswerMediaSchema>;
 
 export const QuestionMediaItemSchema = z.object({
   /** Frozen media token served from `/api/previews/question-media/:id`. Present on saved questions. */
@@ -175,6 +216,8 @@ export const AgentQuestionSchema = z.object({
   escalatedToOwnerAt: z.string().datetime().optional(),
   answeredByRole: QuestionAnswerRoleSchema.optional(),
   answeredByTitle: z.string().max(200).optional(),
+  // COMPAT(agentQuestionAnswerMedia): added December 2026; older clients ignore answerMedia.
+  answerMedia: z.array(QuestionAnswerMediaSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
 });
 export type AgentQuestion = z.infer<typeof AgentQuestionSchema>;
 
@@ -271,6 +314,8 @@ export const QuestionAnswerRequestSchema = z.object({
   optionIds: z.array(z.string().min(1)).max(12).optional(),
   note: z.string().max(2000).optional(),
   source: QuestionAnswerSourceSchema.optional(),
+  // COMPAT(agentQuestionAnswerMedia): added December 2026; sent only when daemon advertises agentQuestionAnswerMedia.
+  attachments: z.array(QuestionAnswerUploadSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
 });
 export const QuestionAnswerResponseSchema = z.object({
   type: z.literal("agent.questions.answer.response"),

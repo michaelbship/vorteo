@@ -34,9 +34,11 @@ import {
   pendingQuestionBlockReason,
   QuestionError,
   questionHasOptionMedia,
+  sameAnswerAttachmentIds,
   snapshotQuestions,
   type InitialQuestionRouting,
 } from "./questions/model.js";
+import { freezeUploadedAnswerMedia } from "./questions/answer-media.js";
 import {
   CrossProviderRescueError,
   evaluateCrossProviderRescueEligibility,
@@ -12349,9 +12351,8 @@ export class AgentManager {
         ? { ...requested, id: requested.id || randomUUID() }
         : requested;
     // Also read for an ask: a retried ask reuses its ID and must not be announced twice.
-    const priorQuestion = (await this.readQuestions(agentId)).find(
-      (item) => item.id === mutation.id,
-    );
+    const priorQuestions = await this.readQuestions(agentId);
+    const priorQuestion = priorQuestions.find((item) => item.id === mutation.id);
     const newlyFrozenIds: string[] = [];
     let questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
     const routing = await this.resolveInitialQuestionRouting(
@@ -12386,17 +12387,12 @@ export class AgentManager {
       if (priorQuestion.audience === "supervisor" && nextQuestion?.audience !== "supervisor") {
         this.clearQuestionEscalationTimer(agentId, mutation.id);
       }
-      const keptIds = new Set(collectQuestionMediaIds(nextQuestion));
-      const retiredIds = collectQuestionMediaIds(priorQuestion).filter((id) => !keptIds.has(id));
-      await Promise.all(
-        retiredIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
-      );
     } else if (priorQuestion && mutation.operation === "withdraw") {
       this.clearQuestionEscalationTimer(agentId, mutation.id);
-      const removedIds = collectQuestionMediaIds(priorQuestion);
-      await Promise.all(
-        removedIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
-      );
+    }
+    // Retiring or trimming a question frees media no remaining question refers to.
+    if (mutation.operation === "update" || mutation.operation === "withdraw") {
+      await this.removeUnreferencedQuestionMedia(priorQuestions, questions);
     }
     agent.questions = questions;
     this.emitState(agent, { persist: false });
@@ -12408,6 +12404,30 @@ export class AgentManager {
       questions = await this.maybeNotifyNewSupervisorQuestion(agentId, questions, mutation.id);
     }
     return structuredClone(questions);
+  }
+
+  private async removeUnreferencedQuestionMedia(
+    priorQuestions: readonly import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+    nextQuestions: readonly import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): Promise<void> {
+    if (!this.previews) return;
+    const keptMediaIds = new Set(
+      nextQuestions
+        .filter((candidate) => candidate.status !== "withdrawn")
+        .flatMap((candidate) => collectQuestionMediaIds(candidate)),
+    );
+    const retiredMediaIds = new Set<string>();
+    for (const candidate of priorQuestions) {
+      for (const id of collectQuestionMediaIds(candidate)) {
+        if (!keptMediaIds.has(id)) retiredMediaIds.add(id);
+      }
+    }
+    if (retiredMediaIds.size === 0) return;
+    await Promise.all(
+      Array.from(retiredMediaIds, (id) =>
+        this.previews?.removeQuestionMedia(id).catch(() => undefined),
+      ),
+    );
   }
 
   /** Removes an open question without answering it or sending any message to the thread. */
@@ -12536,39 +12556,116 @@ export class AgentManager {
   }
 
   /** The owner's answer is saved, then delivered once through the durable queue. */
-  async answerQuestion(
+  /** Resolve a frozen question-media token to its local file path for same-host agent tools. */
+  async resolveQuestionMediaPath(mediaId: string): Promise<string | null> {
+    const resolved = await this.previews?.resolveQuestionMedia(mediaId);
+    return resolved?.file ?? null;
+  }
+
+  /** Resolve existing answer idempotency or freeze new uploaded answer images before persistence. */
+  private async prepareAnswerMediaForSave(
+    existing: import("@getpaseo/protocol/agent-questions").AgentQuestion | undefined,
+    input: import("./questions/model.js").OwnerAnswerInput & {
+      attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+      uploadsHome?: string;
+    },
+  ): Promise<{
+    answerMedia: import("@getpaseo/protocol/agent-questions").QuestionAnswerMedia[] | undefined;
+    newlyFrozenIds: string[];
+  }> {
+    if (existing?.status === "withdrawn") {
+      throw new QuestionError(
+        "conflict",
+        "The agent withdrew this question; it no longer needs an answer.",
+      );
+    }
+    if (existing?.status === "answered") {
+      const incomingIds =
+        input.attachments?.map((item) => item.id) ??
+        input.answerMedia?.map((item) => item.attachmentId ?? item.id);
+      if (
+        existing.answer !== input.answer ||
+        !sameAnswerAttachmentIds(existing.answerMedia, incomingIds)
+      ) {
+        throw new QuestionError("conflict", "This question was already answered.");
+      }
+      return { answerMedia: existing.answerMedia, newlyFrozenIds: [] };
+    }
+    if (!input.attachments?.length) {
+      return { answerMedia: input.answerMedia, newlyFrozenIds: [] };
+    }
+    if (!this.previews || !input.uploadsHome) {
+      throw new QuestionError(
+        "unavailable",
+        "Question answer image storage is unavailable on this daemon.",
+      );
+    }
+    const frozen = await freezeUploadedAnswerMedia(
+      input.attachments,
+      input.uploadsHome,
+      this.previews,
+    );
+    return { answerMedia: frozen.media, newlyFrozenIds: frozen.newlyFrozenIds };
+  }
+
+  private async validateAnswerLeadLaunch(
     agentId: string,
-    input: import("./questions/model.js").OwnerAnswerInput,
-  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
-    const agent = this.requireAgent(agentId);
-    if (!this.messageQueueControl?.queueQuestionAnswer)
-      throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
-    const launch = await this.requireRegistry().readLeadLaunch(agentId, input.questionId);
-    if (launch && leadLaunchExpired(launch, Date.now())) {
+    launch: LeadLaunchRecord | null | undefined,
+    input: {
+      attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+      answerMedia?: import("@getpaseo/protocol/agent-questions").QuestionAnswerMedia[];
+    },
+  ): Promise<void> {
+    if (!launch) return;
+    if (leadLaunchExpired(launch, Date.now())) {
       await this.closeExpiredLeadLaunch(agentId, launch.id, Date.now());
       throw new QuestionError(
         "conflict",
         "This launch request expired after 24 hours, so nothing was started. The agent can ask again.",
       );
     }
-    if (launch) {
-      // A launch answer must name exactly one stored option; free text is never interpreted.
-      const question = (await this.readQuestions(agentId)).find(
-        (item) => item.id === input.questionId,
+    if (input.attachments?.length || input.answerMedia?.length) {
+      throw new QuestionError(
+        "invalid",
+        "Launch confirmation questions do not accept image attachments.",
       );
-      if (question?.status === "open") {
-        try {
-          input = { ...input, optionIds: [chosenOptionId(question, input)], source: "option" };
-        } catch (error) {
-          throw new QuestionError("invalid", (error as Error).message);
-        }
+    }
+  }
+
+  async answerQuestion(
+    agentId: string,
+    input: import("./questions/model.js").OwnerAnswerInput & {
+      attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+      uploadsHome?: string;
+    },
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const agent = this.requireAgent(agentId);
+    if (!this.messageQueueControl?.queueQuestionAnswer)
+      throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
+    const launch = await this.requireRegistry().readLeadLaunch(agentId, input.questionId);
+    await this.validateAnswerLeadLaunch(agentId, launch, input);
+    const existing = (await this.readQuestions(agentId)).find(
+      (item) => item.id === input.questionId,
+    );
+    if (launch && existing?.status === "open") {
+      // A launch answer must name exactly one stored option; free text is never interpreted.
+      try {
+        input = { ...input, optionIds: [chosenOptionId(existing, input)], source: "option" };
+      } catch (error) {
+        throw new QuestionError("invalid", (error as Error).message);
       }
     }
+    const { answerMedia, newlyFrozenIds } = await this.prepareAnswerMediaForSave(existing, input);
     // Recovery must not settle this launch between the answer's write and its claim.
     const guarded = launch && !this.leadLaunchesInFlight.has(launch.id) ? launch.id : null;
     if (guarded) this.leadLaunchesInFlight.add(guarded);
     try {
-      const { questions, answered } = await this.requireRegistry().answerQuestion(agentId, input);
+      const { questions, answered } = await this.commitAnswerWithRollback(
+        agentId,
+        input,
+        answerMedia,
+        newlyFrozenIds,
+      );
       this.clearQuestionEscalationTimer(agentId, input.questionId);
       agent.questions = questions;
       this.emitState(agent, { persist: false });
@@ -12582,6 +12679,39 @@ export class AgentManager {
       return cloneSnapshot(await this.deliverAnswer(agentId, answered));
     } finally {
       if (guarded) this.leadLaunchesInFlight.delete(guarded);
+    }
+  }
+
+  private async commitAnswerWithRollback(
+    agentId: string,
+    input: import("./questions/model.js").OwnerAnswerInput & {
+      attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+      uploadsHome?: string;
+    },
+    answerMedia: import("@getpaseo/protocol/agent-questions").QuestionAnswerMedia[] | undefined,
+    newlyFrozenIds: readonly string[],
+  ) {
+    try {
+      const { attachments: _uploads, uploadsHome: _home, ...ownerAnswer } = input;
+      const result = await this.requireRegistry().answerQuestion(agentId, {
+        ...ownerAnswer,
+        ...(answerMedia?.length ? { answerMedia } : {}),
+      });
+      if (newlyFrozenIds.length > 0) {
+        const savedMediaIds = new Set(collectQuestionMediaIds(result.answered));
+        const orphanedIds = newlyFrozenIds.filter((id) => !savedMediaIds.has(id));
+        if (orphanedIds.length > 0) {
+          await Promise.all(
+            orphanedIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
+          );
+        }
+      }
+      return result;
+    } catch (error) {
+      await Promise.all(
+        newlyFrozenIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
+      );
+      throw error;
     }
   }
 
@@ -12603,13 +12733,40 @@ export class AgentManager {
     const outcome = leadLaunchOutcomeText(launch ?? undefined);
     // An expired request was closed by the daemon, not answered by the owner.
     const expired = question.answeredBy === LEAD_LAUNCH_EXPIRY_ACTOR;
-    let message = answerMessage(question);
+    const mediaPaths = new Map<string, string>();
+    const queueAttachments: Array<{
+      attachment: import("@getpaseo/protocol/message-queue").QueueAttachment;
+      sourcePath: string;
+    }> = [];
+    for (const item of question.answerMedia ?? []) {
+      const resolved = await this.previews?.resolveQuestionMedia(item.id);
+      if (!resolved?.file) {
+        throw new QuestionError(
+          "unavailable",
+          `Attached question answer image ${item.fileName} is unavailable on this daemon.`,
+        );
+      }
+      mediaPaths.set(item.id, resolved.file);
+      queueAttachments.push({
+        attachment: {
+          kind: "image",
+          id: item.attachmentId ?? `qmedia_${item.id}`,
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          size: item.size,
+        },
+        sourcePath: resolved.file,
+      });
+    }
+    let message = answerMessage(question, mediaPaths);
     if (outcome) message = expired ? outcome : `${message}\n\n${outcome}`;
     // Delivery must use the saved answer's mark instead of inheriting the owner's whole request.
     const hooks = fromOwnerApp
       ? { afterCommit: () => this.noteOwnerQueuedMessage(agentId, messageId) }
       : undefined;
-    await this.ownerAppTurn.exit(() => enqueueAnswer(agentId, question.id, message, hooks));
+    await this.ownerAppTurn.exit(() =>
+      enqueueAnswer(agentId, question.id, message, { ...hooks, attachments: queueAttachments }),
+    );
     return structuredClone(this.requireAgent(agentId).questions ?? []);
   }
 
@@ -12619,7 +12776,10 @@ export class AgentManager {
     questionId: string,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const registry = this.requireRegistry();
+    const priorQuestions = await this.readQuestions(agentId);
     const questions = await registry.markAnswerDelivered(agentId, questionId);
+    // Delivery trims old closed questions; their answer photos go with them.
+    await this.removeUnreferencedQuestionMedia(priorQuestions, questions);
     const question = questions.find((candidate) => candidate.id === questionId);
     const agent = this.agents.get(agentId);
     if (agent) {
@@ -18472,13 +18632,17 @@ function recordProviderHoldEnd(
 function collectQuestionMediaIds(
   question: import("@getpaseo/protocol/agent-questions").AgentQuestion | undefined,
 ): string[] {
-  if (!question?.input || (question.input.kind !== "choice" && question.input.kind !== "multi"))
-    return [];
+  if (!question) return [];
   const ids: string[] = [];
-  for (const option of question.input.options) {
-    for (const item of option.media ?? []) {
-      if (item.id) ids.push(item.id);
+  if (question.input && (question.input.kind === "choice" || question.input.kind === "multi")) {
+    for (const option of question.input.options) {
+      for (const item of option.media ?? []) {
+        if (item.id) ids.push(item.id);
+      }
     }
+  }
+  for (const item of question.answerMedia ?? []) {
+    if (item.id) ids.push(item.id);
   }
   return ids;
 }

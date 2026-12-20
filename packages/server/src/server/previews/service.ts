@@ -171,6 +171,14 @@ export class PreviewsService {
     return this.options.store.freezeQuestionMedia(sourcePath);
   }
 
+  freezeQuestionAnswerImage(
+    bytes: Buffer,
+    declaredMimeType: string,
+    fileName: string,
+  ): Promise<{ id: string; mimeType: string; sha256: string; size: number }> {
+    return this.options.store.freezeQuestionAnswerImage(bytes, declaredMimeType, fileName);
+  }
+
   resolveQuestionMedia(
     mediaId: string,
   ): Promise<{ file: string; mimeType: string; sha256: string; identity?: string } | null> {

@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
+import type {
+  QueueAttachment,
+  QueueItem,
+  QueueOperation,
+  QueueSnapshot,
+} from "@getpaseo/protocol/message-queue";
 import { QueueAttachmentStore } from "./attachments.js";
 import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { answerMessageId } from "../agent/questions/model.js";
+
+interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
+  attachments?: readonly { attachment: QueueAttachment; sourcePath: string }[];
+}
 
 type QueueListener = (snapshot: QueueSnapshot) => void;
 
@@ -136,9 +145,32 @@ export class MessageQueueService {
     agentId: string,
     questionId: string,
     text: string,
-    hooks?: Pick<QueueMutationHooks, "afterCommit">,
+    options?: QuestionAnswerQueueOptions,
   ): Promise<void> {
-    await this.queueOwnerMessage(agentId, answerMessageId(questionId), text, hooks);
+    const attachments = options?.attachments;
+    const messageId = answerMessageId(questionId);
+    if (!attachments?.length) {
+      await this.queueOwnerMessage(agentId, messageId, text, options);
+      return;
+    }
+    // Photos are copied from their frozen answer files, so a restart never depends on the
+    // upload folder. The answer still waits its turn like any other owner message.
+    await this.trackQueueMutation(agentId, async () => {
+      await this.attachments.captureFromPaths(attachments);
+      await this.mutateQueued(
+        agentId,
+        {
+          kind: "enqueue",
+          operationId: messageId,
+          messageId,
+          attachments: attachments.map((entry) => entry.attachment),
+          text,
+        },
+        undefined,
+        options,
+        true,
+      );
+    });
   }
 
   /**
@@ -530,6 +562,7 @@ export class MessageQueueService {
     operation: QueueOperation,
     beforeCommit?: () => Promise<void>,
     options?: QueueMutationOptions,
+    preCapturedAttachments = false,
   ): Promise<QueueSnapshot> {
     await this.initialize();
     const generation = this.stopGenerations.get(agentId) ?? 0;
@@ -537,7 +570,7 @@ export class MessageQueueService {
     const releaseSuspension = pauseRequested ? this.delivery?.suspend(agentId) : undefined;
     let snapshot: QueueSnapshot;
     try {
-      if (operation.kind === "enqueue" || operation.kind === "edit")
+      if ((operation.kind === "enqueue" || operation.kind === "edit") && !preCapturedAttachments)
         await this.attachments.capture(operation.attachments);
       snapshot = await this.store.mutate(agentId, operation, beforeCommit, options);
     } catch (error) {

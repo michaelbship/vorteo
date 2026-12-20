@@ -9079,6 +9079,9 @@ export class Session {
           ...(msg.optionIds?.length ? { optionIds: msg.optionIds } : {}),
           ...(msg.note?.trim() ? { note: msg.note } : {}),
           ...(msg.source ? { source: msg.source } : {}),
+          ...(msg.attachments?.length
+            ? { attachments: msg.attachments, uploadsHome: this.paseoHome }
+            : {}),
         }),
         null,
       );

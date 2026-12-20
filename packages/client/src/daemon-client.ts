@@ -5553,6 +5553,29 @@ export class DaemonClient {
     return { gallery: result.gallery, ...(result.ticket ? { ticket: result.ticket } : {}) };
   }
 
+  private buildAnswerQuestionMessage(
+    agentId: string,
+    questionId: string,
+    answer: string,
+    typed: {
+      optionIds?: string[];
+      note?: string;
+      source?: import("@getpaseo/protocol/agent-questions").QuestionAnswerSource;
+    },
+    attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[],
+  ) {
+    return {
+      type: "agent.questions.answer.request" as const,
+      agentId,
+      questionId,
+      answer,
+      ...(typed.optionIds?.length ? { optionIds: typed.optionIds } : {}),
+      ...(typed.note?.trim() ? { note: typed.note } : {}),
+      ...(typed.source ? { source: typed.source } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+    };
+  }
+
   async answerAgentQuestion(
     agentId: string,
     questionId: string,
@@ -5561,24 +5584,26 @@ export class DaemonClient {
       optionIds?: string[];
       note?: string;
       source?: import("@getpaseo/protocol/agent-questions").QuestionAnswerSource;
+      attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
     },
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const features = this.lastServerInfoMessage?.features;
     if (features?.agentQuestions !== true)
       throw new Error("Update the daemon before answering open questions.");
+    // COMPAT(agentQuestionAnswerMedia): refuse sending attachments to older daemons that would strip them.
+    if (details?.attachments?.length && features.agentQuestionAnswerMedia !== true)
+      throw new Error("Update the daemon before attaching images to open question answers.");
     // COMPAT(agentQuestionInputs): older daemons receive only the answer text.
     const typed = features.agentQuestionInputs === true ? (details ?? {}) : {};
     const result =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.answer.response">({
-        message: {
-          type: "agent.questions.answer.request",
+        message: this.buildAnswerQuestionMessage(
           agentId,
           questionId,
           answer,
-          ...(typed.optionIds?.length ? { optionIds: typed.optionIds } : {}),
-          ...(typed.note?.trim() ? { note: typed.note } : {}),
-          ...(typed.source ? { source: typed.source } : {}),
-        },
+          typed,
+          details?.attachments,
+        ),
       });
     if (result.error || !result.questions) throw new Error(result.error ?? "Answer unconfirmed");
     return result.questions;

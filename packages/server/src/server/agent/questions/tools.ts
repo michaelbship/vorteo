@@ -129,7 +129,13 @@ const ChildQuestionMutationSchema = z.discriminatedUnion("operation", [
 
 type QuestionToolsManager = Pick<AgentManager, "readQuestions" | "mutateQuestions"> &
   Partial<
-    Pick<AgentManager, "listChildQuestions" | "resolveChildQuestion" | "escalateChildQuestion">
+    Pick<
+      AgentManager,
+      | "listChildQuestions"
+      | "resolveChildQuestion"
+      | "escalateChildQuestion"
+      | "resolveQuestionMediaPath"
+    >
   >;
 
 function result(value: unknown): PaseoToolResult {
@@ -207,7 +213,24 @@ export function createQuestionTools(
           }
           return result({ questions: await manager.listChildQuestions(callerAgentId) });
         }
-        return result({ questions: questionsForAgent(await manager.readQuestions(callerAgentId)) });
+        const visible = questionsForAgent(await manager.readQuestions(callerAgentId));
+        const resolvePath = manager.resolveQuestionMediaPath?.bind(manager);
+        // Delivered answer photos carry a path on this host so the agent can open them again.
+        const questions = resolvePath
+          ? await Promise.all(
+              visible.map(async (question) => {
+                if (!question.answerMedia?.length) return question;
+                const answerMedia = await Promise.all(
+                  question.answerMedia.map(async (item) => {
+                    const localPath = await resolvePath(item.id).catch(() => null);
+                    return localPath ? { ...item, path: localPath } : item;
+                  }),
+                );
+                return { ...question, answerMedia };
+              }),
+            )
+          : visible;
+        return result({ questions });
       },
     },
     {
