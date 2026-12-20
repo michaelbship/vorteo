@@ -994,4 +994,74 @@ describe("registerBrowserTools", () => {
       context: { browserId: BROWSER_ID },
     });
   });
+
+  test("new_tab and list_tabs forward target and surface the chosen browser host", async () => {
+    const registered = new Map<
+      string,
+      (input: unknown, ctx: unknown) => Promise<PaseoToolResult>
+    >();
+    const calls: unknown[] = [];
+    const host = {
+      id: "daemon-headless-browser",
+      hostKind: "headless",
+      supportedCommands: [],
+    };
+    let nextPayload: BrowserToolsResponsePayload = newTabPayload();
+    registerBrowserTools({
+      registerTool: (name, _config, handler) => {
+        registered.set(name, handler);
+      },
+      broker: {
+        execute: async (input) => {
+          calls.push(input);
+          return nextPayload;
+        },
+        listHosts: () => [host, { id: "desktop-1", hostKind: "desktop", supportedCommands: [] }],
+        getHostForBrowserId: (id) => (id === BROWSER_ID ? host : null),
+      },
+      callerAgentId: "agent-1",
+      resolveCallerAgent: () => ({ id: "agent-1", cwd: "/repo", workspaceId: "wks_workspace_a" }),
+    });
+
+    const newTab = await registered.get("browser_new_tab")!(
+      { url: "https://example.com", target: "headless" },
+      {},
+    );
+    expect(calls[0]).toMatchObject({ target: "headless" });
+    expect(newTab.content[0]).toEqual({
+      type: "text",
+      text: `Created browser tab browserId=${BROWSER_ID} on host=headless (daemon-headless-browser) url=https://example.com. Use this browserId for tab-scoped browser tools.`,
+    });
+    expect(newTab.structuredContent).toMatchObject({
+      ok: true,
+      host: { id: "daemon-headless-browser", hostKind: "headless" },
+    });
+
+    nextPayload = {
+      requestId: "req-list",
+      ok: true,
+      result: {
+        command: "list_tabs",
+        tabs: [
+          {
+            browserId: BROWSER_ID,
+            workspaceId: "wks_workspace_a",
+            url: "https://example.com",
+            title: "Example",
+            isActive: true,
+          },
+        ],
+      },
+    };
+    const listTabs = await registered.get("browser_list_tabs")!({ target: "headless" }, {});
+    expect(calls[1]).toMatchObject({ target: "headless" });
+    expect(listTabs.content[0]).toEqual({
+      type: "text",
+      text: [
+        "Connected browser hosts: headless (daemon-headless-browser), desktop (desktop-1).",
+        "Found 1 Vorteo browser tab. Use these browserId values for tab-scoped browser tools.",
+        `- browserId=${BROWSER_ID} active host=headless (daemon-headless-browser) title="Example" url=https://example.com`,
+      ].join("\n"),
+    });
+  });
 });
