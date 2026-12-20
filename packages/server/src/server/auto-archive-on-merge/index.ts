@@ -92,14 +92,16 @@ export function setupAutoArchiveOnMerge(
       const attachedWorkspaces = (await options.listActiveWorkspaces()).filter(
         (workspace) => deps.resolvePath(workspace.cwd) === snapshotCwd,
       );
+      let archivedThreads = false;
       for (const workspace of attachedWorkspaces) {
         if (options.threadFoldersEnabled?.() === true) {
-          await deps.archiveThreadsIfSafe({
+          const outcome = await deps.archiveThreadsIfSafe({
             workspaceId: workspace.workspaceId,
             snapshot: freshSnapshot,
             options,
             log,
           });
+          if (outcome.kind === "archived") archivedThreads = true;
         } else {
           await deps.archiveIfSafe({
             workspaceId: workspace.workspaceId,
@@ -109,6 +111,8 @@ export function setupAutoArchiveOnMerge(
           });
         }
       }
+      // A merged pull request acts once: a thread brought back at the merged head stays.
+      if (archivedThreads) openPullRequestUrlsByCwd.delete(snapshotCwd);
     })()
       .catch((error) => {
         log.warn({ err: error, cwd: snapshot.cwd }, "Failed to auto-archive attached workspaces");

@@ -41,13 +41,22 @@ export function isWorkingOrWaiting(
   return record.questions?.some((question) => question.status === "open") === true;
 }
 
+// What the merge watcher needs to know: only "archived" ends its interest in this pull request.
+export type ArchiveThreadsOutcome =
+  | { kind: "not-eligible" }
+  | { kind: "kept-working" }
+  | { kind: "archive-failed"; agentId: string }
+  | { kind: "archived"; agentIds: string[] };
+
+const NOT_ELIGIBLE: ArchiveThreadsOutcome = { kind: "not-eligible" };
+
 export async function archiveThreadsIfSafe(input: {
   workspaceId: string;
   snapshot: WorkspaceGitRuntimeSnapshot;
   options: AutoArchiveArchiveOptions;
   log: Logger;
   deps?: ArchiveThreadsIfSafeDependencies;
-}): Promise<void> {
+}): Promise<ArchiveThreadsOutcome> {
   const { workspaceId, snapshot, options, log } = input;
   const deps = input.deps ?? defaultDependencies;
   const cwd = snapshot.cwd;
@@ -59,16 +68,16 @@ export async function archiveThreadsIfSafe(input: {
     snapshot.git.headSha !== pullRequest.headSha ||
     snapshot.forge.error
   ) {
-    return;
+    return NOT_ELIGIBLE;
   }
   if (snapshot.git.isDirty !== false) {
-    return;
+    return NOT_ELIGIBLE;
   }
   if (
     (snapshot.git.aheadOfOrigin !== null && snapshot.git.aheadOfOrigin !== 0) ||
     (snapshot.git.behindOfOrigin !== null && snapshot.git.behindOfOrigin !== 0)
   ) {
-    return;
+    return NOT_ELIGIBLE;
   }
 
   const ownership = await deps.isPaseoOwnedWorktreeCwd(cwd, {
@@ -76,20 +85,20 @@ export async function archiveThreadsIfSafe(input: {
     worktreesRoot: options.paseoWorktreesBaseRoot,
   });
   if (!ownership.allowed) {
-    return;
+    return NOT_ELIGIBLE;
   }
 
   let threads: StoredAgentRecord[];
   try {
     if ((await options.getAutoArchivedChangeRequestUrl(workspaceId)) === pullRequest.url) {
-      return;
+      return NOT_ELIGIBLE;
     }
     threads = (await options.agentStorage.list()).filter((record) =>
       worksInside(record, { workspaceId, cwd }),
     );
   } catch (error) {
     log.warn({ err: error, workspaceId, cwd }, "Merged pull request: threads kept; a read failed");
-    return;
+    return NOT_ELIGIBLE;
   }
   if (
     threads.some((record) => isWorkingOrWaiting(record, options.agentManager.getAgent(record.id)))
@@ -98,7 +107,7 @@ export async function archiveThreadsIfSafe(input: {
       { workspaceId, cwd, pullRequestUrl: pullRequest.url },
       "Merged pull request: threads kept because one is working or waiting",
     );
-    return;
+    return { kind: "kept-working" };
   }
 
   for (const record of threads) {
@@ -112,7 +121,8 @@ export async function archiveThreadsIfSafe(input: {
         { err: error, workspaceId, cwd, agentId: record.id },
         "Merged pull request: archiving a thread failed; the rest are kept",
       );
-      return;
+      return { kind: "archive-failed", agentId: record.id };
     }
   }
+  return { kind: "archived", agentIds: threads.map((record) => record.id) };
 }

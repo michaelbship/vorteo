@@ -8,6 +8,7 @@ import {
   type AutoArchiveOnMergeOptions,
 } from "./index.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import type { ArchiveThreadsOutcome } from "./archive-threads-if-safe.js";
 
 function createSnapshot(
   cwd: string,
@@ -246,6 +247,7 @@ test("does not read an observation when auto-archive is disabled", async () => {
 function startMergeWatcher(input: {
   autoArchiveAfterMerge: boolean;
   threadFoldersEnabled?: () => boolean;
+  threadsOutcome?: ArchiveThreadsOutcome;
 }) {
   let onSnapshotUpdated: ((snapshot: WorkspaceGitRuntimeSnapshot) => void) | null = null;
   const getSnapshot = vi.fn(async () => createSnapshot("/repo/worktree"));
@@ -263,13 +265,15 @@ function startMergeWatcher(input: {
     ...(input.threadFoldersEnabled ? { threadFoldersEnabled: input.threadFoldersEnabled } : {}),
   } as unknown as AutoArchiveOnMergeOptions;
   const archiveIfSafe = vi.fn(async () => undefined);
-  const archiveThreadsIfSafe = vi.fn(async () => undefined);
+  const archiveThreadsIfSafe = vi.fn(
+    async (): Promise<ArchiveThreadsOutcome> => input.threadsOutcome ?? { kind: "not-eligible" },
+  );
   setupAutoArchiveOnMerge(options, { archiveIfSafe, archiveThreadsIfSafe, resolvePath: resolve });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   const emit: (snapshot: WorkspaceGitRuntimeSnapshot) => void = onSnapshotUpdated;
   emit(createSnapshot("/repo/worktree", "open"));
   emit(createSnapshot("/repo/worktree"));
-  return { archiveIfSafe, archiveThreadsIfSafe, getSnapshot };
+  return { archiveIfSafe, archiveThreadsIfSafe, emit, getSnapshot };
 }
 
 test("K10: with auto-archive off, neither the workspace nor the thread rule runs", async () => {
@@ -298,4 +302,20 @@ test("K22: with thread folders a merged pull request runs the thread rule", asyn
   });
   await vi.waitFor(() => expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1));
   expect(watcher.archiveIfSafe).not.toHaveBeenCalled();
+});
+
+test("K23: after a merged pull request archived its threads, a later merged snapshot archives nothing", async () => {
+  const watcher = startMergeWatcher({
+    autoArchiveAfterMerge: true,
+    threadFoldersEnabled: () => true,
+    threadsOutcome: { kind: "archived", agentIds: ["thread-a"] },
+  });
+  await vi.waitFor(() => expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+
+  expect(watcher.getSnapshot).toHaveBeenCalledTimes(1);
+  expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1);
 });

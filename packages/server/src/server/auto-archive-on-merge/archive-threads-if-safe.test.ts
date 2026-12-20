@@ -7,6 +7,7 @@ import type { AutoArchiveArchiveOptions } from "./archive-if-safe.js";
 import {
   archiveThreadsIfSafe,
   type ArchiveThreadsIfSafeDependencies,
+  type ArchiveThreadsOutcome,
 } from "./archive-threads-if-safe.js";
 
 const WORKSPACE_ID = "ws-worktree";
@@ -111,8 +112,8 @@ function createHarness(input: {
 async function run(
   harness: ReturnType<typeof createHarness>,
   snapshot: WorkspaceGitRuntimeSnapshot = createSnapshot(),
-): Promise<void> {
-  await archiveThreadsIfSafe({
+): Promise<ArchiveThreadsOutcome> {
+  return archiveThreadsIfSafe({
     workspaceId: WORKSPACE_ID,
     snapshot,
     options: harness.options,
@@ -185,7 +186,7 @@ describe("archiveThreadsIfSafe", () => {
       records: [createRecord({ id: "a" }), createRecord({ id: "b" })],
       failArchiveFor: "a",
     });
-    await expect(run(harness)).resolves.toBeUndefined();
+    await expect(run(harness)).resolves.toEqual({ kind: "archive-failed", agentId: "a" });
     expect(harness.archivedIds).toEqual(["a"]);
     expect(harness.log.warn).toHaveBeenCalled();
   });
@@ -212,7 +213,7 @@ describe("archiveThreadsIfSafe", () => {
         createRecord({ id: "archived", archivedAt: "2026-12-19T00:00:00Z" }),
       ],
     });
-    await expect(run(harness)).resolves.toBeUndefined();
+    await expect(run(harness)).resolves.toEqual({ kind: "archived", agentIds: [] });
     expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
   });
 });
