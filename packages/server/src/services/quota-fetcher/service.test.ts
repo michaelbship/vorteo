@@ -316,6 +316,7 @@ describe("ProviderUsageService", () => {
       displayName: "Claude",
       status: "available",
       planLabel: null,
+      fetchedAt: "2026-06-19T00:00:00.000Z",
       windows: [],
     };
     const service = new ProviderUsageService({
@@ -345,6 +346,7 @@ describe("ProviderUsageService", () => {
       displayName: "Claude",
       status: "available",
       planLabel: null,
+      fetchedAt: "2026-06-19T00:00:00.000Z",
       windows: [],
     };
     const refused: ProviderUsage = { ...usage, authRecovery: { instructions: "Sign in again." } };
