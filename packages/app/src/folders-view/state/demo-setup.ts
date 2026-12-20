@@ -1,7 +1,8 @@
 import { DEMO_SERVER_ID, type createDemoScenario } from "@/demo/scenario";
 import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
+import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
 import { normalizeProjectDescriptor, normalizeWorkspaceDescriptor } from "@/stores/session-store";
-import { setupInputForDaemon } from "./setup-input";
+import { setupInputForDaemon, type RawDaemon } from "./setup-input";
 
 type DemoScenario = ReturnType<typeof createDemoScenario>;
 
@@ -12,21 +13,33 @@ interface DemoFolderSetupInput {
 
 /**
  * The Demo's made-up Projects and Spaces as the folder set-up reads a real daemon's, through the
- * same projection, so the Demo's folders are keyed and named as its existing sidebar shows them.
+ * same projection and with the Projects folder the Demo advertises, so the Demo's folders are
+ * keyed and named as its existing sidebar shows them. The Demo also keeps a Project that has no
+ * Space yet, as its own sidebar lists it, under its root directory.
  */
 export function demoFolderSetupInput(
-  scenario: Pick<DemoScenario, "projects" | "workspaces">,
+  scenario: Pick<DemoScenario, "projects" | "workspaces"> & { projectsRoot: string | null },
 ): DemoFolderSetupInput {
-  const input = setupInputForDaemon({
+  const daemon: RawDaemon = {
     serverId: DEMO_SERVER_ID,
-    daemons: [
-      {
-        serverId: DEMO_SERVER_ID,
-        projects: scenario.projects.map(normalizeProjectDescriptor),
-        workspaces: scenario.workspaces.map(normalizeWorkspaceDescriptor),
-      },
-    ],
-  });
+    projectsRoot: scenario.projectsRoot,
+    projects: scenario.projects.map(normalizeProjectDescriptor),
+    workspaces: scenario.workspaces.map(normalizeWorkspaceDescriptor),
+  };
   // Null means a Space's owner is offline, which the Demo's single made-up daemon never is.
-  return input ?? { projects: [], spaces: [] };
+  const input = setupInputForDaemon({ serverId: DEMO_SERVER_ID, daemons: [daemon] }) ?? {
+    projects: [],
+    spaces: [],
+  };
+  const keys = new Set(input.projects.map(({ key }) => key));
+  const rootOf = new Map(
+    scenario.projects.map((project) => [project.projectKey, project.projectRootPath]),
+  );
+  const empty: SetupProject[] = [];
+  for (const project of buildWorkspaceStructureProjects({ sessions: [daemon] })) {
+    if (keys.has(project.viewKey)) continue;
+    const directory = project.projectKey === null ? null : (rootOf.get(project.projectKey) ?? null);
+    empty.push({ key: project.viewKey, name: project.projectName, directory });
+  }
+  return { projects: [...input.projects, ...empty], spaces: input.spaces };
 }
