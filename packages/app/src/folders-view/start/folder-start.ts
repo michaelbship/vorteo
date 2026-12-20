@@ -8,20 +8,30 @@ import type { StartFromFolder } from "@/folders-view/dialogs/start-from-folder";
 import type { SidebarStructure } from "@/folders-view/model/structure";
 import type { TreeState } from "@/folders-view/model/tree-wire";
 
+/** The tree folder a folder-mode sheet files its thread in; null files it at the top level. */
+export interface FolderStartTarget {
+  folderId: string | null;
+  /** The folder the sheet was opened for was removed; its forward decides where the thread goes. */
+  removed: boolean;
+}
+
 /**
  * The tree folder a start sheet was opened for, followed through removed folders' forwards, when
- * folder mode holds: the folder sidebar is drawn, the folder exists, and the sidebar's Host files
- * threads. Null otherwise, and the sheet behaves as before.
+ * folder mode holds: the folder sidebar is drawn, the sidebar's Host files threads, and the folder
+ * exists or was removed (a forward that ends at the top files at the top). Null otherwise: an id the
+ * tree never knew is not folder mode, and the sheet behaves as before.
  */
 export function folderStartFolder(input: {
   structure: SidebarStructure;
   folderId: string | undefined;
   tree: Pick<TreeState, "treeFolders" | "folderForward">;
   threadFoldersSupported: boolean;
-}): string | null {
+}): FolderStartTarget | null {
   const { structure, folderId, tree, threadFoldersSupported } = input;
   if (structure !== "folders" || !threadFoldersSupported || !folderId) return null;
-  return resolveForwardedFolder(tree.treeFolders, tree.folderForward, folderId);
+  const resolved = resolveForwardedFolder(tree.treeFolders, tree.folderForward, folderId);
+  if (resolved !== null) return { folderId: resolved, removed: resolved !== folderId };
+  return Object.hasOwn(tree.folderForward, folderId) ? { folderId: null, removed: true } : null;
 }
 
 /** What the sheet is sending: a thread with a prompt or without, a terminal, or into a Space. */
@@ -42,12 +52,18 @@ export type FolderStartRequest =
   /** A new worktree has its own workspace; its first thread carries the label. */
   | { route: "create-workspace"; labels: Record<string, string> }
   /** A thread sent into an existing Space carries the label. */
-  | { route: "existing-workspace"; labels: Record<string, string> };
+  | { route: "existing-workspace"; labels: Record<string, string> }
+  /** Folder mode resolved no place and the sheet has no directory: nothing is sent. */
+  | { route: "needs-directory" }
+  /** The sheet opened in folder mode and folder mode is gone: nothing is sent unfiled. */
+  | { route: "folder-mode-lost" };
 
 /**
  * How the start sheet creates what it sends. In folder mode a thread is filed by its label, so the
  * sheet never places a workspace in a folder itself. A terminal makes no thread and is sent as
  * before. A daemon without workspace multiplicity creates a worktree, which has its own record.
+ * Each failed thread attempt gets its own key, so a create the Host can no longer revise does not
+ * hold the next attempt.
  */
 export function planFolderStart(input: {
   start: StartFromFolder | null;
@@ -56,19 +72,34 @@ export function planFolderStart(input: {
   /** The directory the sheet has selected; used when the folder resolves no place. */
   sheetDirectory: string;
   draftId: string;
+  /** How many thread attempts from this sheet have failed. */
+  attempt?: number;
+  /** The sheet opened in folder mode and folder mode no longer holds. */
+  folderModeLost?: boolean;
 }): FolderStartRequest {
   const { start, launch } = input;
-  if (start === null || launch === "terminal") return { route: "today" };
+  if (launch === "terminal") return { route: "today" };
+  if (input.folderModeLost) return { route: "folder-mode-lost" };
+  if (start === null) return { route: "today" };
   if (launch === "related") return { route: "existing-workspace", labels: start.labels };
   if (input.createsWorktree) return { route: "create-workspace", labels: start.labels };
+  const cwd = start.place.place?.path ?? input.sheetDirectory;
+  if (cwd.length === 0) return { route: "needs-directory" };
+  const attempt = input.attempt ?? 0;
   return {
     route: "create-agent",
-    cwd: start.place.place?.path ?? input.sheetDirectory,
+    cwd,
     labels: start.labels,
     reuseDirectoryRecord: start.reuseDirectoryRecord,
-    idempotencyKey: `${input.draftId}:thread`,
+    idempotencyKey:
+      attempt === 0 ? `${input.draftId}:thread` : `${input.draftId}:thread:${attempt}`,
     withPrompt: launch === "chat",
   };
+}
+
+/** In folder mode the label files what is made; the sheet places a workspace only outside it. */
+export function fileByLabel(request: FolderStartRequest): boolean {
+  return request.route !== "today";
 }
 
 type WorkspaceAgent = NonNullable<CreateWorkspaceRequestOptions["agent"]>;
@@ -104,16 +135,36 @@ export function labelledWorkspaceAgent(
   return { ...agent, labels: { ...agent.labels, ...labels } };
 }
 
+/** A project the owner picked in the sheet, on the daemon it was picked on. */
+export interface SheetPick {
+  serverId: string;
+  viewKey: string;
+}
+
 /**
- * The owner's pick in the sheet, as the resolver's `picked`: only on the daemon it was made on. A
- * pick never carries to another daemon the sheet is switched to.
+ * The owner's pick in the sheet, as the resolver's `picked`: only on the daemon it was made on, and
+ * only while that project is the one selected, so a pick the picker refused never counts.
  */
 export function sheetPickedPlace(input: {
-  pickedOn: string | null;
+  pick: SheetPick | null;
   serverId: string;
+  selectedViewKey: string | null;
   selectedSourceDirectory: string | null;
 }): SidebarFolderPlace | null {
-  const { pickedOn, serverId, selectedSourceDirectory } = input;
-  if (pickedOn !== serverId || !selectedSourceDirectory) return null;
+  const { pick, serverId, selectedSourceDirectory } = input;
+  if (pick === null || pick.serverId !== serverId || pick.viewKey !== input.selectedViewKey)
+    return null;
+  if (!selectedSourceDirectory) return null;
   return { serverId, path: selectedSourceDirectory };
+}
+
+/**
+ * The labels a draft tab sends for its thread: the pending submission's while it lasts, else the
+ * ones kept when it was consumed, so a retried create is still filed in its folder.
+ */
+export function retainedThreadLabels(
+  pending: Record<string, string> | undefined,
+  retained: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  return pending ?? retained;
 }

@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { startFromFolder } from "@/folders-view/dialogs/start-from-folder";
 import {
+  fileByLabel,
   folderStartFolder,
   folderThreadOptions,
   planFolderStart,
+  retainedThreadLabels,
   sheetPickedPlace,
 } from "./folder-start";
 
@@ -14,7 +16,7 @@ const tree = {
     kitchen: { id: "kitchen", name: "Oak St Kitchen", parentId: "house", createdAt: "" },
   },
   folderPlaces: { house: { serverId: "demo", path: "/redwood/oak" } },
-  folderForward: { cabinets: "kitchen" },
+  folderForward: { cabinets: "kitchen", attic: null },
   startingPlaces: {},
 };
 
@@ -39,7 +41,14 @@ describe("folderStartFolder", () => {
   });
 
   it("follows a removed folder's forward when every condition holds", () => {
-    expect(folderStartFolder(ready)).toBe("kitchen");
+    expect(folderStartFolder(ready)).toEqual({ folderId: "kitchen", removed: true });
+  });
+
+  it("keeps folder mode at the top level for a folder removed to the top", () => {
+    expect(folderStartFolder({ ...ready, folderId: "attic" })).toEqual({
+      folderId: null,
+      removed: true,
+    });
   });
 });
 
@@ -94,6 +103,42 @@ describe("planFolderStart", () => {
     expect(planFolderStart({ ...base, launch: "terminal" })).toEqual({ route: "today" });
   });
 
+  it("sends nothing and asks for a directory when no place resolves and none is chosen", () => {
+    const placeless = startFromFolder({
+      folderId: "kitchen",
+      serverId: "studio",
+      picked: null,
+      supported: true,
+      tree,
+      directoryAvailable: () => true,
+    });
+    expect(planFolderStart({ ...base, start: placeless, sheetDirectory: "" })).toEqual({
+      route: "needs-directory",
+    });
+  });
+
+  it("sends nothing once folder mode is lost, while a terminal launches as before", () => {
+    expect(planFolderStart({ ...base, folderModeLost: true })).toEqual({
+      route: "folder-mode-lost",
+    });
+    expect(planFolderStart({ ...base, launch: "terminal", folderModeLost: true })).toEqual({
+      route: "today",
+    });
+  });
+
+  it("sends a retry after a failed attempt under a new key", () => {
+    expect(planFolderStart({ ...base, attempt: 1 })).toMatchObject({
+      idempotencyKey: "draft-1:thread:1",
+    });
+  });
+
+  it("files an empty send on the worktree route by label, and never places it", () => {
+    expect(fileByLabel(planFolderStart({ ...base, launch: "empty", createsWorktree: true }))).toBe(
+      true,
+    );
+    expect(fileByLabel(planFolderStart({ ...base, start: null }))).toBe(false);
+  });
+
   it("files a thread sent into a related workspace", () => {
     expect(planFolderStart({ ...base, launch: "related" })).toEqual({
       route: "existing-workspace",
@@ -130,12 +175,28 @@ describe("folderThreadOptions", () => {
 });
 
 describe("sheetPickedPlace", () => {
+  const pick = {
+    pick: { serverId: "demo", viewKey: "redwood" },
+    selectedViewKey: "redwood",
+    selectedSourceDirectory: "/redwood/oak",
+  };
+
   it("drops a pick made on another daemon than the sheet now targets", () => {
-    const pick = { pickedOn: "demo", selectedSourceDirectory: "/redwood/oak" };
     expect(sheetPickedPlace({ ...pick, serverId: "studio" })).toBeNull();
     expect(sheetPickedPlace({ ...pick, serverId: "demo" })).toEqual({
       serverId: "demo",
       path: "/redwood/oak",
     });
+  });
+
+  it("does not count a pick the picker refused", () => {
+    expect(sheetPickedPlace({ ...pick, serverId: "demo", selectedViewKey: "cedar" })).toBeNull();
+  });
+});
+
+describe("retainedThreadLabels", () => {
+  it("keeps the labels consumed with the pending submission for a retried create", () => {
+    const labels = { [THREAD_FOLDER_ID_LABEL]: "kitchen" };
+    expect(retainedThreadLabels(undefined, labels)).toEqual(labels);
   });
 });

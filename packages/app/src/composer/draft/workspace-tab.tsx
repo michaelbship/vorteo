@@ -43,6 +43,7 @@ import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
+import { retainedThreadLabels } from "@/folders-view/start/folder-start";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
 import { useAgentControlCommandCenterActions } from "@/command-center/agent-control-registration";
 import { encodeImages } from "@/utils/encode-images";
@@ -207,6 +208,8 @@ export async function submitDraftCreateRequest(input: {
   workspaceDirectory: string | null;
   workspaceId: string | null;
   autoSubmitConfig: AutoSubmitConfig | null;
+  /** Labels kept for this draft's thread across retries; absent sends the pending ones. */
+  labels?: Record<string, string>;
   composerState: {
     selectedProvider: string | null;
     selectedProfileId?: string;
@@ -283,7 +286,7 @@ export async function submitDraftCreateRequest(input: {
     imagesData,
     attachmentsArray,
     sendingClient,
-    labels: autoSubmitConfig?.labels,
+    labels: input.labels ?? autoSubmitConfig?.labels,
   });
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation
@@ -457,6 +460,7 @@ export function WorkspaceDraftAgentTab({
   const clearDraftInput = draftInput.clear;
   const replaceDraftText = draftInput.replaceText;
   const setDraftAttachments = draftInput.setAttachments;
+  const retainedLabels = useRef<Record<string, string> | undefined>(undefined);
   const pendingAutoSubmit = useWorkspaceDraftSubmissionStore((state) => {
     const pending = state.pendingByDraftId[draftId] ?? null;
     return pending?.serverId === serverId && pending.workspaceId === workspaceId ? pending : null;
@@ -619,6 +623,7 @@ export function WorkspaceDraftAgentTab({
         workspaceDirectory: draftWorkingDirectory,
         workspaceId: destination.workspaceId,
         autoSubmitConfig,
+        labels: retainedThreadLabels(autoSubmitConfig?.labels, retainedLabels.current),
         composerState,
         hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
         selectModelMessage: t("workspaceSetup.errors.selectModel"),
@@ -626,6 +631,7 @@ export function WorkspaceDraftAgentTab({
     },
     onCreateError: reportActionError,
     onCreateSuccess: ({ result }) => {
+      retainedLabels.current = undefined;
       clearDraftInput("sent");
       clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
       useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
@@ -685,6 +691,8 @@ export function WorkspaceDraftAgentTab({
     if (!submission) {
       return;
     }
+    // Consuming removes the pending entry; a retried create still files the thread.
+    retainedLabels.current = submission.labels;
     autoSubmitKeyRef.current = submitKey;
     replaceDraftText("");
     setDraftAttachments([]);
