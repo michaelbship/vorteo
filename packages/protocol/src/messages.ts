@@ -5120,6 +5120,8 @@ export const ServerInfoStatusPayloadSchema = z
         scheduleConfigurationRevision: z.boolean().optional(),
         // COMPAT(scheduleQuotaPolicy): added in v0.7.2; retain while policy-unaware hosts are supported.
         scheduleQuotaPolicy: z.boolean().optional(),
+        // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+        scheduleProfileId: z.boolean().optional(),
         estimatedHourlyQuota: z.boolean().optional(),
         prepaidQuotaAuthorization: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),

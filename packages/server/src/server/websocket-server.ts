@@ -2882,6 +2882,8 @@ export class VoiceAssistantWebSocketServer {
         scheduleConfigurationRevision: true,
         // Policy-aware scheduling fails closed when its execution backend is unavailable.
         scheduleQuotaPolicy: true,
+        // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+        scheduleProfileId: true,
         estimatedHourlyQuota: true,
         prepaidQuotaAuthorization: true,
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.

@@ -31,6 +31,8 @@ export const ScheduleTargetSchema = z.discriminatedUnion("type", [
     type: z.literal("new-agent"),
     config: z.object({
       provider: AgentProviderSchema,
+      // COMPAT(scheduleProfileId): a saved profile places each run (docs/protocol-compatibility.md).
+      profileId: z.string().trim().min(1).optional(),
       quotaPolicy: QuotaGovernorPolicySchema.optional(),
       cwd: z.string().trim().min(1),
       modeId: z.string().trim().min(1).optional(),

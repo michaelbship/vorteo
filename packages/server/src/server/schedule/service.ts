@@ -181,6 +181,18 @@ function countCompletedRuns(schedule: StoredSchedule): number {
   return schedule.runs.filter((run) => run.status !== "running").length;
 }
 
+/**
+ * A run of this schedule is placed by its saved profile and the owner's account order
+ * (create.ts scheduledProfile). A schedule with a quota reservation keeps its account.
+ */
+function routesScheduledProfile(schedule: StoredSchedule): boolean {
+  return (
+    schedule.target.type === "new-agent" &&
+    Boolean(schedule.target.config.profileId) &&
+    !isProtectedSchedule(schedule)
+  );
+}
+
 function isProtectedSchedule(schedule: StoredSchedule): boolean {
   return (
     Boolean(schedule.governorPreparation) ||
@@ -1567,6 +1579,8 @@ export class ScheduleService {
       targetAgentId = record.id;
       targetRecord = record;
     } else if (schedule.target.type === "new-agent") {
+      // The profile places the run; the account it gets is checked before the prompt is sent.
+      if (routesScheduledProfile(schedule)) return true;
       provider = schedule.target.config.provider;
       model = schedule.target.config.model ?? null;
     }
@@ -1727,9 +1741,12 @@ export class ScheduleService {
         agentId: null,
       });
       const runConfig = { ...config, cwd: workspace.cwd };
+      const routed = routesScheduledProfile(schedule);
       const created = await this.createAgent({
         kind: "mcp",
         provider: formatScheduleProviderModel(runConfig),
+        ...(config.profileId ? { profileId: config.profileId } : {}),
+        ...(routed ? { scheduledProfile: true } : {}),
         config: buildScheduleAgentConfig(runConfig),
         cwd: workspace.cwd,
         workspaceId: workspace.workspaceId,
@@ -1756,6 +1773,8 @@ export class ScheduleService {
       if (created.initialPromptError) {
         throw created.initialPromptError;
       }
+      if (routed)
+        await this.assertAccountHasRoom(agent.id, agent.provider, this.threadQuotaModel(agent));
       const result = await this.agentManager.runAgent(agent.id, schedule.prompt);
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,

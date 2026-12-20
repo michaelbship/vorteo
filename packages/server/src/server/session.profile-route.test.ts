@@ -556,15 +556,16 @@ test("the owner's composer launch of a shared profile follows the account order"
   expect(await launchFromSession("mobile")).toMatchObject({ provider: "claude-home", model: OPUS });
 });
 
-test("a create request from a command-line client keeps the account it names", async () => {
-  expect(await launchFromSession("cli")).toMatchObject({ provider: "claude-work", model: OPUS });
+test("a create request from a command-line client follows the profile's order", async () => {
+  // It names Work, which is not the owner's pick: Work is out of Opus, so Home runs it.
+  expect(await launchFromSession("cli")).toMatchObject({ provider: "claude-home", model: OPUS });
 });
 
-test("an agent creating a worker through the owner's session keeps the account it names", async () => {
-  // The path a subagent or Factory-like tool uses: a create request carrying its caller agent.
+test("an agent creating a helper through the owner's session follows the profile's order", async () => {
+  // The path a subagent uses: a create request carrying its caller agent, which has no worker.
   expect(
     await launchFromSession("mobile", plannerSetup, { asWorkerOfOwnerLaunch: true }),
-  ).toMatchObject({ provider: "claude-work", model: OPUS });
+  ).toMatchObject({ provider: "claude-home", model: OPUS });
 });
 
 describe("B1: only the owner's own app may make a switch use account order", () => {
@@ -629,7 +630,8 @@ describe("B1: only the owner's own app tap may take an account past its plan", (
           asWorkerOfOwnerLaunch: true,
           workerClaimsOwnerPick: true,
         }),
-      ).toMatchObject({ provider: "claude-work", queuedTurnRuns: false });
+        // The claim neither keeps Work (the profile's order places it) nor unlocks paid usage.
+      ).toMatchObject({ provider: "claude-home", queuedTurnRuns: false });
     });
 
     test(`${name}: the owner app's own tap runs (control)`, async () => {

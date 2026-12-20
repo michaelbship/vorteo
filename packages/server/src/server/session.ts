@@ -2984,14 +2984,12 @@ export class Session {
   }
 
   /**
-   * Only a new thread the owner starts from the app follows its profile's route; a request from
-   * an agent (local caller or delegated from another daemon), a CLI or a service keeps the
-   * account it names. Same test as the owner's account-order send.
+   * A new thread the owner starts from the app: only its account pick counts as the owner's
+   * choice (paid usage, and the only account tried). Every create request with a saved profile
+   * follows the profile's order (sessionRequest); a request from an agent (local caller or
+   * delegated from another daemon), a CLI or a service never claims the owner's pick. Same test
+   * as the owner's account-order send.
    */
-  // KNOWN-LIMITATION(profile-route-cli-unrouted): a create request from the command-line client
-  // keeps the account it names and is not routed by the profile; accepted because the CLI names
-  // its account explicitly, the way an owner's pick does; to close: let the CLI ask for routing
-  // (for example an --account-order flag that sends no account).
   private isOwnerAppNewThread(msg: CreateAgentRequestMessage): boolean {
     return !msg.callerAgentId && !msg.origin && this.isOwnerAccountOrderSend();
   }
@@ -7574,6 +7572,7 @@ export class Session {
         {
           kind: "session",
           routeProfile: this.isOwnerAppNewThread(msg),
+          sessionRequest: true,
           nodeLaunch: this.createNodeLaunch(msg, source),
           onAgentReady: async (agent) => {
             createdAgentId = agent.id;

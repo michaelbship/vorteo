@@ -1096,6 +1096,8 @@ export interface CreateScheduleOptions {
         type: "new-agent";
         config: {
           provider: AgentProvider;
+          /** COMPAT(scheduleProfileId): needs the Host's `scheduleProfileId` feature. */
+          profileId?: string;
           cwd: string;
           modeId?: string;
           model?: string;
@@ -9406,6 +9408,16 @@ export class DaemonClient {
   }
 
   async scheduleCreate(options: CreateScheduleOptions): Promise<ScheduleCreatePayload> {
+    // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+    // An older Host strips the unknown field and would run the schedule's stored account. Checked
+    // against the connected Host's server_info, which is cleared while reconnecting, so a create is
+    // refused rather than queued for a Host not yet known.
+    if (
+      options.target.type === "new-agent" &&
+      options.target.config.profileId !== undefined &&
+      this.lastServerInfoMessage?.features?.scheduleProfileId !== true
+    )
+      throw new Error("Update the host before scheduling a saved profile.");
     if (options.target.type === "new-agent" && options.target.config.quotaPolicy !== undefined)
       this.assertScheduleQuotaPolicySupport(
         Boolean(options.target.config.quotaPolicy?.estimatedHourly),

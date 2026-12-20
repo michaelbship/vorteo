@@ -9204,6 +9204,46 @@ test("schedule quota policies never reach a policy-unaware host", async () => {
   expect(mock.sent).toEqual([]);
 });
 
+test("a schedule's saved profile never reaches a Host without schedule profiles, even after a reconnect", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "schedule-profile-test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const profiled = {
+    prompt: "Planned work",
+    cadence: { type: "cron" as const, expression: "0 * * * *" },
+    target: {
+      type: "new-agent" as const,
+      config: { provider: "claude", cwd: "/tmp/work", profileId: "shared-profile/claude/planner" },
+    },
+  };
+  let connected = client.connect();
+  mock.triggerOpen({ features: { scheduleProfileId: true } });
+  await connected;
+  const first = client.scheduleCreate(profiled).then(
+    () => "created",
+    () => "refused",
+  );
+  expect(JSON.parse(assertStr(mock.sent[0])).message.target.config.profileId).toBe(
+    "shared-profile/claude/planner",
+  );
+  // The connection drops before an answer: the request fails and is never sent again.
+  mock.triggerClose();
+  expect(await first).toBe("refused");
+  connected = client.connect();
+  // While reconnecting, the next Host's capabilities are unknown.
+  await expect(client.scheduleCreate(profiled)).rejects.toThrow("Update the host");
+  mock.triggerOpen();
+  await connected;
+  await expect(client.scheduleCreate(profiled)).rejects.toThrow("Update the host");
+  expect(mock.sent).toEqual([]);
+});
+
 test("estimated hourly policies cannot be silently stripped by older quota-aware hosts", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

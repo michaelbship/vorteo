@@ -2031,9 +2031,10 @@ export async function createPaseoDaemon(
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
   };
-  // New threads the owner starts from the app on a profile start where the profile's model order
-  // and the owner's account order say; the facts are read separately from the mover's own rows.
-  // Having the reader routes nothing by itself: only a create input with `routeProfile` is routed.
+  // New threads on a saved profile (session create requests, agents' helpers and scheduled runs)
+  // start where the profile's model order and the owner's account order say; the facts are read
+  // separately from the mover's own rows. Having the reader routes nothing by itself: Factory and
+  // other daemon callers keep their account (create.ts followsProfileOrder).
   createAgentCommandDependencies.readProfileRouteFacts = async ({
     choices,
     cwd,
