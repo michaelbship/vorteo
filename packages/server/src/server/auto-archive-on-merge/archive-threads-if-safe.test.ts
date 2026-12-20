@@ -1,6 +1,8 @@
 import type { Logger } from "pino";
 import { describe, expect, test, vi } from "vitest";
 
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 import type { AutoArchiveArchiveOptions } from "./archive-if-safe.js";
@@ -16,6 +18,15 @@ const CWD = "/tmp/paseo/worktrees/repo/branch";
 interface LiveAgent {
   lifecycle: string;
   pendingPermissions: Map<string, unknown>;
+  inFlightPermissionResponses: Set<string>;
+}
+
+interface ListedAgent extends LiveAgent {
+  id: string;
+  cwd: string;
+  workspaceId?: string;
+  internal: boolean;
+  labels: Record<string, string>;
 }
 
 function createRecord(overrides: Partial<StoredAgentRecord> & { id: string }): StoredAgentRecord {
@@ -85,17 +96,34 @@ function createHarness(input: {
   failArchiveFor?: string;
   retainedFactory?: boolean;
   onArchive?: (agentId: string, live: Map<string, LiveAgent>) => void;
+  workspaces?: Array<{ workspaceId: string; cwd: string; kind: string; worktreeRoot?: string }>;
+  listed?: ListedAgent[];
+  inFlightRuns?: string[];
+  ownershipThrows?: boolean;
+  foldersEnabled?: boolean;
+  getAgentThrows?: boolean;
 }) {
   const live = new Map(Object.entries(input.live ?? {}));
   const worktree = { workspaceId: WORKSPACE_ID, cwd: CWD, kind: "worktree" };
+  const listed = input.listed ?? [];
   const options = {
     paseoHome: "/tmp/paseo",
+    threadFoldersEnabled: () => input.foldersEnabled ?? true,
+    daemonConfigStore: { get: () => ({ autoArchiveAfterMerge: true }) },
     agentStorage: {
       list: vi.fn(async () => input.records),
       get: vi.fn(async (id: string) => input.records.find((record) => record.id === id) ?? null),
     },
-    agentManager: { getAgent: (id: string) => live.get(id) ?? null },
-    listActiveWorkspaces: vi.fn(async () => [worktree]),
+    agentManager: {
+      getAgent: (id: string) => {
+        if (input.getAgentThrows) throw new Error("state unreadable");
+        return live.get(id) ?? null;
+      },
+      hasInFlightRun: (id: string) => input.inFlightRuns?.includes(id) ?? false,
+      listAgents: (listOptions?: { includeInternal?: boolean }) =>
+        listed.filter((agent) => listOptions?.includeInternal === true || !agent.internal),
+    },
+    listActiveWorkspaces: vi.fn(async () => input.workspaces ?? [worktree]),
     ...(input.retainedFactory
       ? { listRetainedFactoryWorkspaces: vi.fn(async () => [worktree]) }
       : {}),
@@ -113,9 +141,10 @@ function createHarness(input: {
     },
   );
   const deps: ArchiveThreadsIfSafeDependencies = {
-    isPaseoOwnedWorktreeCwd: vi.fn(async () => ({
-      allowed: input.ownershipAllowed ?? true,
-    })) as unknown as ArchiveThreadsIfSafeDependencies["isPaseoOwnedWorktreeCwd"],
+    isPaseoOwnedWorktreeCwd: vi.fn(async () => {
+      if (input.ownershipThrows) throw new Error("fs error");
+      return { allowed: input.ownershipAllowed ?? true };
+    }) as unknown as ArchiveThreadsIfSafeDependencies["isPaseoOwnedWorktreeCwd"],
     archiveAgentCommand:
       archiveAgentCommand as unknown as ArchiveThreadsIfSafeDependencies["archiveAgentCommand"],
   };
@@ -136,14 +165,25 @@ async function run(
 }
 
 function idle(): LiveAgent {
-  return { lifecycle: "idle", pendingPermissions: new Map() };
+  return {
+    lifecycle: "idle",
+    pendingPermissions: new Map(),
+    inFlightPermissionResponses: new Set(),
+  };
 }
 
 describe("archiveThreadsIfSafe", () => {
   test("K8a: no thread is archived while one of them is running", async () => {
     const harness = createHarness({
       records: [createRecord({ id: "a" }), createRecord({ id: "b" })],
-      live: { a: idle(), b: { lifecycle: "running", pendingPermissions: new Map() } },
+      live: {
+        a: idle(),
+        b: {
+          lifecycle: "running",
+          pendingPermissions: new Map(),
+          inFlightPermissionResponses: new Set(),
+        },
+      },
     });
     await run(harness);
     expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
@@ -154,7 +194,11 @@ describe("archiveThreadsIfSafe", () => {
       records: [createRecord({ id: "a" }), createRecord({ id: "b" })],
       live: {
         a: idle(),
-        b: { lifecycle: "idle", pendingPermissions: new Map([["permission-1", {}]]) },
+        b: {
+          lifecycle: "idle",
+          pendingPermissions: new Map([["permission-1", {}]]),
+          inFlightPermissionResponses: new Set(),
+        },
       },
     });
     await run(harness);
@@ -242,10 +286,173 @@ describe("archiveThreadsIfSafe", () => {
       records: [createRecord({ id: "a" }), createRecord({ id: "b" })],
       live: { a: idle(), b: idle() },
       onArchive: (agentId, live) => {
-        if (agentId === "a") live.set("b", { lifecycle: "running", pendingPermissions: new Map() });
+        if (agentId === "a")
+          live.set("b", {
+            lifecycle: "running",
+            pendingPermissions: new Map(),
+            inFlightPermissionResponses: new Set(),
+          });
       },
     });
     await expect(run(harness)).resolves.toEqual({ kind: "kept-working" });
     expect(harness.archivedIds).toEqual(["a"]);
+  });
+
+  test("K26: threads of a sibling record that shares the folder are not archived", async () => {
+    const harness = createHarness({
+      records: [
+        createRecord({ id: "a" }),
+        createRecord({ id: "sibling", workspaceId: "ws-sibling", cwd: CWD }),
+      ],
+    });
+    await expect(run(harness)).resolves.toEqual({ kind: "archived", agentIds: ["a"] });
+    expect(harness.archivedIds).toEqual(["a"]);
+  });
+
+  test("K27: a busy thread in another subfolder keeps all threads when the record's cwd is a subfolder", async () => {
+    const harness = createHarness({
+      workspaces: [
+        { workspaceId: WORKSPACE_ID, cwd: `${CWD}/apps/web`, kind: "worktree", worktreeRoot: CWD },
+      ],
+      records: [
+        createRecord({ id: "a", cwd: `${CWD}/apps/web` }),
+        createRecord({
+          id: "api",
+          workspaceId: "ws-other",
+          cwd: `${CWD}/packages/api`,
+          lastStatus: "running",
+        }),
+      ],
+    });
+    await expect(run(harness, { ...createSnapshot(), cwd: `${CWD}/apps/web` })).resolves.toEqual({
+      kind: "kept-working",
+    });
+    expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
+  });
+
+  test("K28: every working or waiting state keeps the threads, and an unreadable state counts as working", async () => {
+    const codexPending = {
+      provider: "codex",
+      sessionId: "session-1",
+      metadata: {
+        asyncQuestions: [
+          {
+            item: {
+              type: "agentMessage",
+              id: "question-1",
+              delivery: "async",
+              questions: [{ title: "Which one?" }],
+            },
+          },
+        ],
+      },
+    };
+    const cases: Array<{ name: string; input: Parameters<typeof createHarness>[0] }> = [
+      {
+        name: "stored as initializing",
+        input: { records: [createRecord({ id: "a", lastStatus: "initializing" })] },
+      },
+      {
+        name: "an answer not yet delivered",
+        input: {
+          records: [
+            createRecord({
+              id: "a",
+              questions: [
+                { status: "answered", answerDeliveredAt: null },
+              ] as unknown as StoredAgentRecord["questions"],
+            }),
+          ],
+        },
+      },
+      {
+        name: "a pending Codex question on an unloaded thread",
+        input: {
+          records: [
+            createRecord({
+              id: "a",
+              persistence: codexPending as unknown as StoredAgentRecord["persistence"],
+            }),
+          ],
+        },
+      },
+      {
+        name: "a run in flight",
+        input: { records: [createRecord({ id: "a" })], inFlightRuns: ["a"] },
+      },
+      {
+        name: "a permission response in flight",
+        input: {
+          records: [createRecord({ id: "a" })],
+          live: {
+            a: {
+              lifecycle: "idle",
+              pendingPermissions: new Map(),
+              inFlightPermissionResponses: new Set(["permission-1"]),
+            },
+          },
+        },
+      },
+      {
+        name: "a live state that cannot be read",
+        input: { records: [createRecord({ id: "a" })], getAgentThrows: true },
+      },
+    ];
+    for (const { name, input } of cases) {
+      const harness = createHarness(input);
+      await expect(run(harness), name).resolves.toEqual({ kind: "kept-working" });
+      expect(harness.archiveAgentCommand, name).not.toHaveBeenCalled();
+    }
+  });
+
+  test("K29: a busy internal child of a thread keeps all threads", async () => {
+    const harness = createHarness({
+      records: [createRecord({ id: "a" })],
+      listed: [
+        {
+          id: "internal-child",
+          cwd: "/tmp/elsewhere",
+          internal: true,
+          labels: { [PARENT_AGENT_ID_LABEL]: "a" },
+          lifecycle: "running",
+          pendingPermissions: new Map(),
+          inFlightPermissionResponses: new Set(),
+        },
+      ],
+    });
+    await expect(run(harness)).resolves.toEqual({ kind: "kept-working" });
+    expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
+  });
+
+  test("K30: a failed ownership read keeps the threads and resolves", async () => {
+    const harness = createHarness({ records: [createRecord({ id: "a" })], ownershipThrows: true });
+    await expect(run(harness)).resolves.toEqual({ kind: "not-eligible" });
+    expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
+  });
+
+  test("K31: with thread folders off the rule archives nothing", async () => {
+    const harness = createHarness({ records: [createRecord({ id: "a" })], foldersEnabled: false });
+    await expect(run(harness)).resolves.toEqual({ kind: "not-eligible" });
+    expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
+  });
+
+  test("K32: a busy live thread inside that storage does not list keeps all threads", async () => {
+    const harness = createHarness({
+      records: [createRecord({ id: "a" })],
+      listed: [
+        {
+          id: "live-new",
+          cwd: `${CWD}/plans`,
+          workspaceId: "ws-other",
+          internal: false,
+          labels: {},
+          lifecycle: "running",
+          pendingPermissions: new Map(),
+          inFlightPermissionResponses: new Set(),
+        },
+      ],
+    });
+    await expect(run(harness)).resolves.toEqual({ kind: "kept-working" });
+    expect(harness.archiveAgentCommand).not.toHaveBeenCalled();
   });
 });
