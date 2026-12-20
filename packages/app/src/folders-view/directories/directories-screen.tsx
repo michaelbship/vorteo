@@ -211,10 +211,13 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
     [t],
   );
   const ready = hydrated === true && directoryStatus === "ready";
+  // Only when there are no rows to show, so known directories stay visible while it reconnects.
   let placeholder: string | null = null;
-  if (!connected) placeholder = words.disconnected;
-  else if (!ready) placeholder = words.loading;
-  else if (nodes.length === 0) placeholder = words.noDirectories;
+  if (nodes.length === 0) {
+    if (!connected) placeholder = words.disconnected;
+    else if (!ready) placeholder = words.loading;
+    else placeholder = words.noDirectories;
+  }
   const submit = useCallback(
     (action: DirectoryAction) => {
       void perform(action);
