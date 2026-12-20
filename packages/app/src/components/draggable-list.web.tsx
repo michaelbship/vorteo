@@ -9,6 +9,7 @@ import {
   type CollisionDetection,
   type DragEndEvent,
   type DragOverEvent,
+  type DragStartEvent,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
@@ -30,6 +31,8 @@ import type {
   DraggableTreePlacement,
 } from "./draggable-list.types";
 import { DraggableTreeList } from "./draggable-tree-list.web";
+import { LiftedDragCard } from "./drag-reorder/wobble-overlay";
+import { useDampedDragScroll } from "./drag-reorder/use-damped-drag-scroll.web";
 import { getDragActivationConstraints, useDragReorderState } from "./drag-reorder";
 
 import { useOptimisticReorder } from "./drag-reorder/use-optimistic-reorder";
@@ -56,6 +59,7 @@ interface SortableItemProps<T> {
   renderItem: (info: DraggableRenderItemInfo<T>) => ReactElement;
   activeId: string | null;
   useDragHandle: boolean;
+  liftCard: boolean;
 }
 
 function SortableItemInner<T>({
@@ -65,6 +69,7 @@ function SortableItemInner<T>({
   renderItem,
   activeId,
   useDragHandle,
+  liftCard,
 }: SortableItemProps<T>) {
   const {
     attributes,
@@ -135,9 +140,10 @@ function SortableItemInner<T>({
     ? { ref: setNodeRef }
     : { ref: setNodeRef, ...attributes, ...listeners };
 
+  const row = renderItem(info);
   return (
     <div {...wrapperProps} style={style}>
-      {renderItem(info)}
+      {liftCard ? <LiftedDragCard active={isDragging}>{row}</LiftedDragCard> : row}
     </div>
   );
 }
@@ -179,6 +185,7 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
   extraData: _extraData,
   useDragHandle = false,
   touchActivation = "hold",
+  pickup = "atOnce",
   // simultaneousGestureRef is native-only, ignored on web
   onDragBegin,
   nestable: _nestable = false,
@@ -190,9 +197,11 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
     onDragEnd: optimistic.drop,
     onDragBegin,
   });
+  const liftCard = pickup === "pressAndHold";
+  const { start: startDampedScroll, stop: stopDampedScroll } = useDampedDragScroll(pickup);
   const activationConstraints = getDragActivationConstraints(
     useDragHandle && touchActivation === "hold",
-    DRAG_ACTIVATION_CONFIG,
+    { ...DRAG_ACTIVATION_CONFIG, pickup },
   );
 
   const sensors = useSensors(
@@ -230,6 +239,13 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
     },
     [externalDrop, externalIds],
   );
+  const startDrag = useCallback(
+    (event: DragStartEvent) => {
+      startDampedScroll(event);
+      handlers.onDragStart(event);
+    },
+    [handlers, startDampedScroll],
+  );
   const onDragOver = useCallback(
     (event: DragOverEvent) => {
       const id = event.over ? String(event.over.id) : null;
@@ -241,11 +257,13 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
     [externalDrop, externalIds, items, keyExtractor],
   );
   const onDragCancel = useCallback(() => {
+    stopDampedScroll();
     externalDrop?.onTargetChange(null);
     handlers.onDragCancel();
-  }, [externalDrop, handlers]);
+  }, [externalDrop, handlers, stopDampedScroll]);
   const finishDrag = useCallback(
     (event: DragEndEvent) => {
+      stopDampedScroll();
       externalDrop?.onTargetChange(null);
       const targetId = event.over ? String(event.over.id) : null;
       if (externalDrop && targetId && externalIds.has(targetId)) {
@@ -258,7 +276,7 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
       }
       handlers.onDragEnd(event);
     },
-    [externalDrop, externalIds, handlers, items, keyExtractor],
+    [externalDrop, externalIds, handlers, items, keyExtractor, stopDampedScroll],
   );
   const wrapperStyle = useMemo(
     () => [
@@ -284,7 +302,8 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
             sensors={sensors}
             collisionDetection={collisionDetection}
             modifiers={DND_MODIFIERS}
-            onDragStart={handlers.onDragStart}
+            autoScroll={!liftCard}
+            onDragStart={startDrag}
             onDragOver={onDragOver}
             onDragCancel={onDragCancel}
             onDragEnd={finishDrag}
@@ -304,6 +323,7 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
                     renderItem={renderItem}
                     activeId={activeId}
                     useDragHandle={useDragHandle}
+                    liftCard={liftCard}
                   />
                 );
               })}
@@ -319,7 +339,8 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
             sensors={sensors}
             collisionDetection={collisionDetection}
             modifiers={DND_MODIFIERS}
-            onDragStart={handlers.onDragStart}
+            autoScroll={!liftCard}
+            onDragStart={startDrag}
             onDragOver={onDragOver}
             onDragCancel={onDragCancel}
             onDragEnd={finishDrag}
@@ -339,6 +360,7 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
                     renderItem={renderItem}
                     activeId={activeId}
                     useDragHandle={useDragHandle}
+                    liftCard={liftCard}
                   />
                 );
               })}

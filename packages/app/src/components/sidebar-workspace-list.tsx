@@ -2,6 +2,7 @@ import {
   SidebarProjectDepthContext,
   useWorkspaceRowDepthLimit,
 } from "@/components/sidebar/workspace-row-budget";
+import { useSidebarDragPickup } from "@/components/sidebar/use-sidebar-drag-pickup";
 import { SidebarDisclosureBody } from "./sidebar/disclosure-body";
 import { ProjectMenuItem, type ProjectMenuSurface } from "./sidebar/project-menu-item";
 import { FactoryProjectActions } from "./sidebar/factory-project-actions";
@@ -64,7 +65,6 @@ import {
   type ReactNode,
   type MutableRefObject,
   type Ref,
-  type ComponentProps,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { router, usePathname } from "expo-router";
@@ -100,8 +100,12 @@ import {
   FolderPlus,
 } from "lucide-react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
-import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
-import type { DraggableListDragHandleProps } from "./draggable-list.types";
+import type { DraggableRenderItemInfo } from "./draggable-list";
+import { SidebarDraggableList } from "./sidebar/sidebar-draggable-list";
+import type {
+  DraggableListDragHandleProps,
+  DraggableListExternalDrop,
+} from "./draggable-list.types";
 import {
   getHostRuntimeStore,
   useHostRuntimeConnectionStatuses,
@@ -1309,6 +1313,7 @@ function ProjectHeaderRow({
     onBeforeNavigate: onWorkspacePress,
   });
   const interaction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag,
     menuController,
   });
@@ -1544,6 +1549,7 @@ export function WorkspaceRowInner({
   const vortonTouch = useVortonTouch();
   const isTouchPlatform = platformIsNative || isCompact || vortonTouch;
   const interaction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag,
     menuController,
   });
@@ -2016,7 +2022,7 @@ function SectionWorkspaceList({
   items: SidebarWorkspacePlacement[];
   /** Hierarchy level of the section's workspaces. */
   level: number;
-  externalDrop: ComponentProps<typeof DraggableList<SidebarWorkspacePlacement>>["externalDrop"];
+  externalDrop: DraggableListExternalDrop<SidebarWorkspacePlacement> | undefined;
   renderItem: (info: DraggableRenderItemInfo<SidebarWorkspacePlacement>) => ReactElement;
   onReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
   extraData: string;
@@ -2046,7 +2052,7 @@ function SectionWorkspaceList({
     onDrop: handleDrop,
   });
   return (
-    <DraggableList
+    <SidebarDraggableList
       externalDrop={externalDrop}
       treeDrop={isWeb ? treeDrop : undefined}
       testID={`sidebar-${section}-list-${projectKey}`}
@@ -2767,7 +2773,7 @@ function ProjectBlock({
           {leadingWorkspace
             ? renderWorkspaceRow(leadingWorkspace, { indentLevel: childLevel })
             : null}
-          <DraggableList
+          <SidebarDraggableList
             externalDrop={workExternalDrop}
             treeDrop={isWeb ? workTreeDrop : undefined}
             testID={`sidebar-workspace-list-${project.viewKey}`}
@@ -3904,7 +3910,7 @@ function ProjectModeListContent({
     projects.length === 0 ? (
       <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
     ) : (
-      <DraggableList
+      <SidebarDraggableList
         testID="sidebar-project-list"
         treeDrop={isWeb ? rootTreeDrop : undefined}
         data={rootRows}
@@ -3942,7 +3948,7 @@ function ProjectModeListContent({
         />
       ))}
       {leadingPinnedChat ? renderPinnedChatRow(leadingPinnedChat) : null}
-      <DraggableList
+      <SidebarDraggableList
         testID="sidebar-pinned-list"
         externalDrop={pinnedExternalDrop}
         data={visiblePinnedChats}

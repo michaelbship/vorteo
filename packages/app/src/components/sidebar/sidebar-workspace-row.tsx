@@ -1,4 +1,5 @@
 import { sidebarIndentStyle } from "./indent";
+import { useSidebarDragPickup } from "@/components/sidebar/use-sidebar-drag-pickup";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { useVortonTouch } from "@/vorton-touch";
@@ -246,6 +247,7 @@ function WorkspaceRowBody({
   const trailing = useSidebarWorkspaceTrailing();
   const draggable = Boolean(drag);
   const interaction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag,
     menuController: null,
   });

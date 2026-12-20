@@ -90,6 +90,88 @@ describe("DraggableList web row stability", () => {
   });
 });
 
+describe("press-and-hold pickup", () => {
+  it("lifts after a stationary hold and leaves a touch swipe available to scroll", () => {
+    vi.useFakeTimers();
+    const onDragBegin = vi.fn();
+    try {
+      act(() => {
+        root?.render(
+          <DraggableList
+            data={items}
+            keyExtractor={keyExtractor}
+            renderItem={renderRow}
+            onDragEnd={onDragEnd}
+            onDragBegin={onDragBegin}
+            pickup="pressAndHold"
+            scrollEnabled={false}
+          />,
+        );
+      });
+      const row = container!.querySelector('[aria-roledescription="sortable"]')!;
+      const touch = (clientY: number): Touch => ({
+        identifier: 1,
+        target: row,
+        clientX: 0,
+        clientY,
+        screenX: 0,
+        screenY: clientY,
+        pageX: 0,
+        pageY: clientY,
+        radiusX: 1,
+        radiusY: 1,
+        rotationAngle: 0,
+        force: 1,
+      });
+      const dispatchTouch = (type: string, clientY: number) => {
+        const contacts = [touch(clientY)];
+        return row.dispatchEvent(
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: type === "touchend" ? [] : contacts,
+            changedTouches: contacts,
+          }),
+        );
+      };
+      act(() => {
+        dispatchTouch("touchstart", 0);
+        expect(dispatchTouch("touchmove", 9)).toBe(true);
+        vi.advanceTimersByTime(350);
+        dispatchTouch("touchend", 9);
+      });
+      expect(onDragBegin).not.toHaveBeenCalled();
+
+      act(() => {
+        row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        vi.advanceTimersByTime(349);
+      });
+      expect(onDragBegin).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(1));
+      expect(onDragBegin).toHaveBeenCalledOnce();
+      expect(row.querySelector('[data-testid="sidebar-drag-lifted-card"]')).not.toBeNull();
+      act(() => document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })));
+      expect(row.querySelector('[data-testid="sidebar-drag-lifted-card"]')).toBeNull();
+    } finally {
+      try {
+        // The sensor removes its document click listener on a timer after the drop.
+        act(() => {
+          vi.runOnlyPendingTimers();
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    const button = document.createElement("button");
+    const onClick = vi.fn();
+    button.addEventListener("click", onClick);
+    container!.append(button);
+    button.click();
+    expect(onClick).toHaveBeenCalledOnce();
+  });
+});
+
 describe("asynchronous drop handoff", () => {
   const original = [
     { id: "one", text: "One" },

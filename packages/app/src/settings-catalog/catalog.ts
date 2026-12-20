@@ -1044,6 +1044,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: device,
   },
   {
+    id: "appearance.rowDrag",
+    pane: "appearance.appearance",
+    label: "Dragging rows",
+    labelKey: "settings.appearance.layoutSettings.rowDrag.label",
+    hintKey: "settings.appearance.layoutSettings.rowDrag.hint",
+    keywords: ["layout", "drag", "hold", "reorder", "sidebar"],
+    scope: device,
+  },
+  {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
     label: "Workspace status line",

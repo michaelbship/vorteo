@@ -14,6 +14,8 @@ export const LAYOUT_SETTINGS = {
   sidebarRows: ["word", "mark"],
   /** A workspace's threads most urgent first, or newest first and never moving. */
   threadOrder: ["urgency", "newest"],
+  /** A sidebar row picked up as soon as it moves, or after a press and hold. */
+  rowDrag: ["atOnce", "pressAndHold"],
 } as const satisfies Record<string, readonly [string, string, ...string[]]>;
 
 export type LayoutSettingKey = keyof typeof LAYOUT_SETTINGS;

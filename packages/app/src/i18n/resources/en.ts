@@ -3910,6 +3910,12 @@ export const en = {
           switchToNewest: "Sort threads by newest first",
           switchToRecent: "Sort threads by recent activity",
         },
+        rowDrag: {
+          label: "Dragging rows",
+          hint: "Pick a row up as soon as you drag, or after a short press and hold.",
+          atOnce: "Drag at once",
+          pressAndHold: "Press and hold",
+        },
       },
       layout: {
         title: "Layout",
