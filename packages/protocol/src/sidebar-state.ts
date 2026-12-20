@@ -239,29 +239,118 @@ function mergeTreeRecords(
   if (right.treeSetup) result.treeSetup = { ...left.treeSetup, ...right.treeSetup };
   if (right.createIfAbsent)
     result.createIfAbsent = { ...left.createIfAbsent, ...right.createIfAbsent };
-  if (right.removeExpecting)
-    result.removeExpecting = { ...left.removeExpecting, ...right.removeExpecting };
-  if (right.restoreFolders)
-    result.restoreFolders = [...new Set([...(left.restoreFolders ?? []), ...right.restoreFolders])];
-  const edits = mergeTreeFolderEdits(left, right);
-  if (edits) result.treeFolderEdits = edits;
+  mergeGuardedWrites(result, left, right);
 }
 
 /**
- * Per folder, field by field, the later field wins. A later whole-record write or removal
- * decides every field of its folder, so an earlier edit of that folder must not run after it.
+ * The patch-only fields are merged so that, wherever one patch can say it, the merged patch
+ * gives what its two parts give when sent in order. `canMergeSidebarStatePatches` names the
+ * pairs for which no merged patch can.
+ *
+ * | Earlier patch                  | Later patch                         | Merged |
+ * | ------------------------------ | ----------------------------------- | ------ |
+ * | A guard on removing a folder   | Writes or removes it with no guard  | No guard: the later write decides |
+ * | A removal with no guard        | A guard on removing the same folder | No guard: the removal was already made |
+ * | A removal                      | A record for it that is no restore  | The removal: the record would arrive at a folder that is gone |
+ * | An edit of a folder            | A whole record for it, no restore   | The record; the edit is dropped |
+ * | An edit of a folder            | Its removal, or a restore record    | Both: the edit stands if the later write is not taken |
+ * | A whole record for a folder    | Its removal                         | The removal, with the record kept as an edit, so the folder's last parent is known |
+ * | A restore that named no record | Anything                            | The restore is dropped; it did nothing |
+ * | The folder's own order         | Its guarded removal clearing it     | The order: it is what the guard is judged on |
+ */
+function mergeGuardedWrites(
+  result: SidebarStatePatch,
+  left: SidebarStatePatch,
+  right: SidebarStatePatch,
+): void {
+  const restoredLater = new Set(restoresWithRecord(right));
+  const folders = { ...result.treeFolders };
+  const guards = { ...left.removeExpecting, ...right.removeExpecting };
+  for (const [id, later] of Object.entries(right.treeFolders ?? {})) {
+    const earlier = ownValue(left.treeFolders, id);
+    const removedEarlier = earlier === null;
+    if (removedEarlier && later !== null && !restoredLater.has(id)) folders[id] = null;
+    const guardedLater = ownValue(right.removeExpecting, id) !== undefined;
+    const unguardedEarlier = removedEarlier && ownValue(left.removeExpecting, id) === undefined;
+    if (!guardedLater || unguardedEarlier) delete guards[id];
+  }
+  if (result.treeFolders) result.treeFolders = folders;
+  if (left.removeExpecting || right.removeExpecting) result.removeExpecting = guards;
+
+  const restores = [...restoresWithRecord(left), ...restoresWithRecord(right)];
+  if (left.restoreFolders || right.restoreFolders) result.restoreFolders = [...new Set(restores)];
+
+  const edits = mergeTreeFolderEdits(left, right, restoredLater);
+  if (edits) result.treeFolderEdits = edits;
+
+  const order = { ...result.treeOrder };
+  for (const id of Object.keys(right.removeExpecting ?? {})) {
+    const container = `folder:${id}`;
+    const earlier = ownValue(left.treeOrder, container);
+    if (earlier && ownValue(right.treeOrder, container) === null) order[container] = earlier;
+  }
+  if (result.treeOrder) result.treeOrder = order;
+}
+
+/** The record's own entry for a key. A key the object only inherits is absent. */
+function ownValue<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+/** A restore counts only beside the record it restores; alone it does nothing. */
+function restoresWithRecord(patch: SidebarStatePatch): string[] {
+  return (patch.restoreFolders ?? []).filter((id) => {
+    const record = ownValue(patch.treeFolders, id);
+    return record !== undefined && record !== null;
+  });
+}
+
+/**
+ * Per folder, field by field, the later field wins. A later whole record decides every field,
+ * so an earlier edit must not run after it. A later removal or restore may not be taken, so an
+ * earlier edit, or an earlier whole record before a removal, is kept as an edit beside it.
  */
 function mergeTreeFolderEdits(
   left: SidebarStatePatch,
   right: SidebarStatePatch,
+  restoredLater: ReadonlySet<string>,
 ): SidebarStatePatch["treeFolderEdits"] {
-  if (!left.treeFolderEdits) return right.treeFolderEdits;
   const merged: NonNullable<SidebarStatePatch["treeFolderEdits"]> = {};
-  for (const [id, edit] of Object.entries(left.treeFolderEdits))
-    if (!right.treeFolders || !Object.hasOwn(right.treeFolders, id)) merged[id] = edit;
+  for (const [id, record] of Object.entries(left.treeFolders ?? {}))
+    if (record && ownValue(right.treeFolders, id) === null)
+      merged[id] = { name: record.name, parentId: record.parentId };
+  for (const [id, edit] of Object.entries(left.treeFolderEdits ?? {})) {
+    const later = ownValue(right.treeFolders, id);
+    const decidedLater = later !== undefined && later !== null && !restoredLater.has(id);
+    if (!decidedLater) merged[id] = { ...merged[id], ...edit };
+  }
   for (const [id, edit] of Object.entries(right.treeFolderEdits ?? {}))
     merged[id] = { ...merged[id], ...edit };
-  return merged;
+  const untouched =
+    !left.treeFolderEdits && !right.treeFolderEdits && Object.keys(merged).length === 0;
+  return untouched ? undefined : merged;
+}
+
+/**
+ * Whether two patches, made in this order, may be merged into one. A merged patch no longer
+ * says which of its parts came first, so the answer is no wherever that decides the result:
+ *
+ * - either carries a set-up, which is applied before everything else in its patch;
+ * - the earlier carries a guarded removal: whatever comes later must not change what the guard
+ *   is judged on, nor be judged before it;
+ * - either carries a restore, which applies or not by the state it arrives at;
+ * - the merged list of restores would pass the limit.
+ *
+ * A queue sends such patches one after the other, each after the answer to the one before.
+ */
+export function canMergeSidebarStatePatches(
+  earlier: SidebarStatePatch,
+  later: SidebarStatePatch,
+): boolean {
+  if (earlier.createIfAbsent || later.createIfAbsent) return false;
+  if (Object.keys(earlier.removeExpecting ?? {}).length > 0) return false;
+  const restores = (earlier.restoreFolders?.length ?? 0) + (later.restoreFolders?.length ?? 0);
+  return restores === 0;
 }
 
 /**

@@ -14,6 +14,7 @@ import {
 } from "./sidebar-tree.js";
 import {
   SIDEBAR_ORDER_LIMIT,
+  canMergeSidebarStatePatches,
   SidebarStatePatchSchema,
   SidebarStateSchema,
   parseStoredSidebarSnapshot,
@@ -852,14 +853,19 @@ describe("late writes, restores and expected removals", () => {
 
   test("M3g: two patches editing different fields of one id, merged, set both fields", () => {
     const merged = mergeSidebarStatePatch(
-      { treeFolderEdits: { f: { name: "Renamed" } }, restoreFolders: ["a"] },
-      { treeFolderEdits: { f: { parentId: "b" }, g: { name: "G" } }, restoreFolders: ["b", "a"] },
+      { treeFolderEdits: { f: { name: "Renamed" } } },
+      { treeFolderEdits: { f: { parentId: "b" }, g: { name: "G" } } },
     );
     expect(merged.treeFolderEdits).toEqual({
       f: { name: "Renamed", parentId: "b" },
       g: { name: "G" },
     });
-    expect(merged.restoreFolders).toEqual(["a", "b"]);
+    // Restores merge to the union, order kept, of those sent beside their record.
+    const restores = mergeSidebarStatePatch(
+      { treeFolders: { r1: node("r1") }, restoreFolders: ["r1", "bare"] },
+      { treeFolders: { r2: node("r2"), r1: node("r1") }, restoreFolders: ["r2", "r1"] },
+    );
+    expect(restores.restoreFolders).toEqual(["r1", "r2"]);
     const next = applySidebarStatePatch(tree(node("a"), node("b"), node("f", "a")), merged);
     expect(next.treeFolders?.f).toEqual(node("f", "b", "Renamed"));
     // A later whole-record write decides every field, so an earlier edit must not run after it.
@@ -954,5 +960,385 @@ describe("late writes, restores and expected removals", () => {
     expect(renamed.projectOrder).toEqual(["a"]);
     for (const field of ["restoreFolders", "treeFolderEdits", "removeExpecting"])
       expect(Object.keys(renamed)).not.toContain(field);
+  });
+});
+
+// The edge-case replay on the late-write rules. A merged patch must give what its parts give
+// when sent in order, and a refused removal must change nothing about its folder.
+describe("guarded removals, restores and merges, replayed", () => {
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const node = (id: string, parentId: string | null = null, name = id) => ({
+    id,
+    name,
+    parentId,
+    createdAt,
+  });
+  const place = { serverId: "host", path: "/work/site" };
+  const thread = "thread:host:t1";
+  const tree = (...folders: ReturnType<typeof node>[]) =>
+    applySidebarStatePatch(emptySidebarState(), {
+      treeFolders: Object.fromEntries(folders.map((entry) => [entry.id, entry])),
+    });
+  /** F holds a thread another device saved; it is pinned, folded and has a place. */
+  const held = () =>
+    applySidebarStatePatch(tree(node("f"), node("other")), {
+      treeOrder: { root: ["folder:f", "folder:other"], "folder:f": [thread] },
+      treePinned: { f: true },
+      treeCollapsed: { f: true },
+      folderPlaces: { f: place },
+    });
+  /** A tidy from a device that believed F empty, with every clean-up edit it could carry. */
+  const tidy = {
+    treeFolders: { f: null },
+    removeExpecting: { f: { entries: [] } },
+    treeOrder: { "folder:f": null, root: ["folder:other"] },
+    treePinned: { f: null },
+    treeCollapsed: { f: null },
+    folderPlaces: { f: null },
+  };
+  const inOrder = (
+    state: SidebarState,
+    ...patches: Parameters<typeof applySidebarStatePatch>[1][]
+  ) => patches.reduce(applySidebarStatePatch, state);
+  const merged = (...patches: Parameters<typeof applySidebarStatePatch>[1][]) =>
+    patches.reduce(mergeSidebarStatePatch);
+
+  test("a refused removal changes nothing about its folder, however often it is sent", () => {
+    const state = held();
+    const once = applySidebarStatePatch(state, tidy);
+    expect(once).toEqual(state);
+    expect(applySidebarStatePatch(once, tidy)).toEqual(state);
+  });
+
+  test("an accepted guarded removal is cleaned up by the Host, with no entry twice", () => {
+    const state = applySidebarStatePatch(tree(node("f"), node("child", "f"), node("other")), {
+      treeOrder: { root: ["folder:f", "folder:other"], "folder:f": ["folder:child", thread] },
+      treePinned: { f: true },
+      folderPlaces: { f: place },
+    });
+    // The sender placed the contents itself and cleared everything; the Host must not add them again.
+    const next = applySidebarStatePatch(state, {
+      ...tidy,
+      removeExpecting: { f: { entries: ["folder:child", thread] } },
+      treeOrder: { "folder:f": null, root: ["folder:child", thread, "folder:other"] },
+    });
+    expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "other"]);
+    expect(next.treeOrder).toEqual({ root: ["folder:child", thread, "folder:other"] });
+    expect(next.treePinned).toEqual({});
+    expect(next.folderPlaces).toEqual({});
+    expect(next.folderForward).toEqual({ f: null });
+  });
+
+  test("a child moved out in the same patch does not stop the fold", () => {
+    const state = tree(node("f"), node("child", "f"), node("other"));
+    const moveOut = { treeFolderEdits: { child: { parentId: "other" } } };
+    const fold = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
+    const sequential = inOrder(state, moveOut, fold);
+    expect(Object.keys(sequential.treeFolders ?? {}).sort()).toEqual(["child", "other"]);
+    expect(applySidebarStatePatch(state, merged(moveOut, fold))).toEqual(sequential);
+    // The same when the move was a whole record.
+    const byRecord = { treeFolders: { child: node("child", "other") } };
+    expect(applySidebarStatePatch(state, merged(byRecord, fold))).toEqual(
+      inOrder(state, byRecord, fold),
+    );
+  });
+
+  test("a thread moved out in the same patch does not stop the fold", () => {
+    const state = applySidebarStatePatch(tree(node("f"), node("other")), {
+      treeOrder: { "folder:f": [thread] },
+    });
+    const moveOut = { treeOrder: { "folder:f": [], "folder:other": [thread] } };
+    const fold = {
+      treeFolders: { f: null },
+      removeExpecting: { f: { entries: [] } },
+      treeOrder: { "folder:f": null },
+    };
+    const sequential = inOrder(state, moveOut, fold);
+    expect(Object.keys(sequential.treeFolders ?? {})).toEqual(["other"]);
+    expect(applySidebarStatePatch(state, merged(moveOut, fold))).toEqual(sequential);
+  });
+
+  test("a child or a saved thread that arrives in the same patch stops the fold", () => {
+    const state = tree(node("f"), node("other", null));
+    const fold = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
+    for (const arrival of [
+      { treeFolderEdits: { other: { parentId: "f" } } },
+      { treeFolders: { fresh: node("fresh", "f") } },
+      { treeOrder: { "folder:f": [thread] } },
+    ]) {
+      const sequential = inOrder(state, arrival, fold);
+      expect(Object.keys(sequential.treeFolders ?? {})).toContain("f");
+      expect(applySidebarStatePatch(state, merged(arrival, fold))).toEqual(sequential);
+    }
+  });
+
+  test("sending an Undo again does not overwrite a rename made since", () => {
+    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
+      treeFolders: { f: null },
+    });
+    const undo = { treeFolders: { f: node("f", "p") }, restoreFolders: ["f"] };
+    const renamed = inOrder(removed, undo, { treeFolderEdits: { f: { name: "Newer" } } });
+    expect(renamed.treeFolders?.f).toEqual(node("f", "p", "Newer"));
+    expect(applySidebarStatePatch(renamed, undo)).toEqual(renamed);
+    // A restore of an id nobody ever held still makes the folder.
+    expect(
+      applySidebarStatePatch(tree(node("p")), {
+        treeFolders: { fresh: node("fresh", "p") },
+        restoreFolders: ["fresh"],
+      }).treeFolders?.fresh,
+    ).toEqual(node("fresh", "p"));
+  });
+
+  test("a later plain removal is not held back by an earlier guard on the same folder", () => {
+    const state = held();
+    const guarded = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
+    const plain = { treeFolders: { f: null } };
+    const sequential = inOrder(state, guarded, plain);
+    expect(Object.keys(sequential.treeFolders ?? {})).toEqual(["other"]);
+    expect(applySidebarStatePatch(state, merged(guarded, plain))).toEqual(sequential);
+  });
+
+  test("a rename queued before a removal that is refused is not lost", () => {
+    const state = held();
+    const guarded = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
+    for (const rename of [
+      { treeFolderEdits: { f: { name: "Renamed" } } },
+      { treeFolders: { f: node("f", null, "Renamed") } },
+    ]) {
+      const sequential = inOrder(state, rename, guarded);
+      expect(sequential.treeFolders?.f?.name).toBe("Renamed");
+      expect(applySidebarStatePatch(state, merged(rename, guarded))).toEqual(sequential);
+    }
+  });
+
+  test("a restore that named no record does not lend its name to a later stale write", () => {
+    const removed = applySidebarStatePatch(tree(node("f")), { treeFolders: { f: null } });
+    const bare = { restoreFolders: ["f"] };
+    const stale = { treeFolders: { f: node("f", null, "Stale") } };
+    const sequential = inOrder(removed, bare, stale);
+    expect(sequential).toEqual(removed);
+    expect(applySidebarStatePatch(removed, merged(bare, stale))).toEqual(removed);
+    // A restore with its record still restores, alone or merged with a later edit.
+    const undo = { treeFolders: { f: node("f") }, restoreFolders: ["f"] };
+    const rename = { treeFolderEdits: { f: { name: "After" } } };
+    expect(applySidebarStatePatch(removed, merged(undo, rename))).toEqual(
+      inOrder(removed, undo, rename),
+    );
+  });
+
+  test("a set-up's order under a container called constructor is an order like any other", () => {
+    const next = applySidebarStatePatch(emptySidebarState(), {
+      createIfAbsent: {
+        host: {
+          at: createdAt,
+          treeFolders: { f: node("f") },
+          treeOrder: { constructor: ["folder:f"], root: ["folder:f"] },
+        },
+      },
+    });
+    expect(next.treeFolders).toEqual({ f: node("f") });
+    expect(next.treeOrder?.root).toEqual(["folder:f"]);
+  });
+});
+
+// The second replay. What the Host can settle inside one patch it settles; what depends on the
+// order two patches were made in is refused a merge, so the queue sends them one after the other.
+describe("the second replay: moves, nested removals, stale Undo and merge boundaries", () => {
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const node = (id: string, parentId: string | null = null, name = id) => ({
+    id,
+    name,
+    parentId,
+    createdAt,
+  });
+  const thread = "thread:host:t1";
+  type Patch = Parameters<typeof applySidebarStatePatch>[1];
+  const tree = (...folders: ReturnType<typeof node>[]) =>
+    applySidebarStatePatch(emptySidebarState(), {
+      treeFolders: Object.fromEntries(folders.map((entry) => [entry.id, entry])),
+    });
+  const inOrder = (state: SidebarState, ...patches: Patch[]) =>
+    patches.reduce(applySidebarStatePatch, state);
+  const merged = (...patches: Patch[]) => patches.reduce(mergeSidebarStatePatch);
+  /** F under P, holding child C and a saved thread. */
+  const nested = () =>
+    applySidebarStatePatch(tree(node("p"), node("f", "p"), node("c", "f")), {
+      treeOrder: { "folder:p": ["folder:f"], "folder:f": ["folder:c", thread] },
+    });
+  const removeF = {
+    treeFolders: { f: null },
+    removeExpecting: { f: { entries: ["folder:c", thread] } },
+  };
+
+  test("R4a: a folder moved and then removed hands its contents to the parent it was moved to", () => {
+    const state = nested();
+    for (const move of [
+      { treeFolderEdits: { f: { parentId: null } }, treeOrder: { root: ["folder:p", "folder:f"] } },
+      { treeFolders: { f: node("f", null) }, treeOrder: { root: ["folder:p", "folder:f"] } },
+    ]) {
+      const sequential = inOrder(state, move, removeF);
+      expect(sequential.treeFolders?.c?.parentId).toBeNull();
+      expect(sequential.folderForward).toEqual({ f: null });
+      expect(sequential.treeOrder?.root).toEqual(["folder:p", "folder:c", thread]);
+      expect(applySidebarStatePatch(state, merged(move, removeF))).toEqual(sequential);
+    }
+  });
+
+  test("R5a: a child and its parent removed in one patch are judged child first", () => {
+    const state = applySidebarStatePatch(tree(node("p"), node("f", "p"), node("c", "f")), {
+      treeOrder: { "folder:f": ["folder:c"], "folder:c": [thread] },
+    });
+    // The child is expected to hold the thread; once it is gone the parent holds the thread.
+    const both = {
+      treeFolders: { f: null, c: null },
+      removeExpecting: { c: { entries: [thread] }, f: { entries: ["folder:c", thread] } },
+    };
+    const once = applySidebarStatePatch(state, both);
+    expect(Object.keys(once.treeFolders ?? {})).toEqual(["p"]);
+    expect(once.treeOrder?.["folder:p"]).toEqual([thread]);
+    expect(applySidebarStatePatch(once, both)).toEqual(once);
+    // The parent's guard still sees what the child hands up when it does not name it.
+    const unaware = {
+      treeFolders: { f: null, c: null },
+      removeExpecting: { c: { entries: [thread] }, f: { entries: ["folder:c"] } },
+    };
+    const kept = applySidebarStatePatch(state, unaware);
+    expect(Object.keys(kept.treeFolders ?? {}).sort()).toEqual(["f", "p"]);
+    expect(applySidebarStatePatch(kept, unaware)).toEqual(kept);
+  });
+
+  test("R5a: a plain removal that came first is not put behind a later guard", () => {
+    const state = nested();
+    const plain = { treeFolders: { f: null } };
+    const guarded = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
+    expect(applySidebarStatePatch(state, merged(plain, guarded))).toEqual(
+      inOrder(state, plain, guarded),
+    );
+  });
+
+  test("R3a: an Undo sent again does not put back the order, pin, fold or place it carried", () => {
+    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
+      treeFolders: { f: null },
+    });
+    const undo = {
+      treeFolders: { f: node("f", "p") },
+      restoreFolders: ["f"],
+      treeOrder: { "folder:f": [] },
+      treePinned: { f: true },
+      treeCollapsed: { f: true },
+      folderPlaces: { f: { serverId: "host", path: "/old" } },
+    };
+    const restored = applySidebarStatePatch(removed, undo);
+    expect(restored.treePinned).toEqual({ f: true });
+    const newer = applySidebarStatePatch(restored, {
+      treeOrder: { "folder:f": [thread] },
+      treePinned: { f: null },
+      treeCollapsed: { f: null },
+      folderPlaces: { f: { serverId: "host", path: "/new" } },
+    });
+    expect(applySidebarStatePatch(newer, undo)).toEqual(newer);
+  });
+
+  test("R5b: a rename is not lost to a later Undo that turns out to be stale", () => {
+    const state = tree(node("f"));
+    const rename = { treeFolderEdits: { f: { name: "Renamed" } } };
+    const staleUndo = { treeFolders: { f: node("f") }, restoreFolders: ["f"] };
+    expect(applySidebarStatePatch(state, merged(rename, staleUndo))).toEqual(
+      inOrder(state, rename, staleUndo),
+    );
+  });
+
+  test("R5b: a removal is not undone by a later stale record for the same folder", () => {
+    const state = tree(node("p"), node("f", "p"));
+    const remove = { treeFolders: { f: null } };
+    const stale = { treeFolders: { f: node("f", "p", "Stale") } };
+    const sequential = inOrder(state, remove, stale);
+    expect(sequential.folderForward).toEqual({ f: "p" });
+    expect(applySidebarStatePatch(state, merged(remove, stale))).toEqual(sequential);
+    // A removal followed by its own Undo still restores.
+    const undo = { treeFolders: { f: node("f", "p") }, restoreFolders: ["f"] };
+    expect(merged(remove, undo).treeFolders).toEqual({ f: node("f", "p") });
+  });
+
+  test("R4b: an accepted removal that only clears the folder's order still hands its contents up", () => {
+    const state = nested();
+    const bare = applySidebarStatePatch(state, removeF);
+    const cleared = applySidebarStatePatch(state, {
+      ...removeF,
+      treeOrder: { "folder:f": null },
+    });
+    expect(bare.treeOrder?.["folder:p"]).toEqual(["folder:c", thread]);
+    expect(cleared).toEqual(bare);
+  });
+
+  test("R4b: a refused child keeps its place when the patch empties its refused parent's order", () => {
+    const state = applySidebarStatePatch(nested(), { treeOrder: { "folder:c": [thread] } });
+    const next = applySidebarStatePatch(state, {
+      treeFolders: { f: null, c: null },
+      removeExpecting: { f: { entries: [] }, c: { entries: [] } },
+      treeOrder: { "folder:f": [] },
+    });
+    expect(next).toEqual(state);
+  });
+
+  test("R2a: keys an object inherits are absent keys for refusals and for restores", () => {
+    const state = applySidebarStatePatch(tree(node("f"), node("c", "f")), {});
+    const refused = applySidebarStatePatch(state, {
+      treeFolders: { f: null },
+      removeExpecting: { f: { entries: [] } },
+      treeOrder: { constructor: ["folder:c"] },
+    });
+    expect(refused.treeFolders).toEqual(state.treeFolders);
+    const bare = mergeSidebarStatePatch({ restoreFolders: ["constructor"], treeFolders: {} }, {});
+    expect(bare.restoreFolders).toEqual([]);
+  });
+
+  // What depends on which of two patches was made first cannot survive a merge. The queue asks
+  // before merging and sends such patches one after the other.
+  test.each([
+    [
+      "R5a: anything after a guarded removal",
+      removeF,
+      { treeFolderEdits: { c: { parentId: null } } },
+    ],
+    ["R5a: a second guard after a guarded removal", removeF, removeF],
+    [
+      "R5b: anything after a restore",
+      { treeFolders: { f: node("f") }, restoreFolders: ["f"] },
+      { treeFolders: { f: node("f", null, "Later") } },
+    ],
+    [
+      "R5b: a restore after an edit",
+      { treeFolderEdits: { f: { name: "x" } } },
+      { treeFolders: { f: node("f") }, restoreFolders: ["f"] },
+    ],
+    [
+      "a set-up on either side",
+      { createIfAbsent: { host: { at: createdAt, treeFolders: {} } } },
+      { projectOrder: ["a"] },
+    ],
+    [
+      "a set-up on either side, later",
+      { projectOrder: ["a"] },
+      { createIfAbsent: { host: { at: createdAt, treeFolders: {} } } },
+    ],
+  ] as const)("patches that must be sent one after the other: %s", (_name, earlier, later) => {
+    expect(canMergeSidebarStatePatches(earlier, later)).toBe(false);
+  });
+
+  test.each([
+    ["ordinary edits", { projectOrder: ["a"] }, { treeCollapsed: { f: true } }],
+    [
+      "a move and then the guarded removal it leads to",
+      { treeFolderEdits: { c: { parentId: null } } },
+      removeF,
+    ],
+    [
+      "a rename and then a plain removal",
+      { treeFolderEdits: { f: { name: "x" } } },
+      { treeFolders: { f: null } },
+    ],
+  ] as const)("patches that may merge: %s", (_name, earlier, later) => {
+    expect(canMergeSidebarStatePatches(earlier, later)).toBe(true);
   });
 });

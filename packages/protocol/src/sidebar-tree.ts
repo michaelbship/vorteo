@@ -164,7 +164,7 @@ function applyOneSetup(
     const container = planned.startsWith("folder:")
       ? containerKey(landing(planned.slice("folder:".length)))
       : planned;
-    const saved = treeOrder[container];
+    const saved = has(treeOrder, container) ? treeOrder[container] : undefined;
     if (!saved && container === planned) treeOrder[container] = entries;
     else {
       const present = new Set(saved);
@@ -205,33 +205,77 @@ export function applySidebarTreeSetups(
   return next;
 }
 
-/** What the Host knows a tree folder holds now: its child folders and its saved thread entries. */
-function knownContents(state: SidebarState, folderId: string): string[] {
-  const children = Object.values(state.treeFolders ?? {})
-    .filter((folder) => folder.parentId === folderId)
-    .map((folder) => sidebarFolderEntry(folder.id));
-  const threads = (state.treeOrder?.[sidebarFolderEntry(folderId)] ?? []).filter((entry) =>
-    entry.startsWith("thread:"),
-  );
-  return [...children, ...threads];
+/** The tree and its saved orders as a patch's own records, edits and order lists leave them. */
+interface TreeProjection {
+  folders: TreeFolders;
+  order: Record<string, string[]>;
 }
 
-function isExpectedRemoval(state: SidebarState, patch: SidebarStatePatch, id: string): boolean {
-  if (!has(patch.removeExpecting, id)) return true;
-  const expected = new Set(patch.removeExpecting?.[id]?.entries);
-  return knownContents(state, id).every((entry) => expected.has(entry));
+function projectTree(
+  state: SidebarState,
+  patch: SidebarStatePatch,
+  records: TreeFolders,
+): TreeProjection {
+  const written: SidebarState = { ...state, treeFolders: { ...state.treeFolders, ...records } };
+  const order: Record<string, string[]> = { ...state.treeOrder };
+  // The patch's own list for a container is an edit; a clear of it is clean-up, not contents.
+  for (const [container, entries] of Object.entries(patch.treeOrder ?? {}))
+    if (entries !== null) order[container] = entries;
+  return {
+    folders: { ...applySidebarTreeEdits(written, patch.treeFolderEdits ?? {}).treeFolders },
+    order,
+  };
+}
+
+/** What a tree folder holds in the projection: its child folders and its thread entries. */
+function heldContents(projection: TreeProjection, folderId: string): string[] {
+  const container = sidebarFolderEntry(folderId);
+  const children = Object.values(projection.folders)
+    .filter((folder) => folder.parentId === folderId)
+    .map((folder) => sidebarFolderEntry(folder.id));
+  const saved = has(projection.order, container) ? projection.order[container]! : [];
+  return [...children, ...saved.filter((entry) => entry.startsWith("thread:"))];
+}
+
+/** Takes a folder out of the projection the way repair will: its contents go to its parent. */
+function liftContents(projection: TreeProjection, folderId: string): void {
+  const parentId = projection.folders[folderId]?.parentId ?? null;
+  const container = sidebarFolderEntry(folderId);
+  const threads = (has(projection.order, container) ? projection.order[container]! : []).filter(
+    (entry) => entry.startsWith("thread:"),
+  );
+  const parentContainer = containerKey(parentId);
+  const siblings = has(projection.order, parentContainer) ? projection.order[parentContainer]! : [];
+  projection.order[parentContainer] = [...siblings, ...threads];
+  delete projection.order[container];
+  delete projection.folders[folderId];
+  for (const folder of Object.values(projection.folders))
+    if (folder.parentId === folderId) projection.folders[folder.id] = { ...folder, parentId };
+}
+
+/** A record named in `restoreFolders` restores: it applies only while the folder is gone. */
+function isAdmittedRecord(state: SidebarState, id: string, restored: ReadonlySet<string>): boolean {
+  if (restored.has(id)) return !has(state.treeFolders, id);
+  return !has(state.folderForward, id);
 }
 
 /**
  * Decides which of a patch's whole-record tree writes the Host takes, against the state they
- * arrive at. The rest of the patch is untouched.
+ * arrive at. The rest of the patch is untouched, except the edits that belong to a write the
+ * Host does not take.
  *
  * | Write                                                          | Taken? |
  * | -------------------------------------------------------------- | ------ |
  * | A record for an id that has a forward (the folder was removed) | Only when `restoreFolders` names the id |
- * | A removal with `removeExpecting`, when the folder holds a child folder or a thread entry it does not name | No: the folder, its order, place and pin stay, and so does its place in its parent's order |
+ * | A record `restoreFolders` names, for a folder that exists      | No, and the order, pin, fold, archive and place the patch carried for it are dropped too: a restore sent again must not undo newer edits |
+ * | A removal with `removeExpecting`, when the folder holds a child folder or a thread entry it does not name | No: the folder, its order, pin, fold, place and archive stay, and so does its place in its parent's order |
  * | A removal with `removeExpecting` that names all the folder holds, or more | Yes |
  * | Any other record or removal                                    | Yes, as before |
+ *
+ * Removals are judged last and deepest first: against the tree as the patch's own records and
+ * edits leave it, and after any folder inside has been removed and has handed its contents up.
+ * So a child moved out by the same patch is not held, one moved in is, and a child and its
+ * parent removed together give the same answer however often the patch is sent.
  */
 export function admitSidebarTreeWrites(
   state: SidebarState,
@@ -239,40 +283,112 @@ export function admitSidebarTreeWrites(
 ): SidebarStatePatch {
   if (!patch.treeFolders) return patch;
   const restored = new Set(patch.restoreFolders);
-  const treeFolders: NonNullable<SidebarStatePatch["treeFolders"]> = {};
-  const kept: string[] = [];
+  const records: TreeFolders = {};
+  const removals: string[] = [];
+  const staleRestores: string[] = [];
   for (const [id, folder] of Object.entries(patch.treeFolders)) {
-    const taken =
-      folder === null
-        ? isExpectedRemoval(state, patch, id)
-        : !has(state.folderForward, id) || restored.has(id);
-    if (taken) treeFolders[id] = folder;
-    else if (folder === null) kept.push(id);
+    if (folder === null) removals.push(id);
+    else if (isAdmittedRecord(state, id, restored)) records[id] = folder;
+    else if (restored.has(id)) staleRestores.push(id);
   }
-  const treeOrder = withoutOrderEditsFor(state, patch.treeOrder, kept);
-  return { ...patch, treeFolders, ...(treeOrder ? { treeOrder } : {}) };
+  const projection = projectTree(state, patch, records);
+  const depths = new Map(removals.map((id) => [id, depthOf(projection.folders, id)]));
+  const deepestFirst = [...removals].sort(
+    (left, right) => depths.get(right)! - depths.get(left)! || left.localeCompare(right),
+  );
+  const refused: string[] = [];
+  for (const id of deepestFirst) {
+    if (!has(projection.folders, id)) continue;
+    const expected = has(patch.removeExpecting, id)
+      ? new Set(patch.removeExpecting?.[id]?.entries)
+      : null;
+    if (expected && heldContents(projection, id).some((entry) => !expected.has(entry)))
+      refused.push(id);
+    else liftContents(projection, id);
+  }
+  const treeFolders: NonNullable<SidebarStatePatch["treeFolders"]> = { ...records };
+  const accepted = removals.filter((id) => !refused.includes(id));
+  for (const id of accepted) treeFolders[id] = null;
+  const admitted = withoutEditsFor({ ...patch, treeFolders }, staleRestores, "any");
+  return withoutOrderClears(withoutCleanUpFor(state, admitted, refused), accepted);
+}
+
+/** Drops the patch's entries for these folders: every one, or only the clears. */
+function withoutEntriesAt<T>(
+  record: Record<string, T | null> | undefined,
+  keys: readonly string[],
+  which: "any" | "clears",
+): Record<string, T | null> | undefined {
+  if (!record) return record;
+  return Object.fromEntries(
+    Object.entries(record).filter(
+      ([key, value]) => !keys.includes(key) || (which === "clears" && value !== null),
+    ),
+  );
+}
+
+/** The patch without what it carried for these folders: order, pin, fold, archive and place. */
+function withoutEditsFor(
+  patch: SidebarStatePatch,
+  folderIds: readonly string[],
+  which: "any" | "clears",
+): SidebarStatePatch {
+  if (folderIds.length === 0) return patch;
+  const cleaned: SidebarStatePatch = { ...patch };
+  const containers = folderIds.map((id) => sidebarFolderEntry(id));
+  const order = withoutEntriesAt(patch.treeOrder, containers, which);
+  if (order) cleaned.treeOrder = order;
+  const pinned = withoutEntriesAt(patch.treePinned, folderIds, which);
+  if (pinned) cleaned.treePinned = pinned;
+  const collapsed = withoutEntriesAt(patch.treeCollapsed, folderIds, which);
+  if (collapsed) cleaned.treeCollapsed = collapsed;
+  const archived = withoutEntriesAt(patch.treeArchived, folderIds, which);
+  if (archived) cleaned.treeArchived = archived;
+  const places = withoutEntriesAt(patch.folderPlaces, folderIds, which);
+  if (places) cleaned.folderPlaces = places;
+  return cleaned;
 }
 
 /**
- * A removal usually comes with order edits that assume it: the folder's own order deleted, and
- * its parent's order rewritten without it. When the removal is refused those edits go with it,
- * so the folder keeps its saved order and its place in its parent. Other order edits apply.
+ * A removal usually comes with edits that assume it: the folder's order, pin, fold, place and
+ * archive cleared, and order lists rewritten without it. When the removal is refused those
+ * edits go with it, so sending the same patch again is refused again.
  */
-function withoutOrderEditsFor(
+function withoutCleanUpFor(
   state: SidebarState,
-  treeOrder: SidebarStatePatch["treeOrder"],
+  patch: SidebarStatePatch,
   keptFolderIds: readonly string[],
-): SidebarStatePatch["treeOrder"] {
-  if (!treeOrder || keptFolderIds.length === 0) return treeOrder;
+): SidebarStatePatch {
+  if (keptFolderIds.length === 0) return patch;
+  const cleaned = withoutEditsFor(patch, keptFolderIds, "clears");
   const keptEntries = keptFolderIds.map((id) => sidebarFolderEntry(id));
-  function assumesRemoval(container: string, entries: string[] | null): boolean {
-    if (keptEntries.includes(container)) return true;
-    const stored = state.treeOrder?.[container] ?? [];
+  function leavesOutKept(container: string, entries: string[] | null): boolean {
+    const stored = has(state.treeOrder, container) ? state.treeOrder![container]! : [];
     return keptEntries.some((entry) => stored.includes(entry) && !entries?.includes(entry));
   }
-  return Object.fromEntries(
-    Object.entries(treeOrder).filter(([container, entries]) => !assumesRemoval(container, entries)),
-  );
+  if (!cleaned.treeOrder) return cleaned;
+  return {
+    ...cleaned,
+    treeOrder: Object.fromEntries(
+      Object.entries(cleaned.treeOrder).filter(
+        ([container, entries]) => !leavesOutKept(container, entries),
+      ),
+    ),
+  };
+}
+
+/**
+ * The Host cleans up after a removal it accepts, and hands the folder's saved entries to its
+ * parent. A clear of that order in the patch would throw the entries away first, so it is
+ * dropped and repair does the work.
+ */
+function withoutOrderClears(
+  patch: SidebarStatePatch,
+  removedFolderIds: readonly string[],
+): SidebarStatePatch {
+  const containers = removedFolderIds.map((id) => sidebarFolderEntry(id));
+  const order = withoutEntriesAt(patch.treeOrder, containers, "clears");
+  return order ? { ...patch, treeOrder: order } : patch;
 }
 
 /** A folder id the set-up derives from a workspace or a project. */
@@ -365,11 +481,14 @@ function removeTreeFolders(repair: TreeRepair, previous: TreeFolders, removedIds
     );
     const siblings = repair.order[parentKey];
     if (siblings) {
+      // A sender may already have placed the contents in the parent; nothing is listed twice.
+      const placed = new Set(siblings);
+      const moved = entries.filter((moving) => !placed.has(moving));
       const index = siblings.indexOf(entry);
       repair.order[parentKey] =
         index < 0
-          ? [...siblings, ...entries]
-          : [...siblings.slice(0, index), ...entries, ...siblings.slice(index + 1)];
+          ? [...siblings, ...moved]
+          : [...siblings.slice(0, index), ...moved, ...siblings.slice(index + 1)];
     } else if (entries.length > 0) repair.order[parentKey] = entries;
     // Threads carry their folder on their own daemon, which may be off. The forward moves them.
     repair.forward[id] = replacement.get(id) ?? null;
@@ -479,6 +598,10 @@ export function normalizeSidebarTree(input: {
   if (!hasTree) return settleSharedFolderRecords(next);
 
   const previousFolders = previous.treeFolders ?? {};
+  // A folder the same patch moved and then removed hands its contents to where it was moved.
+  const movedBeforeRemoval: TreeFolders = {
+    ...applySidebarTreeEdits(previous, patch.treeFolderEdits ?? {}).treeFolders,
+  };
   const repair: TreeRepair = {
     folders: { ...next.treeFolders },
     order: { ...next.treeOrder },
@@ -493,7 +616,7 @@ export function normalizeSidebarTree(input: {
       ([id, folder]) => folder === null && has(previousFolders, id) && !has(repair.folders, id),
     )
     .map(([id]) => id);
-  if (removedIds.length > 0) removeTreeFolders(repair, previousFolders, removedIds);
+  if (removedIds.length > 0) removeTreeFolders(repair, movedBeforeRemoval, removedIds);
   for (const folder of Object.values(repair.folders)) {
     if (folder.parentId !== null && !has(repair.folders, folder.parentId))
       repair.folders[folder.id] = { ...folder, parentId: null };
