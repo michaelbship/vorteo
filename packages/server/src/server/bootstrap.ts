@@ -1962,7 +1962,8 @@ export async function createPaseoDaemon(
     logger,
   });
 
-  const threadFoldersEnabled = () => false; // On with the folder sidebar: () => config.threadFolders !== false
+  // Both worktree rules follow the Host's `daemon.threadFolders` line, as the capability does.
+  const threadFoldersEnabled = () => config.threadFolders !== false;
   setupAutoArchiveOnMerge({
     paseoHome: config.paseoHome,
     paseoWorktreesBaseRoot: config.worktreesRoot,
