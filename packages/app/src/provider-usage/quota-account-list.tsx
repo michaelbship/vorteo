@@ -583,6 +583,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   bestMetaRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],

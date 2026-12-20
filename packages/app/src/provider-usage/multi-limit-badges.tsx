@@ -194,10 +194,13 @@ export const NextAccountBadge = memo(function NextAccountBadge({
 const styles = StyleSheet.create((theme) => ({
   badgeRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "flex-end",
     alignItems: "center",
-    gap: 5,
-    flexShrink: 1,
-    minWidth: 0,
+    columnGap: 5,
+    rowGap: 2,
+    flexShrink: 0,
+    maxWidth: "100%",
   },
   token: {
     flexDirection: "row",
@@ -236,9 +239,8 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
-    flexShrink: 1,
-    minWidth: 0,
-    maxWidth: 136,
+    flexShrink: 0,
+    maxWidth: "100%",
   },
   nextName: {
     fontSize: theme.fontSize.sm - 1,
