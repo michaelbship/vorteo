@@ -107,6 +107,19 @@ function projectOptionalModelFields(
   };
 }
 
+function projectBadgeCountFields(
+  agent: Pick<Agent, "queuedMessageCount" | "activeProviderSubagentCount">,
+): Pick<AgentSnapshotPayload, "queuedMessageCount" | "activeProviderSubagentCount"> {
+  return {
+    ...(agent.queuedMessageCount !== undefined
+      ? { queuedMessageCount: agent.queuedMessageCount }
+      : {}),
+    ...(agent.activeProviderSubagentCount !== undefined
+      ? { activeProviderSubagentCount: agent.activeProviderSubagentCount }
+      : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
@@ -114,6 +127,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     journal: agent.journal,
     questions: agent.questions,
     backgroundWork: agent.backgroundWork,
+    ...projectBadgeCountFields(agent),
     ...(agent.goalState ? { goalState: agent.goalState } : {}),
     provider: agent.provider,
     providerUnavailable: agent.providerUnavailable,
@@ -180,6 +194,12 @@ export function normalizeAgentSnapshot(
     journal: snapshot.journal,
     questions: snapshot.questions,
     backgroundWork: snapshot.backgroundWork,
+    ...(snapshot.queuedMessageCount !== undefined
+      ? { queuedMessageCount: snapshot.queuedMessageCount }
+      : {}),
+    ...(snapshot.activeProviderSubagentCount !== undefined
+      ? { activeProviderSubagentCount: snapshot.activeProviderSubagentCount }
+      : {}),
     goalState: snapshot.goalState,
     provider: snapshot.provider,
     providerUnavailable: snapshot.providerUnavailable,

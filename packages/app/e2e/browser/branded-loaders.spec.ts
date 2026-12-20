@@ -83,13 +83,13 @@ for (const theme of ["starship-light", "starship-dark", "neon"]) {
 
 // No daemon fixture: these checks exercise the unauthenticated welcome route.
 import { test as bootTest } from "@playwright/test";
-type BootTestWindow = Window & { __bootFade: Animation; __vorteoFinishBoot: () => void };
+type BootTestWindow = Window & { __vorteoFinishBoot: () => void };
 
 for (const [theme, background, foreground, label = theme] of [
   ["starship-light", "#e2e2ee", "#16163a"],
   ["starship-light", "#222222", "#f5f5f7", "changed preference"],
 ]) {
-  bootTest(`saved startup palette and welcome fade for ${label}`, async ({ page }, info) => {
+  bootTest(`saved startup palette and welcome reveal for ${label}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.routeWebSocket(
       (url) => url.pathname === "/ws",
@@ -112,15 +112,6 @@ for (const [theme, background, foreground, label = theme] of [
                 : "dark",
           }),
         );
-        const animate = Element.prototype.animate;
-        Element.prototype.animate = function (frames, options) {
-          const animation = animate.call(this, frames, options);
-          if (this.id === "boot-overlay") {
-            animation.pause();
-            (window as unknown as BootTestWindow).__bootFade = animation;
-          }
-          return animation;
-        };
       },
       { theme, background, foreground },
     );
@@ -142,21 +133,6 @@ for (const [theme, background, foreground, label = theme] of [
     ).toBe(background);
     release();
     await expect(page.getByTestId("welcome-screen")).toBeVisible();
-    await expect(overlay).toHaveAttribute("data-leaving", "true");
-    expect(
-      await page.evaluate(
-        () => (window as unknown as BootTestWindow).__bootFade.effect!.getTiming().duration,
-      ),
-    ).toBe(350);
-    await expect(overlay).toHaveCSS("pointer-events", "none");
-    await page.evaluate(() => {
-      (window as unknown as BootTestWindow).__bootFade.currentTime = 175;
-    });
-    const opacity = await overlay.evaluate((node) => Number(getComputedStyle(node).opacity));
-    expect(opacity).toBeGreaterThan(0);
-    expect(opacity).toBeLessThan(1);
-    await page.screenshot({ path: info.outputPath("mid-fade.png") });
-    await page.evaluate(() => (window as unknown as BootTestWindow).__bootFade.play());
     await expect(overlay).toHaveCount(0);
     await expect(page.locator("html")).toHaveAttribute("data-vorteo-appearance", theme);
     const cache = await page.evaluate(() =>

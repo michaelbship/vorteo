@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  loadThinkingTone,
+  THINKING_TONE_BYTES,
+  THINKING_TONE_DURATION_MS,
+  thinkingToneSource,
+} from "@/audio/thinking-tone";
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
 
 interface BuildWavInput {
@@ -72,5 +78,27 @@ describe("parsePcm16Wav", () => {
     const buffer = new TextEncoder().encode("not-a-wav").buffer;
 
     expect(parsePcm16Wav(buffer)).toBeNull();
+  });
+});
+
+describe("thinking tone", () => {
+  it("decodes on first use to the clip voice mode schedules", async () => {
+    const encoded = await import("@/utils/thinking-tone.native-pcm");
+
+    const pcm = await loadThinkingTone();
+
+    expect(THINKING_TONE_DURATION_MS).toBe(encoded.THINKING_TONE_NATIVE_PCM_DURATION_MS);
+    expect(pcm.byteLength).toBe(THINKING_TONE_BYTES);
+    expect(THINKING_TONE_BYTES).toBe(THINKING_TONE_DURATION_MS * 16 * 2);
+    expect(await loadThinkingTone()).toBe(pcm);
+  });
+
+  it("hands each playback its own copy of the samples", async () => {
+    const first = await thinkingToneSource.arrayBuffer();
+    const second = await thinkingToneSource.arrayBuffer();
+
+    expect(first).not.toBe(second);
+    expect(new Uint8Array(first)).toEqual(await loadThinkingTone());
+    expect(thinkingToneSource.size).toBe(first.byteLength);
   });
 });

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { STATUS_MARK_GLYPH_INSET } from "@/components/status-mark";
+import { attendPage } from "@/test/page-attention";
 import { ComposerTrackPill, ComposerTrackRow, type ComposerTrackPillSegment } from "./tracks";
 
 const SUBAGENT_SEGMENTS: ComposerTrackPillSegment[] = [{ bucket: null, text: "3 subagents" }];
@@ -30,6 +31,8 @@ function mount(node: ReactNode): HTMLDivElement {
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => root.render(node));
+  // Running rings move only while someone is using the page.
+  attendPage();
   mounted.push({ root, container });
   return container;
 }

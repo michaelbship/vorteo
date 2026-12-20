@@ -2445,6 +2445,7 @@ export const ko: TranslationResources = {
     },
   },
   panels: {
+    loadFailed: "이 패널을 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요.",
     draft: {
       newAgent: "새 에이전트",
       creatingAgent: "에이전트 생성 중",

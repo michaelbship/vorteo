@@ -99,6 +99,7 @@ const PINNED_GAPS: string[] = [];
 
 // Routes the grant never approves, each on OWNER_ONLY_OPERATIONS.
 const PINNED_EXCLUSIONS = [
+  "/api/installation/owner/bootstrap",
   "/api/installation/owner/connections",
   "/api/installation/owner/dev-environment/change",
   "/api/installation/owner/factory/lean",

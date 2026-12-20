@@ -9,6 +9,35 @@ import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-s
 
 const NO_PARENTS: readonly string[] = [];
 
+type SessionSnapshot = ReturnType<typeof useSessionStore.getState>["sessions"][string] | undefined;
+
+export function selectSnapshotWorkspaceProviderSubagentCount(
+  session: SessionSnapshot,
+  parents: readonly string[],
+): number {
+  if (
+    !session ||
+    session.serverInfo?.features?.providerSubagents !== true ||
+    session.serverInfo?.features?.agentSnapshotBadgeCounts !== true
+  ) {
+    return 0;
+  }
+  let count = 0;
+  for (const parentAgentId of parents) {
+    count += session.agents.get(parentAgentId)?.activeProviderSubagentCount ?? 0;
+  }
+  return count;
+}
+
+// COMPAT(agentSnapshotBadgeCounts): added 2026-12-15, remove fallback after 2027-06-15
+// once daemon floor advertises agentSnapshotBadgeCounts.
+export function shouldFetchLegacyWorkspaceProviderSubagents(session: SessionSnapshot): boolean {
+  return (
+    session?.serverInfo?.features?.providerSubagents === true &&
+    session.serverInfo.features.agentSnapshotBadgeCounts !== true
+  );
+}
+
 export function useWorkspaceSubagentCount(serverId: string, workspaceId: string): number {
   const pending = usePendingArchiveAgentIds(serverId);
   const pendingArchive = usePendingArchiveState();
@@ -29,6 +58,9 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
   const supported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.providerSubagents === true,
   );
+  const badgeCountsSupported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.agentSnapshotBadgeCounts === true,
+  );
   const nestingSupported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.providerSubagentNesting === true,
   );
@@ -37,9 +69,15 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
   const managedCount = useSessionStore((state) =>
     countActiveManagedSubagents(state, serverId, parents, pendingArchive),
   );
+  const snapshotProviderCount = useSessionStore((state) =>
+    selectSnapshotWorkspaceProviderSubagentCount(state.sessions[serverId], parents),
+  );
+  // COMPAT(agentSnapshotBadgeCounts): added 2026-12-15, remove fallback after 2027-06-15
+  // once daemon floor advertises agentSnapshotBadgeCounts.
   // Subscribes to a number: a child's timeline event rewrites the provider store without
   // changing any count, and must not rebuild rows or wake this workspace row.
-  const providerCount = useProviderSubagentStore((state) => {
+  const legacyProviderCount = useProviderSubagentStore((state) => {
+    if (badgeCountsSupported) return 0;
     let count = 0;
     for (const parentAgentId of parents)
       count += countActiveProviderSubagentsForParent(
@@ -51,11 +89,11 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
     return count;
   });
   useEffect(() => {
-    if (!client || !supported) return;
+    if (!client || !supported || badgeCountsSupported) return;
     for (const parent of parents)
       void refreshProviderSubagents(client, serverId, parent).catch(() => undefined);
-  }, [client, supported, serverId, parents]);
-  return managedCount + providerCount;
+  }, [badgeCountsSupported, client, supported, serverId, parents]);
+  return managedCount + (badgeCountsSupported ? snapshotProviderCount : legacyProviderCount);
 }
 
 export function WorkspaceSubagentCount({

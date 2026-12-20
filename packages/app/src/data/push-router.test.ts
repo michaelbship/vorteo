@@ -1311,4 +1311,265 @@ describe("server data push router", () => {
       queryClient.clear();
     }
   });
+
+  it("coalesces burst providers_snapshot_update pushes for the same (serverId, cwd) without cancel-refetch loops", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const serverId = "burst-host";
+    const cwd = "/repo";
+    const queryKey = providersSnapshotQueryKey(serverId, cwd);
+    const values = new Map<string, string>();
+    const cache = createProviderSnapshotCache({
+      getItem: async (key) => values.get(key) ?? null,
+      setItem: async (key, value) => void values.set(key, value),
+      removeItem: async (key) => void values.delete(key),
+      getAllKeys: async () => [...values.keys()],
+      multiGet: async (keys) => keys.map((key) => [key, values.get(key) ?? null] as const),
+      multiRemove: async (keys) => keys.forEach((key) => values.delete(key)),
+    });
+    let pulls = 0;
+    let releaseFirstPull = () => {};
+    let firstPullGate = new Promise<void>((resolve) => {
+      releaseFirstPull = resolve;
+    });
+    const client = {
+      async getProvidersSnapshot() {
+        pulls += 1;
+        const call = pulls;
+        if (call === 1) {
+          await firstPullGate;
+        }
+        const hash = call === 1 ? "hash-1" : "hash-final";
+        return {
+          cwd,
+          entries: [],
+          snapshotHash: hash,
+          compactSnapshot: compactProviderSnapshot([
+            {
+              provider: "codex",
+              label: `Label-${call}`,
+              status: "ready",
+              enabled: true,
+              models: [],
+              fetchedAt: `2026-12-15T10:00:0${call}.000Z`,
+            },
+          ]),
+          generatedAt: `2026-12-15T10:00:0${call}.000Z`,
+          requestId: `pull-${call}`,
+        };
+      },
+    };
+    const push = (hash: string, timestamp: string) =>
+      applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        cache,
+        client,
+        message: {
+          type: "providers_snapshot_update",
+          payload: {
+            cwd,
+            entries: [],
+            snapshotHash: hash,
+            generatedAt: timestamp,
+            fetchedAt: { codex: timestamp },
+          },
+        },
+      });
+
+    try {
+      // 1. Synchronous burst of 5 pushes collapses into a single initial network pull.
+      const syncBurst = Promise.all([
+        push("hash-a", "2026-12-15T10:00:01.000Z"),
+        push("hash-b", "2026-12-15T10:00:02.000Z"),
+        push("hash-c", "2026-12-15T10:00:03.000Z"),
+        push("hash-d", "2026-12-15T10:00:04.000Z"),
+        push("hash-1", "2026-12-15T10:00:05.000Z"),
+      ]);
+      await expect.poll(() => pulls).toBe(1);
+
+      // 2. While pull #1 is in flight, 4 more hash-only misses arrive: none cancel pull #1;
+      //    all collapse into a single trailing pull for the latest announcement ("hash-final").
+      const inFlightBurst = Promise.all([
+        push("hash-2", "2026-12-15T10:00:06.000Z"),
+        push("hash-3", "2026-12-15T10:00:07.000Z"),
+        push("hash-4", "2026-12-15T10:00:08.000Z"),
+        push("hash-final", "2026-12-15T10:00:09.000Z"),
+      ]);
+      await Promise.resolve();
+      expect(pulls).toBe(1);
+
+      releaseFirstPull();
+      await Promise.all([syncBurst, inFlightBurst]);
+
+      expect(pulls).toBe(2);
+      expect(
+        queryClient.getQueryData<{
+          snapshotHash?: string;
+          entries: Array<{ label?: string }>;
+        }>(queryKey),
+      ).toMatchObject({
+        snapshotHash: "hash-final",
+        entries: [{ label: "Label-2" }],
+      });
+    } finally {
+      releaseFirstPull();
+      queryClient.clear();
+    }
+  });
+
+  it("does not let a superseded hash-only push awaiting cache lookup overwrite a newer inline announcement", async () => {
+    const queryClient = new QueryClient();
+    const serverId = "server-1";
+    const cwd = "/repo-race";
+    const queryKey = providersSnapshotQueryKey(serverId, cwd);
+    let releaseCacheLookup = () => {};
+    let cacheLookupEntered = () => {};
+    const cacheLookupGate = new Promise<void>((resolve) => {
+      cacheLookupEntered = resolve;
+    });
+    const values = new Map<string, string>();
+    const baseCache = createProviderSnapshotCache({
+      getItem: async (key) => values.get(key) ?? null,
+      setItem: async (key, value) => void values.set(key, value),
+      removeItem: async (key) => void values.delete(key),
+      getAllKeys: async () => [...values.keys()],
+      multiGet: async (keys) => keys.map((key) => [key, values.get(key) ?? null] as const),
+      multiRemove: async (keys) => keys.forEach((key) => values.delete(key)),
+    });
+    let delayHashRead = false;
+    const controlledCache: ProviderSnapshotCache = {
+      ...baseCache,
+      async readHash(targetServerId, hash) {
+        if (delayHashRead && hash === "hash-old") {
+          delayHashRead = false;
+          cacheLookupEntered();
+          await new Promise<void>((resolve) => {
+            releaseCacheLookup = resolve;
+          });
+          // Simulate an evicted cache entry so the old invocation would pull if not fenced.
+          return null;
+        }
+        return baseCache.readHash(targetServerId, hash);
+      },
+    };
+    let pulls = 0;
+    const client = {
+      async getProvidersSnapshot() {
+        pulls += 1;
+        return {
+          cwd,
+          entries: [],
+          snapshotHash: "hash-old",
+          compactSnapshot: compactProviderSnapshot([
+            {
+              provider: "codex",
+              label: "Stale-Old",
+              status: "ready",
+              enabled: true,
+              models: [],
+              fetchedAt: "2026-12-15T10:00:00.000Z",
+            },
+          ]),
+          generatedAt: "2026-12-15T10:00:00.000Z",
+          requestId: "stale-pull",
+        };
+      },
+    };
+
+    try {
+      // Seed React Query with hash-old so a subsequent hash-only push enters the readHash check.
+      await applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        cache: controlledCache,
+        client,
+        message: {
+          type: "providers_snapshot_update",
+          payload: {
+            cwd,
+            entries: [],
+            snapshotHash: "hash-old",
+            compactSnapshot: compactProviderSnapshot([
+              {
+                provider: "codex",
+                label: "Initial-Old",
+                status: "ready",
+                enabled: true,
+                models: [],
+                fetchedAt: "2026-12-15T10:00:00.000Z",
+              },
+            ]),
+            generatedAt: "2026-12-15T10:00:00.000Z",
+            fetchedAt: { codex: "2026-12-15T10:00:00.000Z" },
+          },
+        },
+      });
+
+      // 1. Start a hash-only push for hash-old whose readHash lookup suspends.
+      delayHashRead = true;
+      const oldPush = applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        cache: controlledCache,
+        client,
+        message: {
+          type: "providers_snapshot_update",
+          payload: {
+            cwd,
+            entries: [],
+            snapshotHash: "hash-old",
+            generatedAt: "2026-12-15T10:00:05.000Z",
+            fetchedAt: { codex: "2026-12-15T10:00:05.000Z" },
+          },
+        },
+      });
+      await cacheLookupGate;
+
+      // 2. While the old push is awaiting readHash, a newer inline announcement supersedes it.
+      await applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        cache: controlledCache,
+        client,
+        message: {
+          type: "providers_snapshot_update",
+          payload: {
+            cwd,
+            entries: [],
+            snapshotHash: "hash-new",
+            compactSnapshot: compactProviderSnapshot([
+              {
+                provider: "codex",
+                label: "Fresh-New",
+                status: "ready",
+                enabled: true,
+                models: [],
+                fetchedAt: "2026-12-15T10:01:00.000Z",
+              },
+            ]),
+            generatedAt: "2026-12-15T10:01:00.000Z",
+            fetchedAt: { codex: "2026-12-15T10:01:00.000Z" },
+          },
+        },
+      });
+
+      // 3. Release the old cache miss; it must abort without cancelling or overwriting hash-new.
+      releaseCacheLookup();
+      await oldPush;
+
+      expect(pulls).toBe(0);
+      expect(
+        queryClient.getQueryData<{
+          snapshotHash?: string;
+          entries: Array<{ label?: string }>;
+        }>(queryKey),
+      ).toMatchObject({
+        snapshotHash: "hash-new",
+        entries: [{ label: "Fresh-New" }],
+      });
+    } finally {
+      releaseCacheLookup();
+      queryClient.clear();
+    }
+  });
 });

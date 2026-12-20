@@ -8,8 +8,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import zlib, { brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { runInNewContext } from "node:vm";
+import { compressFile, zstdAvailable } from "./compress-web-asset.mjs";
+const zstdDecompressSync =
+  typeof zlib.zstdDecompressSync === "function" ? zlib.zstdDecompressSync : null;
 import { installationWebEntry } from "./installation-web-entry.mjs";
 import { preloadWebEntry } from "./preload-web-entry.mjs";
 import { fallbackIcons, isReviewedFallback } from "./web-icon-migration.mjs";
@@ -436,6 +439,91 @@ test("publication switches index and receipt together and preserves old chunks",
     script,
   );
   assert.deepEqual(gunzipSync(await fs.readFile(path.join(f.destination, "first.js.gz"))), script);
+  if (zstdAvailable && zstdDecompressSync) {
+    assert.deepEqual(
+      zstdDecompressSync(await fs.readFile(path.join(f.destination, "first.js.zst"))),
+      script,
+    );
+  }
+});
+
+test("compressed copies are verified, replace corrupt sidecars and leave no temporary files", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "compress-asset-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "entry.js");
+  const source = Buffer.from("export const value = 'compressible';\n".repeat(4000));
+  await fs.writeFile(file, source);
+  // A copy left by an older publisher for different bytes must never be served.
+  await fs.writeFile(`${file}.gz`, gzipSync("stale bundle"));
+  await fs.writeFile(`${file}.zst`, "not zstd");
+  const verified = await compressFile(file);
+  assert.deepEqual(brotliDecompressSync(await fs.readFile(`${file}.br`)), source);
+  assert.deepEqual(gunzipSync(await fs.readFile(`${file}.gz`)), source);
+  if (zstdAvailable && zstdDecompressSync) {
+    assert.deepEqual(zstdDecompressSync(await fs.readFile(`${file}.zst`)), source);
+    assert.deepEqual(verified, [".zst", ".br", ".gz"]);
+    assert.deepEqual((await fs.readdir(root)).toSorted(), [
+      "entry.js",
+      "entry.js.br",
+      "entry.js.gz",
+      "entry.js.zst",
+    ]);
+  } else {
+    assert.deepEqual(verified, [".br", ".gz"]);
+  }
+
+  // Exercise the no-zstd fallback explicitly.
+  const noZstdRoot = await fs.mkdtemp(path.join(os.tmpdir(), "compress-no-zstd-"));
+  t.after(() => fs.rm(noZstdRoot, { recursive: true, force: true }));
+  const fallbackFile = path.join(noZstdRoot, "plain.js");
+  await fs.writeFile(fallbackFile, source);
+  const fallbackVerified = await compressFile(fallbackFile, { zstd: false });
+  assert.deepEqual(fallbackVerified, [".br", ".gz"]);
+  assert.deepEqual((await fs.readdir(noZstdRoot)).toSorted(), [
+    "plain.js",
+    "plain.js.br",
+    "plain.js.gz",
+  ]);
+});
+
+test("publisher ignores unverified sidecars on binaries and replaces mismatched staged sidecars", async (t) => {
+  const f = await fixture(t);
+  const cand = await candidate(f, "sidecar-guard");
+  // Inject a mismatched .zst next to a binary asset AND next to an eligible JS asset, then reseal.
+  await fs.writeFile(path.join(cand, "binary.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]));
+  await fs.writeFile(path.join(cand, "binary.png.zst"), Buffer.from("mismatched-binary-sidecar"));
+  await fs.writeFile(
+    path.join(cand, "sidecar-guard.js.zst"),
+    Buffer.from("mismatched-script-sidecar"),
+  );
+  const manifestPath = path.join(cand, ".build-manifest.json");
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  manifest.files = await hashFiles(cand);
+  await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+
+  await publish(cand, f.destination);
+  // Unverified sidecar next to binary must NEVER be installed.
+  await assert.rejects(fs.stat(path.join(f.destination, "binary.png.zst")), { code: "ENOENT" });
+  assert.deepEqual(
+    await fs.readFile(path.join(f.destination, "binary.png")),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]),
+  );
+  // Eligible JS sidecars are verified and replaced with matching bytes.
+  const jsBytes = await fs.readFile(path.join(cand, "sidecar-guard.js"));
+  assert.deepEqual(
+    brotliDecompressSync(await fs.readFile(path.join(f.destination, "sidecar-guard.js.br"))),
+    jsBytes,
+  );
+  if (zstdAvailable && zstdDecompressSync) {
+    assert.deepEqual(
+      zstdDecompressSync(await fs.readFile(path.join(f.destination, "sidecar-guard.js.zst"))),
+      jsBytes,
+    );
+  } else {
+    await assert.rejects(fs.stat(path.join(f.destination, "sidecar-guard.js.zst")), {
+      code: "ENOENT",
+    });
+  }
 });
 
 test("competing publishers allow exactly one winner; stale candidates leave it intact", async (t) => {

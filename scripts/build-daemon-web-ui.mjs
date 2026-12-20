@@ -78,6 +78,7 @@ async function measureBundle(dir) {
   let raw = 0;
   let gzip = 0;
   let brotli = 0;
+  let zstd = 0;
 
   async function walk(current) {
     const entries = await readdir(current, { withFileTypes: true });
@@ -89,7 +90,9 @@ async function measureBundle(dir) {
       }
       const info = await stat(entryPath);
       const ext = path.extname(entry.name).toLowerCase();
-      if (ext === ".br") {
+      if (ext === ".zst") {
+        zstd += info.size;
+      } else if (ext === ".br") {
         brotli += info.size;
       } else if (ext === ".gz") {
         gzip += info.size;
@@ -100,7 +103,7 @@ async function measureBundle(dir) {
   }
 
   await walk(dir);
-  return { raw, gzip, brotli };
+  return { raw, gzip, brotli, zstd };
 }
 
 async function main() {
@@ -122,6 +125,7 @@ async function main() {
   console.log(`  raw:    ${fmtMiB(sizes.raw)}`);
   console.log(`  gzip:   ${fmtMiB(sizes.gzip)}`);
   console.log(`  brotli: ${fmtMiB(sizes.brotli)}`);
+  console.log(`  zstd:   ${fmtMiB(sizes.zstd)}`);
 }
 
 main().catch((error) => {

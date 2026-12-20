@@ -2498,6 +2498,7 @@ export const fr: TranslationResources = {
     },
   },
   panels: {
+    loadFailed: "Impossible de charger ce panneau. Vérifiez la connexion et réessayez.",
     draft: {
       newAgent: "Nouvel agent",
       creatingAgent: "Création de l’agent",

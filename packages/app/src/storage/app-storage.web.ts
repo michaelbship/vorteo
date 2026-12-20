@@ -29,4 +29,21 @@ const demoStorage = {
   },
 };
 
-export default isDemoSession() || isIsolatedDemoPreview ? demoStorage : AsyncStorage;
+const isolated = isDemoSession() || isIsolatedDemoPreview;
+
+/**
+ * Reads an item without waiting, for the few values startup needs before its first render.
+ * Null when the item is absent or storage cannot be read.
+ */
+export function readItemSync(key: string): string | null {
+  try {
+    return isolated
+      ? window.sessionStorage.getItem(PREFIX + key)
+      : window.localStorage.getItem(key);
+  } catch {
+    // Storage can be blocked (private browsing, sandboxed frames); startup then reads nothing.
+    return null;
+  }
+}
+
+export default isolated ? demoStorage : AsyncStorage;

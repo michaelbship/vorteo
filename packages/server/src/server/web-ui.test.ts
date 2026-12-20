@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile, rm } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -6,11 +6,44 @@ import { once } from "node:events";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import pino from "pino";
-import { brotliCompressSync, brotliDecompressSync, gzipSync, gunzipSync } from "node:zlib";
+import { ExecutionInstallationSchema } from "@getpaseo/protocol/execution-installation";
+import zlib, { brotliCompressSync, brotliDecompressSync, gzipSync, gunzipSync } from "node:zlib";
 
-import { createWebUiMiddleware } from "./web-ui.js";
+import {
+  createWebUiMiddleware,
+  isEncodingAcceptable,
+  prepareWebUiHtml,
+  type ServedInstallation,
+  zstdCodec,
+} from "./web-ui.js";
 
 const logger = pino({ level: "silent" });
+
+const installationFixture: ServedInstallation = ExecutionInstallationSchema.parse({
+  version: 1,
+  installationId: "00000000-0000-4000-8000-000000000001",
+  name: "Fixture",
+  origin: "https://fixture.invalid",
+  environments: [
+    { kind: "host", serverId: "fixture-host", endpoint: "fixture.invalid/host", useTls: true },
+  ],
+});
+
+/** Node 24 decodes zstd; the declared Node types predate it. */
+function zstdDecompressSync(input: Buffer): Buffer {
+  const decode: unknown = Reflect.get(zlib, "zstdDecompressSync");
+  if (typeof decode !== "function") throw new Error("This Node has no zstd decoder");
+  const output: unknown = Reflect.apply(decode, zlib, [input]);
+  if (!Buffer.isBuffer(output)) throw new Error("zstd did not return bytes");
+  return output;
+}
+
+function decodeAs(encoding: string, body: Buffer): Buffer {
+  if (encoding === "zstd") return zstdDecompressSync(body);
+  if (encoding === "br") return brotliDecompressSync(body);
+  if (encoding === "gzip") return gunzipSync(body);
+  return body;
+}
 
 interface ResponseSnapshot {
   status: number;
@@ -77,6 +110,7 @@ function createApp(options: {
   distDir: string | null;
   publicDir?: string;
   vary?: string;
+  installation?: () => ServedInstallation;
 }): express.Application {
   const app = express();
   if (options.vary) {
@@ -91,6 +125,7 @@ function createApp(options: {
       distDir: options.distDir,
       label: "test-label",
       logger,
+      installation: options.installation,
     }),
   );
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
@@ -129,6 +164,12 @@ describe("daemon web UI route module", () => {
       path.join(distDir, "_expo", "static", "js", "web", "index-abc123def4567890.js.gz"),
       gzipSync("console.log('uncompressed');"),
     );
+    if (zstdCodec) {
+      await writeFile(
+        path.join(distDir, "_expo", "static", "js", "web", "index-abc123def4567890.js.zst"),
+        await zstdCodec.compress(Buffer.from("console.log('uncompressed');"), 19),
+      );
+    }
     // Sealed HTML sidecars do not contain this request's public connection hint.
     await writeFile(path.join(distDir, "index.html.br"), brotliCompressSync("stale sealed HTML"));
     await writeFile(path.join(distDir, "index.html.gz"), gzipSync("stale sealed HTML"));
@@ -140,13 +181,12 @@ describe("daemon web UI route module", () => {
     await rm(tempRoot, { recursive: true, force: true });
   });
 
-  test.each(["br", "gzip"])(
+  test.each(zstdCodec ? ["zstd", "br", "gzip"] : ["br", "gzip"])(
     "serves final injected HTML with negotiated %s bytes and no-store caching",
     async (encoding) => {
       const app = createApp({ enabled: true, distDir, publicDir });
       const res = await request(app, "GET", "/", { "accept-encoding": encoding });
-      const decoded =
-        encoding === "br" ? brotliDecompressSync(res.rawBody) : gunzipSync(res.rawBody);
+      const decoded = decodeAs(encoding, res.rawBody);
       expect(res.status).toBe(200);
       expect(res.headers["content-encoding"]).toBe(encoding);
       expect(res.headers.vary).toBe("Accept-Encoding");
@@ -173,7 +213,7 @@ describe("daemon web UI route module", () => {
     expect(gunzipSync(res.rawBody).toString()).toBe("console.log('uncompressed');");
   });
 
-  test.each(["br", "gzip", "identity"])(
+  test.each(zstdCodec ? ["zstd", "br", "gzip", "identity"] : ["br", "gzip", "identity"])(
     "HEAD matches the %s GET representation headers without a body",
     async (encoding) => {
       const app = createApp({ enabled: true, distDir });
@@ -223,13 +263,13 @@ describe("daemon web UI route module", () => {
     },
   );
 
-  test("falls back to an available gzip sidecar when preferred Brotli is absent", async () => {
+  test("falls back to an available gzip sidecar when preferred zstd and Brotli are absent", async () => {
     const payload = "console.log('gzip-only');";
     await writeFile(path.join(distDir, "gzip-only.js"), payload);
     await writeFile(path.join(distDir, "gzip-only.js.gz"), gzipSync(payload));
     const app = createApp({ enabled: true, distDir });
     const res = await request(app, "GET", "/gzip-only.js", {
-      "accept-encoding": "br, gzip;q=0.5, identity;q=0",
+      "accept-encoding": "zstd, br, gzip;q=0.5, identity;q=0",
     });
     expect(res.status).toBe(200);
     expect(res.headers["content-encoding"]).toBe("gzip");
@@ -253,6 +293,10 @@ describe("daemon web UI route module", () => {
   );
 
   test.each([
+    ["gzip, deflate, br, zstd", zstdCodec ? "zstd" : "br"],
+    ["zstd;q=0.5, br;q=0.8, gzip;q=0.4, identity;q=0.1", "br"],
+    ["zstd;q=0.5, br;q=0.8, gzip", "gzip"],
+    ["zstd;q=0, br;q=0, gzip", "gzip"],
     ["br;q=0.3, gzip;q=0.8, identity;q=0.1", "gzip"],
     ["br;q=0.8, gzip;q=0.3, identity;q=0.1", "br"],
     ["br;q=0.3, gzip;q=0.8, identity;q=1", "identity"],
@@ -266,14 +310,95 @@ describe("daemon web UI route module", () => {
       expect(res.status).toBe(200);
       const expectedEncoding = encoding === "identity" ? undefined : encoding;
       expect(res.headers["content-encoding"]).toBe(expectedEncoding);
-      let decoded = res.rawBody;
-      if (encoding === "br") decoded = brotliDecompressSync(decoded);
-      if (encoding === "gzip") decoded = gunzipSync(decoded);
-      expect(decoded.toString()).toBe("console.log('uncompressed');");
+      expect(decodeAs(encoding, res.rawBody).toString()).toBe("console.log('uncompressed');");
       expect(res.headers.vary).toBe("Accept-Encoding");
       expect(res.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
     },
   );
+
+  test("a cached page template follows file changes and never carries one request's hints into another", async () => {
+    const indexPath = path.join(distDir, "index.html");
+    await writeFile(
+      indexPath,
+      "<!DOCTYPE html><html><head><title>Vorteo</title></head><body>app</body></html>",
+    );
+    let name = "First lab";
+    const app = createApp({
+      enabled: true,
+      distDir,
+      installation: () => ({ ...installationFixture, name }),
+    });
+    const first = await request(app, "GET", "/", { host: "first.invalid" });
+    name = "Second lab";
+    const second = await request(app, "GET", "/", { host: "second.invalid" });
+    expect(first.body).toContain("<title>First lab</title>");
+    expect(first.body).toContain("<body>app</body>");
+    expect(second.body).toContain("<title>Second lab</title>");
+    expect(second.body).not.toContain("First lab");
+    expect(second.body.match(/__VORTEO_EXECUTION_INSTALLATION__/g)).toHaveLength(1);
+
+    // A publication swaps the file; the next request serves it without a restart.
+    await writeFile(
+      indexPath,
+      "<html><head><title>x</title></head><body>new release</body></html>",
+    );
+    const swapped = await request(app, "GET", "/", { host: "first.invalid" });
+    expect(swapped.body).toContain("new release");
+    expect(swapped.body).not.toContain("<body>app</body>");
+    await rm(indexPath);
+    expect((await request(app, "GET", "/")).status).toBe(404);
+    await writeFile(indexPath, "<html><head></head><body>restored</body></html>");
+    expect((await request(app, "GET", "/")).body).toContain("restored");
+  });
+
+  test("cached page template follows same-size release symlink swaps and rollback to retained inode", async () => {
+    const releaseA = path.join(distDir, "release-a.html");
+    const releaseB = path.join(distDir, "release-b.html");
+    const bodyA = "<html><head></head><body>release-AAA</body></html>";
+    const bodyB = "<html><head></head><body>release-BBB</body></html>";
+    expect(bodyA.length).toBe(bodyB.length);
+    await writeFile(releaseA, bodyA);
+    await writeFile(releaseB, bodyB);
+    const indexPath = path.join(distDir, "index.html");
+    await rm(indexPath);
+    await symlink(releaseA, indexPath);
+
+    const app = createApp({ enabled: true, distDir });
+    expect((await request(app, "GET", "/")).body).toContain("release-AAA");
+
+    await rm(indexPath);
+    await symlink(releaseB, indexPath);
+    expect((await request(app, "GET", "/")).body).toContain("release-BBB");
+
+    // Rollback restores the original retained inode for release A.
+    await rm(indexPath);
+    await symlink(releaseA, indexPath);
+    expect((await request(app, "GET", "/")).body).toContain("release-AAA");
+  });
+
+  test("HTML preparation falls back cleanly to Brotli and gzip when runtime lacks zstd", async () => {
+    const baseReq = { headers: { host: "example.invalid" }, protocol: "https" } as const;
+    const html = "<html><head></head><body>fallback</body></html>";
+    const brRes = await prepareWebUiHtml({
+      html,
+      req: { ...baseReq, headers: { ...baseReq.headers, "accept-encoding": "zstd, br, gzip" } },
+      label: "lab",
+      zstd: null,
+    });
+    expect(brRes.status).toBe(200);
+    expect(brRes.contentEncoding).toBe("br");
+    expect(brotliDecompressSync(brRes.body).toString()).toContain("fallback");
+
+    const gzRes = await prepareWebUiHtml({
+      html,
+      req: { ...baseReq, headers: { ...baseReq.headers, "accept-encoding": "zstd, gzip" } },
+      label: "lab",
+      zstd: null,
+    });
+    expect(gzRes.status).toBe(200);
+    expect(gzRes.contentEncoding).toBe("gzip");
+    expect(gunzipSync(gzRes.body).toString()).toContain("fallback");
+  });
 
   test("returns 404 when web UI is disabled", async () => {
     const app = createApp({ enabled: false, distDir, publicDir });
@@ -477,5 +602,14 @@ describe("daemon web UI route module", () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toBe("");
+  });
+
+  test("distinguishes absent Accept-Encoding from an empty field per RFC 9110 §12.5.3", () => {
+    expect(isEncodingAcceptable(undefined, "gzip")).toBe(true);
+    expect(isEncodingAcceptable(undefined, undefined)).toBe(true);
+    expect(isEncodingAcceptable("", "gzip")).toBe(false);
+    expect(isEncodingAcceptable("   ", "br")).toBe(false);
+    expect(isEncodingAcceptable("", undefined)).toBe(true);
+    expect(isEncodingAcceptable("", "identity")).toBe(true);
   });
 });

@@ -133,4 +133,84 @@ describe("ProjectIconCache", () => {
     ).not.toHaveProperty("initialData");
     expect(cache.query(other, true, () => null, false)).toHaveProperty("initialData", null);
   });
+
+  it("serializes flush behind pending restore and preserves both persisted entries and fresh in-memory writes", async () => {
+    const otherTarget = createProjectIconTarget({
+      projectViewKey: "project-view-b",
+      placement: {
+        serverId: "host-a",
+        projectId: "project-b",
+        iconWorkingDir: "/project-b",
+        iconRevision: "revision-b",
+      },
+    });
+    if (!otherTarget) throw new Error("Expected second project icon target");
+    const staleIcon = { data: "c3RhbGU=", mimeType: "image/png" };
+    const freshIcon = { data: "ZnJlc2g=", mimeType: "image/png" };
+    const otherIcon = { data: "b3RoZXI=", mimeType: "image/png" };
+
+    const persistedPayload = JSON.stringify({
+      version: 1,
+      entries: [
+        {
+          serverId: target.serverId,
+          projectId: target.projectId,
+          revision: target.iconRevision,
+          icon: staleIcon,
+        },
+        {
+          serverId: otherTarget.serverId,
+          projectId: otherTarget.projectId,
+          revision: otherTarget.iconRevision,
+          icon: otherIcon,
+        },
+      ],
+    });
+
+    let resolveRead: (value: string | null) => void = () => {};
+    let storedValue = persistedPayload;
+    let writes = 0;
+    const storage: ProjectIconCacheStorage = {
+      getItem: () =>
+        new Promise<string | null>((resolve) => {
+          resolveRead = resolve;
+        }),
+      setItem: async (_key, value) => {
+        writes += 1;
+        storedValue = value;
+      },
+    };
+
+    const cache = new ProjectIconCache(storage);
+    cache.setHosts([target.serverId]);
+
+    // 1. Kick off non-blocking restore (still pending in storage).
+    const restorePromise = cache.restore();
+
+    // 2. Perform an early lookup + flush before restore completes.
+    await cache.query(target, true, () => clientWith(freshIcon), true).queryFn();
+    const flushPromise = cache.flush();
+    await Promise.resolve();
+    // Flush must wait for restore before persisting so it cannot wipe out other persisted projects.
+    expect(writes).toBe(0);
+
+    // 3. Complete the pending restore read.
+    resolveRead(persistedPayload);
+    await Promise.all([restorePromise, flushPromise]);
+
+    expect(writes).toBe(1);
+    // Fresh in-memory write wins over older hydrated value, and other persisted projects survive.
+    expect(cache.query(target, true, () => null, false).initialData).toEqual(freshIcon);
+    expect(cache.query(otherTarget, true, () => null, false).initialData).toEqual(otherIcon);
+
+    // Verify persisted JSON kept both entries with the fresh icon for project-a.
+    const nextCache = new ProjectIconCache({
+      getItem: async () => storedValue,
+      setItem: async () => {},
+    });
+    nextCache.setHosts([target.serverId]);
+    await nextCache.restore();
+    expect(nextCache.query(target, true, () => null, false).initialData).toEqual(freshIcon);
+    expect(nextCache.query(otherTarget, true, () => null, false).initialData).toEqual(otherIcon);
+  });
 });

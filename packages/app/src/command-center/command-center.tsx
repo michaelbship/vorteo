@@ -1,3 +1,4 @@
+import { useCloseCommandCenterOnSettingsNavigation } from "./settings-navigation";
 import { usePathname } from "expo-router";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { Modal } from "@/components/ui/modal";
@@ -788,11 +789,7 @@ export function CommandCenter() {
     interaction,
   );
   const pathname = usePathname();
-  const closeCommandCenter = state.close;
-  // Settings owns search while it is open, including navigation from outside the overlay.
-  useLayoutEffect(() => {
-    if (pathname === "/settings" || pathname.startsWith("/settings/")) closeCommandCenter();
-  }, [pathname, closeCommandCenter]);
+  useCloseCommandCenterOnSettingsNavigation(pathname, state.close);
   const showBottomSheet = isCompact && isNative;
   const modalLayer = useGlobalOverlayLayer("modal", state.open);
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({

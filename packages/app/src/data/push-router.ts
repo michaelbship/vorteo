@@ -211,13 +211,70 @@ function isPublishedProvidersSnapshot(
   });
 }
 
-export async function applyProvidersSnapshotUpdate(input: {
+interface ApplyProvidersSnapshotInput {
   serverId: string;
   queryClient: QueryClient;
   message: ProvidersSnapshotUpdate;
   client: Pick<ServerDataPushClient, "getProvidersSnapshot">;
   cache?: ProviderSnapshotCache;
-}): Promise<void> {
+}
+
+interface PendingSnapshotWaiter {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
+interface CoalescedProvidersSnapshotSlot {
+  activeToken: symbol | null;
+  microtaskScheduled: boolean;
+  latest: ApplyProvidersSnapshotInput | null;
+  waiters: PendingSnapshotWaiter[];
+}
+
+const providersSnapshotSlotsByClient = new WeakMap<
+  QueryClient,
+  Map<string, CoalescedProvidersSnapshotSlot>
+>();
+
+function getProvidersSnapshotSlot(
+  queryClient: QueryClient,
+  key: string,
+): CoalescedProvidersSnapshotSlot {
+  let slots = providersSnapshotSlotsByClient.get(queryClient);
+  if (!slots) {
+    slots = new Map();
+    providersSnapshotSlotsByClient.set(queryClient, slots);
+  }
+  let slot = slots.get(key);
+  if (!slot) {
+    slot = {
+      activeToken: null,
+      microtaskScheduled: false,
+      latest: null,
+      waiters: [],
+    };
+    slots.set(key, slot);
+  }
+  return slot;
+}
+
+async function hasLocalProvidersSnapshotBody(input: ApplyProvidersSnapshotInput): Promise<boolean> {
+  const payload = input.message.payload;
+  if (payload.compactSnapshot || payload.entries.length > 0 || !payload.snapshotHash) {
+    return true;
+  }
+  const cached = await (input.cache ?? providerSnapshotCache).readHash(
+    input.serverId,
+    payload.snapshotHash,
+  );
+  return Boolean(cached);
+}
+
+async function executeProvidersSnapshotUpdate(
+  input: ApplyProvidersSnapshotInput,
+  isSuperseded: () => boolean,
+): Promise<void> {
+  if (isSuperseded()) return;
   const snapshot = { ...input.message.payload, requestId: "providers_snapshot_update" };
   const cwd = normalizeProvidersSnapshotCwd(snapshot.cwd);
   const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
@@ -227,33 +284,152 @@ export async function applyProvidersSnapshotUpdate(input: {
     isPublishedProvidersSnapshot(input.queryClient, queryKey, input.message.payload) &&
     // A body evicted from the cache is still restored by the fetch below.
     (await (input.cache ?? providerSnapshotCache).readHash(input.serverId, pushedHash))
-  )
+  ) {
     return;
+  }
+  if (isSuperseded()) return;
   const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
   let announcement: typeof snapshot | undefined = snapshot;
   void input.queryClient.cancelQueries({ queryKey, exact: true });
-  const current = await input.queryClient.fetchQuery({
-    queryKey,
-    staleTime: 0,
-    structuralSharing: false,
-    retry: false,
-    queryFn: ({ signal }) => {
-      const incoming = announcement;
-      announcement = undefined;
-      return fetchProvidersSnapshot({
-        ...input,
-        cwd,
-        snapshot: incoming,
-        signal,
-      });
-    },
-  });
+  let current: { entries: ProviderSnapshotEntry[] };
+  try {
+    current = await input.queryClient.fetchQuery({
+      queryKey,
+      staleTime: 0,
+      structuralSharing: false,
+      retry: false,
+      queryFn: ({ signal }) => {
+        const incoming = announcement;
+        announcement = undefined;
+        return fetchProvidersSnapshot({
+          ...input,
+          cwd,
+          snapshot: incoming,
+          signal,
+        });
+      },
+    });
+  } catch (error) {
+    if (isSuperseded()) return;
+    throw error;
+  }
+  if (isSuperseded()) return;
   void invalidateCommandsForProviderChange({
     queryClient: input.queryClient,
     serverId: input.serverId,
     cwd,
     previous: previous?.entries,
     current: current.entries,
+  });
+}
+
+interface ProvidersSnapshotFlush {
+  queryClient: QueryClient;
+  slotKey: string;
+  slot: CoalescedProvidersSnapshotSlot;
+  /** Replace a read still in flight instead of waiting for it. */
+  forceSupersede?: boolean;
+}
+
+function flushProvidersSnapshotSlot({
+  queryClient,
+  slotKey,
+  slot,
+  forceSupersede = false,
+}: ProvidersSnapshotFlush): void {
+  if (slot.activeToken && !forceSupersede) {
+    return;
+  }
+  const next = slot.latest;
+  if (!next) {
+    if (!slot.activeToken) {
+      providersSnapshotSlotsByClient.get(queryClient)?.delete(slotKey);
+    }
+    return;
+  }
+  const waiters = slot.waiters;
+  slot.latest = null;
+  slot.waiters = [];
+  const token = Symbol();
+  slot.activeToken = token;
+
+  void (async () => {
+    try {
+      await executeProvidersSnapshotUpdate(next, () => slot.activeToken !== token);
+      for (const waiter of waiters) waiter.resolve();
+    } catch (error: unknown) {
+      for (const waiter of waiters) waiter.reject(error);
+    } finally {
+      if (slot.activeToken === token) {
+        slot.activeToken = null;
+        if (slot.latest) {
+          flushProvidersSnapshotSlot({ queryClient, slotKey, slot });
+        } else if (!slot.microtaskScheduled) {
+          providersSnapshotSlotsByClient.get(queryClient)?.delete(slotKey);
+        }
+      }
+    }
+  })();
+}
+
+function cancelProvidersSnapshotSlot(queryClient: QueryClient, slotKey: string): void {
+  const slots = providersSnapshotSlotsByClient.get(queryClient);
+  const slot = slots?.get(slotKey);
+  if (!slot) return;
+  slot.activeToken = null;
+  slot.latest = null;
+  const waiters = slot.waiters;
+  slot.waiters = [];
+  slots?.delete(slotKey);
+  for (const waiter of waiters) waiter.resolve();
+}
+
+function cancelProvidersSnapshotSlotsForServer(queryClient: QueryClient, serverId: string): void {
+  const slots = providersSnapshotSlotsByClient.get(queryClient);
+  if (!slots) return;
+  const prefix = `${serverId}\0`;
+  for (const key of slots.keys()) {
+    if (key.startsWith(prefix)) cancelProvidersSnapshotSlot(queryClient, key);
+  }
+}
+
+export async function applyProvidersSnapshotUpdate(
+  input: ApplyProvidersSnapshotInput,
+): Promise<void> {
+  const cwd = normalizeProvidersSnapshotCwd(input.message.payload.cwd);
+  const slotKey = `${input.serverId}\0${cwd ?? ""}`;
+  const slot = getProvidersSnapshotSlot(input.queryClient, slotKey);
+  slot.latest = input;
+
+  return new Promise<void>((resolve, reject) => {
+    slot.waiters.push({ resolve, reject });
+    if (slot.activeToken) {
+      // A locally available snapshot (inline or cached) supersedes an in-flight network pull
+      // immediately without issuing a duplicate RPC; hash-only misses coalesce onto one trailing
+      // pull after the in-flight request settles so startup bursts never cancel-loop.
+      void (async () => {
+        try {
+          const hasLocalBody = await hasLocalProvidersSnapshotBody(input);
+          if (hasLocalBody && slot.latest === input) {
+            flushProvidersSnapshotSlot({
+              queryClient: input.queryClient,
+              slotKey,
+              slot,
+              forceSupersede: true,
+            });
+          }
+        } catch {
+          /* Wait for the in-flight request to settle and flush normally. */
+        }
+      })();
+      return;
+    }
+    if (slot.microtaskScheduled) return;
+    slot.microtaskScheduled = true;
+    queueMicrotask(() => {
+      slot.microtaskScheduled = false;
+      flushProvidersSnapshotSlot({ queryClient: input.queryClient, slotKey, slot });
+    });
   });
 }
 
@@ -400,6 +576,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
           const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
           const query = input.queryClient.getQueryCache().find({ queryKey, exact: true });
           if (!query || !hasEnabledObserver(query)) {
+            cancelProvidersSnapshotSlot(input.queryClient, `${input.serverId}\0${cwd ?? ""}`);
             if (query) {
               void input.queryClient.invalidateQueries({
                 queryKey,
@@ -459,6 +636,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
 
   return () => {
     disposed = true;
+    cancelProvidersSnapshotSlotsForServer(input.queryClient, input.serverId);
     unsubscribeQueryCache();
     void events.release().catch(console.error);
     for (const current of activeCheckoutDiffSubscriptions.values()) {

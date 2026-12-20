@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { darkHighlightColors, resolveSyntaxColors } from "@getpaseo/highlight";
+import { darkHighlightColors, resolveSyntaxColors } from "@getpaseo/highlight/colors";
 import { REGISTERED_THEMES, type Theme } from "@/styles/theme";
 import { applyAppearance, applyContributedTheme, type AppearanceInput } from "./apply";
 import { readThemeDimension } from "./shape";

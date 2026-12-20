@@ -196,17 +196,13 @@ export default {
       autolinkingModuleResolution: true,
     },
     extra: {
-      vorteoChangelog: fs.readFileSync(
-        path.resolve(__dirname, "../../VORTEO_CHANGELOG.md"),
-        "utf8",
-      ),
       vortonBuildCommit: resolveBuildCommit(path.resolve(__dirname, "../..")),
       fdroidBuild: isFdroidBuild,
       profileBuild: isProfileBuild,
       watchdogBuild: isWatchdogBuild,
       diagnosticRevision: process.env.PASEO_DIAGNOSTIC_REVISION,
       diagnosticBuildTime: process.env.PASEO_DIAGNOSTIC_BUILD_TIME,
-      router: {},
+      router: { asyncRoutes: { web: true } },
       eas: {
         projectId: "0e7f65ce-0367-46c8-a238-2b65963d235a",
       },

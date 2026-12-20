@@ -1913,7 +1913,9 @@ export class HostRuntimeStore {
       this.hosts = profiles;
       this.replicaCache.setHosts(profiles.map((profile) => profile.serverId));
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
-      await projectIconCache.restore();
+      void projectIconCache.restore().catch((error) => {
+        console.warn("[HostRuntime] Failed to restore project icon cache", error);
+      });
       this.syncHosts(profiles);
       for (const profile of profiles) {
         void this.directorySyncByServer

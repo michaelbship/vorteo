@@ -106,4 +106,70 @@ describe("ProviderSubagentStore", () => {
     expect(page.rows.at(-1)?.seq).toBe(101);
     expect(page.hasOlder).toBe(false);
   });
+
+  test("tracks O(1) active top-level subagent counts across lifecycle transitions and deleteParent", () => {
+    const subagents = new ProviderSubagentStore();
+    expect(subagents.countActiveTopLevel("parent-a")).toBe(0);
+
+    subagents.apply("parent-a", "codex", {
+      type: "upsert",
+      id: "top-1",
+      status: "running",
+    });
+    expect(subagents.countActiveTopLevel("parent-a")).toBe(1);
+
+    // Nested child under top-1 does not increment top-level count.
+    subagents.apply("parent-a", "codex", {
+      type: "upsert",
+      id: "nested-1",
+      parentSubagentId: "top-1",
+      status: "running",
+    });
+    expect(subagents.countActiveTopLevel("parent-a")).toBe(1);
+
+    // Second top-level running child increments count; another parent is tracked independently.
+    subagents.apply("parent-a", "codex", {
+      type: "upsert",
+      id: "top-2",
+      status: "running",
+    });
+    subagents.apply("parent-b", "claude", {
+      type: "upsert",
+      id: "top-b",
+      status: "running",
+    });
+    expect(subagents.countActiveTopLevel("parent-a")).toBe(2);
+    expect(subagents.countActiveTopLevel("parent-b")).toBe(1);
+
+    // Completing top-1 decrements count; a presentation-only upsert preserves completed status.
+    subagents.apply("parent-a", "codex", {
+      type: "upsert",
+      id: "top-1",
+      status: "completed",
+    });
+    subagents.apply("parent-a", "codex", {
+      type: "upsert",
+      id: "top-1",
+      title: "Finished",
+    });
+    expect(subagents.countActiveTopLevel("parent-a")).toBe(1);
+
+    // Removing active top-2 drops count to 0.
+    subagents.apply("parent-a", "codex", {
+      type: "remove",
+      id: "top-2",
+    });
+    expect(subagents.countActiveTopLevel("parent-a")).toBe(0);
+
+    // Deleting parent-b clears its counter without affecting parent-a.
+    subagents.apply("parent-a", "codex", {
+      type: "upsert",
+      id: "top-3",
+      status: "running",
+    });
+    expect(subagents.countActiveTopLevel("parent-a")).toBe(1);
+    subagents.deleteParent("parent-b");
+    expect(subagents.countActiveTopLevel("parent-b")).toBe(0);
+    expect(subagents.countActiveTopLevel("parent-a")).toBe(1);
+  });
 });

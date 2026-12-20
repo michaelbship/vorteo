@@ -182,6 +182,7 @@ function getInstallationPanel(registryLoaded: boolean): InstallationPanelModel |
       openRequested:
         typeof window !== "undefined" &&
         new URL(window.location.href).searchParams.get("installation") === "1",
+      deferAdminQueries: true,
     });
   }
   return panelModel;
@@ -370,6 +371,11 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const router = useRouter();
   const pathname = usePathname();
+  const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
+  useEffect(() => {
+    if (!inSettings) return;
+    return model.retainAdminQueries();
+  }, [inSettings, model]);
   useEffect(() => {
     // Maintenance progress reads the model from this light registry, not the panel (#720).
     const installation = readExecutionInstallation();
@@ -384,7 +390,7 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
     void getClaimedRecoveryPanel()?.refresh();
     return startPolling(
       () => {
-        void model.refresh();
+        void model.pollRefresh();
         void getBootstrapPanel()?.refresh(true);
         void getPreclaimRecoveryPanel()?.refresh(true);
         void getClaimedRecoveryPanel()?.refresh(true);
@@ -395,9 +401,8 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
   useEffect(() => {
     if (!state.initialized || state.busy || !state.visible) return;
     model.close();
-    const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
     if (!inSettings) router.replace(state.unlocked ? "/settings/general" : "/welcome");
-  }, [model, pathname, router, state.busy, state.initialized, state.visible, state.unlocked]);
+  }, [inSettings, model, router, state.busy, state.initialized, state.visible, state.unlocked]);
   return state.unlocked && state.liveDev?.mode === "live" && !isDemoSession() ? (
     <LabPageStatus ready={state.liveDev.server.state === "ready"} />
   ) : null;
@@ -694,7 +699,8 @@ function AgentActionHistory({ receipts }: { receipts: AgentActionReceipt[] }) {
   );
 }
 
-function InstallationPanel(_props: { model: InstallationPanelModel; requestId: string | null }) {
+function InstallationPanel({ model }: { model: InstallationPanelModel; requestId: string | null }) {
+  useEffect(() => model.retainAdminQueries(), [model]);
   return (
     <SettingsSection title="Installation" testID="installation-panel">
       <View style={settingsStyles.card} testID="installation-card">
@@ -725,6 +731,7 @@ export function InstallationSystemAdvanced() {
   return model ? <InstallationSystemAdvancedBody model={model} /> : null;
 }
 function InstallationSystemAdvancedBody({ model }: { model: InstallationPanelModel }) {
+  useEffect(() => model.retainAdminQueries(), [model]);
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   return state.unlocked ? (
     <>
@@ -1088,6 +1095,7 @@ function InstallationSystemDetailsBody({
   requestId: string | null;
   target: "host" | "container-daemon";
 }) {
+  useEffect(() => model.retainAdminQueries(), [model]);
   const controlSize = useVortonTouch() ? "md" : "sm";
   const snapshot = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const state = useMemo(

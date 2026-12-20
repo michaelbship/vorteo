@@ -14,8 +14,9 @@ import { SidebarInsetContext, SidebarSectionRule } from "@/components/sidebar/si
 import { useInstallationName } from "@/execution-installation/installation-name";
 import { resolveAppVersion } from "@/utils/app-version";
 import { formatLiveVersionSuffix } from "@/utils/live-revision";
+import { useQueryClient } from "@tanstack/react-query";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
-import { useVortonUpdate } from "@/vorton-updates/use-update";
+import { triggerVortonUpdateCheck } from "@/vorton-updates/use-update";
 import { useThemeDimension } from "@/appearance/shape";
 import { SidebarFooterQuota } from "@/provider-usage/footer-quota";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -77,7 +78,7 @@ export function SidebarIdentityFooter({
     [identityHeightStyle],
   );
   const rule = useFooterLeadingRule("identity");
-  const { checkNow } = useVortonUpdate();
+  const queryClient = useQueryClient();
   const appVersion = resolveAppVersion();
   // In Live dev, committed work since the running version's release shows as `+N`.
   const versionText = `${formatVersionWithPrefix(
@@ -97,9 +98,9 @@ export function SidebarIdentityFooter({
       onOpenUpdates();
       return;
     }
-    checkNow();
+    triggerVortonUpdateCheck(queryClient);
     router.push(buildSettingsSectionRoute("maintenance"));
-  }, [onOpenUpdates, checkNow]);
+  }, [onOpenUpdates, queryClient]);
   return (
     <>
       {rule ? <SidebarSectionRule /> : null}

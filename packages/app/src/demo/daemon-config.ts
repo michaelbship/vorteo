@@ -1,7 +1,5 @@
-import {
-  MutableDaemonConfigSchema,
-  type SessionOutboundMessage,
-} from "@getpaseo/protocol/messages";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/validation/client";
 import { DEMO_TIMESTAMP } from "./scenario";
 import { demoProviderConnections } from "./installation";
 

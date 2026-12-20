@@ -1,3 +1,7 @@
+export const CLIP_PLAYER_STYLE_ID = "vorteo-clip-player-styles";
+
+/** The audio and video clip player's styles, shared with the image gallery's frame. */
+export const CLIP_PLAYER_CSS = `
 .v-clip-slot {
   display: block;
   max-width: 100%;
@@ -215,3 +219,4 @@
     cursor: pointer;
   }
 }
+`;

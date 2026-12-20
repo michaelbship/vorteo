@@ -2480,6 +2480,7 @@ export const ru: TranslationResources = {
     },
   },
   panels: {
+    loadFailed: "Не удалось загрузить панель. Проверьте подключение и повторите попытку.",
     draft: {
       newAgent: "Новый агент",
       creatingAgent: "Создание агента",

@@ -2604,6 +2604,7 @@ export const es: TranslationResources = {
     },
   },
   panels: {
+    loadFailed: "No se pudo cargar este panel. Comprueba la conexión y vuelve a intentarlo.",
     draft: {
       newAgent: "Nuevo agente",
       creatingAgent: "Agente creador",

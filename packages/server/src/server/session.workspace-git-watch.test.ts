@@ -206,6 +206,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
       onAgentMoved: () => () => {},
       listAgents: () => [],
       listProviderSubagentActivity: () => [],
+      countActiveProviderSubagents: () => 0,
       getAgent: () => null,
     }),
     agentStorage: createStub<SessionOptions["agentStorage"]>({

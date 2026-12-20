@@ -3040,6 +3040,7 @@ export const en = {
     },
   },
   panels: {
+    loadFailed: "Couldn't load this panel. Check the connection and retry.",
     draft: {
       newAgent: "New Agent",
       creatingAgent: "Creating agent",

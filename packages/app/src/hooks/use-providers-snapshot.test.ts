@@ -465,7 +465,8 @@ describe("applyProvidersSnapshotUpdate", () => {
         "/repo-a",
       ),
     });
-    await observer.refetch({ cancelRefetch: false });
+    // The snapshot invalidates the active query. A manual refetch can start another request.
+    await waitFor(() => expect(observer.getCurrentResult().fetchStatus).toBe("idle"));
     expect(requests).toBe(2);
     unsubscribe();
     queryClient.clear();
@@ -495,9 +496,8 @@ describe("applyProvidersSnapshotUpdate", () => {
       queryClient,
       message: updateMessage([codexEntry("ready", [readyCodexModel])], "/repo-a"),
     });
-    await observer.refetch({ cancelRefetch: false });
+    await waitFor(() => expect(observer.getCurrentResult().data).toEqual([{ name: "review" }]));
     expect(requests).toBe(2);
-    expect(observer.getCurrentResult().data).toEqual([{ name: "review" }]);
     unsubscribe();
     queryClient.clear();
   });
