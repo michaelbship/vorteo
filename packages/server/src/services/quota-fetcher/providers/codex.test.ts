@@ -5,6 +5,7 @@ import pino from "pino";
 import { afterEach, expect, it } from "vitest";
 import { CodexQuotaProvider } from "./codex.js";
 import {
+  codexSignInUnchanged,
   isCodexRefreshRejection,
   readCodexAuthGeneration,
   recordCodexRefreshRejection,
@@ -166,6 +167,10 @@ it("asks for reconnection once Codex refused to refresh the stored sign-in, unti
   ).toBe(true);
   const failedTurn = await readCodexAuthGeneration(home);
   if (!failedTurn) throw new Error("expected a stored sign-in");
+  // Wording that reports a healthy token is not a refusal.
+  expect(isCodexRefreshRejection("The refresh token is valid.")).toBe(false);
+  expect(isCodexRefreshRejection("Your refresh token is no longer valid.")).toBe(true);
+  expect(codexSignInUnchanged(home, failedTurn)).toBe(true);
   expect(await recordCodexRefreshRejection(home, failedTurn)).toBe(true);
   const rejected = await provider.fetchUsage();
   expect(rejected.authRecovery?.method).toBe("device_code");
@@ -191,6 +196,8 @@ it("a late failure from a turn on the old sign-in never marks a completed reconn
     join(home, "auth.json"),
     JSON.stringify({ tokens: { access_token: "reconnected" } }),
   );
+  // The same check decides whether the turn's failure may hold the account's other threads.
+  expect(codexSignInUnchanged(home, oldTurn)).toBe(false);
   expect(await recordCodexRefreshRejection(home, oldTurn)).toBe(false);
   const now = Date.parse("2026-06-19T12:34:56.000Z");
   const usage = await new CodexQuotaProvider({

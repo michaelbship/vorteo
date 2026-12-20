@@ -1,4 +1,4 @@
-import { isAccountOrderHoldError } from "../../agent/account-order/hold-error.js";
+import { isAccountHoldError } from "../../agent/sign-in/hold-error.js";
 import { localRunnerBinding } from "./runner-provenance.js";
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
@@ -679,8 +679,8 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
         return "sent";
       } catch (error) {
         if (error instanceof AgentNotFoundError) return "gone";
-        // Held by the account order: busy for now; the runner tries again.
-        if (isAccountOrderHoldError(error)) return "busy";
+        // Held by the account order or a dead sign-in: busy for now; the runner tries again.
+        if (isAccountHoldError(error)) return "busy";
         throw error;
       }
     },

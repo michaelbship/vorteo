@@ -66,6 +66,7 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { ScheduleChangeEvent } from "./schedule/store.js";
 import type { CheckoutDiffManager, CheckoutDiffMetrics } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore, MutableDaemonConfig } from "./daemon-config-store.js";
+import { accountLabel } from "./agent/account-order/owner-send.js";
 import {
   type ServerInfoStatusPayload,
   type ScriptStatusUpdateMessage,
@@ -112,7 +113,12 @@ import {
   type PushNotifications,
   type PushNotificationSender,
 } from "./push/index.js";
-import { clipNotificationText, createWebPush, type WebPush } from "./push/web/index.js";
+import {
+  clipNotificationText,
+  createWebPush,
+  pushTopicFor,
+  type WebPush,
+} from "./push/web/index.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
 import type { ServiceProxySubsystem } from "./service-proxy.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
@@ -251,6 +257,8 @@ interface WebSocketServerConfig {
   startPaused?: boolean;
   readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
   readProfileRouteFacts?: SessionOptions["readProfileRouteFacts"];
+  /** A sign-in started from this daemon finished on the account. */
+  onAccountConnected?: (providerId: string) => void;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -894,6 +902,14 @@ export class VoiceAssistantWebSocketServer {
     agentManager.setOwnerCommandRecords(ownerCommandLedger);
     this.agentMessages = createAgentMessageDelivery({
       dispatch: async (batch) => {
+        // A turn on a signed-out account would only fail, so messages already accepted for it
+        // wait and are tried again. A batch carrying the owner's own command still goes: an
+        // owner send is never held, and one completing is how the account proves it is back.
+        if (batch.ownerCommandIds.length === 0) {
+          // Nothing retries once the daemon is stopping, so the sender gets the refusal now.
+          if (batch.lastAttempt) agentManager.assertAgentAccountSignedIn(batch.recipientId);
+          else if (agentManager.isAgentAccountSignedOut(batch.recipientId)) return "deferred";
+        }
         // Owner messages go first at a turn boundary. Without this, a coordinator with busy
         // children starts a new turn for every child message and its owner queue, which only
         // delivers to an idle thread, can wait for hours. A batch yields once, then goes next.
@@ -937,7 +953,10 @@ export class VoiceAssistantWebSocketServer {
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
       },
-      admit: (recipientId) => agentManager.assertNoQuotaLatch(recipientId),
+      admit: (recipientId) => {
+        agentManager.assertNoQuotaLatch(recipientId);
+        agentManager.assertAgentAccountSignedIn(recipientId);
+      },
       isRefusal: isQuotaAdmissionRefusal,
       onError: (err, batch) =>
         isRestartHoldError(err)
@@ -1126,6 +1145,7 @@ export class VoiceAssistantWebSocketServer {
       },
       onConnected: (providerId) => {
         this.providerUsageService.invalidate(providerId);
+        wsConfig.onAccountConnected?.(providerId);
         void this.providerSnapshotManager
           .refreshSettingsSnapshot({ providers: [providerId] })
           .catch((error) => {
@@ -2985,6 +3005,7 @@ export class VoiceAssistantWebSocketServer {
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
         usageLimitResume: true,
+        signedOutAccountHold: true,
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
@@ -3849,6 +3870,39 @@ export class VoiceAssistantWebSocketServer {
     } catch (err) {
       logger.warn({ err }, "Browser push is off: its key file could not be loaded");
       return null;
+    }
+  }
+
+  /**
+   * Tells every device the owner has that an account signed out, at the highest priority an
+   * ordinary app gets. No device is skipped for having the app open: a dead sign-in stops work
+   * in threads the owner is not looking at. The caller sends this once per sign-out.
+   */
+  async pushAccountSignedOut(params: { provider: string; agentId: string | null }): Promise<void> {
+    const label = accountLabel(this.daemonConfigStore.get(), params.provider);
+    const title = clipNotificationText(`${label} signed out`, 120);
+    const body = "Vorteo stopped sending it work. Sign in again to resume its threads.";
+    const data = {
+      serverId: this.serverId,
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+    };
+    const sends = [this.pushNotificationSender.send({ title, body, data, urgent: true })];
+    if (this.webPush) {
+      const tag = `signed-out:${params.provider}`;
+      sends.push(
+        this.webPush.send(
+          { title, body, tag, data, requireInteraction: true },
+          { skipClientIds: new Set(), topic: pushTopicFor(tag) },
+        ),
+      );
+    }
+    const results = await Promise.allSettled(sends);
+    for (const result of results) {
+      if (result.status === "rejected")
+        this.logger.warn(
+          { err: result.reason, provider: params.provider },
+          "Failed to send the signed-out account notification",
+        );
     }
   }
 

@@ -716,6 +716,8 @@ function buildAgentManagerSpies() {
     getPluginTools: () => [],
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
+    isAccountSignedOut: vi.fn().mockReturnValue(false),
+    isAgentAccountSignedOut: vi.fn().mockReturnValue(false),
     steerOrReplaceActiveTurn: async () => ({ status: "inactive" as const }),
     tryRunOutOfBand: vi.fn().mockReturnValue(false),
     subscribe: vi.fn().mockReturnValue(() => {}),

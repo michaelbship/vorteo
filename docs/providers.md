@@ -445,6 +445,29 @@ Clients use `provider.quota.get_observation.request` after checking `server_info
 
 Window occupancy and token activity do not establish gross daily consumption in quota percentage points. Missing consumption meters remain unavailable. Inspection is evidence for configuration; a launch still requires fresh quota checks, execution authority and a governed dispatch permit.
 
+### Signed-out accounts
+
+The daemon holds an account once its provider refuses the sign-in, and releases it on evidence that the sign-in works again. An adapter reports a refused sign-in by failing the live turn with `code: "sign_in_required"`. Claude sets it from Claude Code's `authentication_failed` reply tag. Codex has no such tag, so its adapter matches Codex's own message for a rejected token refresh, and sets the code only while `auth.json` is still the file the turn started on. A refusal that arrives after a reconnect replaced that file describes a sign-in that is already gone, so it fails the turn without the code. Never set the code from a missing credential file, a transport failure or loosely matched wording, because the hold pauses every queue on the account and alerts every device.
+
+Once an account has signed in again, a failed turn counts only when it is known to have started afterwards. A turn still dying on the old sign-in cannot hold the new one. Skipping a real failure this way costs one more failed turn, which then holds the account.
+
+A usage source reports the same thing by returning `authRecovery` on a fresh read. Two consecutive fresh reads are needed, since one 401 can be a refresh in flight. A cached reading is never evidence in either direction: that covers a reading rebuilt from past limit messages and the last good reading a source repeats while it backs off from a rate limit (a detail id ending in `-rate-limited`). A read that was invalidated while it was in flight, as a reconnect does, is discarded before the registry sees it.
+
+The hold lifts when the daemon's own sign-in flow connects the account, when a setup-token delivery stores a different token, when a turn that started after the hold completes, or when a fresh usage read works again after usage had gone dark. A ready provider snapshot does not lift it. Held accounts are saved in `signed-out-accounts.json` in the daemon home; the file names accounts and times and holds no credentials. Shutdown waits for the last write.
+
+While an account is held, its usage reading is handed out with `signedOutSince` and `authRecovery`, and the cache is left alone. `signedOutSince` is the hold itself, and the app's notice reads only that. `authRecovery` alone also appears after a single refused usage read, before anything is held, so it offers Reconnect without claiming work has stopped.
+
+What a hold stops, beyond queues and schedules:
+
+- A new thread or worker started by an agent or Factory is refused with `signed-out`. A thread the owner starts is not. A schedule waits at the usage gate before it gets that far.
+- A turn started by an agent or by the daemon (`origin: "agent"`: `send_agent_prompt`, restart recovery, blocked-work reviews, Factory runs) is refused before it reaches the provider. Factory treats the refusal as busy and comes back.
+- A new message from another thread is refused with the reason, so its sender knows. One already accepted waits and is retried.
+- A finish notification for a thread on the held account joins that thread's queue.
+
+The owner's own sends and Send now always go through, and prompts already queued stay queued. One of those completing is how a wrongly held account gets out.
+
+Each sign-out raises one alert. An alert raised during startup, before the notification sender exists, is kept and sent once the sender is ready.
+
 ### Governed native process custody
 
 Governed session construction accepts a trusted process-custody binding. The
