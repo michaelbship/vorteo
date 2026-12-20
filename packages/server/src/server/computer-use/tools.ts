@@ -229,6 +229,7 @@ export function registerComputerUseTools(options: RegisterComputerUseToolsOption
         const { stoppedTargets } = await options.broker.stop({
           scope,
           registry: options.resolveRegistry(),
+          pinNodeOnFirstUse: options.pinNodeOnFirstUse,
           target,
           session,
         });

@@ -305,6 +305,80 @@ describe("ComputerUseBroker and registerComputerUseTools", () => {
     ]);
   });
 
+  test("computer_stop enforces computerUseEnabled, active lease ownership, and pinned node certificate", async () => {
+    const node = makeNode();
+    const { broker, desktopCalls, registerForAgent } = setupHarness({
+      nodes: [node],
+      scopeByAgent: {
+        "agent-off": {
+          agentId: "agent-off",
+          workspaceId: "wks-off",
+          computerUseEnabled: false,
+          attachedNodeIds: [node.nodeId],
+          attachedNodeFingerprints: { [node.nodeId]: node.fingerprint },
+        },
+        "agent-owner": {
+          agentId: "agent-owner",
+          workspaceId: "wks-1",
+          computerUseEnabled: true,
+          attachedNodeIds: [node.nodeId],
+          attachedNodeFingerprints: { [node.nodeId]: node.fingerprint },
+          primaryNodeId: node.nodeId,
+        },
+        "agent-other": {
+          agentId: "agent-other",
+          workspaceId: "wks-2",
+          computerUseEnabled: true,
+          attachedNodeIds: [node.nodeId],
+          attachedNodeFingerprints: { [node.nodeId]: node.fingerprint },
+        },
+        "agent-badpin": {
+          agentId: "agent-badpin",
+          workspaceId: "wks-3",
+          computerUseEnabled: true,
+          attachedNodeIds: [node.nodeId],
+          attachedNodeFingerprints: { [node.nodeId]: "deadbeef" },
+        },
+      },
+    });
+
+    const toolsOff = registerForAgent("agent-off");
+    const toolsOwner = registerForAgent("agent-owner");
+    const toolsOther = registerForAgent("agent-other");
+    const toolsBadPin = registerForAgent("agent-badpin");
+
+    // 1. Thread with computerUseEnabled=false cannot stop a target or dispatch end_session.
+    const offRes = await toolsOff.get("computer_stop")!({ target: "M5 Max" }, {});
+    expect(offRes.isError).toBe(true);
+    expect(desktopCalls).toHaveLength(0);
+
+    // Acquire active lease as agent-owner.
+    const startRes = await toolsOwner.get("computer_call")!(
+      { target: "M5 Max", tool: "list_apps" },
+      {},
+    );
+    expect(startRes.isError).toBeUndefined();
+    expect(desktopCalls).toHaveLength(1);
+
+    // 2. Another thread cannot forcibly terminate agent-owner's active lease or dispatch end_session.
+    const hijackRes = await toolsOther.get("computer_stop")!({ target: "M5 Max" }, {});
+    expect(hijackRes.isError).toBe(true);
+    expect(broker.getActiveController(node.nodeId)?.agentId).toBe("agent-owner");
+    expect(desktopCalls).toHaveLength(1);
+
+    // Owner stops its own session cleanly.
+    const ownerStop = await toolsOwner.get("computer_stop")!({ target: "M5 Max" }, {});
+    expect(ownerStop.isError).toBeUndefined();
+    expect(broker.getActiveController(node.nodeId)).toBeNull();
+    expect(desktopCalls).toHaveLength(2);
+    expect(desktopCalls[1]).toMatchObject({ nodeId: node.nodeId, tool: "end_session" });
+
+    // 3. Thread with mismatched certificate pin cannot dispatch end_session to the replaced node.
+    const badPinStop = await toolsBadPin.get("computer_stop")!({ target: "M5 Max" }, {});
+    expect(badPinStop.isError).toBe(true);
+    expect(desktopCalls).toHaveLength(2);
+  });
+
   test("withComputerUseFeature appends a single owner-only toggle", () => {
     const once = withComputerUseFeature([], true);
     expect(once).toHaveLength(1);

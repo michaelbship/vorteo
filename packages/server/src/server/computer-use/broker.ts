@@ -288,58 +288,83 @@ export class ComputerUseBroker {
   public async stop(params: {
     scope: ComputerUseThreadScope;
     registry?: Pick<ExecutionNodeRegistry, "listNodes" | "getNode" | "desktopCall"> | null;
+    pinNodeOnFirstUse?: (
+      nodeId: string,
+      readFingerprint: () => Promise<string | null>,
+    ) => Promise<string>;
     target?: string;
     session?: string;
   }): Promise<{ stoppedTargets: string[] }> {
     const { scope } = params;
-    const targetsToStop: Array<{ id: string; kind: "host" | "node"; name: string }> = [];
-
-    if (params.target?.trim()) {
-      const resolved = await this.resolveTarget({
-        scope,
-        registry: params.registry,
-        requested: params.target,
+    if (!scope.computerUseEnabled) {
+      const reason =
+        "Computer Use is turned off for this thread. Ask the owner to enable the Computer Use toggle in this thread's controls.";
+      this.recordAudit({
+        targetId: params.target ?? "unspecified",
+        targetName: params.target ?? "unspecified",
+        targetKind: "host",
+        tool: "computer_stop",
+        agentId: scope.agentId,
+        workspaceId: scope.workspaceId,
+        decision: "denied",
+        durationMs: 0,
+        imageCount: 0,
+        reason,
       });
-      targetsToStop.push({
-        id: resolved.info.targetId,
-        kind: resolved.info.kind,
-        name: resolved.info.name,
-      });
-    } else {
-      for (const [targetId, lease] of this.leases) {
-        if (lease.agentId === scope.agentId) {
-          targetsToStop.push({
-            id: targetId,
-            kind: targetId === "host" ? "host" : "node",
-            name: targetId,
-          });
-        }
-      }
+      throw new Error(reason);
     }
 
+    const targetsToStop = await this.resolveTargetsToStop(params);
     const stoppedTargets: string[] = [];
+
     for (const item of targetsToStop) {
+      const active = this.getActiveController(item.id);
+      if (active && active.agentId !== scope.agentId) {
+        const reason = `Desktop target "${item.id}" is currently controlled by another thread (${active.agentId}, last action ${active.tool}). Only the controlling thread can stop its session.`;
+        this.recordAudit({
+          targetId: item.id,
+          targetName: item.name,
+          targetKind: item.kind,
+          tool: "computer_stop",
+          agentId: scope.agentId,
+          workspaceId: scope.workspaceId,
+          decision: "denied",
+          durationMs: 0,
+          imageCount: 0,
+          reason,
+        });
+        throw new Error(reason);
+      }
+
+      if (item.kind === "node" && params.registry) {
+        try {
+          await verifyNodeFingerprint({
+            registry: params.registry,
+            nodeId: item.id,
+            expectedFingerprints: scope.attachedNodeFingerprints,
+            pinNodeOnFirstUse: params.pinNodeOnFirstUse,
+          });
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          this.recordAudit({
+            targetId: item.id,
+            targetName: item.name,
+            targetKind: item.kind,
+            tool: "computer_stop",
+            agentId: scope.agentId,
+            workspaceId: scope.workspaceId,
+            decision: "denied",
+            durationMs: 0,
+            imageCount: 0,
+            reason,
+          });
+          throw err;
+        }
+      }
+
       this.leases.delete(item.id);
       stoppedTargets.push(item.id);
-      const args = params.session ? { session: params.session } : {};
-      const attribution = {
-        agentId: scope.agentId,
-        threadId: scope.agentId,
-        workspaceId: scope.workspaceId,
-      };
-      try {
-        if (item.kind === "host" && this.localHostBackend) {
-          await this.localHostBackend.call("end_session", args, attribution);
-        } else if (item.kind === "node" && params.registry) {
-          await params.registry.desktopCall(item.id, {
-            tool: "end_session",
-            arguments: args,
-            attribution,
-          });
-        }
-      } catch {
-        // Best-effort driver session end; local lease is already released.
-      }
+      await this.dispatchBestEffortEndSession(item, scope, params);
       this.recordAudit({
         targetId: item.id,
         targetName: item.name,
@@ -353,6 +378,68 @@ export class ComputerUseBroker {
       });
     }
     return { stoppedTargets };
+  }
+
+  private async resolveTargetsToStop(params: {
+    scope: ComputerUseThreadScope;
+    registry?: Pick<ExecutionNodeRegistry, "listNodes"> | null;
+    target?: string;
+  }): Promise<Array<{ id: string; kind: "host" | "node"; name: string }>> {
+    if (params.target?.trim()) {
+      const resolved = await this.resolveTarget({
+        scope: params.scope,
+        registry: params.registry,
+        requested: params.target,
+      });
+      return [
+        {
+          id: resolved.info.targetId,
+          kind: resolved.info.kind,
+          name: resolved.info.name,
+        },
+      ];
+    }
+    const owned: Array<{ id: string; kind: "host" | "node"; name: string }> = [];
+    for (const [targetId] of this.leases) {
+      const active = this.getActiveController(targetId);
+      if (active && active.agentId === params.scope.agentId) {
+        owned.push({
+          id: targetId,
+          kind: targetId === "host" ? "host" : "node",
+          name: targetId,
+        });
+      }
+    }
+    return owned;
+  }
+
+  private async dispatchBestEffortEndSession(
+    item: { id: string; kind: "host" | "node" },
+    scope: ComputerUseThreadScope,
+    params: {
+      registry?: Pick<ExecutionNodeRegistry, "desktopCall"> | null;
+      session?: string;
+    },
+  ): Promise<void> {
+    const args = params.session ? { session: params.session } : {};
+    const attribution = {
+      agentId: scope.agentId,
+      threadId: scope.agentId,
+      workspaceId: scope.workspaceId,
+    };
+    try {
+      if (item.kind === "host" && this.localHostBackend) {
+        await this.localHostBackend.call("end_session", args, attribution);
+      } else if (item.kind === "node" && params.registry) {
+        await params.registry.desktopCall(item.id, {
+          tool: "end_session",
+          arguments: args,
+          attribution,
+        });
+      }
+    } catch {
+      // Best-effort driver session end; local lease is already released.
+    }
   }
 
   private acquireLease(targetId: string, agentId: string, tool: string): void {
