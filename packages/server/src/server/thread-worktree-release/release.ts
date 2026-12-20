@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import type { Logger } from "pino";
 
@@ -42,12 +43,14 @@ export interface ReleaseDependencies {
   archiveByScope: typeof archiveByScope;
   isPaseoOwnedWorktreeCwd: typeof isPaseoOwnedWorktreeCwd;
   killTerminalsForWorkspace: typeof killTerminalsForWorkspace;
+  realpath: (path: string) => Promise<string>;
 }
 
 const defaultDependencies: ReleaseDependencies = {
   archiveByScope,
   isPaseoOwnedWorktreeCwd,
   killTerminalsForWorkspace,
+  realpath: (path) => realpath(path),
 };
 
 const REQUEST_ID = "last-thread-archived";
@@ -109,12 +112,46 @@ export async function checkWorktreeRecord(
   return { kind: "ok", workspace };
 }
 
-async function hasThreadInside(
-  options: ReleaseOptions,
-  workspace: ActiveWorkspaceRef,
-): Promise<boolean> {
+// The release's own test: by record, by path, then by real path, so a folder reached through a
+// symbolic link counts. A path that cannot be resolved counts as inside, which keeps the worktree.
+async function threadsInside(
+  options: Pick<ReleaseOptions, "agentStorage">,
+  workspace: { workspaceId: string; cwd: string },
+  realpathOf: ReleaseDependencies["realpath"],
+): Promise<string[]> {
   const records = await options.agentStorage.list();
-  return records.some((record) => worksInside(record, workspace));
+  let realWorktree: string | null;
+  try {
+    realWorktree = await realpathOf(workspace.cwd);
+  } catch {
+    realWorktree = null;
+  }
+  const inside: string[] = [];
+  for (const record of records) {
+    if (await worksInsideByRealPath(record, workspace, realWorktree, realpathOf)) {
+      inside.push(record.id);
+    }
+  }
+  return inside;
+}
+
+async function worksInsideByRealPath(
+  record: StoredAgentRecord,
+  workspace: { workspaceId: string; cwd: string },
+  realWorktree: string | null,
+  realpathOf: ReleaseDependencies["realpath"],
+): Promise<boolean> {
+  if (record.archivedAt || record.internal === true) {
+    return false;
+  }
+  if (worksInside(record, workspace) || realWorktree === null) {
+    return true;
+  }
+  try {
+    return isSameOrInside(await realpathOf(record.cwd), realWorktree);
+  } catch {
+    return true;
+  }
 }
 
 function kept(reason: KeptReason, context: { workspaceId: string; log: Logger }): ReleaseOutcome {
@@ -171,7 +208,7 @@ async function checkAndRelease(input: {
     return kept("not-vorteo-made", context);
   }
 
-  if (await hasThreadInside(options, workspace)) {
+  if ((await threadsInside(options, workspace, deps.realpath)).length > 0) {
     return kept("thread-inside", context);
   }
 
@@ -196,7 +233,7 @@ async function checkAndRelease(input: {
   }
 
   // A thread may have started while git was read.
-  if (await hasThreadInside(options, workspace)) {
+  if ((await threadsInside(options, workspace, deps.realpath)).length > 0) {
     return kept("thread-inside", context);
   }
 
@@ -244,9 +281,7 @@ async function archiveWorktree(input: {
         requestId: REQUEST_ID,
         // Runs under the record's lifecycle lock, immediately before teardown.
         assertNoThreads: async () => {
-          const inside = (await options.agentStorage.list())
-            .filter((record) => worksInside(record, workspace))
-            .map((record) => record.id);
+          const inside = await threadsInside(options, workspace, deps.realpath);
           if (inside.length > 0) {
             throw new WorkspaceNotEmptyError(workspaceId, inside);
           }

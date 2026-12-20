@@ -91,6 +91,7 @@ interface HarnessInput {
   workspaceLock?: null;
   getSnapshot?: () => Promise<WorkspaceGitRuntimeSnapshot | null>;
   ownershipAllowed?: boolean;
+  realpath?: (path: string) => Promise<string>;
   archiveByScope?: () => Promise<ArchiveResult>;
 }
 
@@ -161,6 +162,7 @@ function createHarness(input: HarnessInput = {}) {
       isPaseoOwnedWorktreeCwd as unknown as ReleaseDependencies["isPaseoOwnedWorktreeCwd"],
     killTerminalsForWorkspace:
       vi.fn() as unknown as ReleaseDependencies["killTerminalsForWorkspace"],
+    realpath: vi.fn(input.realpath ?? (async (path: string) => path)),
   };
   const log = createLogger();
   return {
@@ -356,6 +358,31 @@ describe("releaseWorktreeIfUnused", () => {
     expect(outcome).toEqual({ kind: "kept", reason: "thread-inside" });
     expect(harness.teardown.done).toBe(false);
     expect(harness.list).toHaveBeenCalledTimes(3);
+  });
+
+  test("K3f: a thread of another record reaching the worktree through a symbolic link keeps it", async () => {
+    const harness = createHarness({
+      records: [
+        createRecord({ id: "linked", workspaceId: "ws-other", cwd: "/tmp/link-to-branch/plans" }),
+      ],
+      realpath: async (path) => (path === "/tmp/link-to-branch/plans" ? `${CWD}/plans` : path),
+    });
+    const outcome = await run(harness);
+    expect(harness.archiveByScope).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ kind: "kept", reason: "thread-inside" });
+  });
+
+  test("K3g: a thread whose folder cannot be resolved keeps the worktree", async () => {
+    const harness = createHarness({
+      records: [createRecord({ id: "gone", workspaceId: "ws-other", cwd: "/tmp/gone" })],
+      realpath: async (path) => {
+        if (path === "/tmp/gone") throw new Error("ENOENT");
+        return path;
+      },
+    });
+    const outcome = await run(harness);
+    expect(harness.archiveByScope).not.toHaveBeenCalled();
+    expect(outcome).toEqual({ kind: "kept", reason: "thread-inside" });
   });
 
   test("X2: without the record's lifecycle lock the worktree is kept", async () => {
