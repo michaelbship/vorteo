@@ -22,11 +22,19 @@ export class AgentNotFoundError extends Error {
 }
 
 interface PendingAgentInitialization {
+  manager: AgentLoaderManager;
   promise: Promise<ManagedAgent | null>;
   options: { broadcastTimeline: boolean; allowCreateWithoutHistory: boolean };
 }
 
 const pendingAgentInitializations = new Map<string, PendingAgentInitialization>();
+
+export function isAgentInitializationPending(
+  manager: AgentLoaderManager,
+  agentId: string,
+): boolean {
+  return pendingAgentInitializations.get(agentId)?.manager === manager;
+}
 
 export type AgentLoaderManager = Pick<
   AgentManager,
@@ -262,6 +270,6 @@ function trackInitialization(
         pendingAgentInitializations.delete(agentId);
       }
     });
-  pendingAgentInitializations.set(agentId, { promise, options });
+  pendingAgentInitializations.set(agentId, { manager: deps.agentManager, promise, options });
   return promise;
 }

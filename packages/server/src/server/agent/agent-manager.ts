@@ -93,7 +93,7 @@ import type {
 } from "../plugins/agent-tools.js";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
-import { ensureAgentLoaded } from "./agent-loading.js";
+import { ensureAgentLoaded, isAgentInitializationPending } from "./agent-loading.js";
 import { nativeCopyRefusal } from "./native-session-busy.js";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import { SYSTEM_ERROR_ROW_ID_PREFIX, SYSTEM_ERROR_ROW_PREFIX } from "./system-error-row.js";
@@ -11431,6 +11431,12 @@ export class AgentManager {
           : {}),
         updatedAt: this.nextStoredUpdatedAt(record),
       };
+      // The loader can read the old configuration while this apply evaluates in the lifecycle
+      // lane, before the write is queued. Waiting for that load here would hold up its resume.
+      if (this.agents.has(input.agentId)) return "became-live" as const;
+      if (isAgentInitializationPending(this, input.agentId)) {
+        throw new Error("The thread is opening. Apply the profile again once it has opened.");
+      }
       await registry.upsert(nextRecord);
       if (evaluated.item.quotaReserveChanged) {
         this.reserveObservations.delete(record.id);

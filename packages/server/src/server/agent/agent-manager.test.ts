@@ -23264,6 +23264,94 @@ test("a profile update on a stored thread that is not loaded is saved and report
   }
 });
 
+test("a stored profile apply reports a conflict if a cold load already read the old mode", async () => {
+  const fixture = profileUpdateFixture();
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-cold-load-"));
+  const loaderPassedCloseBarrier = deferred<void>();
+  const continueLoad = deferred<void>();
+  const applyRead = deferred<void>();
+  const continueApply = deferred<void>();
+  const coldRead = deferred<void>();
+  const registry = new (class extends AgentStorage {
+    holdApplyRead = false;
+    observeColdRead = false;
+
+    override async get(id: string) {
+      const record = await super.get(id);
+      if (this.holdApplyRead) {
+        this.holdApplyRead = false;
+        applyRead.resolve();
+        await continueApply.promise;
+      }
+      return record;
+    }
+
+    override async readQueued(id: string) {
+      const record = await super.readQueued(id);
+      if (this.observeColdRead) coldRead.resolve();
+      return record;
+    }
+  })(join(workdir, "agents"), logger);
+  const manager = new (class extends AgentManager {
+    closeChecks = 0;
+
+    override async waitForAgentClose(id: string) {
+      await super.waitForAgentClose(id);
+      this.closeChecks += 1;
+      if (this.closeChecks === 2) {
+        loaderPassedCloseBarrier.resolve();
+        await continueLoad.promise;
+      }
+    }
+  })({ clients: { codex: new TestAgentClient() }, registry, logger });
+  const agentId = randomUUID();
+  try {
+    await manager.createAgent(fixture.config(workdir), agentId, {});
+    await manager.closeAgent(agentId);
+    await manager.flush();
+    const loading = ensureAgentLoaded(agentId, {
+      agentManager: manager,
+      agentStorage: registry,
+      logger,
+    });
+    await loaderPassedCloseBarrier.promise;
+    registry.holdApplyRead = true;
+    const applying = manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      agentIds: [agentId],
+      settings: {
+        ...fixture.settings,
+        profileLibrary: {
+          ...fixture.settings.profileLibrary!,
+          profiles: [
+            {
+              ...fixture.saved,
+              models: [{ ...fixture.frozen.models[0], modeId: "read-only" }],
+            },
+          ],
+        },
+      },
+    });
+    await applyRead.promise;
+    registry.observeColdRead = true;
+    continueLoad.resolve();
+    await coldRead.promise;
+    continueApply.resolve();
+    const [[item], loaded] = await Promise.all([applying, loading]);
+
+    expect(item).toMatchObject({ outcome: "error", error: expect.any(String) });
+    expect(loaded.config.modeId).toBe("default");
+    expect((await registry.get(agentId))?.config.modeId).toBe("default");
+  } finally {
+    continueLoad.resolve();
+    continueApply.resolve();
+    await manager.closeAgent(agentId);
+    await manager.flush();
+    await registry.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a worker needs a fresh usage reading after its stored supervisor's profile reserve changes", async () => {
   const fixture = profileUpdateFixture();
   const workdir = mkdtempSync(join(tmpdir(), "paseo-stored-profile-reserve-"));
