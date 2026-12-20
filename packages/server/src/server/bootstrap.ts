@@ -315,6 +315,8 @@ import {
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
 import { setupAutoArchiveOnMerge } from "./auto-archive-on-merge/index.js";
+import { registerThreadArchivedListener } from "./thread-worktree-release/listener.js";
+import { releaseWorktreeIfUnused } from "./thread-worktree-release/release.js";
 import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { startWorkerTerminalManager } from "../terminal/worker-terminal-manager.js";
@@ -1960,6 +1962,7 @@ export async function createPaseoDaemon(
     logger,
   });
 
+  const threadFoldersEnabled = () => false; // On with the folder sidebar: () => config.threadFolders !== false
   setupAutoArchiveOnMerge({
     paseoHome: config.paseoHome,
     paseoWorktreesBaseRoot: config.worktreesRoot,
@@ -1980,6 +1983,35 @@ export async function createPaseoDaemon(
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceLock,
+    threadFoldersEnabled,
+  });
+  registerThreadArchivedListener(agentStorage, (record) => {
+    if (!record.workspaceId) return;
+    void releaseWorktreeIfUnused({
+      workspaceId: record.workspaceId,
+      options: {
+        paseoHome: config.paseoHome,
+        paseoWorktreesBaseRoot: config.worktreesRoot,
+        daemonConfigStore,
+        workspaceGitService,
+        github,
+        agentManager,
+        agentStorage,
+        terminalManager,
+        findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
+        listActiveWorkspaces: listActiveWorkspacesExternal,
+        listRetainedFactoryWorkspaces: listRetainedFactoryWorkspacesExternal,
+        getAutoArchivedChangeRequestUrl: async (workspaceId) =>
+          (await workspaceRegistry.get(workspaceId))?.autoArchivedChangeRequestUrl ?? null,
+        archiveWorkspaceRecord: archiveWorkspaceRecordExternal,
+        markWorkspaceArchiving: markWorkspaceArchivingExternal,
+        clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
+        emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
+        workspaceLock,
+        threadFoldersEnabled,
+      },
+      log: logger.child({ module: "thread-worktree-release" }),
+    });
   });
 
   const createPaseoWorktreeForTools = async (
