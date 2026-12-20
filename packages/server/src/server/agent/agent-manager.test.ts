@@ -1709,6 +1709,478 @@ describe("replacement ownership", () => {
     return { entered, gate };
   }
 
+  test.each(["reject", "accept"])(
+    "refuses rewind when a replacement reserved during cancellation (%s)",
+    async (outcome) => {
+      const { manager, session, id, begin, expectQuiescent } = await fixture(false, false);
+      const revertFiles = vi.fn(async () => {});
+      Object.assign(session, {
+        capabilities: { ...session.capabilities, supportsRewindFiles: true },
+        revertFiles,
+      });
+      await begin();
+      const entered = deferred<void>();
+      const gate = deferred<void>();
+      const interrupt = session.interrupt.bind(session);
+      vi.spyOn(session, "interrupt").mockImplementationOnce(async () => {
+        entered.resolve();
+        await gate.promise;
+        await interrupt();
+      });
+      const failure = new Error("HTTP 429");
+      if (outcome === "reject") vi.spyOn(session, "startTurn").mockRejectedValueOnce(failure);
+
+      const replacing = manager.replaceAgentRun(id, "second");
+      await entered.promise;
+      const rewind = manager.rewind(id, "rewind-target", "files").catch(captureFailure);
+      gate.resolve();
+      const second = await replacing;
+      const result = await rewind;
+      expect.soft(result).toMatchObject({ message: expect.stringMatching(/busy|active run/i) });
+      expect.soft(revertFiles).not.toHaveBeenCalled();
+
+      const waited = manager.waitForAgentRunStart(id).catch(captureFailure);
+      const drained = drainAsyncGenerator(second).catch(captureFailure);
+      if (outcome === "reject") {
+        expect(await drained).toBe(failure);
+        expect(manager.getAgent(id)).toMatchObject({
+          lifecycle: "idle",
+          pendingReplacement: false,
+        });
+        expect(await waited).toMatchObject({ cause: failure });
+      } else {
+        expect(await waited).toBeUndefined();
+        expect(session.startPrompts).toEqual(["initial", "second"]);
+        expect(manager.getAgent(id)).toMatchObject({
+          lifecycle: "running",
+          pendingReplacement: false,
+        });
+        await manager.cancelAgentRun(id, { reason: "manual" });
+        expect(await drained).toBeUndefined();
+      }
+      await expectQuiescent();
+    },
+  );
+
+  test("a refused conversation rewind leaves the queue running", async () => {
+    const { manager, session, id, begin, expectQuiescent } = await fixture(false, false);
+    const queue = usageLimitQueue([]);
+    const pause = vi.spyOn(queue, "pause");
+    manager.setMessageQueueControl(queue);
+    await begin();
+    const entered = deferred<void>();
+    const gate = deferred<void>();
+    const interrupt = session.interrupt.bind(session);
+    vi.spyOn(session, "interrupt").mockImplementationOnce(async () => {
+      entered.resolve();
+      await gate.promise;
+      await interrupt();
+    });
+    const replacing = manager.replaceAgentRun(id, "second");
+    await entered.promise;
+    const rewind = manager.rewind(id, "target", "conversation").catch(captureFailure);
+    gate.resolve();
+    const second = await replacing;
+    expect(await rewind).toMatchObject({ message: expect.stringMatching(/busy|active run/i) });
+    expect.soft(pause).not.toHaveBeenCalled();
+    const drained = drainAsyncGenerator(second);
+    await manager.waitForAgentRunStart(id);
+    await manager.cancelAgentRun(id);
+    await drained;
+    await expectQuiescent();
+
+    // A session that cannot rewind conversations must also leave delivery alone.
+    await expect(manager.rewind(id, "target", "conversation")).rejects.toThrow(
+      /does not support rewinding/,
+    );
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  test("a replacement timeout cannot take a running rewind's reservation", async () => {
+    const { manager, session, id, expectQuiescent } = await fixture(false, false);
+    const { entered, gate } = holdFileRewind(session);
+    const rewind = manager.rewind(id, "rewind-target", "files");
+    await entered.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const replacing = manager.replaceAgentRun(id, "second").catch(captureFailure);
+      await vi.advanceTimersByTimeAsync(2001);
+      expect(await replacing).toBeInstanceOf(Error);
+      expect(manager["runs"].hasRun(id)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      gate.resolve();
+      await rewind;
+    }
+    await expectQuiescent();
+  });
+
+  test("retains a delayed failure row after a newer replacement times out on reporting", async () => {
+    const { manager, session, registry, id, begin, states, expectQuiescent } = await fixture();
+    await begin();
+    const entered = deferred<void>();
+    const gate = deferred<void>();
+    vi.spyOn(registry, "setProviderLimitReviewAt").mockImplementationOnce(async () => {
+      entered.resolve();
+      await gate.promise;
+    });
+    const failure = new Error("HTTP 429");
+    vi.spyOn(session, "startTurn").mockRejectedValueOnce(failure);
+    const first = await manager.replaceAgentRun(id, "first", { clientMessageId: "first-client" });
+    const waited = manager.waitForAgentRunStart(id).catch(captureFailure);
+    const firstDrain = drainAsyncGenerator(first).catch(captureFailure);
+    await entered.promise;
+    let second: AsyncGenerator<AgentStreamEvent>;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const replacing = manager.replaceAgentRun(id, "second");
+      await vi.advanceTimersByTimeAsync(2001);
+      second = await replacing;
+    } finally {
+      vi.useRealTimers();
+    }
+    const secondDrain = drainAsyncGenerator(second);
+    await manager.waitForAgentRunStart(id);
+    gate.resolve();
+    expect(await firstDrain).toBe(failure);
+    expect(await waited).toMatchObject({ cause: failure });
+    expect(manager.getTimeline(id)).toContainEqual(
+      expect.objectContaining({
+        type: "assistant_message",
+        text: expect.stringContaining("429"),
+      }),
+    );
+    expect(states).not.toContain("error");
+    expect(manager.getAgent(id)).toMatchObject({
+      lifecycle: "running",
+      pendingReplacement: false,
+      activeForegroundTurnId: "active-turn-2",
+    });
+    await manager.cancelAgentRun(id);
+    await secondDrain;
+    await expectQuiescent();
+  });
+
+  test.each(["alone", "superseded"])(
+    "rejects a failed start during reporting (%s)",
+    async (scenario) => {
+      const { manager, session, id, begin, states, rejectedPrompt, expectQuiescent } =
+        await fixture();
+      await begin();
+      const failure = new Error("First replacement failed");
+      vi.spyOn(session, "startTurn").mockRejectedValueOnce(failure);
+      const first = await manager.replaceAgentRun(id, "first", { clientMessageId: "first-client" });
+      const subscribed = manager.waitForAgentRunStart(id).catch((error) => error);
+      const failed = expect(drainAsyncGenerator(first)).rejects.toBe(failure);
+      await rejectedPrompt.promise;
+      const during = manager.waitForAgentRunStart(id).catch((error) => error);
+      const next = scenario === "superseded" ? manager.replaceAgentRun(id, "second") : null;
+      await failed;
+      expect(await subscribed).toMatchObject({ cause: failure });
+      if (!next) {
+        expect(await during).toMatchObject({ cause: failure });
+        expect(manager.getAgent(id)).toMatchObject({
+          lifecycle: "error",
+          pendingReplacement: false,
+        });
+        expect(states.filter((state) => state === "error")).toHaveLength(1);
+        return;
+      }
+      const second = await next;
+      expect(states).not.toContain("idle");
+      expect(states).not.toContain("error");
+      expect(await during).toMatchObject({ cause: failure });
+      const drained = drainAsyncGenerator(second);
+      await manager.waitForAgentRunStart(id);
+      expect(session.startPrompts).toEqual(["initial", "second"]);
+      await manager.cancelAgentRun(id);
+      await drained;
+      await expectQuiescent();
+    },
+  );
+
+  test.each(["reject", "resolve", "never"])(
+    "Stop times out during startTurn (%s)",
+    async (result) => {
+      const { manager, session, id, begin, expectQuiescent } = await fixture(false, false);
+      await begin();
+      const entered = deferred<void>();
+      const start = deferred<{ turnId: string }>();
+      vi.spyOn(session, "startTurn").mockImplementationOnce(() => {
+        entered.resolve();
+        return start.promise;
+      });
+      const first = await manager.replaceAgentRun(id, "first");
+      const waited = manager.waitForAgentRunStart(id).catch((error) => error);
+      const drained = drainAsyncGenerator(first).catch((error) => error);
+      await entered.promise;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const stop = manager.cancelAgentRun(id, { reason: "manual" });
+        await vi.advanceTimersByTimeAsync(2001);
+        await expect(stop).resolves.toEqual({ status: "settled" });
+      } finally {
+        vi.useRealTimers();
+      }
+      if (result === "resolve") start.resolve({ turnId: "late" });
+      if (result === "reject") start.reject(new Error("Late refusal"));
+      if (result !== "never") expect(await drained).toBeInstanceOf(Error);
+      expect(manager.hasInFlightRun(id)).toBe(false);
+      expect(await waited).toBeInstanceOf(Error);
+      await expectQuiescent();
+    },
+  );
+
+  test("stopping a held thread before hand-off uses the owner's one-turn permit", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "held-start-"));
+    const manager = new AgentManager({
+      clients: { codex: new SkillRefreshTestClient() },
+      logger,
+    });
+    const refreshing = deferred<void>();
+    const finishRefresh = deferred<void>();
+    manager.setSkillRefresher({
+      generation: () => 1,
+      async refresh() {
+        refreshing.resolve();
+        await finishRefresh.promise;
+        return { refresh: null, complete: true };
+      },
+    });
+    const { id } = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd,
+        modeId: "default",
+        importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+        skillSnapshot: { capturedAt: "launch", provider: "codex", skills: [] },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    onTestFinished(async () => {
+      finishRefresh.resolve();
+      await manager.closeAgent(id);
+      rmSync(cwd, { recursive: true, force: true });
+    });
+
+    await manager.runAsOwnerApp(id, async () => {
+      const ownerStart = manager.runAgent(id, "Owner prompt.").catch(captureFailure);
+      await refreshing.promise;
+      const stop = manager.cancelAgentRun(id, { reason: "manual" });
+      finishRefresh.resolve();
+      await stop;
+      expect(await ownerStart).toMatchObject({
+        message: expect.stringContaining("canceled before"),
+      });
+
+      // The daemon's continuation can inherit the context of the canceled owner request.
+      await expect(manager.runAgent(id, "Resume after the stop.")).rejects.toThrow(ImportHoldError);
+    });
+  });
+
+  test("reserves through an idle collection barrier during cancellation", async () => {
+    const { manager, session, id, begin, expectQuiescent } = await fixture();
+    runtimeCleanup(manager);
+    const candidate = manager.getRuntimeCleanupCandidates().find((entry) => entry.agentId === id);
+    if (!candidate?.sessionId) throw new Error("Missing cleanup candidate");
+    const gate = deferred<void>();
+    const lane = manager["runLifecycleMutation"](id, () => gate.promise);
+    try {
+      await begin();
+      const close = candidate.closeIfEligible(() => true);
+      await vi.waitFor(() => expect(manager["collectingRuntimes"].has(id)).toBe(true));
+      const first = await manager.replaceAgentRun(id, "first");
+      expect.soft(manager["runs"].getPendingRun(id)).not.toBeNull();
+      gate.resolve();
+      expect(await close).toBe(false);
+      const drained = drainAsyncGenerator(first);
+      await manager.waitForAgentRunStart(id);
+      expect(session.startPrompts).toEqual(["initial", "first"]);
+      await manager.cancelAgentRun(id);
+      await drained;
+      await expectQuiescent();
+    } finally {
+      gate.resolve();
+      await lane;
+    }
+  });
+
+  const actors = ["stop", "replace", "close", "archive"] as const;
+  const phases = ["cancel", "preparation", "provider", "reporting"] as const;
+  function pauseReplacementPhase(
+    { manager, session, registry, id }: Awaited<ReturnType<typeof fixture>>,
+    phase: (typeof phases)[number],
+    pause: () => Promise<void>,
+    failure: Error,
+  ): void {
+    if (phase === "cancel") {
+      const interrupt = session.interrupt.bind(session);
+      vi.spyOn(session, "interrupt").mockImplementationOnce(async () => {
+        await pause();
+        await interrupt();
+      });
+    } else if (phase === "preparation") {
+      // Factory lookup yields at the same pre-dispatch boundary as a skills refresh.
+      manager.trackFactoryHostRunner(id, "project");
+      manager.setFactoryHostRunnerLookup(async () => {
+        await pause();
+        return { role: "foreman-op", account: "claude" };
+      });
+    } else if (phase === "provider") {
+      vi.spyOn(session, "startTurn").mockImplementationOnce(async () => {
+        await pause();
+        throw failure;
+      });
+    } else {
+      vi.spyOn(registry, "setProviderLimitReviewAt").mockImplementationOnce(pause);
+      vi.spyOn(session, "startTurn").mockRejectedValueOnce(failure);
+    }
+  }
+
+  test.each(phases.flatMap((phase) => actors.map((actor) => ({ actor, phase }))))(
+    "$actor during $phase",
+    async ({ actor, phase }) => {
+      const replacement = await fixture(phase === "preparation");
+      const { manager, session, id, begin, states, expectQuiescent } = replacement;
+      await begin();
+      const entered = deferred<void>();
+      const gate = deferred<void>();
+      const pause = async () => {
+        entered.resolve();
+        await gate.promise;
+      };
+      const failure = new Error("HTTP 429");
+      pauseReplacementPhase(replacement, phase, pause, failure);
+      let waited: Promise<unknown> | undefined;
+      let startOutcome: unknown;
+      async function observeStart(): Promise<unknown> {
+        startOutcome = await manager.waitForAgentRunStart(id).catch(captureFailure);
+        return startOutcome;
+      }
+      const first = manager
+        .replaceAgentRun(id, "first", { clientMessageId: "first-client" })
+        .then(async (stream) => {
+          waited = observeStart();
+          return drainAsyncGenerator(stream);
+        })
+        .catch((error) => error);
+      await entered.promise;
+      if (actor === "stop" && phase === "reporting") {
+        // The sender receives the failure even while reporting is still blocked.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect.soft(startOutcome).toMatchObject({ cause: failure });
+      }
+      if (actor === "close" || actor === "archive") {
+        if (actor === "close") await manager.closeAgent(id);
+        else await manager.archiveAgent(id);
+        gate.resolve();
+        expect(await first).toBeInstanceOf(Error);
+        if (waited) {
+          const startResult = await waited;
+          expect(startResult).toBeInstanceOf(Error);
+          if (phase === "reporting") {
+            expect(startResult).toMatchObject({ cause: failure });
+          } else if (phase === "provider") {
+            expect(startResult).toMatchObject({
+              message: expect.stringContaining("finished before starting"),
+            });
+          }
+        }
+        expect(session.startPrompts).toEqual(["initial"]);
+        expect(manager.getAgent(id)).toBeNull();
+        return;
+      }
+      const interrupts = session.interruptCount;
+      const stop = actor === "stop" ? manager.cancelAgentRun(id, { reason: "manual" }) : null;
+      const next = actor === "replace" ? manager.replaceAgentRun(id, "second") : null;
+      gate.resolve();
+      if (stop) expect(["settled", "not_running"]).toContain((await stop).status);
+      const second = await next;
+      expect(session.startPrompts).toEqual(["initial"]);
+      const error = await first;
+      if (!(error instanceof Error)) throw new Error("First replacement unexpectedly succeeded");
+      if (phase === "cancel") expect(error.message).toMatch(/superseded/i);
+      if (phase === "preparation") {
+        expect(error.message).toContain("canceled before");
+        expect(session.interruptCount).toBe(interrupts);
+        expect(manager.getTimeline(id)).not.toContainEqual(
+          expect.objectContaining({
+            type: "assistant_message",
+            text: expect.stringContaining("canceled before"),
+          }),
+        );
+        expect(manager.getTimeline(id)).toContainEqual(
+          expect.objectContaining({ type: "user_message", text: "first" }),
+        );
+      }
+      if (waited) {
+        const result = await waited;
+        expect(result).toBeInstanceOf(Error);
+        if (phase === "reporting" || phase === "provider")
+          expect(result).toMatchObject({ cause: failure });
+      }
+      if (second) {
+        expect(states).not.toContain("idle");
+        const drained = drainAsyncGenerator(second);
+        await manager.waitForAgentRunStart(id);
+        expect(session.startPrompts).toEqual(["initial", "second"]);
+        await manager.cancelAgentRun(id);
+        await drained;
+      }
+      await expectQuiescent();
+    },
+  );
+
+  test("publishes idle once when a restart hold refuses the reservation", async () => {
+    const { manager, session, id, begin, states, expectQuiescent } = await fixture();
+    await begin();
+    const hold = randomUUID();
+    let between: Promise<unknown> | undefined;
+    const interrupt = session.interrupt.bind(session);
+    vi.spyOn(session, "interrupt").mockImplementationOnce(async () => {
+      manager.beginRestartDrain(hold);
+      await interrupt();
+      await manager["drainSessionEvents"](id);
+      between = manager.waitForAgentRunStart(id).catch(captureFailure);
+    });
+    await expect(manager.replaceAgentRun(id, "first")).rejects.toMatchObject({
+      code: "restart_hold",
+    });
+    expect(states.filter((state) => state === "idle")).toHaveLength(1);
+    expect(await between).toMatchObject({
+      message: expect.stringContaining("finished before starting"),
+    });
+    await vi.waitFor(() => expect(manager.cancelRestartDrain(hold)).toBe(true));
+    await expectQuiescent();
+  });
+
+  test("retains the interrupted turn error without publishing a terminal state", async () => {
+    const { manager, session, id, begin, states, expectQuiescent } = await fixture();
+    await begin();
+    vi.spyOn(session, "interrupt").mockImplementationOnce(async () => {
+      session.pushEvent({
+        type: "turn_failed",
+        provider: "codex",
+        turnId: "active-turn-1",
+        error: "Interrupted failure",
+      });
+    });
+    const first = await manager.replaceAgentRun(id, "first");
+    expect(states).not.toContain("error");
+    expect(manager.getTimeline(id)).toContainEqual(
+      expect.objectContaining({
+        type: "assistant_message",
+        text: expect.stringContaining("Interrupted failure"),
+      }),
+    );
+    const drained = drainAsyncGenerator(first);
+    await manager.waitForAgentRunStart(id);
+    await manager.cancelAgentRun(id);
+    await drained;
+    await expectQuiescent();
+  });
+
   test.each(["close timeout", "resume failure"])(
     "targeted Stop recovers from %s",
     async (failure) => {
@@ -8509,11 +8981,20 @@ test("a replacement prompt recovers when the retired session fails to start", as
       clients: { [provider]: replacement },
     });
 
+    const states: string[] = [];
+    const unsubscribe = manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") states.push(event.agent.lifecycle);
+      },
+      { agentId: created.id, replayState: false },
+    );
     const dispatch = await startAgentRun(manager, created.id, "replacement", logger, {
       replaceRunning: true,
     });
     expect(dispatch.disposition).toBe("turn_started");
     await replacement.waitForRetryStart();
+    unsubscribe();
+    expect(states.slice(0, states.indexOf("closed"))).toContain("idle");
     const result = await manager.waitForAgentEvent(created.id);
     expect(result.status).toBe("idle");
     expect(replacement.resumeOverrides).toHaveLength(1);

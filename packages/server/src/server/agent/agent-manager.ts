@@ -271,6 +271,7 @@ import {
   AgentRunState,
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
+  type TrackedAgentRun,
 } from "./agent-run-state.js";
 import { resolveRewindCapability, type RewindMode } from "./rewind/rewind.js";
 import {
@@ -1202,6 +1203,7 @@ interface StreamEventFlags {
 type ActiveTurnTerminalDisposition = "closed_current" | "stale" | "untracked";
 
 interface HandleStreamEventOptions {
+  failedStart?: PendingForegroundRun;
   fromHistory?: boolean;
 }
 
@@ -1353,6 +1355,31 @@ type ActiveManagedAgent =
   | ManagedAgentError;
 
 type LiveManagedAgent = ActiveManagedAgent;
+
+class ReplacementHold {
+  readonly id = Symbol("replacement");
+  run: PendingForegroundRun | null = null;
+  private resolveReservation!: (run: PendingForegroundRun | null) => void;
+  readonly reservation = new Promise<PendingForegroundRun | null>((fulfill) => {
+    this.resolveReservation = fulfill;
+  });
+
+  bind(run: PendingForegroundRun): void {
+    this.run = run;
+    this.resolveReservation(run);
+  }
+
+  end(): void {
+    this.resolveReservation(null);
+  }
+}
+
+class StartCanceledError extends Error {
+  constructor(agentId: string) {
+    super(`Agent ${agentId} run was canceled before its turn started`);
+  }
+}
+
 type AgentLabelPatch = Record<string, string | null>;
 
 function moveResult(
@@ -3005,7 +3032,8 @@ export class AgentManager {
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
-  private readonly runs = new AgentRunState();
+  private readonly replacementHolds = new WeakMap<ActiveManagedAgent, ReplacementHold>();
+  private readonly runs = new AgentRunState((id, run) => this.onRunCleared(id, run));
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
@@ -12345,9 +12373,10 @@ export class AgentManager {
       // Only a Factory thread waits here, so any other turn keeps its ordering.
       if (this.factoryAdmissionApplies(agentId))
         await this.admitFactoryTurn(agent, prompt, options);
+      // Finish all asynchronous preparation before handing off the prompt.
       // Only a due refresh waits, so a turn with nothing to refresh keeps its ordering.
       if (this.skillRefreshDue(agent)) await this.refreshSkillsBeforeTurn(agent);
-      handOff = this.handOff(agentId, prompt, options);
+      handOff = this.handOffPendingTurn(agentId, pendingRun, prompt, options);
       const result = await this.startTurnWithOwedContext(agent, handOff.prompt, handOff.options);
       handOff.accepted();
       if (pendingRun.settled) {
@@ -12355,6 +12384,11 @@ export class AgentManager {
       }
       return { turnId: result.turnId, ownerCommands: handOff.delivered };
     } catch (error) {
+      if (error instanceof StartCanceledError && agent.config.importHold) {
+        // The canceled start was the owner's turn. Descendants of the request cannot reuse it.
+        const permit = this.unusedOwnerPermit(agentId);
+        if (permit) permit.turnUsed = true;
+      }
       const visibleError = this.acceptanceStartError(agentId, error);
       // A stale session never took the prompt, and the caller starts the same run again on
       // a fresh session: the delivery is still to be made.
@@ -12362,27 +12396,15 @@ export class AgentManager {
       if (pendingRun.settled) {
         throw visibleError;
       }
-      if (isStaleProviderSessionError(error)) {
+      if (isStaleProviderSessionError(error) || isSessionHostFrameTooLargeError(error)) {
+        // Retry a stale session or retain an oversized prompt in its composer.
         this.runs.settleForegroundStart(pendingRun, {
           status: "failed",
           error: visibleError instanceof Error ? visibleError.message : "Failed to start turn",
+          cause: visibleError,
         });
-        agent.pendingReplacement = false;
-        if (!agent.activeForegroundTurnId) agent.lifecycle = "idle";
         this.runs.settleForegroundRun(agentId, pendingRun.token);
         throw visibleError;
-      }
-      agent.pendingReplacement = false;
-      if (isSessionHostFrameTooLargeError(error)) {
-        // Refused before anything was sent, so no turn exists to fail and the attempt stays in
-        // the composer or queue that submitted it. The caller shows the reason there, once.
-        this.runs.settleForegroundStart(pendingRun, { status: "failed", error: error.message });
-        try {
-          this.finalizeForegroundTurn(agent);
-        } finally {
-          this.runs.settleForegroundRun(agentId, pendingRun.token);
-        }
-        throw error;
       }
       const errorMsg =
         visibleError instanceof Error ? visibleError.message : "Failed to start turn";
@@ -12399,19 +12421,36 @@ export class AgentManager {
             messageId: options.clientMessageId,
           });
         }
-        await this.handleStreamEvent(agent, {
-          type: "turn_failed",
-          provider: agent.provider,
-          error: errorMsg,
-          code: providerStartFailureCode(error, errorMsg),
-        });
-        this.finalizeForegroundTurn(agent);
+        if (!(error instanceof StartCanceledError)) {
+          await this.handleStreamEvent(
+            agent,
+            {
+              type: "turn_failed",
+              provider: agent.provider,
+              error: errorMsg,
+              code: providerStartFailureCode(error, errorMsg),
+            },
+            { failedStart: pendingRun },
+          );
+        }
       } finally {
         // A steer waiting on this start is released only once the run is cleared.
         this.runs.settleForegroundRun(agentId, pendingRun.token);
       }
       throw visibleError;
     }
+  }
+
+  private handOffPendingTurn(
+    agentId: string,
+    run: PendingForegroundRun,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): OwnerCommandHandOff<AgentRunOptions> {
+    if (run.settled || run.cancelRequested) throw new StartCanceledError(agentId);
+    const handOff = this.handOff(agentId, prompt, options);
+    run.handedOff = true;
+    return handOff;
   }
 
   private acceptanceStartError(agentId: string, error: unknown): unknown {
@@ -12462,8 +12501,23 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): AsyncGenerator<AgentStreamEvent> {
+    return this.reserveForegroundTurn(agentId, prompt, options);
+  }
+
+  private shouldWaitForRuntimeCollection(agentId: string): boolean {
+    return this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && !!this.registry);
+  }
+
+  private reserveForegroundTurn(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+    hold?: ReplacementHold,
+  ): AsyncGenerator<AgentStreamEvent> {
     this.assertAcceptingAgentRegistrations();
-    if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
+    // A held runtime fails the collector's final eligibility check. Only ordinary
+    // sends may defer reservation until after the collector has finished.
+    if (!hold && this.shouldWaitForRuntimeCollection(agentId))
       return this.streamAfterRuntimeCollection(agentId, prompt, options);
     const existingAgent = this.requireSessionAgent(agentId);
     this.assertNotAutomaticallyClosing(agentId);
@@ -12489,7 +12543,11 @@ export class AgentManager {
       },
       "agent.manager.stream.request",
     );
-    if (existingAgent.activeForegroundTurnId || this.runs.hasRun(agentId)) {
+    if (
+      existingAgent.activeForegroundTurnId ||
+      this.runs.hasRun(agentId) ||
+      this.replacementHolds.get(existingAgent) !== hold
+    ) {
       this.logger.trace(
         {
           agentId,
@@ -12505,8 +12563,8 @@ export class AgentManager {
     }
 
     const pendingRun = this.runs.createPendingRun(agentId);
+    hold?.bind(pendingRun);
     const agent = existingAgent;
-    const isReplacement = agent.pendingReplacement;
     agent.lastError = undefined;
     if (!options?.automaticRecoveryPermit) this.stoppedRestartContinuations.delete(agentId);
 
@@ -12522,9 +12580,8 @@ export class AgentManager {
       });
       turnId = started.turnId;
 
-      if (isReplacement) {
-        agent.pendingReplacement = false;
-      }
+      if (pendingRun.settled) throw new StartCanceledError(agentId);
+      if (hold) this.releaseHold(agent, hold);
       const turnStartedAt = new Date();
       this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
       agent.activeForegroundTurnId = turnId;
@@ -12618,17 +12675,6 @@ export class AgentManager {
     }
     mutableAgent.activeForegroundTurnId = null;
     this.applyActiveTurnTerminal(mutableAgent, turnId);
-    const terminalError = mutableAgent.lastError;
-    const shouldHoldBusyForReplacement = mutableAgent.pendingReplacement && !terminalError;
-    let nextLifecycle: "running" | "error" | "idle";
-    if (shouldHoldBusyForReplacement) {
-      nextLifecycle = "running";
-    } else if (terminalError) {
-      nextLifecycle = "error";
-    } else {
-      nextLifecycle = "idle";
-    }
-    mutableAgent.lifecycle = nextLifecycle;
     const persistenceHandle =
       mutableAgent.session.describePersistence() ??
       (mutableAgent.runtimeInfo?.sessionId
@@ -12647,14 +12693,38 @@ export class AgentManager {
         sessionId: mutableAgent.persistence?.sessionId ?? undefined,
         turnId,
         lifecycle: mutableAgent.lifecycle,
-        terminalError,
+        terminalError: mutableAgent.lastError,
         pendingReplacement: mutableAgent.pendingReplacement,
       },
       "agent.manager.finalize",
     );
-    if (!shouldHoldBusyForReplacement) {
-      this.touchUpdatedAt(mutableAgent);
-      this.emitState(mutableAgent);
+    this.settleLifecycle(agent);
+  }
+
+  private settleLifecycle(agent: ActiveManagedAgent): void {
+    if (this.agents.get(agent.id) !== agent || this.replacementHolds.has(agent)) return;
+    if (this.runs.hasRun(agent.id) || agent.activeForegroundTurnId || agent.activeTurnId) {
+      // Keep the internal busy state. The remaining turn owns the next publication.
+      agent.lifecycle = "running";
+      return;
+    }
+    agent.lifecycle = agent.lastError ? "error" : "idle";
+    this.touchUpdatedAt(agent);
+    this.emitState(agent);
+  }
+
+  private onRunCleared(agentId: string, run: TrackedAgentRun): void {
+    if (run.kind !== "foreground") return;
+    const agent = this.agents.get(agentId);
+    if (!agent) return;
+    const hold = this.replacementHolds.get(agent);
+    const released = hold?.run === run && this.releaseHold(agent, hold);
+    // Accepted turns settle after their active IDs are cleared. Idle release and
+    // rewind also use pending reservations, but neither represents a failed start.
+    if (run.start.status === "failed") {
+      this.finalizeForegroundTurn(agent);
+    } else if (released || (run.start.status === "pending" && run.cancelRequested)) {
+      this.settleLifecycle(agent);
     }
   }
 
@@ -12697,18 +12767,7 @@ export class AgentManager {
     const agent = this.requireSessionAgent(agentId);
     // An undeliverable prompt must not cancel the turn it would replace.
     agent.session.assertPromptFits?.(prompt, options);
-    agent.pendingReplacement = true;
-    agent.lifecycle = "running";
-    this.touchUpdatedAt(agent);
-    this.emitState(agent);
-
-    try {
-      await this.cancelAgentRunBefore(agentId, "replace");
-      return this.streamAgent(agentId, prompt, options);
-    } catch (error) {
-      this.endFailedReplacement(agentId, error);
-      throw error;
-    }
+    return this.replaceForegroundTurn(agent, prompt, options);
   }
 
   async steerAgentRun(
@@ -12834,12 +12893,7 @@ export class AgentManager {
     this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
     return {
       status: "replaced",
-      iterator: await this.replaceAdmittedForegroundTurn(
-        agent,
-        expectedTurnId,
-        prompt,
-        stripSteerOptions(options),
-      ),
+      iterator: await this.replaceForegroundTurn(agent, prompt, stripSteerOptions(options)),
     };
   }
 
@@ -12902,39 +12956,47 @@ export class AgentManager {
     }
   }
 
-  private async replaceAdmittedForegroundTurn(
+  private releaseHold(agent: ActiveManagedAgent, hold: ReplacementHold): boolean {
+    if (this.replacementHolds.get(agent)?.id !== hold.id) return false;
+    this.replacementHolds.delete(agent);
+    agent.pendingReplacement = false;
+    hold.end();
+    return true;
+  }
+
+  private requestStartCancellation(agentId: string): void {
+    const run = this.runs.getPendingRun(agentId);
+    if (run?.start.status === "pending") run.cancelRequested = true;
+  }
+
+  private async replaceForegroundTurn(
     agent: ActiveManagedAgent,
-    expectedTurnId: string,
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): Promise<AsyncGenerator<AgentStreamEvent>> {
-    this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
+    const hold = new ReplacementHold();
+    // Claim before waiting for the mutation lane. A suspended start can resume first.
+    this.requestStartCancellation(agent.id);
+    this.replacementHolds.get(agent)?.end();
+    this.replacementHolds.set(agent, hold);
     agent.pendingReplacement = true;
-    agent.lifecycle = "running";
-    this.touchUpdatedAt(agent);
-    this.emitState(agent);
-
     try {
+      agent.lifecycle = "running";
+      this.touchUpdatedAt(agent);
+      this.emitState(agent);
       await this.cancelAgentRunBefore(agent.id, "replace");
-      return this.streamAgent(agent.id, prompt, options);
+      if (this.agents.get(agent.id) !== agent || this.replacementHolds.get(agent) !== hold) {
+        throw new Error("Replacement superseded by Stop, closure or another replacement");
+      }
+      const iterator = this.reserveForegroundTurn(agent.id, prompt, options, hold);
+      if (!hold.run || this.runs.getRun(agent.id) !== hold.run) {
+        throw new Error("Replacement did not reserve its turn");
+      }
+      return iterator;
     } catch (error) {
-      this.endFailedReplacement(agent.id, error);
+      if (this.releaseHold(agent, hold)) this.settleLifecycle(agent);
       throw error;
     }
-  }
-
-  /**
-   * A replacement that did not reserve its new turn. When the account order held it, the owner's
-   * cancel already ran, so the thread is idle rather than running.
-   */
-  private endFailedReplacement(agentId: string, error: unknown): void {
-    const latest = this.agents.get(agentId);
-    if (!latest) return;
-    latest.pendingReplacement = false;
-    if (!isAccountOrderHoldError(error) || this.runs.hasRun(agentId)) return;
-    const idle = latest as unknown as ManagedAgentIdle;
-    idle.lifecycle = "idle";
-    this.emitState(idle);
   }
 
   private async recordAcceptedSteer(
@@ -12962,119 +13024,42 @@ export class AgentManager {
   }
 
   async waitForAgentRunStart(agentId: string, options?: WaitForAgentStartOptions): Promise<void> {
-    const snapshot = this.getAgent(agentId);
-    if (!snapshot) {
-      throw new Error(`Agent ${agentId} not found`);
-    }
-
-    const pendingRun = this.runs.getPendingRun(agentId);
-    if (
-      (snapshot.lifecycle === "running" || pendingRun?.start.status === "started") &&
-      !snapshot.pendingReplacement
-    ) {
-      return;
-    }
-
-    if (!snapshot.activeForegroundTurnId && !pendingRun && !snapshot.pendingReplacement) {
+    const agent = this.requireAgent(agentId);
+    const run = this.runs.getPendingRun(agentId);
+    const captured = run ?? this.replacementHolds.get(agent)?.reservation;
+    if (!captured) {
+      if (agent.lifecycle === "running") return;
       throw new Error(`Agent ${agentId} has no pending run`);
     }
-
-    if (options?.signal?.aborted) {
-      throw createAbortError(options.signal, "wait_for_agent_start aborted");
-    }
-
-    await new Promise<void>((resolvePromise, reject) => {
-      if (options?.signal?.aborted) {
-        reject(createAbortError(options.signal, "wait_for_agent_start aborted"));
-        return;
-      }
-
-      let unsubscribe: (() => void) | null = null;
-      let abortHandler: (() => void) | null = null;
-
-      const cleanup = () => {
-        if (unsubscribe) {
-          try {
-            unsubscribe();
-          } catch {
-            // ignore cleanup errors
-          }
-          unsubscribe = null;
-        }
-        if (abortHandler && options?.signal) {
-          try {
-            options.signal.removeEventListener("abort", abortHandler);
-          } catch {
-            // ignore cleanup errors
-          }
-          abortHandler = null;
-        }
-      };
-
-      const finishOk = () => {
-        cleanup();
-        resolvePromise();
-      };
-
-      const finishErr = (error: unknown) => {
-        cleanup();
-        reject(error);
-      };
-
-      if (options?.signal) {
-        abortHandler = () =>
-          finishErr(createAbortError(options.signal, "wait_for_agent_start aborted"));
-        options.signal.addEventListener("abort", abortHandler, { once: true });
-      }
-
-      const checkCurrentState = () => {
-        const current = this.getAgent(agentId);
-        if (!current) {
-          finishErr(new Error(`Agent ${agentId} not found`));
-          return true;
-        }
-
-        const currentPendingRun = this.runs.getPendingRun(agentId);
-        if (
-          (current.lifecycle === "running" || currentPendingRun?.start.status === "started") &&
-          !current.pendingReplacement
-        ) {
-          finishOk();
-          return true;
-        }
-
-        if (currentPendingRun?.start.status === "failed") {
-          finishErr(
-            new Error(currentPendingRun.start.error, { cause: currentPendingRun.start.cause }),
-          );
-          return true;
-        }
-
-        if (current.lifecycle === "error" && !currentPendingRun) {
-          finishErr(new Error(current.lastError ?? `Agent ${agentId} failed to start`));
-          return true;
-        }
-
-        if (!currentPendingRun && !current.activeForegroundTurnId && !current.pendingReplacement) {
-          finishErr(new Error(`Agent ${agentId} run finished before starting`));
-          return true;
-        }
-
-        return false;
-      };
-
-      unsubscribe = this.subscribe(
-        (event) => {
-          if (event.type !== "agent_state" || event.agent.id !== agentId) {
-            return;
-          }
-          checkCurrentState();
-        },
-        { agentId, replayState: false },
-      );
-
-      checkCurrentState();
+    if (run?.start.status === "started") return;
+    const signal = options?.signal;
+    if (signal?.aborted) throw createAbortError(signal, "wait_for_agent_start aborted");
+    const result = this.waitForCapturedStart(agentId, captured);
+    if (!signal) return result;
+    let abort!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      abort = () => reject(createAbortError(signal, "wait_for_agent_start aborted"));
+      signal.addEventListener("abort", abort, { once: true });
     });
+    try {
+      await Promise.race([result, aborted]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  private async waitForCapturedStart(
+    agentId: string,
+    captured: PendingForegroundRun | Promise<PendingForegroundRun | null>,
+  ): Promise<void> {
+    const run = await captured;
+    if (run) {
+      await run.startResult;
+      if (run.start.status === "started") return;
+      if (run.start.status === "failed")
+        throw new Error(run.start.error, { cause: run.start.cause });
+    }
+    throw new Error(`Agent ${agentId} run finished before starting`);
   }
 
   async respondToPermission(
@@ -13141,6 +13126,12 @@ export class AgentManager {
       return { status: "settled" };
     }
     if (options?.reason === "manual") {
+      this.requestStartCancellation(agentId);
+      const hold = controlled && this.replacementHolds.get(controlled);
+      if (controlled && hold && (!hold.run || this.runs.getRun(agentId) !== hold.run)) {
+        this.releaseHold(controlled, hold);
+        this.settleLifecycle(controlled);
+      }
       this.stoppedRestartContinuations.add(agentId);
       try {
         await this.messageQueueControl?.abandonRestartContinuation?.(agentId);
@@ -13212,16 +13203,28 @@ export class AgentManager {
     return true;
   }
 
+  private runToInterrupt(agent: ActiveManagedAgent): TrackedAgentRun | null {
+    const tracked = this.runs.getRun(agent.id);
+    if (tracked) return tracked;
+    // A consumer can return its iterator while the provider turn is still active.
+    // A hold alone, however, has no provider work to interrupt.
+    const turnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
+    if (agent.lifecycle !== "running" || (agent.pendingReplacement && !turnId)) return null;
+    return this.runs.trackAutonomousRun(agent.id, turnId);
+  }
+
   private async cancelAgentRunNow(agentId: string): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
-    const run =
-      this.runs.getRun(agentId) ??
-      (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
+    const run = this.runToInterrupt(agent);
     if (!run) {
       return { status: "not_running" };
     }
 
-    const interruptAcknowledged = await this.interruptSession(agent.session, agentId);
+    // A rewind can be in the provider without ever handing off a prompt.
+    const beforeDispatch = run.kind === "foreground" && run.purpose !== "rewind" && !run.handedOff;
+    this.requestStartCancellation(agentId);
+    const interruptAcknowledged =
+      beforeDispatch || (await this.interruptSession(agent.session, agentId));
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
       timeoutMs: interruptAcknowledged
@@ -13233,6 +13236,8 @@ export class AgentManager {
       return { status: settlement === "completed" ? "settled" : "refused" };
     }
 
+    if (settlement === "timed_out" && this.runs.getRun(agentId) !== run)
+      return { status: "settled" };
     const runTurnId = this.runs.getTurnId(agentId);
     if (settlement === "timed_out" && runTurnId) {
       this.logger.warn(
@@ -13254,11 +13259,6 @@ export class AgentManager {
         "cancelAgentRun: acknowledged pending turn still active after timeout, clearing it",
       );
       this.runs.settleForegroundRun(agentId, run.token);
-      if (!agent.pendingReplacement) {
-        agent.lifecycle = "idle";
-        this.touchUpdatedAt(agent);
-        this.emitState(agent);
-      }
     } else if (settlement === "timed_out" && run.kind === "autonomous") {
       this.logger.warn(
         { agentId, kind: run.kind },
@@ -14543,6 +14543,9 @@ export class AgentManager {
       turnId,
     }));
     this.runs.clearAgentRun(agent.id);
+    // The run callback cannot look up a retired agent. Also end any wait for a reservation.
+    const retiredHold = this.replacementHolds.get(agent);
+    if (retiredHold) this.releaseHold(agent, retiredHold);
     const running = agent.backgroundWork?.some((item) => item.status === "running");
     // Idle release and plain reopen preserve the activity time when no rows are running.
     if (running) this.touchUpdatedAt(agent);
@@ -15413,8 +15416,9 @@ export class AgentManager {
     event: AgentStreamEvent,
     options?: HandleStreamEventOptions,
   ): Promise<boolean> {
+    const { fromHistory, failedStart } = options ?? {};
     event = limitAgentStreamEventContent(event);
-    const identified = attachManagedTurnIdentity(agent, event, options?.fromHistory === true);
+    const identified = attachManagedTurnIdentity(agent, event, fromHistory === true);
     event = identified.event;
     const eventTurnId = identified.turnId;
     const isForegroundEvent = agent.activeForegroundTurnId === eventTurnId;
@@ -15422,7 +15426,7 @@ export class AgentManager {
     if (this.isFinalizedTurnEvent(agent, event, eventTurnId)) return false;
 
     // Only update timestamp for live events, not history replay
-    if (!options?.fromHistory) {
+    if (!fromHistory) {
       this.touchUpdatedAt(agent);
       if (this.agentStreamCoalescer.handle(agent.id, event)) {
         this.traceCoalescerBuffered(agent, event, eventTurnId);
@@ -15434,11 +15438,7 @@ export class AgentManager {
     let terminalDisposition: ActiveTurnTerminalDisposition = "untracked";
     const turnStartedAt = agent.activeTurnStartedAt;
     if (isTurnTerminalEvent(event)) {
-      terminalDisposition = this.applyActiveTurnTerminal(
-        agent,
-        eventTurnId,
-        options?.fromHistory === true,
-      );
+      terminalDisposition = this.applyActiveTurnTerminal(agent, eventTurnId, fromHistory === true);
     }
 
     const flags: StreamEventFlags = { shouldDispatchEvent: true, shouldNotifyWaiters: true };
@@ -15457,12 +15457,19 @@ export class AgentManager {
     if (dispatchPromise) {
       await dispatchPromise;
     }
+    if (failedStart?.settled) return false;
 
-    if (!options?.fromHistory) {
+    if (!fromHistory) {
       if (isTurnTerminalEvent(event)) {
         this.runs.settleTerminalRun(agent.id, eventTurnId);
         if (isForegroundEvent) {
           this.finalizeForegroundTurn(agent, eventTurnId);
+        } else if (
+          !failedStart &&
+          terminalDisposition !== "stale" &&
+          !agent.activeForegroundTurnId
+        ) {
+          this.settleLifecycle(agent);
         }
       }
 
@@ -15611,7 +15618,6 @@ export class AgentManager {
           agent,
           event,
           eventTurnId,
-          isForegroundEvent,
           terminalDisposition,
           turnStartedAt: params.turnStartedAt,
           options,
@@ -15632,7 +15638,6 @@ export class AgentManager {
           agent,
           event,
           eventTurnId,
-          isForegroundEvent,
           terminalDisposition,
           options,
         });
@@ -15714,12 +15719,11 @@ export class AgentManager {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "turn_completed" }>;
     eventTurnId: string | undefined;
-    isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
     turnStartedAt: Date | null;
     options: { fromHistory?: boolean } | undefined;
   }): void {
-    const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition } = params;
+    const { agent, event, eventTurnId, terminalDisposition } = params;
     this.logger.trace(
       {
         agentId: agent.id,
@@ -15756,15 +15760,6 @@ export class AgentManager {
       void this.accountQuotaGate?.recheckWaitingAgents(agent.provider);
       this.confirmCarriedSession(agent, event.usage);
     }
-    if (
-      !isForegroundEvent &&
-      !agent.activeForegroundTurnId &&
-      agent.lifecycle !== "idle" &&
-      !agent.pendingReplacement
-    ) {
-      (agent as ActiveManagedAgent).lifecycle = "idle";
-      this.emitState(agent);
-    }
     void this.refreshRuntimeInfo(agent);
   }
 
@@ -15775,7 +15770,7 @@ export class AgentManager {
     isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
     turnStartedAt: Date | null;
-    options: { fromHistory?: boolean } | undefined;
+    options: HandleStreamEventOptions | undefined;
   }): Promise<void> {
     const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition, options } = params;
     this.logger.warn(
@@ -15793,35 +15788,34 @@ export class AgentManager {
       },
       "handleStreamEvent: turn_failed",
     );
+    const { failedStart, fromHistory } = options ?? {};
     if (terminalDisposition === "stale") return;
-    if (!options?.fromHistory) {
+    if (!fromHistory) {
       this.manualQuotaOverrideAgents.delete(agent.id);
       this.reportRejectedSignIn(params);
     }
     // Awaited only for a usage limit: a wait on every failure lets a caller waiting for the turn
     // to start see it running before this failure has been recorded.
-    if (event.code === "quota_exhausted" && !options?.fromHistory) {
+    if (event.code === "quota_exhausted" && !fromHistory) {
       await this.holdForLiveUsageLimit(agent, event);
     }
     // A capacity refusal ends this turn, but the session can accept its next prompt.
     // Leave it eligible for ordinary idle-thread review on the next eligible tick.
     const unavailable = event.code === "provider_unavailable";
     await this.recordProviderLimitReview(agent, event, isForegroundEvent, options);
-    if (!isForegroundEvent && !agent.activeForegroundTurnId) {
-      agent.lifecycle = unavailable ? "idle" : "error";
-    }
-    agent.lastError = unavailable ? undefined : event.error;
+    // A timed-out failure still belongs in this session's history, but it must
+    // not change the next turn's state or resolve that turn's permissions.
+    if (failedStart && this.agents.get(agent.id) !== agent) return;
+    if (!failedStart?.settled) agent.lastError = unavailable ? undefined : event.error;
     await this.appendSystemErrorTimelineMessage(
       agent,
       event.provider,
       this.formatTurnFailedMessage(event),
       options,
     );
+    if (failedStart?.settled) return;
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Turn failed");
-    if (!options?.fromHistory) this.noteCarriedTurnFailure(agent, event);
-    if (!isForegroundEvent && !agent.activeForegroundTurnId) {
-      this.emitState(agent);
-    }
+    if (!fromHistory) this.noteCarriedTurnFailure(agent, event);
   }
 
   /** Holds the account when a live turn failed because its sign-in was rejected. */
@@ -15882,7 +15876,6 @@ export class AgentManager {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "turn_canceled" }>;
     eventTurnId: string | undefined;
-    isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
     options:
       | {
@@ -15890,7 +15883,7 @@ export class AgentManager {
         }
       | undefined;
   }): void {
-    const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition, options } = params;
+    const { agent, event, eventTurnId, terminalDisposition, options } = params;
     this.logger.trace(
       {
         agentId: agent.id,
@@ -15908,14 +15901,8 @@ export class AgentManager {
       this.manualQuotaOverrideAgents.delete(agent.id);
       this.carriedTurnOutput.delete(agent.id);
     }
-    if (!isForegroundEvent && !agent.activeForegroundTurnId && !agent.pendingReplacement) {
-      agent.lifecycle = "idle";
-    }
     agent.lastError = undefined;
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Interrupted");
-    if (!isForegroundEvent && !agent.activeForegroundTurnId) {
-      this.emitState(agent);
-    }
   }
 
   private onStreamTurnStarted(params: {

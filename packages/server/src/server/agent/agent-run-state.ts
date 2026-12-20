@@ -21,6 +21,10 @@ export interface PendingForegroundRun {
   readonly purpose: "turn" | "rewind" | "idle-release";
   stagedEvents: AgentStreamEvent[];
   start: ForegroundRunStart;
+  cancelRequested: boolean;
+  handedOff: boolean;
+  startResult: Promise<void>;
+  resolveStartResult: () => void;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
   settled: boolean;
@@ -46,6 +50,8 @@ export interface ForegroundRunAgentState {
 }
 
 export class AgentRunState {
+  constructor(private readonly onRunCleared?: (agentId: string, run: TrackedAgentRun) => void) {}
+
   private readonly runs = new Map<string, TrackedAgentRun>();
 
   private registerRun<T extends TrackedAgentRun>(agentId: string, run: T): T {
@@ -72,6 +78,7 @@ export class AgentRunState {
     start: Exclude<ForegroundRunStart, { status: "pending" }>,
   ): void {
     run.start = start;
+    run.resolveStartResult();
     if (start.status === "started") {
       run.resolveTurnStarted();
     }
@@ -248,6 +255,8 @@ export class AgentRunState {
   private clearRun(agentId: string, run: TrackedAgentRun): void {
     this.runs.delete(agentId);
     settleTrackedRun(run);
+    if (run.kind === "foreground") run.resolveStartResult();
+    this.onRunCleared?.(agentId, run);
   }
 }
 
@@ -313,6 +322,11 @@ export class ForegroundTurnStream {
 function createPendingForegroundRun(
   purpose: PendingForegroundRun["purpose"],
 ): PendingForegroundRun {
+  // Senders need failures immediately. Steer admission still waits for failed runs to clear.
+  let resolveStartResult!: () => void;
+  const startResult = new Promise<void>((resolve) => {
+    resolveStartResult = resolve;
+  });
   let resolveTurnStarted!: () => void;
   const turnStartedPromise = new Promise<void>((resolvePromise) => {
     resolveTurnStarted = resolvePromise;
@@ -322,6 +336,10 @@ function createPendingForegroundRun(
     kind: "foreground",
     purpose,
     start: { status: "pending" },
+    cancelRequested: false,
+    handedOff: false,
+    startResult,
+    resolveStartResult,
     turnStartedPromise,
     resolveTurnStarted,
     stagedEvents: [],
