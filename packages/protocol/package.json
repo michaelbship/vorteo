@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/protocol",
-  "version": "26.12.1801",
+  "version": "26.12.1900",
   "description": "Vorteo shared protocol schemas and wire types",
   "license": "Apache-2.0",
   "files": [

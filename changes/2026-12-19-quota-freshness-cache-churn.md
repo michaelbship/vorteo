@@ -1,7 +1,0 @@
-### Fixes
-
-- Keep the Host quota cache intact instead of discarding it every few seconds, stop automated background refreshes from hammering rate-limited accounts, and stamp accurate per-account reading times so clients can display honest freshness.
-
-## Maintenance review
-
-Quota cache churn and reading timestamps: the installation settings coordinator reconciles every five seconds and invokes `provider.claude.upgrade_account.request` for each full sign-in account. `upgradeClaudeAccount` treated an already-upgraded account as a no-op, but `Session` unconditionally invalidated `ProviderUsageService` and triggered `refreshSettingsSnapshot`, discarding the two-minute usage list cache every five seconds and pushing accounts into repeated 429 back-off loops. `upgradeClaudeAccount` now returns `changed: boolean`, and `Session` invalidates the usage cache and refreshes snapshots only when an account was actually created or upgraded. In `ProviderUsageService`, only an explicit `userRefresh` bypasses rate-limit back-off (matching `minPollIntervalMs`), every available provider reading without its own `fetchedAt` (including `CodexQuotaProvider`) now receives its read timestamp before caching, and the list-level `fetchedAt` reports the newest available reading time rather than the assembly time when every reading was reused. Focused tests added in `create-account.test.ts`, `codex.test.ts`, `service.test.ts`, and `session.test.ts`. README unchanged. Not installed.
