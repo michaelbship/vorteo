@@ -31,12 +31,17 @@ export type KeptReason =
   | "not-pushed"
   | "archive-failed"
   | "check-failed"
-  | "no-lock";
+  | "no-lock"
+  | "already-running";
 
 export type ReleaseOutcome = { kind: "released" } | { kind: "kept"; reason: KeptReason };
 
 export interface ReleaseOptions extends AutoArchiveArchiveOptions {
   threadFoldersEnabled?: () => boolean;
+  // The same gate and setup stop every other teardown passes, so an untrusted checkout's
+  // teardown commands never run and setup scripts stop before the folder goes.
+  assertWorkspaceAutomationAllowed: (workspaceId: string) => Promise<void>;
+  stopWorkspaceSetup: (workspaceId: string) => Promise<void>;
 }
 
 export interface ReleaseDependencies {
@@ -58,7 +63,8 @@ const REQUEST_ID = "last-thread-archived";
 function isSameOrInside(child: string, parent: string): boolean {
   const resolvedChild = resolve(child);
   const resolvedParent = resolve(parent);
-  return resolvedChild === resolvedParent || resolvedChild.startsWith(resolvedParent + sep);
+  const prefix = resolvedParent.endsWith(sep) ? resolvedParent : resolvedParent + sep;
+  return resolvedChild === resolvedParent || resolvedChild.startsWith(prefix);
 }
 
 export function worksInside(
@@ -103,7 +109,11 @@ export async function checkWorktreeRecord(
     const retained = await options.listRetainedFactoryWorkspaces();
     if (
       retained.some(
-        (candidate) => candidate.workspaceId === workspaceId || candidate.cwd === workspace.cwd,
+        (candidate) =>
+          candidate.workspaceId === workspaceId ||
+          candidate.cwd === workspace.cwd ||
+          resolve(candidate.worktreeRoot ?? candidate.cwd) ===
+            resolve(workspace.worktreeRoot ?? workspace.cwd),
       )
     ) {
       return { kind: "kept", reason: "factory" };
@@ -115,28 +125,43 @@ export async function checkWorktreeRecord(
 // The release's own test: by record, by path, then by real path, so a folder reached through a
 // symbolic link counts. A path that cannot be resolved counts as inside, which keeps the worktree.
 async function threadsInside(
-  options: Pick<ReleaseOptions, "agentStorage">,
+  options: Pick<ReleaseOptions, "agentStorage" | "agentManager">,
   workspace: { workspaceId: string; cwd: string },
   realpathOf: ReleaseDependencies["realpath"],
 ): Promise<string[]> {
-  const records = await options.agentStorage.list();
+  // Stored threads, and live ones storage may not list yet.
+  const records: ThreadPlace[] = [
+    ...(await options.agentStorage.list()),
+    ...options.agentManager.listAgents().map((agent) => ({
+      id: agent.id,
+      cwd: agent.cwd,
+      workspaceId: agent.workspaceId,
+      archivedAt: null,
+      internal: agent.internal,
+    })),
+  ];
   let realWorktree: string | null;
   try {
     realWorktree = await realpathOf(workspace.cwd);
   } catch {
     realWorktree = null;
   }
-  const inside: string[] = [];
+  const inside = new Set<string>();
   for (const record of records) {
     if (await worksInsideByRealPath(record, workspace, realWorktree, realpathOf)) {
-      inside.push(record.id);
+      inside.add(record.id);
     }
   }
-  return inside;
+  return [...inside];
 }
 
+type ThreadPlace = Pick<
+  StoredAgentRecord,
+  "id" | "cwd" | "workspaceId" | "archivedAt" | "internal"
+>;
+
 async function worksInsideByRealPath(
-  record: StoredAgentRecord,
+  record: ThreadPlace,
   workspace: { workspaceId: string; cwd: string },
   realWorktree: string | null,
   realpathOf: ReleaseDependencies["realpath"],
@@ -167,14 +192,26 @@ export async function releaseWorktreeIfUnused(input: {
   log: Logger;
   deps?: ReleaseDependencies;
 }): Promise<ReleaseOutcome> {
-  const { workspaceId, log } = input;
+  const { workspaceId, options, log } = input;
+  // One release per record at a time; an overlapping one would archive a record restored meanwhile.
+  const running = releasesInFlight.get(options.agentStorage) ?? new Set<string>();
+  releasesInFlight.set(options.agentStorage, running);
+  if (running.has(workspaceId)) {
+    return kept("already-running", { workspaceId, log });
+  }
+  running.add(workspaceId);
   try {
     return await checkAndRelease(input);
   } catch (error) {
     log.warn({ err: error, workspaceId }, "Worktree kept: a check after the last thread failed");
     return kept("check-failed", { workspaceId, log });
+  } finally {
+    running.delete(workspaceId);
   }
 }
+
+// Keyed by the daemon's storage object, as the thread-archived listener is.
+const releasesInFlight = new WeakMap<object, Set<string>>();
 
 async function checkAndRelease(input: {
   workspaceId: string;
@@ -207,8 +244,13 @@ async function checkAndRelease(input: {
   if (ownership.allowed !== true) {
     return kept("not-vorteo-made", context);
   }
+  // Judge "inside" against the folder archiveByScope removes, not a subfolder record's cwd.
+  const worktree = {
+    workspaceId,
+    cwd: workspace.worktreeRoot ?? ownership.worktreePath ?? workspace.cwd,
+  };
 
-  if ((await threadsInside(options, workspace, deps.realpath)).length > 0) {
+  if ((await threadsInside(options, worktree, deps.realpath)).length > 0) {
     return kept("thread-inside", context);
   }
 
@@ -232,24 +274,29 @@ async function checkAndRelease(input: {
     return kept("not-pushed", context);
   }
 
-  // A thread may have started while git was read.
-  if ((await threadsInside(options, workspace, deps.realpath)).length > 0) {
+  // A thread may have started, or the rule been turned off, while git was read.
+  if ((await threadsInside(options, worktree, deps.realpath)).length > 0) {
     return kept("thread-inside", context);
   }
+  if (options.threadFoldersEnabled?.() !== true) {
+    return kept("feature-off", context);
+  }
 
-  return archiveWorktree({ workspace, options, log, deps });
+  return archiveWorktree({ workspace, worktree, options, log, deps });
 }
 
 async function archiveWorktree(input: {
   workspace: ActiveWorkspaceRef;
+  worktree: { workspaceId: string; cwd: string };
   options: ReleaseOptions;
   log: Logger;
   deps: ReleaseDependencies;
 }): Promise<ReleaseOutcome> {
-  const { workspace, options, log, deps } = input;
+  const { workspace, worktree, options, log, deps } = input;
   const { workspaceId, cwd } = workspace;
+  let archivedWorkspaceIds: readonly string[];
   try {
-    await deps.archiveByScope(
+    ({ archivedWorkspaceIds } = await deps.archiveByScope(
       {
         paseoHome: options.paseoHome,
         paseoWorktreesBaseRoot: options.paseoWorktreesBaseRoot,
@@ -273,6 +320,8 @@ async function archiveWorktree(input: {
             },
             workspaceIdToKill,
           ),
+        assertWorkspaceAutomationAllowed: options.assertWorkspaceAutomationAllowed,
+        stopWorkspaceSetup: options.stopWorkspaceSetup,
         workspaceLock: options.workspaceLock,
         sessionLogger: log,
       },
@@ -281,19 +330,23 @@ async function archiveWorktree(input: {
         requestId: REQUEST_ID,
         // Runs under the record's lifecycle lock, immediately before teardown.
         assertNoThreads: async () => {
-          const inside = await threadsInside(options, workspace, deps.realpath);
+          const inside = await threadsInside(options, worktree, deps.realpath);
           if (inside.length > 0) {
             throw new WorkspaceNotEmptyError(workspaceId, inside);
           }
         },
       },
-    );
+    ));
   } catch (error) {
     if (error instanceof WorkspaceNotEmptyError) {
       return kept("thread-inside", { workspaceId, log });
     }
     log.warn({ err: error, workspaceId, cwd }, "Worktree kept: archive after last thread failed");
     return kept("archive-failed", { workspaceId, log });
+  }
+  // An archive that found no active record (archived meanwhile) archived nothing.
+  if (!archivedWorkspaceIds.includes(workspaceId)) {
+    return kept("not-found", { workspaceId, log });
   }
   log.info({ workspaceId, cwd }, "Archived worktree after its last thread was archived");
   return { kind: "released" };

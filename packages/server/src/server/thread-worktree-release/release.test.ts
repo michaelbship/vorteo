@@ -10,6 +10,7 @@ import type {
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 import {
   releaseWorktreeIfUnused,
+  worksInside,
   type ReleaseDependencies,
   type ReleaseOptions,
   type ReleaseOutcome,
@@ -93,6 +94,7 @@ interface HarnessInput {
   ownershipAllowed?: boolean;
   realpath?: (path: string) => Promise<string>;
   archiveByScope?: () => Promise<ArchiveResult>;
+  liveAgents?: Array<{ id: string; cwd: string; workspaceId?: string; internal: boolean }>;
 }
 
 function createHarness(input: HarnessInput = {}) {
@@ -116,7 +118,11 @@ function createHarness(input: HarnessInput = {}) {
     daemonConfigStore: {} as ReleaseOptions["daemonConfigStore"],
     workspaceGitService: { getSnapshot } as unknown as ReleaseOptions["workspaceGitService"],
     github: {} as ReleaseOptions["github"],
-    agentManager: {} as ReleaseOptions["agentManager"],
+    agentManager: {
+      listAgents: vi.fn(() => input.liveAgents ?? []),
+    } as unknown as ReleaseOptions["agentManager"],
+    assertWorkspaceAutomationAllowed: vi.fn(async () => undefined),
+    stopWorkspaceSetup: vi.fn(async () => undefined),
     agentStorage: { list } as unknown as ReleaseOptions["agentStorage"],
     terminalManager: {} as ReleaseOptions["terminalManager"],
     findWorkspaceIdForCwd: vi.fn(async () => null),
@@ -279,6 +285,17 @@ describe("releaseWorktreeIfUnused", () => {
     );
   });
 
+  test("K5b: a Factory record with another cwd in the same worktree root keeps it", async () => {
+    await expectKept(
+      {
+        retainedFactory: [
+          createWorkspace({ workspaceId: "ws-factory", cwd: `${CWD}/sub`, worktreeRoot: CWD }),
+        ],
+      },
+      "factory",
+    );
+  });
+
   test("K6a: a worktree whose git state cannot be read is kept", async () => {
     await expectKept(
       {
@@ -387,6 +404,93 @@ describe("releaseWorktreeIfUnused", () => {
 
   test("X2: without the record's lifecycle lock the worktree is kept", async () => {
     await expectKept({ workspaceLock: null }, "no-lock");
+  });
+
+  test("K3h: a live thread that storage does not list yet keeps the worktree", async () => {
+    await expectKept(
+      { liveAgents: [{ id: "live-new", cwd: CWD, workspaceId: WORKSPACE_ID, internal: false }] },
+      "thread-inside",
+    );
+  });
+
+  test("K3i: a thread in another subfolder of the worktree keeps it when the record's cwd is a subfolder", async () => {
+    await expectKept(
+      {
+        workspaces: [createWorkspace({ cwd: `${CWD}/apps/web`, worktreeRoot: CWD })],
+        records: [createRecord({ id: "api", workspaceId: "ws-other", cwd: `${CWD}/packages/api` })],
+      },
+      "thread-inside",
+    );
+  });
+
+  test("X3: the release passes the automation gate to the archive", async () => {
+    const harness = createHarness();
+    await run(harness);
+    const dependencies = harness.archiveByScope.mock.calls[0]?.[0] as
+      | { assertWorkspaceAutomationAllowed?: unknown }
+      | undefined;
+    expect(dependencies?.assertWorkspaceAutomationAllowed).toBe(
+      harness.options.assertWorkspaceAutomationAllowed,
+    );
+  });
+
+  test("X4: the release passes the setup stop to the archive", async () => {
+    const harness = createHarness();
+    await run(harness);
+    const dependencies = harness.archiveByScope.mock.calls[0]?.[0] as
+      | { stopWorkspaceSetup?: unknown }
+      | undefined;
+    expect(dependencies?.stopWorkspaceSetup).toBe(harness.options.stopWorkspaceSetup);
+  });
+
+  test("X5: a second release of the same record while one runs is kept", async () => {
+    let releaseGitRead: () => void = () => undefined;
+    const gitRead = new Promise<void>((resolveGitRead) => {
+      releaseGitRead = resolveGitRead;
+    });
+    const harness = createHarness({
+      getSnapshot: async () => {
+        await gitRead;
+        return createSnapshot();
+      },
+    });
+    const first = run(harness);
+    const second = run(harness);
+    releaseGitRead();
+    expect(await second).toEqual({ kind: "kept", reason: "already-running" });
+    expect(await first).toEqual({ kind: "released" });
+    expect(harness.archiveByScope).toHaveBeenCalledTimes(1);
+  });
+
+  test("X6: an archive that archived no record reports the record not found", async () => {
+    const harness = createHarness({
+      archiveByScope: async () => ({
+        archivedAgentIds: [],
+        archivedWorkspaceIds: [],
+        removedDirectory: false,
+      }),
+    });
+    expect(await run(harness)).toEqual({ kind: "kept", reason: "not-found" });
+  });
+
+  test("X7: every folder is inside a worktree at the filesystem root", () => {
+    expect(worksInside({ cwd: "/foo", archivedAt: null }, { workspaceId: "ws", cwd: "/" })).toBe(
+      true,
+    );
+  });
+
+  test("X8: the rule turned off while git is read keeps the worktree", async () => {
+    let enabled = true;
+    await expectKept(
+      {
+        threadFoldersEnabled: () => enabled,
+        getSnapshot: async () => {
+          enabled = false;
+          return createSnapshot();
+        },
+      },
+      "feature-off",
+    );
   });
 
   test("X1: a failed read before git is checked keeps the worktree and still resolves", async () => {
