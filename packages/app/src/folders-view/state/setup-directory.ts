@@ -27,17 +27,25 @@ interface SetupAuthority {
 
 interface SetupAttempts {
   serverIds: readonly string[];
-  setup: (serverId: string) => void;
+  /** False when the set-up write was refused locally; the refusal is already logged. */
+  setup: (serverId: string) => boolean;
+  /**
+   * The one place a daemon's failed set-up is reported, once: `error` is undefined for a
+   * refused write and the thrown value otherwise.
+   */
   onError: (serverId: string, error: unknown) => void;
 }
 
 export function runSetupForDaemons({ serverIds, setup, onError }: SetupAttempts): void {
   for (const serverId of serverIds) {
+    let done: boolean;
     try {
-      setup(serverId);
+      done = setup(serverId);
     } catch (error) {
       onError(serverId, error);
+      continue;
     }
+    if (!done) onError(serverId, undefined);
   }
 }
 
