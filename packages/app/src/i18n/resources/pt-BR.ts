@@ -3152,6 +3152,7 @@ export const ptBR: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "Tema",
         accessibilityLabel: "Tema: {{value}}",

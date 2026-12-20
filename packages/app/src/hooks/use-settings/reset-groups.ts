@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { LAYOUT_SETTING_KEYS } from "@/layout-settings/registry";
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "./storage";
 
 /**
@@ -18,7 +19,8 @@ export const SETTINGS_RESET_GROUPS = {
     title: "fonts",
     keys: ["uiFontFamily", "monoFontFamily", "uiBaseFontSize", "contentFontSize", "codeFontSize"],
   },
-  layout: { title: "layout", keys: ["contentMaxWidth"] },
+  // Reset leaves the layout settings not set, which returns each to what the theme suggests.
+  layout: { title: "layout", keys: ["contentMaxWidth", ...LAYOUT_SETTING_KEYS] },
   // Titled after its section heading, Appearance > Sidebar.
   statusLine: { title: "sidebar", keys: ["workspaceStatusLine"] },
   syntax: { title: "syntax highlighting", keys: ["syntaxTheme"] },

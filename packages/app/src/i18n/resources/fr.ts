@@ -3150,6 +3150,7 @@ export const fr: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "Thème",
         accessibilityLabel: "Thème : {{value}}",

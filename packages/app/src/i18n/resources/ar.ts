@@ -3130,6 +3130,7 @@ export const ar: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "سمة",
         accessibilityLabel: "الموضوع:{{value}}",

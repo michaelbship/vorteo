@@ -49,6 +49,7 @@ import { clearDataSaverOverride, useDataSaver, useDataSaverOverride } from "@/ne
 import { ThemePreviewGrid } from "./theme-preview-grid";
 import { AppearancePreview } from "./appearance-preview";
 import { ResetGroupButton } from "./reset-group-button";
+import { LayoutSettingRows } from "./layout-setting-rows";
 import { BrowserTitleBarRow } from "./browser-title-bar-row";
 
 // ---------------------------------------------------------------------------
@@ -684,6 +685,7 @@ export function AppearanceSection() {
               <BrowserTitleBarRow />
             </View>
           ) : null}
+          <LayoutSettingRows />
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.statusLine.title")} trailing={statusLineReset}>

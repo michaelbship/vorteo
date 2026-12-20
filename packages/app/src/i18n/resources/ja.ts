@@ -3105,6 +3105,7 @@ export const ja: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "テーマ",
         accessibilityLabel: "テーマ: {{value}}",

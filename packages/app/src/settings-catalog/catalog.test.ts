@@ -38,6 +38,7 @@ const PANE_SOURCES: Record<string, readonly string[]> = {
   "appearance.appearance": [
     "screens/settings/appearance/appearance-section.tsx",
     "screens/settings/appearance/browser-title-bar-row.tsx",
+    "screens/settings/appearance/layout-setting-rows.tsx",
   ],
   "environments.environments": [
     "screens/settings/host-appearance-section.tsx",

@@ -3090,6 +3090,7 @@ export const ko: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "테마",
         accessibilityLabel: "테마: {{value}}",

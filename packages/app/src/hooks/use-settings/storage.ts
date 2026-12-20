@@ -20,6 +20,13 @@ import {
 } from "@/components/sidebar/display-preferences/row-items";
 import { isNative } from "@/constants/platform";
 import {
+  LAYOUT_SETTINGS,
+  LAYOUT_SETTING_KEYS,
+  UNSET_LAYOUT_SETTINGS,
+  type LayoutSettingKey,
+  type LayoutSettingValues,
+} from "@/layout-settings/registry";
+import {
   DEFAULT_CONTENT_MAX_WIDTH,
   FONT_SIZE,
   PLUGIN_THEME_PREFERENCE,
@@ -106,7 +113,7 @@ export interface PluginThemeSnapshot {
   daemonVersion?: string | null;
 }
 
-export interface AppSettings {
+export interface AppSettings extends LayoutSettingValues {
   workspaceDefaults: WorkspaceDefaults;
   /**
    * Offer an existing workspace already working on a new chat's subject instead of creating
@@ -197,6 +204,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   contentFontSize: DEFAULT_CONTENT_FONT_SIZE,
   codeFontSize: DEFAULT_CODE_FONT_SIZE,
   contentMaxWidth: null,
+  ...UNSET_LAYOUT_SETTINGS,
   threadTextWidth: null,
   threadCardsWidth: 440,
   syntaxTheme: "one",
@@ -230,6 +238,15 @@ function clampedNumber(min: number, max: number) {
     .transform((value) => parseClampedFontSize(value, { min, max }))
     .pipe(z.number());
 }
+
+/**
+ * The layout settings as stored: each one of its words, or null. Anything else reads as not set.
+ * Built from the registry, so a setting registered there is stored without a line here. The
+ * entries are built in a loop, which loses the per-key types; the cast states them again.
+ */
+const layoutSettingShape = Object.fromEntries(
+  LAYOUT_SETTING_KEYS.map((key) => [key, z.enum(LAYOUT_SETTINGS[key]).nullable().catch(null)]),
+) as unknown as { [K in LayoutSettingKey]: z.ZodType<LayoutSettingValues[K]> };
 
 function sanitizedFontFamily() {
   return z.unknown().transform(sanitizeFontFamily).pipe(z.string());
@@ -314,6 +331,7 @@ const StoredAppSettingsSchema = z
       .null()
       .or(clampedNumber(MIN_CONTENT_MAX_WIDTH, MAX_CONTENT_MAX_WIDTH))
       .catch(null),
+    ...layoutSettingShape,
     threadTextWidth: z.null().or(clampedNumber(320, 1600)).catch(null),
     threadCardsWidth: clampedNumber(220, 760).catch(440),
     syntaxTheme: z.string().refine(isSyntaxThemeId).catch("one"),

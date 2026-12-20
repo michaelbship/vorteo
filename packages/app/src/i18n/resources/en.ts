@@ -3884,6 +3884,7 @@ export const en = {
         codeSizeHint: "Used for code, diffs, and terminal output",
         codeSizeAccessibility: "Code font size",
       },
+      layoutSettings: {},
       layout: {
         title: "Layout",
         contentWidth: "Content width",

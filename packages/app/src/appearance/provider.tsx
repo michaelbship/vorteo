@@ -48,6 +48,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { applyAppearance, applyContributedTheme } from "./apply";
 import type { AppearanceId } from "@/styles/appearance-catalog";
 import { AppearanceSystemBars } from "./system-bars";
+import { LayoutStartupSettingsProvider } from "@/layout-settings/use-layout-setting";
 
 interface ContributedThemes {
   options: PluginThemeOption[];
@@ -147,6 +148,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     isWeb ? readInitialWebAppSettings() : null,
   );
   const effectiveSettings = isLoading && initialWebSettings ? initialWebSettings : settings;
+  // Layout readers take this device's values from the same startup copy until the stored
+  // settings load, so the first frame's layout matches the one drawn after the load.
+  const startupSettings = isLoading ? initialWebSettings : null;
 
   useEffect(() => applyVortonWeb(touch), [touch]);
   const compact = useIsCompactFormFactor();
@@ -336,9 +340,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     <ThemePreviewActiveContext.Provider value={preview !== null || previewApplied}>
       <ThemePreviewContext.Provider value={setPreview}>
         <ContributedThemesContext.Provider value={value}>
-          <AppearanceSystemBars />
-          {children}
-          <BootHandoff />
+          <LayoutStartupSettingsProvider value={startupSettings}>
+            <AppearanceSystemBars />
+            {children}
+            <BootHandoff />
+          </LayoutStartupSettingsProvider>
         </ContributedThemesContext.Provider>
       </ThemePreviewContext.Provider>
     </ThemePreviewActiveContext.Provider>

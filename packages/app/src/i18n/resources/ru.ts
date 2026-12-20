@@ -3133,6 +3133,7 @@ export const ru: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "Тема",
         accessibilityLabel: "Тема: {{value}}",

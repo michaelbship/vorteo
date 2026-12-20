@@ -3129,6 +3129,7 @@ export const zhCN: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "主题",
         accessibilityLabel: "主题：{{value}}",
