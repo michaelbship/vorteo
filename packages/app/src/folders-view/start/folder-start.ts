@@ -56,7 +56,12 @@ export type FolderStartRequest =
   /** Folder mode resolved no place and the sheet has no directory: nothing is sent. */
   | { route: "needs-directory" }
   /** The sheet opened in folder mode and folder mode is gone: nothing is sent unfiled. */
-  | { route: "folder-mode-lost" };
+  | { route: "folder-mode-lost" }
+  /**
+   * The sidebar still has edits to send, perhaps the folder itself: a label must not name a
+   * folder the Host has not stored yet, so nothing is sent until they are.
+   */
+  | { route: "folders-saving" };
 
 /**
  * How the start sheet creates what it sends. In folder mode a thread is filed by its label, so the
@@ -76,11 +81,14 @@ export function planFolderStart(input: {
   attempt?: number;
   /** The sheet opened in folder mode and folder mode no longer holds. */
   folderModeLost?: boolean;
+  /** The sidebar has edits it has not sent to its Host yet. */
+  sidebarSaving?: boolean;
 }): FolderStartRequest {
   const { start, launch } = input;
   if (launch === "terminal") return { route: "today" };
   if (input.folderModeLost) return { route: "folder-mode-lost" };
   if (start === null) return { route: "today" };
+  if (input.sidebarSaving) return { route: "folders-saving" };
   if (launch === "related") return { route: "existing-workspace", labels: start.labels };
   if (input.createsWorktree) return { route: "create-workspace", labels: start.labels };
   const cwd = start.place.place?.path ?? input.sheetDirectory;
