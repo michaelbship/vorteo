@@ -1097,6 +1097,44 @@ describe("ClaudeAgentSession features", () => {
     expect(await launchOptions(undefined)).toEqual(["Bash"]);
   });
 
+  test("hides and redirects AskUserQuestion when the internal Paseo MCP server is attached", async () => {
+    const { queryFactory } = createQueryMock();
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      mcpServers: {
+        paseo: {
+          type: "http",
+          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+        },
+      },
+    });
+
+    await (
+      session as unknown as {
+        ensureQuery(): Promise<unknown>;
+      }
+    ).ensureQuery();
+
+    const options = queryFactory.mock.calls[0]?.[0].options;
+    expect(options?.disallowedTools).toContain("AskUserQuestion");
+    const permissionResult = await options?.canUseTool?.(
+      "AskUserQuestion",
+      { questions: [{ question: "Proceed?" }] },
+      { signal: new AbortController().signal, toolUseID: "tu-ask" },
+    );
+    expect(permissionResult).toEqual({
+      behavior: "deny",
+      message: expect.stringContaining("update_questions"),
+    });
+    await session.close();
+  });
+
   test("passes extra Claude Code CLI arguments to the SDK", async () => {
     const { queryFactory, launches } = createQueryMock();
     const client = new ClaudeAgentClient({

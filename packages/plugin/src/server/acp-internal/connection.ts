@@ -1645,6 +1645,46 @@ class AcpRuntime {
     }
   }
 
+  private evaluatePermissionDeny(
+    request: RequestPermissionRequest,
+    presentation: AcpToolCallSnapshot,
+  ): RequestPermissionResponse | null {
+    for (const transformer of this.transformers) {
+      const decision = transformer.permission?.({
+        sessionId: this.options.boundarySessionId,
+        toolCall: presentation,
+        options: request.options,
+        mcpServerNames: this.mcpServerNames,
+      });
+      if (decision?.decision !== "deny") continue;
+      const rejectOption = this.selectDenyOption(request.options, decision.optionId);
+      return {
+        outcome: rejectOption
+          ? { outcome: "selected", optionId: rejectOption.optionId }
+          : { outcome: "cancelled" },
+        ...(decision.message ? { _meta: { reason: decision.message } } : {}),
+      };
+    }
+    return null;
+  }
+
+  private selectDenyOption(
+    options: RequestPermissionRequest["options"],
+    requestedOptionId: string | undefined,
+  ): RequestPermissionRequest["options"][number] | undefined {
+    if (requestedOptionId) {
+      const explicit = options.find(
+        (option) =>
+          option.optionId === requestedOptionId && permissionOptionBehavior(option) === "deny",
+      );
+      if (explicit) return explicit;
+    }
+    return (
+      options.find((option) => option.kind === "reject_once") ??
+      options.find((option) => option.kind === "reject_always")
+    );
+  }
+
   private async requestPermission(
     request: RequestPermissionRequest,
   ): Promise<RequestPermissionResponse> {
@@ -1652,6 +1692,9 @@ class AcpRuntime {
     if (this.closing || this.processFailed || this.activePrompt?.cancelling) {
       return { outcome: { outcome: "cancelled" } };
     }
+    const { presentation } = this.presentToolCall(request.toolCall);
+    const denied = this.evaluatePermissionDeny(request, presentation);
+    if (denied) return denied;
     if (
       this.autoAccept &&
       request.sessionId === this.nativeSessionId &&
@@ -1667,7 +1710,6 @@ class AcpRuntime {
       }
     }
     const permissionId = `permission:${request.toolCall.toolCallId}`;
-    const { presentation } = this.presentToolCall(request.toolCall);
     return new Promise((resolve) => {
       this.permissions.set(permissionId, { request, resolve, turnId: this.activePrompt?.turnId });
       if (this.activePrompt && !this.activePrompt.deferred) {

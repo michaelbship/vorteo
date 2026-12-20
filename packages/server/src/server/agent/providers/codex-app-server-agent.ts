@@ -101,6 +101,7 @@ import {
   type ResolveAgentDefaultModeInput,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
+import { hasInternalPaseoMcpServer } from "../runtime-mcp-config.js";
 import { ProviderQuotaExhaustedError } from "../quota-error.js";
 import { CodexResetCreditError, CodexResetCreditSession } from "./codex/reset-credits.js";
 import { CodexQuotaObservationSession } from "./codex/quota-observation.js";
@@ -6709,6 +6710,13 @@ export class CodexAppServerAgentSession implements AgentSession {
         multi_agent_v2: false,
       };
     }
+    if (hasInternalPaseoMcpServer(this.config)) {
+      delete configured["features.default_mode_request_user_input"];
+      configured.features = {
+        ...toObjectRecord(configured.features),
+        default_mode_request_user_input: false,
+      };
+    }
     if (this.skillFilter) {
       configured.skills = { ...toObjectRecord(configured.skills), config: this.skillFilter };
     }
@@ -8653,8 +8661,23 @@ export class CodexAppServerAgentSession implements AgentSession {
         questions: z.array(z.unknown()),
       })
       .parse(params);
-    const requestId = `permission-${parsed.itemId}`;
     const questions = normalizeCodexQuestionPrompts(parsed.questions);
+    if (hasInternalPaseoMcpServer(this.config)) {
+      const redirectMessage =
+        "Use the Paseo update_questions MCP tool instead of request_user_input so your question appears in Open questions.";
+      this.emitEvent({
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: mapCodexQuestionRequestToToolCall({
+          callId: parsed.itemId,
+          questions,
+          status: "failed",
+          error: { message: redirectMessage },
+        }),
+      });
+      return Promise.reject(new Error(redirectMessage));
+    }
+    const requestId = `permission-${parsed.itemId}`;
     const request: AgentPermissionRequest = {
       id: requestId,
       provider: CODEX_PROVIDER,

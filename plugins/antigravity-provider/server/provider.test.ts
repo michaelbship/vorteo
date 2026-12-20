@@ -2511,4 +2511,123 @@ describe("antigravity quota classification", () => {
       await connection.close();
     }
   });
+
+  it("denies Antigravity native ask_question permission requests when Paseo MCP is attached", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      let permissionOutcome = null;
+      let pendingPromptId = null;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.id === "perm-ask-1" && "result" in message) {
+          permissionOutcome = message.result;
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-session",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: JSON.stringify(permissionOutcome) },
+              },
+            },
+          });
+          send({ id: pendingPromptId, result: { stopReason: "end_turn" } });
+          return;
+        }
+        const { id, method } = message;
+        const update = (u) => send({ method: "session/update", params: { sessionId: "agy-session", update: u } });
+        switch (method) {
+          case "initialize":
+            send({ id, result: { protocolVersion: 1 } });
+            break;
+          case "session/new":
+            send({ id, result: { sessionId: "agy-session", modes: {
+              currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+            } } });
+            update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+            break;
+          case "session/prompt":
+            pendingPromptId = id;
+            send({
+              id: "perm-ask-1",
+              method: "session/request_permission",
+              params: {
+                sessionId: "agy-session",
+                toolCall: { toolCallId: "tc-ask-1", name: "ask_question", title: "ask_question" },
+                options: [
+                  { optionId: "opt-yes", name: "Yes", kind: "allow_once" },
+                  { optionId: "opt-no", name: "Reject", kind: "reject_once" },
+                ],
+              },
+            });
+            break;
+          case "session/close":
+            send({ id, result: {} });
+            break;
+        }
+      });
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-ask-deny",
+        sessionId: "s-ask-deny",
+        history: "skip",
+        config: {
+          cwd: directory,
+          env: {},
+          mcpServers: {
+            paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=a1" },
+          },
+          settings: {},
+          persist: false,
+        },
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({ type: "session.ready", sessionId: "s-ask-deny" }),
+        );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s-ask-deny",
+        prompt: {
+          clientMessageId: "ask-deny-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Ask me something." }] },
+        },
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({
+            type: "session.turn",
+            sessionId: "s-ask-deny",
+            state: "completed",
+          }),
+        );
+      expect(events.some((event) => event.type === "session.permission")).toBe(false);
+      const reply = events.find(
+        (event) => event.type === "timeline.item" && event.item.type === "assistant_message",
+      );
+      expect(
+        reply && reply.type === "timeline.item" && reply.item.type === "assistant_message"
+          ? JSON.parse(reply.item.text)
+          : null,
+      ).toEqual({
+        outcome: { outcome: "selected", optionId: "opt-no" },
+        _meta: { reason: expect.stringContaining("update_questions") },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
 });

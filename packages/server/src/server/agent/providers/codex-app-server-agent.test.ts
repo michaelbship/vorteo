@@ -5588,6 +5588,55 @@ describe("Codex app-server provider", () => {
     ]);
   });
 
+  test("disables default_mode_request_user_input and redirects request_user_input when Paseo MCP is attached", async () => {
+    const session = createSession({
+      mcpServers: {
+        paseo: {
+          type: "http",
+          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+        },
+      },
+    });
+    const threadConfig = (
+      session as unknown as { buildCodexInnerConfig(): Record<string, unknown> | null }
+    ).buildCodexInnerConfig();
+    expect(threadConfig?.features).toMatchObject({
+      default_mode_request_user_input: false,
+    });
+
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await expect(
+      asInternals(session).handleToolApprovalRequest({
+        itemId: "call-question-redirect",
+        threadId: "thread-1",
+        turnId: "turn-1",
+        questions: [
+          {
+            id: "confirm_ship",
+            header: "Ship",
+            question: "Ship now?",
+            options: [{ label: "Yes" }, { label: "No" }],
+          },
+        ],
+      }),
+    ).rejects.toThrow(/update_questions/i);
+
+    expect(events.some((event) => event.type === "permission_requested")).toBe(false);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "call-question-redirect",
+          name: "request_user_input",
+          status: "failed",
+        }),
+      }),
+    );
+  });
+
   test("converts Codex collab agent notifications through the normal timeline path", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];

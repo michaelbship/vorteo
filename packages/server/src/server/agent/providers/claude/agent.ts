@@ -58,6 +58,7 @@ import {
   verifyFactoryReviewInit,
 } from "./factory-review.js";
 import { validateProviderOptions } from "../../provider-options.js";
+import { hasInternalPaseoMcpServer } from "../../runtime-mcp-config.js";
 import { usageLimitStopRowText } from "../../quota-error.js";
 import { SIGN_IN_REQUIRED_CODE } from "../../sign-in/signed-out-accounts.js";
 import type { ChildProcess } from "node:child_process";
@@ -5085,14 +5086,7 @@ class ClaudeAgentSession implements AgentSession {
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
-    // A profile with delegation off also turns Claude Code's own helper tools off.
-    const denied = [
-      ...(this.runtimeSettings?.disallowedTools ?? []),
-      ...claudeHelperDenials(this.config),
-    ];
-    if (denied.length) {
-      base.disallowedTools = [...new Set([...(base.disallowedTools ?? []), ...denied])];
-    }
+    this.applyDisallowedTools(base);
     if (selectedSkills) base.skills = selectedSkills;
     const restricted = await this.restrictFactoryOptions(
       base,
@@ -5122,6 +5116,19 @@ class ClaudeAgentSession implements AgentSession {
       );
     }
     return options;
+  }
+
+  private applyDisallowedTools(base: ClaudeOptions): void {
+    const extra = [
+      ...(this.runtimeSettings?.disallowedTools ?? []),
+      ...claudeHelperDenials(this.config),
+    ];
+    if (hasInternalPaseoMcpServer(this.config)) {
+      extra.push("AskUserQuestion");
+    }
+    if (extra.length > 0) {
+      base.disallowedTools = [...new Set([...(base.disallowedTools ?? []), ...extra])];
+    }
   }
 
   private async restrictFactoryOptions(
@@ -6825,6 +6832,13 @@ class ClaudeAgentSession implements AgentSession {
     input,
     options,
   ): Promise<PermissionResult> => {
+    if (toolName === "AskUserQuestion" && hasInternalPaseoMcpServer(this.config)) {
+      return {
+        behavior: "deny",
+        message:
+          "Use the Paseo update_questions MCP tool instead of AskUserQuestion so your question appears in Open questions.",
+      };
+    }
     const requestId = `permission-${randomUUID()}`;
     const kind = resolvePermissionKind(toolName, input);
     const requestInput = normalizeClaudeAskUserQuestionRequestInput(toolName, input);
