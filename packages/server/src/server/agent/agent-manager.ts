@@ -12204,7 +12204,7 @@ export class AgentManager {
     );
   }
 
-  /** Supervisor answers a child thread's open question directly and wakes the child. */
+  /** Supervisor answers a subagent's open question directly and wakes the subagent. */
   async resolveChildQuestion(
     reviewerAgentId: string,
     input: {
@@ -12268,7 +12268,7 @@ export class AgentManager {
   }
 
   /**
-   * Supervisor passes a child thread's open question up the ladder — optionally polishing the
+   * Supervisor passes a subagent's open question up the ladder — optionally polishing the
    * wording and publishing an upgraded visual artifact directly onto the originator's gallery.
    */
   async escalateChildQuestion(

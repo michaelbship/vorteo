@@ -11,7 +11,7 @@ import type {
   AgentPromptInput,
   AgentSession,
   AgentSessionConfig,
-  AgentTimelineItem,
+  AgentStreamEvent,
 } from "../agent-sdk-types.js";
 import { QueueAttachmentStore } from "../../message-queue/attachments.js";
 import { MessageQueueService } from "../../message-queue/service.js";
@@ -281,7 +281,11 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
     expect("path" in answered.answerMedia![0]!).toBe(false);
   });
 
-  async function createManagerHarness() {
+  async function createManagerHarness(
+    config: Pick<AgentSessionConfig, "modeId" | "importHold"> = {},
+  ) {
+    const listeners = new Set<(event: AgentStreamEvent) => void>();
+    const startedPrompts: AgentPromptInput[] = [];
     const steeredPrompts: AgentPromptInput[] = [];
     let activeSteer = false;
 
@@ -296,24 +300,36 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
         supportsReasoningStream: false,
         supportsToolInvocations: false,
       },
-      run: async () => ({ sessionId: "stub-session", finalText: "", usage: undefined }),
-      stream: async function* () {},
+      run: async () => ({ sessionId: "stub-session", finalText: "", timeline: [] }),
+      startTurn: async (prompt) => {
+        startedPrompts.push(prompt);
+        const turnId = "turn-" + startedPrompts.length;
+        for (const listener of listeners) {
+          listener({ type: "turn_completed", provider: "codex", turnId });
+        }
+        return { turnId };
+      },
+      streamHistory: async function* () {},
       steerActiveTurn: async (prompt) => {
         if (!activeSteer) return { status: "unavailable" };
         steeredPrompts.push(prompt);
         return { status: "accepted" };
       },
-      subscribe: () => () => undefined,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
       interrupt: async () => undefined,
       close: async () => undefined,
       getPendingPermissions: () => [],
       respondToPermission: async () => undefined,
-      getCurrentMode: async () => null,
+      getCurrentMode: async () => config.modeId ?? null,
       getAvailableModes: async () => [],
       setMode: async () => undefined,
       describePersistence: () => ({ provider: "codex", sessionId: "stub-session" }),
-      getRuntimeInfo: () => ({ provider: "codex", sessionId: "stub-session" }),
-      getTimelineHistory: async (): Promise<AgentTimelineItem[]> => [],
+      getRuntimeInfo: async () => ({ provider: "codex", sessionId: "stub-session" }),
     };
     const client: AgentClient = {
       provider: "codex",
@@ -336,9 +352,13 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
     const queueService = new MessageQueueService(queueStore, queueAttachments);
     manager.setMessageQueueControl(queueService);
 
-    const agent = await manager.createAgent({ provider: "codex", cwd: root }, undefined, {
-      workspaceId: "wks_test",
-    });
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: root, ...config },
+      undefined,
+      {
+        workspaceId: "wks_test",
+      },
+    );
     const setActiveSteer = (enabled: boolean) => {
       activeSteer = enabled;
       const internalAgent = (
@@ -353,6 +373,7 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
       queueAttachments,
       agent,
       steeredPrompts,
+      startedPrompts,
       setActiveSteer,
     };
   }
@@ -475,6 +496,44 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
     );
 
     vi.restoreAllMocks();
+  });
+
+  it("delivers a queued owner photo answer to a held imported thread", async () => {
+    const { manager, queueService, queueAttachments, agent, startedPrompts } =
+      await createManagerHarness({
+        modeId: "default",
+        importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+      });
+    const questionId = randomUUID();
+    await manager.mutateQuestions(agent.id, {
+      operation: "ask",
+      id: questionId,
+      question: "How should the navigation look?",
+      why: "The preview needs a reference.",
+      recommendedDefault: "Use the compact layout",
+    });
+    const photo = await writeUpload("upload_owner_answer", "navigation.png", PNG_BYTES);
+    await manager.runAsOwnerApp(agent.id, () =>
+      manager.answerQuestion(agent.id, {
+        questionId,
+        answer: "Use the attached layout.",
+        answeredBy: "browser:owner",
+        source: "edited",
+        attachments: [{ ...photo, mimeType: "image/png" }],
+        uploadsHome: root,
+      }),
+    );
+
+    const [queued] = (await queueService.read(agent.id)).items;
+    if (!queued) throw new Error("The photo answer was not queued.");
+    const prompt = await queueAttachments.prompt(queued);
+    // The queue delivers outside the owner's request, using the acceptance recorded on commit.
+    await manager.runAgent(agent.id, prompt, { queuedMessage: queued });
+    expect(startedPrompts).toEqual([
+      expect.arrayContaining([
+        { type: "image", mimeType: "image/png", data: PNG_BYTES.toString("base64") },
+      ]),
+    ]);
   });
 
   it("cleans up orphaned media dirs on concurrent identical answerQuestion calls", async () => {

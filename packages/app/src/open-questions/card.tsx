@@ -923,7 +923,7 @@ function BlockedTasks({
 }
 
 /**
- * Calm in-chat presentation for a child thread's question currently climbing through supervisors.
+ * Calm in-chat presentation for a subagent's question currently climbing through supervisors.
  * Keeps the chat quiet by default while offering an optional early "Answer now" override.
  */
 export function TriageQuestionItem({

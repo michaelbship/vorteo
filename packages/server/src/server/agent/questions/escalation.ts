@@ -87,7 +87,7 @@ export interface SupervisorCandidateState {
   providerOutOfUse?: boolean;
 }
 
-/** True when a candidate ancestor is live and available to triage a child thread's question. */
+/** True when a candidate ancestor is live and available to triage a subagent's question. */
 export function isEligibleQuestionSupervisor(
   candidate: SupervisorCandidateState | null | undefined,
 ): boolean {
@@ -127,7 +127,7 @@ export function formatSupervisorQuestionPrompt(entry: ChildQuestionEntry): strin
   const { question } = entry;
   const who = entry.agentTitle ? `${entry.agentTitle} (${entry.agentId})` : entry.agentId;
   const lines = [
-    `Child thread ${who} asked a question that is currently out of the owner's Global Open Questions inbox while you review it.`,
+    `Subagent ${who} asked a question that is currently out of the owner's Global Open Questions inbox while you review it.`,
     "",
     `Originator thread ID: ${entry.agentId}`,
     `Question ID: ${question.id}`,

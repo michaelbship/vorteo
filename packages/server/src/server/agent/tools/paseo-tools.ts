@@ -2306,7 +2306,7 @@ function createToolCatalog(
     {
       title: "Archive workspace",
       description:
-        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains. Refuses on open questions.",
+        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains. Open questions block.",
       inputSchema: {
         workspaceId: z.string().min(1),
         onlyIfEmpty: z.boolean().optional().describe("Refuse if any thread or terminal remains."),
@@ -2338,7 +2338,7 @@ function createToolCatalog(
       };
       const contents = await readContents();
       if (onlyIfEmpty) assertEmpty(contents);
-      // A workspace archive honors the import hold before fencing open questions.
+      // No tool archives a held thread, also not through its workspace.
       for (const agentId of contents.agentIds) {
         if (await importHoldOf(agentId)) {
           throw new ImportHoldError(
@@ -3534,7 +3534,7 @@ function createToolCatalog(
     {
       title: "Archive agent",
       description:
-        "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list. Refuses on open questions.",
+        "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list. Open questions block.",
       inputSchema: {
         agentId: z.string(),
       },

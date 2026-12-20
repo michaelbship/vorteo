@@ -119,6 +119,7 @@ import { parsePartialJsonObject } from "./partial-json.js";
 import { withClaudeReplayHistory, type ClaudeReplayHistory } from "./transcript-history.js";
 import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
 import { readClaudeSubagentHandback } from "./subagent-handback.js";
+// Keep profile delegation restrictions when adding provider-specific tool denials.
 import { claudeHelperDenials } from "../../program-helpers.js";
 import { ClaudeTaskState } from "./task-state.js";
 import {

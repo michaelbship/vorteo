@@ -54,7 +54,7 @@ export class OpenQuestionArchiveBlockedError extends Error {
     const scope =
       blockingAgentId === agentId
         ? `thread ${agentId}`
-        : `child thread ${blockingAgentId} (which would be archived with ${agentId})`;
+        : `subagent ${blockingAgentId} (which would be archived with ${agentId})`;
     const detail =
       reason === "open_question"
         ? "has an open question waiting for the owner"
@@ -606,7 +606,7 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
   return { questions: replaceQuestion(questions, answered), answered };
 }
 
-/** A supervising supervisor answers a child thread's open question directly, keeping the owner's inbox quiet. */
+/** A supervisor answers a subagent's open question directly, keeping the owner's inbox quiet. */
 export function resolveQuestionBySupervisor(
   questions: AgentQuestion[],
   input: SupervisorAnswer,

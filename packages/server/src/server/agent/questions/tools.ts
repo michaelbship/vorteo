@@ -82,7 +82,7 @@ const QuestionInputToolSchema = z.preprocess(
 const QuestionMutationToolSchema = z
   .object({
     operation: z.enum(["ask", "update", "withdraw", "resolve", "escalate"]),
-    id: z.string().optional().describe("Fresh UUID for ask. Existing UUID otherwise."),
+    id: z.string().optional().describe("Optional on ask."),
     question: z.string().optional().describe("Required for ask. One short line."),
     why: z
       .string()
@@ -101,11 +101,11 @@ const QuestionMutationToolSchema = z
       .optional()
       .describe("Required for confirm, choice and multi."),
     audience: z.enum(["auto", "owner"]).optional(),
-    agentId: z.string().optional().describe("Child thread."),
+    agentId: z.string().optional(),
     answer: z.string().optional(),
     optionIds: z.array(z.string()).optional(),
     note: z.string().optional(),
-    artifact: EscalateArtifactToolSchema.optional().describe("publish_preview input."),
+    artifact: EscalateArtifactToolSchema.optional().describe("publish_preview"),
   })
   .strict();
 
@@ -209,8 +209,7 @@ export function createQuestionTools(
     {
       name: "get_questions",
       title: "Read your thread's open questions",
-      description:
-        'Read this thread\'s questions, statuses and delivered answers in ask order; scope "children" for your review.',
+      description: "Read questions and delivered answers; children: review.",
       inputSchema: ReadQuestionsSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {
@@ -246,8 +245,7 @@ export function createQuestionTools(
     {
       name: "update_questions",
       title: "Ask or revise a question for the owner",
-      description:
-        "Use for every question, including non-blocking questions, from the owning thread. Ask with question, Markdown why, and recommendedDefault. Update or withdraw by ID; resolve or escalate questions under your review.",
+      description: "Ask all questions here. Resolve or escalate reviews.",
       inputSchema: UpdateQuestionsToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

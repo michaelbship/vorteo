@@ -468,7 +468,7 @@ test("restoreQuestionEscalationTimers auto-promotes questions whose supervisor b
   expect(saved?.escalatedToOwnerAt).toEqual(expect.any(String));
 });
 
-test("stored-only (closed) child thread broadcasts promoted questions and clears triageQuestions", async () => {
+test("stored-only (closed) subagent broadcasts promoted questions and clears triageQuestions", async () => {
   const { root, manager, toolFor } = await createEscalationFixture();
   const supervisor = await manager.createAgent(
     { provider: "codex", cwd: root, title: "Supervisor" },
@@ -1063,7 +1063,7 @@ test("bypasses supervisor interception for owner-engaged threads, auto-extract, 
   expect(toAgentPayload(manager.getAgent(engagedChild.id)!).triageQuestions).toBeUndefined();
   expect(notifications).toHaveLength(0);
 
-  // Pure child thread (lastUserMessageAt === null): auto-extract, option media, and explicit audience: "owner" all bypass.
+  // Pure subagent (lastUserMessageAt === null): auto-extract, option media, and explicit audience: "owner" all bypass.
   const worker = await manager.createAgent(
     { provider: "codex", cwd: root, title: "Pure Worker" },
     undefined,
