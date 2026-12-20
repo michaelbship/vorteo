@@ -5994,6 +5994,12 @@ export class AgentManager {
     }
   }
 
+  private async readQueuedStoredRecord(agentId: string): Promise<StoredAgentRecord | null> {
+    const registry = this.registry;
+    if (!registry) return null;
+    return registry.readQueued?.(agentId) ?? registry.get(agentId);
+  }
+
   private async createAgentInternal(
     config: AgentSessionConfig,
     agentId: string | undefined,
@@ -6003,7 +6009,10 @@ export class AgentManager {
     const assertInternalBindings = await this.admitInternalAgent(config);
     const resolvedAgentId = validateAgentId(agentId ?? this.idFactory(), "createAgent");
     ({ config, options } = await this.applyCreatePluginDefaults(config, options));
-    this.assertNotControllerManaged(resolvedAgentId, await this.registry?.get(resolvedAgentId));
+    this.assertNotControllerManaged(
+      resolvedAgentId,
+      await this.readQueuedStoredRecord(resolvedAgentId),
+    );
     this.checkFactoryWorkspace(resolvedAgentId, options.workspaceId);
     if (this.needsFactoryConfig(resolvedAgentId, config))
       config = await this.bindFactoryCreateConfig(config, resolvedAgentId, options.workspaceId);
@@ -6145,8 +6154,8 @@ export class AgentManager {
     handle: AgentPersistenceHandle,
     agentId: string,
     configs: Array<Partial<AgentSessionConfig> | undefined>,
+    stored: StoredAgentRecord | null,
   ): Promise<void> {
-    const stored = await this.registry?.get(agentId);
     const identities = new Set([handle.sessionId, handle.nativeHandle].filter(Boolean));
     const siblings = (
       await Promise.all(
@@ -6232,7 +6241,9 @@ export class AgentManager {
       hostExcluded: _metadataHostExcluded,
       ...metadata
     } = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides]);
+    // A queued archive or restore may have changed the record the loader originally read.
+    const record = await this.readQueuedStoredRecord(resolvedAgentId);
+    await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides], record);
     const mergedConfig = {
       ...metadata,
       ...overrides,
@@ -6240,11 +6251,7 @@ export class AgentManager {
     } as AgentSessionConfig;
     const parentId = options?.labels?.[PARENT_AGENT_ID_LABEL];
     await this.applyInheritedParentQuotaPause(mergedConfig, handle.provider, options?.labels);
-    // Decide residency from durable state inside the lifecycle lane. A loader may
-    // have read the record before a queued archive or restore completed. Residency is
-    // settled before the config is prepared, because a history load reads an archived
-    // agent whose working directory may be gone.
-    const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
+    // Decide residency before preparing config: an archived agent's working directory may be gone.
     const { currentResumeOptions, purpose } = this.resolveResumePurposeOptions(
       record,
       resumeOptions,

@@ -191,7 +191,8 @@ async function loadAgent(
   }
 
   return trackInitialization(agentId, deps, allowCreateWithoutHistory, async (pendingOptions) => {
-    const record = await deps.agentStorage.get(agentId);
+    const storage = deps.agentStorage;
+    const record = await (storage.readQueued?.(agentId) ?? storage.get(agentId));
     if (!record) {
       throw new AgentNotFoundError(agentId);
     }
