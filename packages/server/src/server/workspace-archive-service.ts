@@ -128,6 +128,30 @@ export interface ArchiveByScopeRequest {
   assertNoThreads?: (workspaceId: string) => Promise<void>;
 }
 
+export class ArchiveChecksConflictError extends Error {
+  readonly code = "archive_checks_conflict";
+
+  constructor() {
+    super(
+      "An archive request may carry assertEmpty or assertNoThreads, not both, so nothing was archived.",
+    );
+    this.name = "ArchiveChecksConflictError";
+  }
+}
+
+export class WorkspaceEmptyCheckUnavailableError extends Error {
+  readonly code = "empty_check_unavailable";
+  readonly workspaceId: string;
+
+  constructor(workspaceId: string) {
+    super(
+      `This daemon cannot check that workspace ${workspaceId} is empty while archiving it, so nothing was archived.`,
+    );
+    this.name = "WorkspaceEmptyCheckUnavailableError";
+    this.workspaceId = workspaceId;
+  }
+}
+
 export class WorkspaceNotEmptyError extends Error {
   readonly code = "record_not_empty";
   readonly workspaceId: string;
@@ -217,6 +241,10 @@ export async function archiveByScope(
   dependencies: ArchiveDependencies,
   request: ArchiveByScopeRequest,
 ): Promise<ArchiveResult> {
+  // One of the two would silently win; refuse before anything is stopped or marked.
+  if (request.assertEmpty && request.assertNoThreads) {
+    throw new ArchiveChecksConflictError();
+  }
   return runWithGitCommandPriority("high", () => archiveByScopeWithPriority(dependencies, request));
 }
 
