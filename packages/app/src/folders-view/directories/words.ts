@@ -37,3 +37,8 @@ export function threadCount(count: number): string {
   const unit = count === 1 ? DIRECTORY_WORDS.thread : DIRECTORY_WORDS.threads;
   return `${count} ${unit}`;
 }
+
+export const VIEW_MODE_WORDS = {
+  showFolders: "Show folders",
+  showByDirectory: "Show by directory",
+};

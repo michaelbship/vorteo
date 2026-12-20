@@ -7,6 +7,7 @@ import {
   CircleDashed,
   Folder,
   FolderPlus,
+  FolderTree,
   History,
   Home,
   Import,
@@ -26,6 +27,11 @@ import { resolveShortcutKeysForAction } from "@/keyboard/keyboard-shortcuts";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { setSidebarViewMode } from "@/folders-view/directories/view-mode";
+import { buildViewModeContributions } from "@/folders-view/directories/view-mode-contribution";
+import { VIEW_MODE_WORDS } from "@/folders-view/directories/words";
+import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
+import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import {
   buildOpenProjectRoute,
@@ -57,6 +63,9 @@ const ThemedSettings = withUnistyles(Settings, (theme) => ({
 const ThemedHome = withUnistyles(Home, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedImport = withUnistyles(Import, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolder = withUnistyles(Folder, (theme) => ({ color: theme.colors.foregroundMuted }));
+const ThemedFolderTree = withUnistyles(FolderTree, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
 const ThemedCircleDashed = withUnistyles(CircleDashed, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
@@ -100,6 +109,10 @@ function FolderIcon({ size }: CommandCenterIconProps) {
   return <ThemedFolder size={size} strokeWidth={2.2} />;
 }
 
+function FolderTreeIcon({ size }: CommandCenterIconProps) {
+  return <ThemedFolderTree size={size} strokeWidth={2.2} />;
+}
+
 function CircleDashedIcon({ size }: CommandCenterIconProps) {
   return <ThemedCircleDashed size={size} strokeWidth={2.2} />;
 }
@@ -124,6 +137,8 @@ export function CommandCenterRootActions() {
   // each time host filters are reconciled.
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
+  const threadFoldersSupported = useThreadFoldersSupported();
+  const sidebarStructure = useSidebarStructure();
   const isCompact = useIsCompactFormFactor();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
@@ -328,6 +343,17 @@ export function CommandCenterRootActions() {
         icons: { project: FolderIcon, status: CircleDashedIcon },
         setGroupMode,
       }),
+      ...buildViewModeContributions({
+        supported: threadFoldersSupported,
+        foldersDrawn: sidebarStructure === "folders" && groupMode === "project",
+        labels: {
+          section: t("shell.commandCenter.actions"),
+          showFolders: VIEW_MODE_WORDS.showFolders,
+          showByDirectory: VIEW_MODE_WORDS.showByDirectory,
+        },
+        icons: { folders: FolderIcon, directory: FolderTreeIcon },
+        setViewMode: setSidebarViewMode,
+      }),
     );
 
     return availableActions;
@@ -345,7 +371,9 @@ export function CommandCenterRootActions() {
     settingsRoute,
     shortcutPlatform,
     shortcutsAvailable,
+    sidebarStructure,
     t,
+    threadFoldersSupported,
     toggleAgentList,
   ]);
 
