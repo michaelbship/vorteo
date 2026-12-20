@@ -7,6 +7,7 @@ import {
   answerQuestion,
   markAnswerDelivered,
   mutateQuestions,
+  pendingQuestionBlockReason,
   QUESTION_GUIDANCE,
   QuestionError,
   snapshotQuestions,
@@ -317,4 +318,31 @@ test("an answer marked as needing words reaches the agent with them, and says so
   // Tick boxes share one note, so the mark means nothing there.
   const multi = { ...review, input: { ...review.input, kind: "multi" as const } };
   expect(() => mutateQuestions([], multi, context)).toThrow("needsNote");
+});
+
+test("pendingQuestionBlockReason detects open questions and undelivered answers only", () => {
+  expect(pendingQuestionBlockReason(undefined)).toBeNull();
+  expect(pendingQuestionBlockReason([])).toBeNull();
+
+  const open = asked();
+  expect(pendingQuestionBlockReason(open)).toBe("open_question");
+
+  const answered = answerQuestion(open, {
+    questionId: id,
+    answer: "Ship tomorrow morning",
+    answeredBy: "owner",
+    now: "2026-10-18T12:00:00.000Z",
+  }).questions;
+  expect(pendingQuestionBlockReason(answered)).toBe("undelivered_answer");
+
+  const delivered = markAnswerDelivered(answered, id, "2026-10-18T12:01:00.000Z");
+  expect(pendingQuestionBlockReason(delivered)).toBeNull();
+
+  const withdrawn = mutateQuestions(open, { operation: "withdraw", id }, context);
+  expect(pendingQuestionBlockReason(withdrawn)).toBeNull();
+
+  // An open question takes precedence over an undelivered answer on another question.
+  const secondId = "22222222-2222-4222-8222-222222222222";
+  const mixed = mutateQuestions(answered, { ...ask, id: secondId }, context);
+  expect(pendingQuestionBlockReason(mixed)).toBe("open_question");
 });

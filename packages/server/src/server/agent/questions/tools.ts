@@ -122,7 +122,7 @@ export function createQuestionTools(
       name: "update_questions",
       title: "Ask or revise a question for the owner",
       description:
-        "Use for every question, including non-blocking questions. Ask with fresh UUID, question, Markdown why, and recommendedDefault. Update or withdraw by ID.",
+        "Use for every question, including non-blocking questions, from the owning thread (never proxy a child's question). Ask with fresh UUID, question, Markdown why, and recommendedDefault. Update or withdraw by ID.",
       inputSchema: UpdateQuestionsToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

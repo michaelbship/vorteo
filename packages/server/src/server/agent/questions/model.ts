@@ -25,8 +25,43 @@ export class QuestionError extends Error {
   }
 }
 
+export type PendingQuestionBlockReason = "open_question" | "undelivered_answer";
+
+export class OpenQuestionArchiveBlockedError extends Error {
+  constructor(
+    readonly agentId: string,
+    readonly blockingAgentId: string,
+    readonly reason: PendingQuestionBlockReason,
+  ) {
+    const scope =
+      blockingAgentId === agentId
+        ? `thread ${agentId}`
+        : `child thread ${blockingAgentId} (which would be archived with ${agentId})`;
+    const detail =
+      reason === "open_question"
+        ? "has an open question waiting for the owner"
+        : "has an answered question waiting to be delivered";
+    super(
+      `Archive blocked: ${scope} ${detail}. Leave it open until the owner's answer is delivered or the question is withdrawn.`,
+    );
+    this.name = "OpenQuestionArchiveBlockedError";
+  }
+}
+
+export function pendingQuestionBlockReason(
+  questions: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt">[] | null | undefined,
+): PendingQuestionBlockReason | null {
+  if (!questions?.length) return null;
+  let hasUndeliveredAnswer = false;
+  for (const question of questions) {
+    if (question.status === "open") return "open_question";
+    if (question.status === "answered" && !question.answerDeliveredAt) hasUndeliveredAnswer = true;
+  }
+  return hasUndeliveredAnswer ? "undelivered_answer" : null;
+}
+
 export const QUESTION_GUIDANCE =
-  "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
+  "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Ask from the thread that owns the work; never proxy, copy, or re-ask a child or domain thread's owner question from a parent or coordinator thread, and leave any thread with an open question unarchived until answered or withdrawn. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. Set defaultAppliesAfter only when, after weighing what waiting costs and how easily the default could be undone, you judge the owner would be fine coming back to find it applied; otherwise let the question wait. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
 
 interface AskContext {
   askedBy: string;

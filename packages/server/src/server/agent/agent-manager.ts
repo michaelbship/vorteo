@@ -28,6 +28,8 @@ import {
   answerMessage,
   answerMessageId,
   answeredQuestionId,
+  OpenQuestionArchiveBlockedError,
+  pendingQuestionBlockReason,
   QuestionError,
   snapshotQuestions,
 } from "./questions/model.js";
@@ -42,6 +44,7 @@ import {
 import { snapshotRecord, type CeilingAgentRecord } from "./access-ceiling/admit.js";
 import { profileUpdateCeilingRefusal } from "./profile-updates/ceiling.js";
 import { FEATURE_TABLE } from "./access-ceiling/levels.js";
+import type { ArchiveAgentOptions } from "./lifecycle-command.js";
 import { editThreadGoal, type ThreadGoalEdit } from "./agent-goal.js";
 import {
   LEAD_LAUNCH_EXPIRY_ACTOR,
@@ -9167,13 +9170,82 @@ export class AgentManager {
     }
   }
 
-  async assertAgentArchiveAllowed(agentId: string): Promise<void> {
+  async assertAgentArchiveAllowed(agentId: string, options?: ArchiveAgentOptions): Promise<void> {
     const live = this.getAgent(agentId);
     const agent = live ?? (await this.registry?.get(agentId));
     // Running is judged only here, before archive cancels the run, so a refusal
     // never follows a cancellation. Later checks repeat the workspace rules.
     const running = live ? live.lifecycle === "running" || this.runs.hasRun(agentId) : false;
     if (agent?.workspaceId) await this.assertThreadArchive(agent.workspaceId, agentId, running);
+    if (options?.guardOpenQuestions) await this.assertNoOpenQuestionsForArchive(agentId);
+  }
+
+  private pendingQuestionReasonFor(
+    agentId: string,
+    live: LiveManagedAgent | undefined,
+    stored: StoredAgentRecord | null | undefined,
+  ) {
+    const questions = live
+      ? (this.registry?.getLoadedRecord(agentId)?.questions ?? live.questions)
+      : stored?.questions;
+    return pendingQuestionBlockReason(questions);
+  }
+
+  private cascadedChildrenForArchive(
+    parentId: string,
+    parent: Pick<StoredAgentRecord, "workspaceId">,
+    records: readonly StoredAgentRecord[],
+  ): Array<{ id: string; record: StoredAgentRecord | null }> {
+    const storedChildren = records
+      .filter(
+        (record) =>
+          record.labels?.[PARENT_AGENT_ID_LABEL] === parentId &&
+          !shouldDetachFromArchivedParent(parent, record),
+      )
+      .map((record) => ({ id: record.id, record }));
+    const internalChildren = [...this.agents.values()]
+      .filter((agent) => agent.internal && getParentAgentIdFromLabels(agent.labels) === parentId)
+      .map((agent) => ({ id: agent.id, record: null }));
+    return [...storedChildren, ...internalChildren];
+  }
+
+  /**
+   * An archive an agent starts waits while the thread, or a child the archive would take with
+   * it, still has an open question or an answer not yet delivered. The owner's own archive is
+   * not held by this rule.
+   */
+  private async assertNoOpenQuestionsForArchive(agentId: string): Promise<void> {
+    const live = this.agents.get(agentId);
+    const stored = live
+      ? this.registry?.getLoadedRecord(agentId)
+      : await this.registry?.get(agentId);
+    if (stored?.archivedAt) return;
+    const directReason = this.pendingQuestionReasonFor(agentId, live, stored);
+    if (directReason) throw new OpenQuestionArchiveBlockedError(agentId, agentId, directReason);
+
+    const root = live ?? stored;
+    if (!root) return;
+
+    const records = this.registry
+      ? (await this.registry.list()).filter((record) => !record.archivedAt)
+      : [];
+    const seen = new Set<string>([agentId]);
+    const pending = this.cascadedChildrenForArchive(agentId, root, records);
+    while (pending.length > 0) {
+      const { id, record } = pending.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const liveChild = this.agents.get(id);
+      const childReason = this.pendingQuestionReasonFor(id, liveChild, record);
+      if (childReason) throw new OpenQuestionArchiveBlockedError(agentId, id, childReason);
+      pending.push(
+        ...this.cascadedChildrenForArchive(
+          id,
+          record ?? { workspaceId: liveChild?.workspaceId },
+          records,
+        ),
+      );
+    }
   }
 
   private async assertThreadArchive(
@@ -9186,20 +9258,37 @@ export class AgentManager {
     await this.assertWorkspaceArchiveAllowed?.(workspaceId);
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
+  async archiveAgent(
+    agentId: string,
+    options?: ArchiveAgentOptions,
+  ): Promise<{ archivedAt: string }>;
   async archiveAgent(
     agentId: string,
     worker: { parent: AgentAddress; workerServerId: string },
   ): Promise<GuardedWorkerArchiveResult>;
   async archiveAgent(
     agentId: string,
-    worker?: { parent: AgentAddress; workerServerId: string },
+    optionsOrWorker?: ArchiveAgentOptions | { parent: AgentAddress; workerServerId: string },
   ): Promise<{ archivedAt: string } | GuardedWorkerArchiveResult> {
-    if (worker) return this.archiveFinishedWorker(agentId, worker.parent, worker.workerServerId);
+    if (optionsOrWorker && "parent" in optionsOrWorker) {
+      return this.archiveFinishedWorker(
+        agentId,
+        optionsOrWorker.parent,
+        optionsOrWorker.workerServerId,
+      );
+    }
     const agent = this.requireAgent(agentId);
     if (agent.workspaceId) await this.assertThreadArchive(agent.workspaceId, agentId);
-    await this.messageQueueControl?.pause(agentId);
-    return this.runLifecycleMutation(agentId, () => this.archiveAgentUnlocked(agentId));
+    if (!optionsOrWorker?.guardOpenQuestions) {
+      await this.messageQueueControl?.pause(agentId);
+      return this.runLifecycleMutation(agentId, () => this.archiveAgentUnlocked(agentId));
+    }
+    // Checked again inside the lifecycle lock so a question opened meanwhile still refuses.
+    return this.runLifecycleMutation(agentId, async () => {
+      await this.assertNoOpenQuestionsForArchive(agentId);
+      await this.messageQueueControl?.pause(agentId);
+      return this.archiveAgentUnlocked(agentId);
+    });
   }
 
   /**
@@ -10398,13 +10487,24 @@ export class AgentManager {
     });
   }
 
-  async archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord> {
+  async archiveSnapshot(
+    agentId: string,
+    archivedAt: string,
+    options?: ArchiveAgentOptions,
+  ): Promise<StoredAgentRecord> {
     const record = await this.requireRegistry().get(agentId);
     if (record?.workspaceId) await this.assertThreadArchive(record.workspaceId, agentId);
-    await this.messageQueueControl?.pause(agentId);
-    return this.runLifecycleMutation(agentId, () =>
-      this.archiveSnapshotUnlocked(agentId, archivedAt),
-    );
+    if (!options?.guardOpenQuestions) {
+      await this.messageQueueControl?.pause(agentId);
+      return this.runLifecycleMutation(agentId, () =>
+        this.archiveSnapshotUnlocked(agentId, archivedAt),
+      );
+    }
+    return this.runLifecycleMutation(agentId, async () => {
+      await this.assertNoOpenQuestionsForArchive(agentId);
+      await this.messageQueueControl?.pause(agentId);
+      return this.archiveSnapshotUnlocked(agentId, archivedAt);
+    });
   }
 
   private async archiveSnapshotUnlocked(

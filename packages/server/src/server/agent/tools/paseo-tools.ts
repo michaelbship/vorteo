@@ -3534,7 +3534,7 @@ function createToolCatalog(
     {
       title: "Archive agent",
       description:
-        "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list.",
+        "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list. Refuses when it or a cascaded child has an open question.",
       inputSchema: {
         agentId: z.string(),
       },
@@ -3550,6 +3550,7 @@ function createToolCatalog(
           logger: childLogger,
         },
         agentId,
+        { guardOpenQuestions: true },
       );
       return {
         content: [],
