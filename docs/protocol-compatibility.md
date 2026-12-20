@@ -697,22 +697,58 @@ edits; then repair.
 - `restoreFolders`: folder ids. A whole-record `treeFolders` write for an id that has a forward
   is dropped, and the rest of the patch applies, unless the same patch names the id here. Only
   then is the folder made again and its forward removed. This stops a late write from bringing
-  a removed folder back by accident. It is owner-only on the Host, like `createIfAbsent`. Two
-  patches merge to the union, order kept.
+  a removed folder back by accident. A record named here restores and does nothing else: while
+  the folder exists it is dropped, together with the order, pin, fold, archive and place the
+  patch carried for that folder, so an Undo sent again cannot overwrite what was changed since.
+  Naming an id without its record does nothing. It is owner-only on the Host, like
+  `createIfAbsent`.
 - `treeFolderEdits`: folder id to `{ name?, parentId? }`. For a folder that exists after the
   whole-record writes, only the fields given are set; an entry for any other id is ignored and
-  creates nothing. A late rename therefore cannot undo a newer move. Two patches merge per id,
-  field by field, the later field winning; a later whole-record write or removal of the same id
-  discards the earlier edit. An edit obeys the same repair as a whole-record move, and one that
-  names the folder as its own parent is rejected. Anyone who may write `treeFolders` may edit.
-- `removeExpecting`: folder id to `{ entries }`, beside `treeFolders[id]: null`. The Host works
-  out what it knows the folder holds: `folder:<childId>` for each folder whose parent it is, and
-  each `thread:` entry of its saved order. If any of those is missing from `entries`, that one
-  removal is dropped and the rest of the patch applies. The folder, its order, place and pin
-  stay, and so does its place in its parent: the patch's own edit of that folder's order, and
-  any order list in the patch that leaves the folder out of a container whose saved order has
-  it, are dropped with the removal. Naming more than the Host knows is fine. A removal without it behaves as before. Two
-  patches merge per id, the later winning.
+  creates nothing. A late rename therefore cannot undo a newer move. An edit obeys the same
+  repair as a whole-record move, and one that names the folder as its own parent is rejected.
+  Anyone who may write `treeFolders` may edit.
+- `removeExpecting`: folder id to `{ entries }`, beside `treeFolders[id]: null`. Removals are
+  judged last and deepest first: against the tree as the patch's own records and edits leave
+  it, and after any folder inside has been removed and has handed its contents up. The Host
+  works out what the folder then holds: `folder:<childId>` for each folder whose parent it is,
+  and each `thread:` entry of its order, taking the patch's own list for that folder when it
+  gives one. So a child or a thread the same patch moves out is not held, one it moves in is,
+  and a child and its parent removed together give the same answer however often the patch is
+  sent. If anything held is missing from `entries`, that one removal is dropped and the rest of
+  the patch applies. Naming more than the Host knows is fine. A removal without it behaves as
+  before.
+
+  A refused removal changes nothing about its folder. The clean-up the patch carried for it
+  goes with the removal: a clear of the folder's order, pin, fold, place or archive, and any
+  order list that leaves the folder out of a container whose saved order has it. Sending the
+  same patch again is therefore refused again. The Host does that clean-up itself for a removal
+  it accepts: the folder's saved entries go to the parent it had after the patch's own edits,
+  where the folder stood, with nothing listed twice, and its forward points there. A clear of
+  the removed folder's order is ignored for that reason. A sender need carry no clean-up.
+
+Two patches merge so that, wherever one patch can say it, the merged patch gives what its parts
+give when sent in order:
+
+- a later write or removal of a folder with no guard discards an earlier guard on it, and an
+  earlier removal with no guard discards a later guard;
+- an earlier removal stands against a later record for the same folder that is no restore;
+- a later whole record that is no restore discards an earlier edit of the folder; a later
+  removal or restore keeps it, since that write may not be taken;
+- an earlier whole record followed by a removal is kept as an edit beside the removal, so the
+  folder's last parent is known;
+- restores merge to those sent beside their own record, in order;
+- an earlier order list for a folder survives a later guarded removal that clears it, because
+  it is what the guard is judged on.
+
+A merged patch no longer says which of its parts came first. `canMergeSidebarStatePatches`
+answers whether two patches, in the order they were made, may merge, and a queue sends the
+others one after the other, each after the answer to the one before. It says no when either
+carries a set-up, when the earlier carries a guarded removal, and when either carries a restore.
+One sequence remains that neither rule covers: a folder created and then removed before either
+was sent reaches the Host only as the removal of an id it never knew.
+
+One limit stays: an Undo sent again after the folder was removed a second time restores it
+again, because a restore names the folder and not the removal it reverses.
 
 The folder label needs the owner principal as well as the app's kind of client, the same as a
 place. Both read the client kind of the socket that sent the request, so a resumed session's
