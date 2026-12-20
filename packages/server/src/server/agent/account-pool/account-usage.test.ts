@@ -55,6 +55,24 @@ describe("get_account_usage quota aggregation", () => {
     }
   });
 
+  it("reports signed-out accounts and their pools as unknown", () => {
+    const signedOutReading = {
+      ...reading("claude", [weekly(20)]),
+      signedOutSince: fetchedAt,
+      authRecovery: { instructions: "Sign in again." },
+    };
+    const result = report(signedOutReading);
+    const signedOut = {
+      status: "unknown",
+      reason: "signed_out",
+      weekly: null,
+      weeklyHeadroomPct: null,
+    };
+
+    expect(result.accounts).toMatchObject([signedOut]);
+    expect(result.pools).toMatchObject([signedOut]);
+  });
+
   it("reports age and distinguishes stale readings from limit messages", () => {
     const stale = report({
       ...reading("codex", [weekly(1)]),

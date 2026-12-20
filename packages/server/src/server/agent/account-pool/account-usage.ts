@@ -89,6 +89,9 @@ function summarizeQuota(readings: readonly Sample[], nowMs: number) {
   const sources = new Set(readings.map((r) => r.source));
   const source = sources.size === 1 ? readings[0]?.source : "mixed";
   const summary = { fiveHour, weekly, weeklyHeadroomPct, holdUntil, ageMs, source };
+  if (readings.some((reading) => reading.reason === "signed_out")) {
+    return { ...summary, status: "unknown", reason: "signed_out" };
+  }
   if (resets.length > 0) {
     const waiting = resets.every(
       (reset) => reset && Date.parse(reset) - nowMs <= NATURAL_RESET_WAIT_MS,
@@ -173,6 +176,10 @@ function sampleMetadata(
   const maxAge = provider === "antigravity" ? GOOGLE_MAX_AGE_MS : ACCOUNT_READING_MAX_AGE_MS;
   const observed = raw.details?.some((detail) => detail.id === "claude-limit-observation");
   const source = observed ? "from_limit_message" : "provider";
+  const markedSignedOut = "signedOutSince" in raw && typeof raw.signedOutSince === "string";
+  if (raw.authRecovery || markedSignedOut) {
+    return { ageMs, reason: "signed_out", source, reading: null };
+  }
   if (raw.status !== "available") return { ageMs, reason: "unavailable", source, reading: null };
   if (ageMs === null || ageMs > maxAge) return { ageMs, reason: "stale", source, reading: null };
   if (raw.details?.some((detail) => detail.id.endsWith("-rate-limited")))

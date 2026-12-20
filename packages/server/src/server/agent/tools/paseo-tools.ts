@@ -4527,7 +4527,7 @@ function maybeRegisterAccountUsage(
     {
       title: "Get account usage",
       description:
-        "Read cached usage for enabled accounts. Pools are authoritative across aliases. Google has separate rows for gemini and third_party (Claude and GPT via Google). status is out or waiting for an exhausted window or an active hold, and unknown for missing or stale weekly data, with the reason. There is no threshold below 100 percent. Check modelCaps separately.",
+        "Read cached usage for enabled accounts. Pools are authoritative across aliases. Google has separate rows for gemini and third_party (Claude and GPT via Google). status is out or waiting for an exhausted window or an active hold, and unknown for signed-out accounts or missing or stale weekly data, with the reason. There is no threshold below 100 percent. Check modelCaps separately.",
       readOnlyHint: true,
       inputSchema: {
         provider: z.string().min(1).optional().describe("Provider family."),
