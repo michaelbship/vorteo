@@ -631,6 +631,11 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktreeName?: string;
   requestId?: string;
   labels?: Record<string, string>;
+  /**
+   * When no workspace is named and one must be made, reuse the live workspace at the same
+   * directory. Sent only when the daemon advertises `threadFolders`; older daemons make one.
+   */
+  reuseDirectoryRecord?: boolean;
 }
 
 export interface CreateWorkspaceRequestOptions {
@@ -644,7 +649,14 @@ export interface CreateWorkspaceRequestOptions {
   workspaceId?: string;
   agent?: Omit<
     CreateAgentRequestOptions,
-    "workspaceId" | "onEvent" | "worktree" | "git" | "worktreeName" | "idempotencyKey" | "requestId"
+    | "workspaceId"
+    | "onEvent"
+    | "worktree"
+    | "git"
+    | "worktreeName"
+    | "idempotencyKey"
+    | "requestId"
+    | "reuseDirectoryRecord"
   >;
   onEvent?: (snapshot: CreationSnapshot) => void;
   firstAgentContext?: WorkspaceCreateRequest["firstAgentContext"];
@@ -4351,8 +4363,14 @@ export class DaemonClient {
     )
       throw new Error("Update the Paseo host to create agents without tools.");
     if (options.background !== undefined) this.requireBackgroundWorkspaces();
+    const { reuseDirectoryRecord, ...request } = options;
+    // COMPAT(threadFolders): added 2026-12-19. An older daemon strips the field and makes a record,
+    // so send it only when the daemon advertises that it files threads.
+    const reuse =
+      reuseDirectoryRecord === true && this.lastServerInfoMessage?.features?.threadFolders === true;
     const result = await this.creations.createAgent({
-      ...options,
+      ...request,
+      ...(reuse ? { reuseDirectoryRecord: true } : {}),
       config,
     });
     if (result.error || !result.agent) {
@@ -10684,6 +10702,8 @@ function createLegacyAgentMessage(
     ...extractNodeAttachmentFields(options, caps),
     ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
     ...(options.labels && Object.keys(options.labels).length > 0 ? { labels: options.labels } : {}),
+    // createAgent has already left this out unless the daemon files threads.
+    reuseDirectoryRecord: options.reuseDirectoryRecord,
   });
 }
 
@@ -10716,6 +10736,7 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     worktreeName: _worktreeName,
     requestId: _requestId,
     labels: _labels,
+    reuseDirectoryRecord: _reuseDirectoryRecord,
     ...overrides
   } = options;
 

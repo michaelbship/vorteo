@@ -4304,6 +4304,48 @@ test("sends create_agent_request with workspace and caller identity", async () =
   await expect(createPromise).rejects.toThrow("compat test sentinel");
 });
 
+test("sends reuseDirectoryRecord on create only when the host files threads", async () => {
+  async function sentRequest(features: Record<string, boolean>) {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connectPromise = client.connect();
+    mock.triggerOpen({ features });
+    await connectPromise;
+    const createPromise = client.createAgent({
+      provider: "codex",
+      cwd: "/tmp/project",
+      labels: { "vorteo.folder-id": "kitchen" },
+      reuseDirectoryRecord: true,
+    });
+    const request = parseSentFrame(mock.sent[0]);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "status",
+        payload: {
+          status: "agent_create_failed",
+          requestId: request.requestId,
+          error: "test sentinel",
+        },
+      }),
+    );
+    await expect(createPromise).rejects.toThrow("test sentinel");
+    return request;
+  }
+
+  const filing = await sentRequest({ threadFolders: true });
+  expect(filing).toEqual(expect.objectContaining({ reuseDirectoryRecord: true }));
+  expect(filing.config).not.toHaveProperty("reuseDirectoryRecord");
+  const older = await sentRequest({});
+  expect(older).not.toHaveProperty("reuseDirectoryRecord");
+});
+
 test("sends internal in create_agent_request when the host advertises internal agents", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
