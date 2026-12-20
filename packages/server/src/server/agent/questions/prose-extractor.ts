@@ -486,6 +486,8 @@ async function runWithAbortTimeout<T>(
 }
 
 export interface ProseQuestionExtractorOptions {
+  /** Read at every turn end; false skips the turn before any model call. Defaults to on. */
+  isEnabled?: () => boolean;
   resolveProviders: (cwd: string) => Promise<StructuredGenerationProvider[]>;
   runStructuredExtraction: (input: {
     providers: readonly StructuredGenerationProvider[];
@@ -506,6 +508,7 @@ export interface ProseQuestionExtractorOptions {
 
 export interface ProseQuestionExtractionOutcome {
   status:
+    | "skipped_disabled"
     | "skipped_stage_a"
     | "skipped_duplicate_turn"
     | "skipped_busy"
@@ -569,6 +572,9 @@ export class ProseQuestionExtractor {
   }
 
   async inspectTurn(input: ProseQuestionTurnInput): Promise<ProseQuestionExtractionOutcome> {
+    if (this.options.isEnabled && !this.options.isEnabled()) {
+      return { status: "skipped_disabled", filedCount: 0 };
+    }
     const stageA = evaluateProseQuestionStageA(input);
     if (!stageA.shouldExtract) {
       return { status: "skipped_stage_a", filedCount: 0, reason: stageA.reason };
@@ -637,13 +643,16 @@ export function limitToOneModelCall<Run extends (...args: never[]) => Promise<un
 }
 
 export function createProseQuestionExtractor(options: {
+  /** The owner's switch, read at every turn end. */
+  isEnabled: () => boolean;
   agentManager: AgentManager;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   logger: StructuredGenerationLogger & { debug?: (obj: object, msg?: string) => void };
 }): ProseQuestionExtractor {
-  const { agentManager, providerSnapshotManager, readDaemonConfig, logger } = options;
+  const { agentManager, providerSnapshotManager, readDaemonConfig, logger, isEnabled } = options;
   return new ProseQuestionExtractor({
+    isEnabled,
     resolveProviders: (cwd) =>
       resolveStructuredGenerationProviders({
         cwd,

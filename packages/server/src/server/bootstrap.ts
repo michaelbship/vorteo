@@ -1549,6 +1549,8 @@ export async function createPaseoDaemon(
   });
   agentManager.setProseQuestionExtractor(
     createProseQuestionExtractor({
+      // On unless the daemon config sets `questionExtraction.enabled` to false.
+      isEnabled: () => daemonConfigStore.get().questionExtraction?.enabled !== false,
       agentManager,
       providerSnapshotManager,
       readDaemonConfig: () => daemonConfigStore.get(),

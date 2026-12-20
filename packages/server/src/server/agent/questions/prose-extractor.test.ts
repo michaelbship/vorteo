@@ -904,3 +904,30 @@ describe("Prose question safety limits", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("Prose question switch", () => {
+  it("makes no model call and files nothing while switched off", async () => {
+    let enabled = false;
+    let calls = 0;
+    const extractor = new ProseQuestionExtractor({
+      isEnabled: () => enabled,
+      resolveProviders: async () => [{ provider: "claude", model: "claude-haiku-4-5" }],
+      runStructuredExtraction: async () => {
+        calls += 1;
+        return { asksOwnerDecision: false, questions: [] };
+      },
+      readOpenQuestions: async () => [],
+      fileQuestion: async () => {},
+    });
+    const input = makeTurnInput({ assistantReply: "Should I ship the release tonight?" });
+    expect(await extractor.inspectTurn(input)).toEqual({
+      status: "skipped_disabled",
+      filedCount: 0,
+    });
+    expect(calls).toBe(0);
+    // Read at every turn end: switching on takes effect without a restart.
+    enabled = true;
+    await extractor.inspectTurn({ ...input, turnKey: "next-turn" });
+    expect(calls).toBe(1);
+  });
+});
