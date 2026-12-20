@@ -27,12 +27,14 @@ const mocks = vi.hoisted(() => ({
   previewsAction: vi.fn(async () => ({ gallery: { revision: 2, versions: [], variantSets: [] } })),
   metaVersions: [] as Array<Record<string, unknown>>,
   brokerSupportsRetire: undefined as boolean | undefined,
+  openExternal: vi.fn(),
 }));
 
 vi.mock("@/contexts/toast-context", () => ({
   useToast: () => ({ show: mocks.toastShow }),
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: mocks.confirm }));
+vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: mocks.openExternal }));
 vi.mock("@/utils/navigate-to-agent", () => ({ navigateToAgent: vi.fn() }));
 vi.mock("@/stores/navigation-active-workspace-store", () => ({ navigateToWorkspace: vi.fn() }));
 vi.mock("@/runtime/host-runtime", () => ({
@@ -72,6 +74,7 @@ beforeEach(() => {
   mocks.confirm.mockReset();
   mocks.confirm.mockResolvedValue(true);
   mocks.toastShow.mockReset();
+  mocks.openExternal.mockReset();
   mocks.restartPreview.mockReset();
   mocks.restartPreview.mockResolvedValue({ accepted: true });
   mocks.brokerSupportsRetire = undefined;
@@ -303,6 +306,10 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     expect(
       document.querySelector('[data-testid="global-live-preview-srv_1:url:ver_old"]'),
     ).toBeNull();
+    // A link to a ready service in its own workspace still leaves the app for the browser.
+    await page.getByRole("link", { name: `Observatory: ${forge.liveUrl}` }).click();
+    expect(mocks.openExternal).toHaveBeenCalledWith(forge.liveUrl);
+    expect(document.querySelector("iframe")).toBeNull();
     await toggle.click();
     await expect
       .element(page.getByTestId("global-live-preview-srv_1:url:ver_forge"))
