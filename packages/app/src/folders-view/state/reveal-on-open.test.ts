@@ -1,8 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { FolderViewThread } from "@/folders-view/model/rows";
-import { EMPTY_TREE_STATE, type TreeFolder, type TreeState } from "@/folders-view/model/tree-wire";
-import { revealOnOpenPatch } from "./reveal-on-open";
+import {
+  drawnFolderParents,
+  EMPTY_TREE_STATE,
+  type TreeFolder,
+  type TreeState,
+} from "@/folders-view/model/tree-wire";
+import { revealOnOpen } from "./reveal-on-open";
 
 function thread(id: string, folderId: string | null): FolderViewThread {
   return {
@@ -37,42 +42,81 @@ function treeOf(collapsed: string[]): TreeState {
 
 const THREADS = [thread("quote", "cabinets"), thread("permit", null)];
 
+const QUOTE = { serverId: "host", threadId: "quote" };
+const QUOTE_KEY = "thread:host:quote";
+
 describe("what opening a thread does to the folder sidebar", () => {
   const cases: {
     name: string;
     open: { serverId: string; threadId: string } | null;
     collapsed: string[];
-    expected: ReturnType<typeof revealOnOpenPatch>;
+    revealed?: string[];
+    supported?: boolean;
+    setupInFlight?: boolean;
+    expected: ReturnType<typeof revealOnOpen>;
   }[] = [
     {
       name: "R1 a thread in a closed nested folder opens its folder and the closed folders above",
-      open: { serverId: "host", threadId: "quote" },
+      open: QUOTE,
       collapsed: ["kitchen", "cabinets", "roof"],
-      expected: { treeCollapsed: { cabinets: null, kitchen: null } },
+      expected: {
+        remember: QUOTE_KEY,
+        patch: { treeCollapsed: { cabinets: null, kitchen: null } },
+      },
     },
     {
       name: "R2 when every folder above is already open, nothing is written",
-      open: { serverId: "host", threadId: "quote" },
+      open: QUOTE,
       collapsed: ["roof"],
-      expected: null,
+      expected: { remember: QUOTE_KEY, patch: null },
     },
     {
       name: "R3 a thread the list does not hold, such as one on a daemon not loaded, writes nothing",
       open: { serverId: "other-host", threadId: "quote" },
       collapsed: ["kitchen", "cabinets"],
-      expected: null,
+      expected: { remember: null, patch: null },
     },
     {
       name: "R4 with no thread open, nothing is written",
       open: null,
       collapsed: ["kitchen", "cabinets"],
-      expected: null,
+      expected: { remember: null, patch: null },
+    },
+    {
+      name: "R5 a thread already revealed is not revealed again, so a folder folded since stays folded",
+      open: QUOTE,
+      collapsed: ["kitchen"],
+      revealed: [QUOTE_KEY],
+      expected: { remember: null, patch: null },
+    },
+    {
+      name: "R6 nothing is written while the sidebar's Host does not file threads in folders",
+      open: QUOTE,
+      collapsed: ["kitchen"],
+      supported: false,
+      expected: { remember: null, patch: null },
+    },
+    {
+      name: "R7 nothing is written while the folder set-up runs; the reveal waits for it",
+      open: QUOTE,
+      collapsed: ["kitchen"],
+      setupInFlight: true,
+      expected: { remember: null, patch: null },
     },
   ];
 
-  test.each(cases)("$name", ({ open, collapsed, expected }) => {
-    expect(revealOnOpenPatch({ open, threads: THREADS, tree: treeOf(collapsed) })).toEqual(
-      expected,
-    );
+  test.each(cases)("$name", ({ open, collapsed, revealed, supported, setupInFlight, expected }) => {
+    const tree = treeOf(collapsed);
+    expect(
+      revealOnOpen({
+        open,
+        threads: THREADS,
+        tree,
+        parents: drawnFolderParents(tree),
+        revealed: new Set(revealed),
+        supported: supported ?? true,
+        setupInFlight: setupInFlight ?? false,
+      }),
+    ).toEqual(expected);
   });
 });
