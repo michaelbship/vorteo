@@ -123,6 +123,7 @@ function createServer(terminalManager: TerminalManager, workspaceRegistry?: Work
     subscribe: vi.fn(() => () => {}),
     getAgent: vi.fn(() => null),
     getLastAssistantMessage: vi.fn(async () => null),
+    countActiveProviderSubagents: vi.fn(() => 0),
     getMetricsSnapshot: vi.fn(() => ({
       total: 0,
       byLifecycle: {},

@@ -337,6 +337,7 @@ function createServer(options?: {
       setAgentAttentionCallback: vi.fn(),
       setOwnerCommandRecords: vi.fn(),
       getAgent: vi.fn(() => null),
+      countActiveProviderSubagents: vi.fn(() => 0),
       getMetricsSnapshot: vi.fn(() => ({
         totalAgents: 0,
         idleAgents: 0,

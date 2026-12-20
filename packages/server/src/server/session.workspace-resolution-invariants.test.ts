@@ -113,6 +113,7 @@ function createHarness(input: {
       archiveSnapshot: async () => ({}),
       clearAgentAttention: async () => {},
       notifyAgentState: () => {},
+      countActiveProviderSubagents: () => 0,
     }),
     agentStorage: createStub<SessionOptions["agentStorage"]>({
       list: async () => [],
