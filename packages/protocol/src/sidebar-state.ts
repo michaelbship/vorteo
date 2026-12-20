@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { normalizeSidebarFolders, validateSidebarFolderPatch } from "./sidebar-folders.js";
+import {
+  applySidebarTreeSetups,
+  normalizeSidebarTree,
+  validateSidebarTreePatch,
+} from "./sidebar-tree.js";
 
 const KeysSchema = z.array(z.string().min(1).max(8192)).max(10000);
 const FlagsSchema = z.record(z.string(), z.boolean());
@@ -22,6 +27,31 @@ export const SidebarFolderSchema = z.object({
 });
 export type SidebarFolder = z.infer<typeof SidebarFolderSchema>;
 
+const PlaceServerIdSchema = z.string().min(1).max(200);
+const PlacePathSchema = z.string().min(1).max(8192);
+/** Where a folder's new threads start: a directory on one daemon. */
+export const SidebarFolderPlaceSchema = z.object({
+  serverId: PlaceServerIdSchema,
+  path: PlacePathSchema,
+});
+export type SidebarFolderPlace = z.infer<typeof SidebarFolderPlaceSchema>;
+/** Where a daemon's new threads start when no folder says otherwise. */
+export const SidebarStartingPlaceSchema = z.object({ path: PlacePathSchema });
+export type SidebarStartingPlace = z.infer<typeof SidebarStartingPlaceSchema>;
+
+/** A folder of the folder sidebar. It has no scope and holds folders and threads. */
+export const SidebarTreeFolderSchema = z.object({
+  id: FolderIdSchema,
+  name: z.string().min(1).max(200),
+  parentId: FolderIdSchema.nullable(),
+  createdAt: z.string(),
+});
+export type SidebarTreeFolder = z.infer<typeof SidebarTreeFolderSchema>;
+/** An archived tree folder, with the thread entries that archive put away. */
+export const SidebarTreeArchiveSchema = z.object({ at: z.string(), threads: KeysSchema });
+export type SidebarTreeArchive = z.infer<typeof SidebarTreeArchiveSchema>;
+const TreeSetupRecordSchema = z.object({ at: z.string() });
+
 export const SidebarStateSchema = z.object({
   projectOrder: KeysSchema,
   pinnedWorkspaceOrder: KeysSchema,
@@ -40,6 +70,27 @@ export const SidebarStateSchema = z.object({
   /** Keys are `root`, `folder:<id>` or `project:<viewKey>`; entries are item keys or `folder:<id>`. */
   childOrder: z.record(z.string(), KeysSchema).optional(),
   collapsedFolders: z.record(FolderIdSchema, z.boolean()).optional(),
+  // COMPAT(threadFolders): added 2026-12-19. Absent until a client that sees
+  // `features.threadFolders` writes them. They are keyed by folder id beside the folder record,
+  // never on it: an older client renames a folder by writing its whole record back.
+  folderPlaces: z.record(FolderIdSchema, SidebarFolderPlaceSchema).optional(),
+  /** Keyed by daemon server id. */
+  startingPlaces: z.record(PlaceServerIdSchema, SidebarStartingPlaceSchema).optional(),
+  /** A removed folder's id maps to where its threads show now; `null` is the top level. */
+  folderForward: z.record(FolderIdSchema, FolderIdSchema.nullable()).optional(),
+  // COMPAT(threadFolders): added 2026-12-19. The folder sidebar's own tree, beside the scoped
+  // folders above, which it never rewrites. Absent until a set-up or a folder-sidebar client
+  // writes them.
+  treeFolders: z.record(FolderIdSchema, SidebarTreeFolderSchema).optional(),
+  /** Keys are `root` or `folder:<id>`; entries are `folder:<id>` or `thread:<serverId>:<id>`. */
+  treeOrder: z.record(z.string(), KeysSchema).optional(),
+  treeCollapsed: z.record(FolderIdSchema, z.boolean()).optional(),
+  treePinned: z.record(FolderIdSchema, z.boolean()).optional(),
+  treeArchived: z.record(FolderIdSchema, SidebarTreeArchiveSchema).optional(),
+  /** Keyed by daemon server id: the set-up has run for that daemon. */
+  treeSetup: z.record(PlaceServerIdSchema, TreeSetupRecordSchema).optional(),
+  /** A plain word, not `groupMode`: an older client cannot read a `groupMode` it does not know. */
+  sidebarViewMode: z.string().min(1).max(100).optional(),
 });
 export type SidebarState = z.infer<typeof SidebarStateSchema>;
 /**
@@ -53,12 +104,39 @@ export const SidebarPlaceFirstSchema = z.object({
   childOrder: z.record(z.string(), KeysSchema).optional(),
 });
 export type SidebarPlaceFirst = z.infer<typeof SidebarPlaceFirstSchema>;
+/**
+ * One daemon's set-up of the folder sidebar: the folders to make for its projects, workspaces
+ * and earlier folders, with their order, pins and places. Nothing in it replaces what exists.
+ */
+export const SidebarTreeSetupSchema = z.object({
+  at: z.string(),
+  treeFolders: z.record(FolderIdSchema, SidebarTreeFolderSchema),
+  treeOrder: z.record(z.string(), KeysSchema).optional(),
+  treePinned: z.record(FolderIdSchema, z.boolean()).optional(),
+  folderPlaces: z.record(FolderIdSchema, SidebarFolderPlaceSchema).optional(),
+});
+export type SidebarTreeSetup = z.infer<typeof SidebarTreeSetupSchema>;
 /** In folder records a `null` value removes that key; other records merge by key. */
 export const SidebarStatePatchSchema = SidebarStateSchema.partial().extend({
   sidebarFolders: z.record(FolderIdSchema, SidebarFolderSchema.nullable()).optional(),
   itemFolder: z.record(ItemKeySchema, FolderIdSchema.nullable()).optional(),
   childOrder: z.record(z.string(), KeysSchema.nullable()).optional(),
   collapsedFolders: z.record(FolderIdSchema, z.boolean().nullable()).optional(),
+  // COMPAT(threadFolders): added 2026-12-19. Older Hosts strip these, so send them only when
+  // `features.threadFolders` is advertised. In `folderForward` a `null` is a value (the top
+  // level), not a removal; the Host writes it when a folder is removed.
+  folderPlaces: z.record(FolderIdSchema, SidebarFolderPlaceSchema.nullable()).optional(),
+  startingPlaces: z.record(PlaceServerIdSchema, SidebarStartingPlaceSchema.nullable()).optional(),
+  treeFolders: z.record(FolderIdSchema, SidebarTreeFolderSchema.nullable()).optional(),
+  treeOrder: z.record(z.string(), KeysSchema.nullable()).optional(),
+  treeCollapsed: z.record(FolderIdSchema, z.boolean().nullable()).optional(),
+  treePinned: z.record(FolderIdSchema, z.boolean().nullable()).optional(),
+  treeArchived: z.record(FolderIdSchema, SidebarTreeArchiveSchema.nullable()).optional(),
+  treeSetup: z.record(PlaceServerIdSchema, TreeSetupRecordSchema.nullable()).optional(),
+  // COMPAT(threadFolders): added 2026-12-19. Keyed by daemon server id. The Host applies a
+  // daemon's set-up only while `treeSetup` does not name that daemon, and then only adds what is
+  // absent. Older Hosts strip it, so send it only when `features.threadFolders` is advertised.
+  createIfAbsent: z.record(PlaceServerIdSchema, SidebarTreeSetupSchema).optional(),
   // COMPAT(sidebarPlacement): added 2026-11-03. Older Hosts strip this field, so send it only
   // when `features.sidebarPlacement` is advertised.
   placeFirst: SidebarPlaceFirstSchema.optional(),
@@ -114,11 +192,35 @@ export function mergeSidebarStatePatch(
   if (right.childOrder) result.childOrder = { ...left.childOrder, ...right.childOrder };
   if (right.collapsedFolders)
     result.collapsedFolders = { ...left.collapsedFolders, ...right.collapsedFolders };
+  if (right.folderPlaces) result.folderPlaces = { ...left.folderPlaces, ...right.folderPlaces };
+  if (right.startingPlaces)
+    result.startingPlaces = { ...left.startingPlaces, ...right.startingPlaces };
+  if (right.folderForward) result.folderForward = { ...left.folderForward, ...right.folderForward };
+  for (const key of TREE_RECORD_KEYS) mergeRecord(result, left, right, key);
   const earlierPlacement = left.placeFirst && withoutReplacedLists(left.placeFirst, right);
   if (right.placeFirst) result.placeFirst = mergePlaceFirst(earlierPlacement, right.placeFirst);
   else if (earlierPlacement) result.placeFirst = earlierPlacement;
   else delete result.placeFirst;
   return result;
+}
+
+const TREE_RECORD_KEYS = [
+  "treeFolders",
+  "treeOrder",
+  "treeCollapsed",
+  "treePinned",
+  "treeArchived",
+  "treeSetup",
+  "createIfAbsent",
+] as const;
+
+function mergeRecord<K extends (typeof TREE_RECORD_KEYS)[number]>(
+  result: SidebarStatePatch,
+  left: SidebarStatePatch,
+  right: SidebarStatePatch,
+  key: K,
+): void {
+  if (right[key]) result[key] = { ...left[key], ...right[key] } as SidebarStatePatch[K];
 }
 
 /**
@@ -255,7 +357,8 @@ export function applySidebarStatePatch(
   patch: SidebarStatePatch,
 ): SidebarState {
   validateSidebarFolderPatch(patch);
-  const { placeFirst, ...replacements } = patch;
+  validateSidebarTreePatch(patch);
+  const { placeFirst, createIfAbsent, ...replacements } = patch;
   const replaced = mergeSidebarStatePatch(state, replacements);
   // Placement runs after replacements, so a drag in the same patch keeps the keys it positioned.
   const merged = placeFirst ? applyPlaceFirst(replaced, placeFirst) : replaced;
@@ -267,6 +370,17 @@ export function applySidebarStatePatch(
     itemFolder: withoutRemovedKeys(merged.itemFolder),
     childOrder: withoutRemovedKeys(merged.childOrder),
     collapsedFolders: compactOptionalTrueFlags(merged.collapsedFolders),
+    folderPlaces: withoutRemovedKeys(merged.folderPlaces),
+    startingPlaces: withoutRemovedKeys(merged.startingPlaces),
+    treeFolders: withoutRemovedKeys(merged.treeFolders),
+    treeOrder: withoutRemovedKeys(merged.treeOrder),
+    treeCollapsed: withoutRemovedKeys(merged.treeCollapsed),
+    treePinned: withoutRemovedKeys(merged.treePinned),
+    treeArchived: withoutRemovedKeys(merged.treeArchived),
+    treeSetup: withoutRemovedKeys(merged.treeSetup),
   });
-  return normalizeSidebarFolders({ previous: state, patch, next });
+  // A set-up runs after the patch's own edits and before repair, so repair sees what it made.
+  const prepared = createIfAbsent ? applySidebarTreeSetups(next, createIfAbsent) : next;
+  const repaired = normalizeSidebarFolders({ previous: state, patch, next: prepared });
+  return normalizeSidebarTree({ previous: state, patch, next: repaired });
 }

@@ -1,5 +1,16 @@
 import { describe, expect, test } from "vitest";
-import { SidebarFolderPatchError } from "./sidebar-folders.js";
+import { THREAD_FOLDER_ID_LABEL, getThreadFolderId } from "./agent-labels.js";
+import {
+  SidebarFolderPatchError,
+  parseSidebarThreadEntry,
+  resolveForwardedFolder,
+  sidebarThreadEntry,
+} from "./sidebar-folders.js";
+import {
+  resolveThreadTreeFolder,
+  treeFolderIdForProject,
+  treeFolderIdForSpace,
+} from "./sidebar-tree.js";
 import {
   SidebarStatePatchSchema,
   SidebarStateSchema,
@@ -194,5 +205,340 @@ describe("sidebar folder state", () => {
     const expanded = applySidebarStatePatch(initial, mergedPatch);
     expect(expanded.collapsedProjects).toEqual({ b: true });
     expect(expanded.collapsedWorkspaceGroups).toEqual({});
+  });
+});
+
+describe("folders that hold threads", () => {
+  const place = { serverId: "host", path: "/work/site" };
+
+  test("an older client's folder rename keeps the folder's preferred place", () => {
+    const state = applySidebarStatePatch(stateWith([folder("f", null)]), {
+      folderPlaces: { f: place },
+      startingPlaces: { host: { path: "/work" } },
+    });
+    // An older client writes the whole folder record back and sends none of the new keys.
+    const renamed = applySidebarStatePatch(state, {
+      sidebarFolders: { f: { ...folder("f", null), name: "Renamed" } },
+    });
+    expect(renamed.sidebarFolders?.f?.name).toBe("Renamed");
+    expect(renamed.folderPlaces).toEqual({ f: place });
+    expect(renamed.startingPlaces).toEqual({ host: { path: "/work" } });
+  });
+
+  test("an older client's schema parses a snapshot that carries the new keys", () => {
+    const legacy = SidebarStateSchema.omit({
+      folderPlaces: true,
+      startingPlaces: true,
+      folderForward: true,
+    });
+    const state = stateWith([folder("f", null)], {
+      folderPlaces: { f: place },
+      startingPlaces: { host: { path: "/work" } },
+      folderForward: { gone: null },
+    });
+    const parsed = legacy.parse(state);
+    expect(parsed.sidebarFolders).toEqual(state.sidebarFolders);
+    expect(parsed).not.toHaveProperty("folderPlaces");
+  });
+
+  test("places merge by key, a null removes one, and limits hold", () => {
+    const merged = mergeSidebarStatePatch(
+      { folderPlaces: { a: place }, startingPlaces: { host: { path: "/one" } } },
+      { folderPlaces: { b: place, a: null }, startingPlaces: { dev: { path: "/two" } } },
+    );
+    expect(merged.folderPlaces).toEqual({ a: null, b: place });
+    expect(merged.startingPlaces).toEqual({ host: { path: "/one" }, dev: { path: "/two" } });
+    const state = applySidebarStatePatch(stateWith([folder("a", null), folder("b", null)]), merged);
+    expect(state.folderPlaces).toEqual({ b: place });
+    const cleared = applySidebarStatePatch(state, { startingPlaces: { host: null } });
+    expect(cleared.startingPlaces).toEqual({ dev: { path: "/two" } });
+    for (const bad of [
+      { folderPlaces: { a: { serverId: "", path: "/x" } } },
+      { folderPlaces: { a: { serverId: "s".repeat(201), path: "/x" } } },
+      { folderPlaces: { a: { serverId: "host", path: "" } } },
+      { startingPlaces: { host: { path: "p".repeat(8193) } } },
+    ])
+      expect(SidebarStatePatchSchema.safeParse(bad).success).toBe(false);
+  });
+
+  test("removing a folder writes the forward, drops its place and keeps thread entries", () => {
+    const thread = sidebarThreadEntry("host", "t1");
+    const state = stateWith([folder("top", null), folder("mid", "top"), folder("leaf", "mid")], {
+      childOrder: { "folder:mid": [thread, "folder:leaf"], "folder:leaf": [thread] },
+      folderPlaces: { mid: place, top: place },
+    });
+    const next = applySidebarStatePatch(state, { sidebarFolders: { mid: null } });
+    expect(next.folderForward).toEqual({ mid: "top" });
+    expect(next.folderPlaces).toEqual({ top: place });
+    expect(next.childOrder).toEqual({
+      "folder:top": [thread, "folder:leaf"],
+      "folder:leaf": [thread],
+    });
+    const emptied = applySidebarStatePatch(next, { sidebarFolders: { top: null, leaf: null } });
+    expect(emptied.folderForward).toEqual({ mid: "top", top: null, leaf: null });
+    expect(emptied.folderPlaces).toEqual({});
+    expect(emptied.childOrder).toEqual({ root: [thread, thread] });
+    // A folder created again under a forwarded id is a folder again, not a forward.
+    const again = applySidebarStatePatch(emptied, { sidebarFolders: { top: folder("top", null) } });
+    expect(again.folderForward).toEqual({ mid: "top", leaf: null });
+  });
+
+  test("a place for a folder that does not exist is not stored", () => {
+    const state = applySidebarStatePatch(emptySidebarState(), {
+      folderPlaces: { missing: place },
+      startingPlaces: { host: { path: "/work" } },
+    });
+    expect(state.folderPlaces ?? {}).toEqual({});
+    expect(state.startingPlaces).toEqual({ host: { path: "/work" } });
+  });
+
+  test("a thread shows where its folder's forwards lead, and a loop leads to the top", () => {
+    const folders = { top: folder("top", null) };
+    expect(resolveForwardedFolder(folders, undefined, "top")).toBe("top");
+    expect(resolveForwardedFolder(folders, { a: "b", b: "top" }, "a")).toBe("top");
+    expect(resolveForwardedFolder(folders, { a: null }, "a")).toBeNull();
+    expect(resolveForwardedFolder(folders, { a: "b", b: "a" }, "a")).toBeNull();
+    expect(resolveForwardedFolder(folders, {}, "never-existed")).toBeNull();
+  });
+
+  test("thread entries and the folder label round-trip", () => {
+    const entry = sidebarThreadEntry("srv:1", "agent-1");
+    expect(entry).toBe("thread:srv:1:agent-1");
+    expect(parseSidebarThreadEntry(entry)).toEqual({ serverId: "srv:1", threadId: "agent-1" });
+    for (const other of ["srv:agent-1", "folder:f", "thread:", "thread::a", "thread:a:"])
+      expect(parseSidebarThreadEntry(other)).toBeNull();
+    expect(getThreadFolderId({ [THREAD_FOLDER_ID_LABEL]: " f " })).toBe("f");
+    for (const labels of [
+      null,
+      {},
+      { [THREAD_FOLDER_ID_LABEL]: "  " },
+      { [THREAD_FOLDER_ID_LABEL]: 4 },
+    ])
+      expect(getThreadFolderId(labels)).toBeNull();
+  });
+});
+
+describe("the folder sidebar's tree", () => {
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const node = (id: string, parentId: string | null = null, name = id) => ({
+    id,
+    name,
+    parentId,
+    createdAt,
+  });
+  const place = { serverId: "host", path: "/work/site" };
+  const project = treeFolderIdForProject("host:/work/site");
+  const space = treeFolderIdForSpace("host", "w1");
+  const setup = {
+    host: {
+      at: createdAt,
+      treeFolders: {
+        [project]: node(project, null, "Site"),
+        [space]: node(space, project, "Roof"),
+      },
+      treeOrder: { root: [`folder:${project}`], [`folder:${project}`]: [`folder:${space}`] },
+      treePinned: { [space]: true },
+      folderPlaces: { [space]: place },
+    },
+  };
+  const afterSetup = () => applySidebarStatePatch(emptySidebarState(), { createIfAbsent: setup });
+
+  test("S1: a set-up sent twice, or from two devices at once, changes nothing the second time", () => {
+    const first = afterSetup();
+    expect(Object.keys(first.treeFolders ?? {}).sort()).toEqual([project, space].sort());
+    expect(first.treeOrder).toEqual(setup.host.treeOrder);
+    expect(first.treePinned).toEqual({ [space]: true });
+    expect(first.folderPlaces).toEqual({ [space]: place });
+    expect(first.treeSetup).toEqual({ host: { at: createdAt } });
+    // The owner works in the tree, then a second device sends its own copy of the set-up.
+    const used = applySidebarStatePatch(first, {
+      treeFolders: { mine: node("mine") },
+      treeOrder: { root: ["folder:mine", `folder:${project}`] },
+      treePinned: { [space]: null },
+      folderPlaces: { [space]: { serverId: "host", path: "/elsewhere" } },
+    });
+    const late = { host: { ...setup.host, at: "2026-12-20T00:00:00.000Z" } };
+    expect(applySidebarStatePatch(used, { createIfAbsent: late })).toEqual(used);
+    // Two set-ups merged in one device's outbox still apply once for each daemon.
+    const merged = mergeSidebarStatePatch({ createIfAbsent: setup }, { createIfAbsent: late });
+    expect(applySidebarStatePatch(emptySidebarState(), merged).treeSetup).toEqual({
+      host: { at: "2026-12-20T00:00:00.000Z" },
+    });
+  });
+
+  test("S1: a daemon not yet covered gets its own set-up, added to what is there", () => {
+    const other = treeFolderIdForSpace("dev", "w9");
+    const next = applySidebarStatePatch(afterSetup(), {
+      createIfAbsent: {
+        dev: {
+          at: createdAt,
+          treeFolders: {
+            [project]: node(project, null, "Other name"),
+            [other]: node(other, project),
+          },
+          treeOrder: { [`folder:${project}`]: [`folder:${other}`, `folder:${space}`] },
+        },
+      },
+    });
+    expect(next.treeFolders?.[project]?.name).toBe("Site");
+    expect(next.treeFolders?.[other]?.parentId).toBe(project);
+    expect(next.treeOrder?.[`folder:${project}`]).toEqual([`folder:${space}`, `folder:${other}`]);
+    expect(next.treeSetup).toEqual({ host: { at: createdAt }, dev: { at: createdAt } });
+  });
+
+  test("S2: a set-up after tidy removed a Space's folder does not make it again", () => {
+    const tidied = applySidebarStatePatch(afterSetup(), { treeFolders: { [space]: null } });
+    expect(tidied.folderForward).toEqual({ [space]: project });
+    expect(tidied.folderPlaces).toEqual({});
+    expect(tidied.treePinned).toEqual({});
+    const inside = treeFolderIdForSpace("dev", "w2");
+    const again = applySidebarStatePatch(tidied, {
+      createIfAbsent: {
+        dev: {
+          at: createdAt,
+          // A folder whose planned parent was folded away lands where the forward leads.
+          treeFolders: { [space]: node(space, project), [inside]: node(inside, space) },
+        },
+      },
+    });
+    expect(Object.keys(again.treeFolders ?? {}).sort()).toEqual([project, inside].sort());
+    expect(again.treeFolders?.[inside]?.parentId).toBe(project);
+    expect(again.folderForward).toEqual({ [space]: project });
+  });
+
+  test("S3: a set-up does not undo a rename made a moment ago on another device", () => {
+    const renamed = applySidebarStatePatch(emptySidebarState(), {
+      treeFolders: { [project]: node(project, null, "Renamed") },
+    });
+    const next = applySidebarStatePatch(renamed, { createIfAbsent: setup });
+    expect(next.treeFolders?.[project]?.name).toBe("Renamed");
+    expect(next.treeFolders?.[space]?.parentId).toBe(project);
+  });
+
+  test("S4: a patch from an older app with none of the new keys keeps every tree key", () => {
+    const full = applySidebarStatePatch(afterSetup(), {
+      treeCollapsed: { [project]: true },
+      treeArchived: { [space]: { at: createdAt, threads: ["thread:host:t1"] } },
+      sidebarViewMode: "directory",
+    });
+    const legacy = SidebarStateSchema.pick({ projectOrder: true, workspaceOrderByProject: true });
+    expect(legacy.parse(full)).toEqual({ projectOrder: [], workspaceOrderByProject: {} });
+    const next = applySidebarStatePatch(full, {
+      projectOrder: ["a"],
+      sidebarFolders: { old: { ...folder("old", null), name: "Old" } },
+    });
+    for (const key of [
+      "treeFolders",
+      "treeOrder",
+      "treeCollapsed",
+      "treePinned",
+      "treeArchived",
+      "treeSetup",
+      "sidebarViewMode",
+      "folderPlaces",
+    ] as const) {
+      expect(full[key]).toBeDefined();
+      expect(next[key]).toEqual(full[key]);
+    }
+  });
+
+  test("S5: two moves that make a folder its own ancestor are cut, and nothing is lost", () => {
+    const state = applySidebarStatePatch(emptySidebarState(), {
+      treeFolders: { x: node("x"), y: node("y"), lost: node("lost", "missing") },
+      treeOrder: { "folder:x": ["thread:host:t1"], "folder:gone": ["thread:host:t2"] },
+    });
+    expect(state.treeFolders?.lost?.parentId).toBeNull();
+    expect(state.treeOrder).toEqual({ "folder:x": ["thread:host:t1"] });
+    const first = applySidebarStatePatch(state, { treeFolders: { x: node("x", "y") } });
+    const second = applySidebarStatePatch(first, { treeFolders: { y: node("y", "x") } });
+    expect([second.treeFolders?.x?.parentId, second.treeFolders?.y?.parentId]).toEqual(["y", null]);
+    expect(second.treeOrder).toEqual({ "folder:x": ["thread:host:t1"] });
+    expect(() => applySidebarStatePatch(state, { treeFolders: { x: node("x", "x") } })).toThrow(
+      SidebarFolderPatchError,
+    );
+  });
+
+  test("removing a tree folder moves its contents up and leaves a forward", () => {
+    const state = applySidebarStatePatch(afterSetup(), {
+      treeOrder: { [`folder:${space}`]: ["thread:host:t1"] },
+      treeCollapsed: { [space]: true },
+    });
+    const next = applySidebarStatePatch(state, { treeFolders: { [project]: null } });
+    expect(next.treeFolders?.[space]?.parentId).toBeNull();
+    expect(next.treeOrder).toEqual({
+      root: [`folder:${space}`],
+      [`folder:${space}`]: ["thread:host:t1"],
+    });
+    expect(next.folderForward).toEqual({ [project]: null });
+    expect(next.folderPlaces).toEqual({ [space]: place });
+  });
+
+  test("a folder of today's sidebar and a tree folder may share an id", () => {
+    const shared = applySidebarStatePatch(stateWith([folder("f", null)]), {
+      treeFolders: { f: node("f") },
+      folderPlaces: { f: place },
+    });
+    // Today's folder goes: the tree folder keeps its place and needs no forward.
+    const withoutOld = applySidebarStatePatch(shared, { sidebarFolders: { f: null } });
+    expect(withoutOld.folderPlaces).toEqual({ f: place });
+    expect(withoutOld.folderForward ?? {}).toEqual({});
+    // The tree folder is folded away: today's folder keeps the place, and the forward stays.
+    const tidied = applySidebarStatePatch(shared, { treeFolders: { f: null } });
+    expect(tidied.folderPlaces).toEqual({ f: place });
+    expect(tidied.folderForward).toEqual({ f: null });
+  });
+
+  test("a thread shows in its own folder, else its Space's, else its Project's, else the top", () => {
+    const state = afterSetup();
+    const where = (labels: Record<string, unknown> | null, forward = state.folderForward) =>
+      resolveThreadTreeFolder({
+        labels,
+        serverId: "host",
+        spaceId: "w1",
+        projectKey: "host:/work/site",
+        treeFolders: state.treeFolders,
+        folderForward: forward,
+      });
+    expect(where({ [THREAD_FOLDER_ID_LABEL]: project })).toBe(project);
+    expect(where(null)).toBe(space);
+    // The owner moved it to the top: an empty label is a choice, not a missing one.
+    expect(where({ [THREAD_FOLDER_ID_LABEL]: "" })).toBeNull();
+    // Its folder was removed to the top: it follows, and does not fall back to its Space.
+    expect(where({ [THREAD_FOLDER_ID_LABEL]: "gone" }, { gone: null })).toBeNull();
+    expect(where({ [THREAD_FOLDER_ID_LABEL]: "gone" }, { gone: project })).toBe(project);
+    // A folder nobody knows, or a loop of forwards, is no answer; the next rule decides.
+    expect(where({ [THREAD_FOLDER_ID_LABEL]: "unknown" })).toBe(space);
+    expect(where({ [THREAD_FOLDER_ID_LABEL]: "a" }, { a: "b", b: "a" })).toBe(space);
+    const tidied = applySidebarStatePatch(state, { treeFolders: { [space]: null } });
+    expect(
+      resolveThreadTreeFolder({
+        labels: null,
+        serverId: "host",
+        spaceId: "w1",
+        projectKey: "host:/work/site",
+        treeFolders: tidied.treeFolders,
+        folderForward: tidied.folderForward,
+      }),
+    ).toBe(project);
+    expect(
+      resolveThreadTreeFolder({
+        labels: null,
+        serverId: "dev",
+        spaceId: "w9",
+        projectKey: "none",
+        treeFolders: state.treeFolders,
+        folderForward: undefined,
+      }),
+    ).toBeNull();
+  });
+
+  test("folder ids made from long keys stay within the id limit and stay distinct", () => {
+    const long = "host:/".concat("deep/".repeat(60));
+    const ids = [treeFolderIdForProject(long), treeFolderIdForProject(`${long}x`)];
+    expect(ids[0]).not.toBe(ids[1]);
+    for (const id of ids) expect(id.length).toBeLessThanOrEqual(200);
+    expect(treeFolderIdForProject(long)).toBe(ids[0]);
+    expect(treeFolderIdForSpace("host", "w1")).toBe("s:host:w1");
+    expect(treeFolderIdForProject("host:/work/site")).toBe("p:host:/work/site");
   });
 });

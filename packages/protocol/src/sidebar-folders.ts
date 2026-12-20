@@ -11,6 +11,47 @@ export function sidebarFolderEntry(folderId: string): string {
   return `folder:${folderId}`;
 }
 
+const SIDEBAR_THREAD_ENTRY_PREFIX = "thread:";
+
+/**
+ * A filed thread's entry in a folder's `childOrder`. The prefix keeps it apart from the
+ * `serverId:workspaceId` keys, so nothing that tidies workspace keys mistakes it for one.
+ */
+export function sidebarThreadEntry(serverId: string, threadId: string): string {
+  return `${SIDEBAR_THREAD_ENTRY_PREFIX}${serverId}:${threadId}`;
+}
+
+/** Thread ids hold no colon, so the last one divides the entry; a server id may hold more. */
+export function parseSidebarThreadEntry(
+  entry: string,
+): { serverId: string; threadId: string } | null {
+  if (!entry.startsWith(SIDEBAR_THREAD_ENTRY_PREFIX)) return null;
+  const rest = entry.slice(SIDEBAR_THREAD_ENTRY_PREFIX.length);
+  const divider = rest.lastIndexOf(":");
+  if (divider <= 0 || divider === rest.length - 1) return null;
+  return { serverId: rest.slice(0, divider), threadId: rest.slice(divider + 1) };
+}
+
+/**
+ * Where a thread filed in `folderId` shows: that folder while it exists, otherwise wherever the
+ * forwards left by removed folders lead. Null is the top level, also for an unknown id or a loop.
+ */
+export function resolveForwardedFolder(
+  folders: Readonly<Record<string, unknown>> | undefined,
+  folderForward: Readonly<Record<string, string | null>> | undefined,
+  folderId: string,
+): string | null {
+  const seen = new Set<string>();
+  let current: string | null = folderId;
+  while (current !== null && !seen.has(current)) {
+    if (folders && Object.hasOwn(folders, current)) return current;
+    seen.add(current);
+    current =
+      (folderForward && Object.hasOwn(folderForward, current) && folderForward[current]) || null;
+  }
+  return null;
+}
+
 /** The `childOrder` key that lists the children of a folder, or of a scope's top level. */
 export function sidebarFolderContainerKey(
   scope: SidebarFolderScope,
@@ -58,6 +99,9 @@ interface FolderRepair {
   itemFolder: Record<string, string>;
   childOrder: Record<string, string[]>;
   collapsedFolders: Record<string, boolean>;
+  folderForward: Record<string, string | null>;
+  /** True once the folder sidebar has its own tree; threads then show there, not here. */
+  threadsShowInTree: boolean;
 }
 
 function depthOf(folders: Folders, id: string): number {
@@ -120,6 +164,10 @@ function removeFolders(repair: FolderRepair, previous: Folders, removedIds: stri
       repair.childOrder[parentKey] = spliceEntries(siblings, sidebarFolderEntry(id), entries);
     else if (entries.length > 0) repair.childOrder[parentKey] = entries;
     delete repair.collapsedFolders[id];
+    // Threads carry their folder as a label on their own daemon, which may be off now. The
+    // forward tells every client where those threads show, without rewriting any thread. Once
+    // the folder sidebar has its tree, threads show there and its removals write the forwards.
+    if (!repair.threadsShowInTree) repair.folderForward[id] = replacement.get(id) ?? null;
   }
   for (const folder of Object.values(repair.folders)) {
     if (folder.parentId !== null && removed.has(folder.parentId))
@@ -243,13 +291,14 @@ export function normalizeSidebarFolders(input: {
   next: SidebarState;
 }): SidebarState {
   const { previous, patch, next } = input;
-  const { sidebarFolders, itemFolder, childOrder, collapsedFolders, ...base } = next;
+  const { sidebarFolders, itemFolder, childOrder, collapsedFolders, folderForward, ...base } = next;
   const hasFolderState =
     sidebarFolders !== undefined ||
     itemFolder !== undefined ||
     childOrder !== undefined ||
     collapsedFolders !== undefined;
-  if (!hasFolderState) return base;
+  // Places and forwards are settled for both sidebars together, in sidebar-tree.ts.
+  if (!hasFolderState) return { ...base, ...(folderForward ? { folderForward } : {}) };
 
   const previousFolders = previous.sidebarFolders ?? {};
   const repair: FolderRepair = {
@@ -257,6 +306,8 @@ export function normalizeSidebarFolders(input: {
     itemFolder: { ...itemFolder },
     childOrder: { ...childOrder },
     collapsedFolders: { ...collapsedFolders },
+    folderForward: { ...folderForward },
+    threadsShowInTree: next.treeFolders !== undefined,
   };
   const patchedFolders = Object.entries(patch.sidebarFolders ?? {});
   const removedIds = patchedFolders
@@ -278,5 +329,9 @@ export function normalizeSidebarFolders(input: {
     itemFolder: repair.itemFolder,
     childOrder: repair.childOrder,
     collapsedFolders: repair.collapsedFolders,
+    // Absent until used, so a state that never had it is stored exactly as before.
+    ...(folderForward !== undefined || Object.keys(repair.folderForward).length > 0
+      ? { folderForward: repair.folderForward }
+      : {}),
   };
 }
