@@ -19,6 +19,8 @@ export interface ProviderAccount {
   id: string;
   name: string;
   enabled: boolean;
+  /** True when this row represents the Host CLI's auto-detected default sign-in. */
+  isDefault?: boolean;
   definitions: InstallationProvider[];
 }
 export interface ProviderFamily {
@@ -101,6 +103,48 @@ function familyName(
   );
 }
 
+/**
+ * An untouched auto-detected Host CLI sign-in belongs in the unified account list only while
+ * signed in; once signed out it leaves quietly instead of showing a ghost row. Explicit On/Off
+ * switches stay visible so owner choices remain reversible.
+ */
+function isHiddenSignedOutDefault(account: ProviderAccount): boolean {
+  return (
+    account.isDefault === true &&
+    !account.enabled &&
+    account.definitions.every((entry) => entry.policy.enabled === undefined)
+  );
+}
+
+function addFamilyAccount(
+  family: ProviderFamily,
+  definition: InstallationProvider,
+  enabled: boolean,
+) {
+  const isDefault =
+    !definition.accountId && Object.values(definition.bindings).every((id) => id === family.id);
+  const id = isDefault ? `default/${family.id}` : definition.id;
+  const account = family.accounts.find((entry) => entry.id === id);
+  if (account) {
+    account.definitions.push(definition);
+    account.enabled ||= enabled;
+    return;
+  }
+  family.accounts.push({
+    id,
+    name: definition.policy.label ?? (isDefault ? `${family.name} on Host` : family.name),
+    enabled,
+    ...(isDefault ? { isDefault: true } : {}),
+    definitions: [definition],
+  });
+}
+
+function pruneSignedOutDefaults(families: Iterable<ProviderFamily>) {
+  for (const family of families) {
+    family.accounts = family.accounts.filter((account) => !isHiddenSignedOutDefault(account));
+  }
+}
+
 export function groupInstallationProviders(
   definitions: readonly InstallationProvider[],
   visibility: "active" | "removed" = "active",
@@ -130,22 +174,9 @@ export function groupInstallationProviders(
     family.controllable ||= installed === true || definition.policy.enabled !== undefined;
     if (installed === true || family.installed === true) family.installed = true;
     else if (installed === null) family.installed = null;
-    const isDefault =
-      !definition.accountId && Object.values(definition.bindings).every((id) => id === type);
-    const id = isDefault ? `default/${type}` : definition.id;
-    const defaultName = isDefault && type === "claude" ? "Claude (CLI)" : "Default connection";
-    const account = family.accounts.find((entry) => entry.id === id);
-    if (account) {
-      account.definitions.push(definition);
-      account.enabled ||= enabled;
-    } else
-      family.accounts.push({
-        id,
-        name: definition.policy.label ?? defaultName,
-        enabled,
-        definitions: [definition],
-      });
+    addFamilyAccount(family, definition, enabled);
   }
+  if (visibility === "active" && sources.length > 0) pruneSignedOutDefaults(families.values());
   return [...families.values()];
 }
 
@@ -271,9 +302,9 @@ export function connectionsNeedingSignIn(
   );
 }
 
-/** The default connection reads as the provider itself, so "Claude" rather than "Default connection". */
+/** The default connection reads as "<Provider> on Host" rather than legacy "Default connection". */
 export function connectionLabel(family: Pick<ProviderFamily, "name">, account: ProviderAccount) {
-  return account.name === "Default connection" ? family.name : account.name;
+  return account.name === "Default connection" ? `${family.name} on Host` : account.name;
 }
 
 /**

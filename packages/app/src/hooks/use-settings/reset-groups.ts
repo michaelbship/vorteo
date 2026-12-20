@@ -18,7 +18,7 @@ export const SETTINGS_RESET_GROUPS = {
     title: "fonts",
     keys: ["uiFontFamily", "monoFontFamily", "uiBaseFontSize", "contentFontSize", "codeFontSize"],
   },
-  layout: { title: "layout", keys: ["contentMaxWidth"] },
+  layout: { title: "layout", keys: ["contentMaxWidth", "providerMark"] },
   // Titled after its section heading, Appearance > Sidebar.
   statusLine: { title: "sidebar", keys: ["workspaceStatusLine"] },
   syntax: { title: "syntax highlighting", keys: ["syntaxTheme"] },

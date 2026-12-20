@@ -3316,6 +3316,11 @@ export const es: TranslationResources = {
         title: "Diseño",
         contentWidth: "Ancho del contenido",
         contentWidthHint: "Ancho máximo del chat y de los archivos Markdown en pantallas anchas",
+        accountsShownBy: "Cuentas mostradas por",
+        accountsShownByHint:
+          "App: Claude, Codex. Laboratorio: Anthropic, OpenAI. Cambia la letra de cada cuenta en las vistas previas de uso de la barra lateral.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Laboratorio",
         contentWidthAccessibility: "Ancho del contenido en píxeles",
         reset: "Restablecer",
         resetAccessibility: "Restablecer el ancho del contenido",

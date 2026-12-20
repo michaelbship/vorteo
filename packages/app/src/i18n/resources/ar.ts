@@ -3190,6 +3190,11 @@ export const ar: TranslationResources = {
         title: "التخطيط",
         contentWidth: "عرض المحتوى",
         contentWidthHint: "أقصى عرض للمحادثة وملفات Markdown على الشاشات العريضة",
+        accountsShownBy: "عرض الحسابات حسب",
+        accountsShownByHint:
+          "التطبيق: Claude وCodex. المختبر: Anthropic وOpenAI. يغيّر حرف كل حساب في معاينات الاستخدام في الشريط الجانبي.",
+        accountsShownByApp: "التطبيق",
+        accountsShownByLab: "المختبر",
         contentWidthAccessibility: "عرض المحتوى بالبكسل",
         reset: "إعادة تعيين",
         resetAccessibility: "إعادة عرض المحتوى إلى الافتراضي",

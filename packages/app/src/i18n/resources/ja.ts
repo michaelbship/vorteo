@@ -3165,6 +3165,11 @@ export const ja: TranslationResources = {
         title: "レイアウト",
         contentWidth: "コンテンツ幅",
         contentWidthHint: "ワイド画面でのチャットと Markdown ファイルの最大幅",
+        accountsShownBy: "アカウントの表示基準",
+        accountsShownByHint:
+          "アプリ: Claude、Codex。ラボ: Anthropic、OpenAI。サイドバーの使用量プレビューで各アカウントの文字が変わります。",
+        accountsShownByApp: "アプリ",
+        accountsShownByLab: "ラボ",
         contentWidthAccessibility: "コンテンツ幅 (ピクセル)",
         reset: "リセット",
         resetAccessibility: "コンテンツ幅をデフォルトに戻す",

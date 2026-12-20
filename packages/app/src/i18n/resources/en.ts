@@ -3923,6 +3923,11 @@ export const en = {
         title: "Layout",
         contentWidth: "Content width",
         contentWidthHint: "Max width of chat and Markdown files on wide screens",
+        accountsShownBy: "Accounts shown by",
+        accountsShownByHint:
+          "App: Claude, Codex. Lab: Anthropic, OpenAI. Changes each account's letter in the sidebar's usage previews.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Lab",
         contentWidthAccessibility: "Content width in pixels",
         reset: "Reset",
         resetAccessibility: "Reset content width to default",

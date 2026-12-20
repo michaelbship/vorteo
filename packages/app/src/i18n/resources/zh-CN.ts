@@ -3187,6 +3187,11 @@ export const zhCN: TranslationResources = {
         title: "布局",
         contentWidth: "内容宽度",
         contentWidthHint: "宽屏上聊天和 Markdown 文件的最大宽度",
+        accountsShownBy: "账户显示依据",
+        accountsShownByHint:
+          "应用：Claude、Codex。实验室：Anthropic、OpenAI。更改侧边栏用量预览中每个账户的字母。",
+        accountsShownByApp: "应用",
+        accountsShownByLab: "实验室",
         contentWidthAccessibility: "内容宽度（像素）",
         reset: "重置",
         resetAccessibility: "将内容宽度重置为默认值",

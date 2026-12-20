@@ -3150,6 +3150,11 @@ export const ko: TranslationResources = {
         title: "레이아웃",
         contentWidth: "콘텐츠 너비",
         contentWidthHint: "와이드 화면에서 채팅과 Markdown 파일의 최대 너비",
+        accountsShownBy: "계정 표시 기준",
+        accountsShownByHint:
+          "앱: Claude, Codex. 연구소: Anthropic, OpenAI. 사이드바 사용량 미리보기에서 각 계정의 글자가 바뀝니다.",
+        accountsShownByApp: "앱",
+        accountsShownByLab: "연구소",
         contentWidthAccessibility: "콘텐츠 너비(픽셀)",
         reset: "재설정",
         resetAccessibility: "콘텐츠 너비를 기본값으로 재설정",

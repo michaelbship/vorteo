@@ -3195,6 +3195,11 @@ export const ru: TranslationResources = {
         title: "Макет",
         contentWidth: "Ширина содержимого",
         contentWidthHint: "Максимальная ширина чата и файлов Markdown на широких экранах",
+        accountsShownBy: "Показывать аккаунты по",
+        accountsShownByHint:
+          "Приложение: Claude, Codex. Лаборатория: Anthropic, OpenAI. Меняет букву каждого аккаунта в мини-графиках использования на боковой панели.",
+        accountsShownByApp: "Приложение",
+        accountsShownByLab: "Лаборатория",
         contentWidthAccessibility: "Ширина содержимого в пикселях",
         reset: "Сбросить",
         resetAccessibility: "Сбросить ширину содержимого",

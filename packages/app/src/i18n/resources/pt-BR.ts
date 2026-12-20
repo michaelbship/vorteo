@@ -3212,6 +3212,11 @@ export const ptBR: TranslationResources = {
         title: "Layout",
         contentWidth: "Largura do conteúdo",
         contentWidthHint: "Largura máxima do chat e dos arquivos Markdown em telas largas",
+        accountsShownBy: "Contas exibidas por",
+        accountsShownByHint:
+          "App: Claude, Codex. Laboratório: Anthropic, OpenAI. Muda a letra de cada conta nas prévias de uso da barra lateral.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Laboratório",
         contentWidthAccessibility: "Largura do conteúdo em pixels",
         reset: "Redefinir",
         resetAccessibility: "Redefinir a largura do conteúdo",

@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import {
   awaitingFirstConnection,
+  connectionLabel,
   connectionsNeedingSignIn,
   groupInstallationProviders,
   providerFamilyGroup,
@@ -385,4 +386,88 @@ test("signed-in accounts with inaccessible Host credentials need attention but s
   expect(
     providersNeedingAttention({ entries, serverId: "host", definitions, sources: [] }),
   ).toEqual(entries);
+});
+
+test("auto-detected Host sign-ins use '<Provider> on Host', preserve custom names, and leave quietly on sign-out", () => {
+  const claudeDefault = builtin("claude");
+  const codexDefault = builtin("codex");
+  const renamedDefault = builtin("antigravity", { label: "Redwood" });
+  const manual: InstallationProvider = {
+    id: "account/shop",
+    providerType: "claude",
+    accountId: "shop",
+    bindings: { host: "claude-shop" },
+    policy: { label: "Shop", enabled: true },
+  };
+  const explicitOff = builtin("codex", { enabled: false });
+
+  // Signed-in Host defaults appear in the unified list as "<Provider> on Host".
+  const signedIn = groupInstallationProviders(
+    [claudeDefault, manual, codexDefault, renamedDefault],
+    "active",
+    [
+      {
+        serverId: "host",
+        kind: "host",
+        entries: [
+          { provider: "claude", status: "ready" },
+          { provider: "claude-shop", status: "ready" },
+          { provider: "codex", status: "ready" },
+          { provider: "antigravity", status: "ready" },
+        ],
+      },
+    ],
+  );
+  expect(signedIn.find((family) => family.id === "claude")!.accounts.map((a) => a.name)).toEqual([
+    "Claude on Host",
+    "Shop",
+  ]);
+  expect(signedIn.find((family) => family.id === "codex")!.accounts.map((a) => a.name)).toEqual([
+    "Codex on Host",
+  ]);
+  expect(
+    signedIn.find((family) => family.id === "antigravity")!.accounts.map((a) => a.name),
+  ).toEqual(["Redwood"]);
+
+  // When an untouched Host default signs out, it leaves the list quietly (with or without added accounts).
+  const signedOut = groupInstallationProviders([claudeDefault, manual, codexDefault], "active", [
+    {
+      serverId: "host",
+      kind: "host",
+      entries: [
+        { provider: "claude", status: "unavailable", detected: "signed-out" },
+        { provider: "claude-shop", status: "ready" },
+        { provider: "codex", status: "unavailable", detected: "signed-out" },
+      ],
+    },
+  ]);
+  const claude = signedOut.find((family) => family.id === "claude")!;
+  expect(claude.installed).toBe(true);
+  expect(claude.enabled).toBe(true);
+  expect(claude.accounts.map((a) => a.name)).toEqual(["Shop"]);
+
+  const codex = signedOut.find((family) => family.id === "codex")!;
+  expect(codex.installed).toBe(true);
+  expect(codex.enabled).toBe(false);
+  expect(codex.accounts).toEqual([]);
+
+  // An explicit Off switch stays visible so the owner's toggle remains reversible.
+  const toggledOff = groupInstallationProviders([explicitOff], "active", [
+    {
+      serverId: "host",
+      kind: "host",
+      entries: [{ provider: "codex", status: "unavailable", detected: "signed-out" }],
+    },
+  ]);
+  expect(toggledOff[0]!.accounts.map((a) => [a.name, a.enabled])).toEqual([
+    ["Codex on Host", false],
+  ]);
+
+  // Legacy "Default connection" labels also normalize to "<Provider> on Host".
+  expect(
+    connectionLabel(
+      { name: "Claude" },
+      { id: "default/claude", name: "Default connection", enabled: true, definitions: [] },
+    ),
+  ).toBe("Claude on Host");
 });

@@ -38,6 +38,7 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -95,6 +96,7 @@ import {
 import {
   groupInstallationProviders,
   type ProviderAccount,
+  type ProviderDetectionSource,
   type ProviderFamily,
 } from "./shared-providers-model";
 import { useProviderDetection } from "./use-provider-detection";
@@ -257,6 +259,7 @@ export function ProviderDetail({ providerType }: { providerType: string }) {
         family={family}
         snapshot={snapshot}
         environments={environments}
+        detection={detection}
         busy={change.isPending}
         save={change.mutate}
         saveAsync={change.mutateAsync}
@@ -285,6 +288,7 @@ function ConnectionsSection({
   family,
   snapshot,
   environments,
+  detection,
   busy,
   save,
   saveAsync,
@@ -293,6 +297,7 @@ function ConnectionsSection({
   family: ProviderFamily;
   snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings };
   environments: InstallationEnvironment[];
+  detection: readonly ProviderDetectionSource[];
   busy: boolean;
   save(update: InstallationSettingsUpdate): void;
   saveAsync: SettingsSave;
@@ -401,10 +406,25 @@ function ConnectionsSection({
         title="Connections"
         trailing={addButton}
         status={saving ? "Saving..." : null}
-        info="A connection works in every environment. Use Environment access only to keep it out of a specific environment."
+        info={
+          environments.length > 1
+            ? "A connection works in every environment. Use Environment access only to keep it out of a specific environment."
+            : "Connections live on this Host. Use a row's menu to manage API keys, rename, or set your primary account."
+        }
         testID="provider-detail-connections-header"
       />
-      {inline.map((account) => renderRow(account, false))}
+      {inline.length === 0 ? (
+        <View
+          style={[settingsStyles.row, settingsStyles.rowBorder]}
+          testID="provider-detail-no-connections"
+        >
+          <Text style={settingsStyles.rowHint}>
+            {`No connections yet. Add a connection, or sign in to ${family.name} on Host.`}
+          </Text>
+        </View>
+      ) : (
+        inline.map((account) => renderRow(account, false))
+      )}
       {overflow ? (
         <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
           <Text style={[settingsStyles.rowHint, styles.overflowHint]}>
@@ -435,6 +455,7 @@ function ConnectionsSection({
         family={family}
         snapshot={snapshot}
         hostId={environments.find((environment) => environment.kind === "host")?.serverId ?? null}
+        detection={detection}
         busy={busy}
         save={save}
       />
@@ -539,7 +560,8 @@ function useConnectionState(
     attention: needsAttention(states),
     error: states.find((state) => state.error)?.error ?? null,
     windows: usage?.windows ?? [],
-    name: account.name === "Default connection" ? providerName(provider) : account.name,
+    name:
+      account.name === "Default connection" ? `${providerName(provider)} on Host` : account.name,
     signInEnvironment,
     signInId: signInEnvironment ? provider.bindings[signInEnvironment.serverId] : undefined,
     signInUsage: states.find((state) => state.environment === signInEnvironment)?.usage,
@@ -792,9 +814,7 @@ function ConnectionDisclosure({
   const identity = (
     <View style={[styles.identity, stacked && styles.identityStacked]}>
       <View style={styles.connectionTitle}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {name}
-        </Text>
+        <FadeText style={[settingsStyles.rowTitle, styles.connectionName]}>{name}</FadeText>
         {onToggle ? <DisclosureCaret expanded={open} /> : null}
         {primary ? (
           <View testID={`provider-connection-primary-${accountId}`}>
@@ -990,7 +1010,9 @@ function AddConnectionSheet({
       header={header}
     >
       <Text style={settingsStyles.rowHint}>
-        Sign in once. Vorteo shares the connection with every environment.
+        {environments.length > 1
+          ? "Sign in once. Vorteo shares the connection with every environment."
+          : "Sign in once on this Host."}
       </Text>
       {target ? <ProvidersSection serverId={target.serverId} runtimeOnly /> : null}
     </AdaptiveModalSheet>
@@ -1628,8 +1650,10 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
+    minWidth: 0,
     gap: theme.spacing[2],
   },
+  connectionName: { flexShrink: 1, minWidth: 0 },
   status: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   statusAttention: { flexShrink: 1, color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
   usageSummary: {

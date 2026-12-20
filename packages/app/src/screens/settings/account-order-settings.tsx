@@ -8,6 +8,7 @@ import {
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { SettingsExpansionHeader } from "@/components/settings/settings-expansion";
 import {
@@ -17,7 +18,11 @@ import {
 import { useAccountOrderStatus } from "@/provider-usage/use-account-order";
 import { settingsStyles } from "@/styles/settings";
 import { moveAccount } from "./account-order-model";
-import type { ProviderAccount, ProviderFamily } from "./shared-providers-model";
+import type {
+  ProviderAccount,
+  ProviderDetectionSource,
+  ProviderFamily,
+} from "./shared-providers-model";
 
 /**
  * The mover follows the order only between Claude web sign-ins for now.
@@ -50,6 +55,7 @@ export function AccountOrderSettings({
   family,
   snapshot,
   hostId,
+  detection = [],
   busy,
   save,
 }: {
@@ -57,6 +63,8 @@ export function AccountOrderSettings({
   snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings };
   /** The Host environment, whose daemon reports what its move rule sees. */
   hostId: string | null;
+  /** Host snapshots so reordering follows the same visible accounts as Settings. */
+  detection?: readonly ProviderDetectionSource[];
   busy: boolean;
   save(update: InstallationSettingsUpdate): void;
 }) {
@@ -73,6 +81,7 @@ export function AccountOrderSettings({
         family.id,
         accountId,
         offset,
+        detection,
       );
       if (providerDefinitions)
         save({
@@ -80,7 +89,7 @@ export function AccountOrderSettings({
           settings: { providerDefinitions },
         });
     },
-    [family.id, save, snapshot],
+    [detection, family.id, save, snapshot],
   );
   // A stored end-of-order choice is kept as it is; only the switch changes. The coordinator
   // stores each account's place on every save, whichever client sent the order.
@@ -179,9 +188,7 @@ function OrderRow({
       testID={`settings-account-order-row-${account.id}`}
     >
       <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {`${place + 1}. ${account.name}`}
-        </Text>
+        <FadeText style={settingsStyles.rowTitle}>{`${place + 1}. ${account.name}`}</FadeText>
         {reason ? (
           <Text
             style={settingsStyles.rowHint}

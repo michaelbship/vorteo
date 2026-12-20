@@ -3,12 +3,14 @@ import { Text, View, type LayoutChangeEvent } from "react-native";
 import Svg, { Circle, ClipPath, Defs, G, Line, Path, Rect } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
+import type { BurstNotch } from "./multi-limit";
 import type { Theme } from "@/styles/theme";
 import {
   layoutLaneLabels,
   type DayTick,
   type LaneLabel,
   type LaneLabelBox,
+  type ModelLimitLane,
   type Runway,
   type RunwaySegment,
   type RunwayState,
@@ -119,6 +121,8 @@ function LaneArt({
   mini = false,
   colors,
   testID,
+  models,
+  burstNotch,
 }: {
   runway: Runway;
   width: number;
@@ -127,6 +131,10 @@ function LaneArt({
   mini?: boolean;
   colors?: LaneColors;
   testID?: string;
+  /** Lanes of models the account limits on their own, drawn as thin dashed lines inside it. */
+  models?: readonly Pick<ModelLimitLane, "family" | "runway">[];
+  /** Optional short-window burst dip (e.g. 5h) shown at the left edge when tighter than weekly. */
+  burstNotch?: BurstNotch | null;
 }) {
   const clipId = `lane${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   // The theme mapping supplies the colours; a host without it has nothing to draw with.
@@ -184,15 +192,20 @@ function LaneArt({
     }
     if (state === "out") {
       // A stretch with nothing left is a solid red bar along the floor, nothing above it. An outage
-      // happening now is drawn at full strength, one the pace only projects at a lighter one.
+      // happening now is drawn at full strength with a minimum visible floor span so brief session
+      // lockouts stay legible without a tall left-edge bar; projected outages are lighter.
       const live = run[0]!.start === 0;
+      const liveHeight = mini ? 2.5 : 3;
+      const minLiveWidth = mini ? 4 : 6;
+      const barHeight = live ? liveHeight : 2;
+      const barWidth = live ? Math.min(width - x0, Math.max(x1 - x0, minLiveWidth)) : x1 - x0;
       return (
         <G key={key} testID={id("out")}>
           <Rect
             x={x0}
-            y={height - 2}
-            width={x1 - x0}
-            height={2}
+            y={height - barHeight}
+            width={barWidth}
+            height={barHeight}
             fill={colors.bad}
             fillOpacity={live ? 1 : 0.55}
           />
@@ -253,8 +266,6 @@ function LaneArt({
     meter = (
       <Rect x={0} y={top} width={meterWidth} height={height - top} fill={tone(first.state)} />
     );
-  } else if (first?.state === "out") {
-    meter = <Rect x={0} y={0} width={meterWidth} height={height} fill={colors.bad} />;
   }
 
   const marks = runway.events.map((event) => {
@@ -321,10 +332,123 @@ function LaneArt({
                 fillOpacity={0.3}
               />
             ))}
+        {models?.map((model) => (
+          <G key={model.family} testID={id("model")}>
+            {modelLine(model.runway, { x, y, height, mini, colors })}
+          </G>
+        ))}
+        {!mini && burstNotch
+          ? burstNotchArt(burstNotch, { x, y, height, width, colors, id })
+          : null}
         {meter}
       </G>
       {marks}
     </Svg>
+  );
+}
+
+/**
+ * One model's own level across the week as a thin dashed line: grey while it has room, amber
+ * when low or nearly out, and along the floor in red where the model is out. The account's lane
+ * around it stays the reading.
+ */
+function modelLine(
+  model: Runway,
+  {
+    x,
+    y,
+    height,
+    mini,
+    colors,
+  }: {
+    x: (fraction: number) => number;
+    y: (level: number) => number;
+    height: number;
+    mini: boolean;
+    colors: LaneColors;
+  },
+) {
+  const dash = mini ? "2 1.5" : "3 2.5";
+  const strokeWidth = mini ? 1 : 1.3;
+  return model.segments.map((segment) => {
+    const key = `${segment.state}-${segment.start}`;
+    if (segment.state === "out") {
+      const floor = height - (mini ? 1 : 1.5);
+      return (
+        <Line
+          key={key}
+          x1={x(segment.start)}
+          y1={floor}
+          x2={x(segment.end)}
+          y2={floor}
+          stroke={colors.bad}
+          strokeWidth={strokeWidth}
+          strokeDasharray={dash}
+        />
+      );
+    }
+    if (!isDrawn(segment.state)) return null;
+    const low = segment.state !== "capacity";
+    return (
+      <Line
+        key={key}
+        x1={x(segment.start)}
+        y1={y(segment.from)}
+        x2={x(segment.end)}
+        y2={y(segment.to)}
+        stroke={low ? colors.low : colors.mark}
+        strokeOpacity={low ? 1 : 0.55}
+        strokeWidth={strokeWidth}
+        strokeDasharray={dash}
+      />
+    );
+  });
+}
+
+/** Crisp left-edge burst notch when a short 5h window dips below the 7-day lane. */
+function burstNotchArt(
+  notch: BurstNotch,
+  {
+    x,
+    y,
+    height,
+    width,
+    colors,
+    id,
+  }: {
+    x: (fraction: number) => number;
+    y: (level: number) => number;
+    height: number;
+    width: number;
+    colors: LaneColors;
+    id: (suffix: string) => string | undefined;
+  },
+) {
+  const notchEnd = Math.min(width, Math.max(8, x(notch.resetFraction)));
+  const notchColor = notch.tone === "danger" ? colors.bad : colors.low;
+  const topY = notch.remaining <= 0 ? height - 2 : y(notch.remaining);
+  return (
+    <G testID={id("burst-notch")}>
+      <Rect
+        x={0}
+        y={topY}
+        width={notchEnd}
+        height={Math.max(2, height - topY)}
+        fill={notchColor}
+        fillOpacity={0.34}
+      />
+      <Line x1={0} y1={topY} x2={notchEnd} y2={topY} stroke={notchColor} strokeWidth={1.6} />
+      <Line
+        x1={notchEnd}
+        y1={0}
+        x2={notchEnd}
+        y2={height}
+        stroke={notchColor}
+        strokeOpacity={0.8}
+        strokeWidth={1}
+        strokeDasharray="2 1.5"
+      />
+    </G>
   );
 }
 
@@ -340,11 +464,15 @@ export const RunwayLane = memo(function RunwayLane({
   ticks,
   label,
   testID,
+  models,
+  burstNotch,
 }: {
   runway: Runway;
   ticks: readonly DayTick[];
   label: string;
   testID?: string;
+  models?: readonly Pick<ModelLimitLane, "family" | "runway">[];
+  burstNotch?: BurstNotch | null;
 }) {
   const [width, setWidth] = useState(0);
   const measure = useCallback((event: LayoutChangeEvent) => {
@@ -365,6 +493,8 @@ export const RunwayLane = memo(function RunwayLane({
           height={LANE_HEIGHT}
           ticks={ticks}
           testID={testID}
+          models={models}
+          burstNotch={burstNotch}
         />
       ) : null}
     </View>
@@ -375,11 +505,24 @@ export const RunwayLane = memo(function RunwayLane({
 export const MiniLane = memo(function MiniLane({
   runway,
   width,
+  models,
+  testID,
 }: {
   runway: Runway;
   width: number;
+  models?: readonly Pick<ModelLimitLane, "family" | "runway">[];
+  testID?: string;
 }) {
-  return <ThemedLaneArt runway={runway} width={width} height={MINI_LANE_HEIGHT} mini />;
+  return (
+    <ThemedLaneArt
+      runway={runway}
+      width={width}
+      height={MINI_LANE_HEIGHT}
+      mini
+      models={models}
+      testID={testID}
+    />
+  );
 });
 
 // Non-breaking spaces, so the copy measured on its own keeps the spaces it has between labels.
@@ -476,6 +619,7 @@ export function LaneLabels({ labels, testID }: { labels: readonly LaneLabel[]; t
                   key={part.text}
                   style={[
                     part.tone === "warning" && styles.labelWarning,
+                    part.tone === "danger" && styles.labelDanger,
                     part.tone === "muted" && styles.labelMuted,
                   ]}
                 >
@@ -638,6 +782,7 @@ const styles = StyleSheet.create((theme) => ({
   // Spans the row, so a measured label is bounded by the lane like a placed one.
   measuring: { position: "absolute", top: 0, left: 0, right: 0, height: LABEL_LINE, opacity: 0 },
   labelWarning: { color: theme.colors.statusWarning },
+  labelDanger: { color: theme.colors.destructive },
   labelMuted: { color: theme.colors.foregroundExtraMuted },
   axis: { height: 16, marginBottom: 1 },
   axisText: {

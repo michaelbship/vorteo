@@ -3213,6 +3213,11 @@ export const fr: TranslationResources = {
         contentWidth: "Largeur du contenu",
         contentWidthHint:
           "Largeur maximale de la discussion et des fichiers Markdown sur les grands écrans",
+        accountsShownBy: "Comptes affichés par",
+        accountsShownByHint:
+          "App : Claude, Codex. Labo : Anthropic, OpenAI. Change la lettre de chaque compte dans les aperçus d'utilisation de la barre latérale.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Labo",
         contentWidthAccessibility: "Largeur du contenu en pixels",
         reset: "Réinitialiser",
         resetAccessibility: "Réinitialiser la largeur du contenu",

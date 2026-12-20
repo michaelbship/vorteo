@@ -1017,6 +1017,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     webOnly: true,
   },
   {
+    id: "appearance.accountsShownBy",
+    pane: "appearance.appearance",
+    label: "Accounts shown by",
+    labelKey: "settings.appearance.layout.accountsShownBy",
+    hintKey: "settings.appearance.layout.accountsShownByHint",
+    keywords: ["provider", "lab", "app", "initial", "letter", "Anthropic", "OpenAI", "Google"],
+    scope: device,
+  },
+  {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
     label: "Workspace status line",

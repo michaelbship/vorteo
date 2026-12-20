@@ -44,6 +44,7 @@ import { ProviderReconnectControl } from "@/provider-usage/reconnect-control";
 import { useReportActionError } from "@/hooks/use-action-error";
 import * as Clipboard from "expo-clipboard";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -406,9 +407,7 @@ function FamilyName({
   return (
     <View style={styles.content}>
       <View style={styles.name}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {name}
-        </Text>
+        <FadeText style={[settingsStyles.rowTitle, styles.familyTitle]}>{name}</FadeText>
         <DisclosureCaret expanded={expanded} />
         {primary ? (
           <View testID={`provider-family-primary-${id}`}>
@@ -580,13 +579,13 @@ function ProviderCatalog({
       const merged = families.map((family) => (ids.has(family.id) ? ordered[next++] : family));
       const rank = new Map(merged.map((family, index) => [family.id, index]));
       // Accounts keep their place inside the family, so the picker and moves keep the order.
-      const places = accountPlaces(data.settings.providerDefinitions);
+      const places = accountPlaces(data.settings.providerDefinitions, detection);
       return change.mutateAsync({
         expectedRevision: data.revision,
         settings: {
           // Every account gets its family's rank plus its place in the family (one account order).
-          // Gateways are not in the account order: they take their family's rank in last place,
-          // so hosts list them after the family's subscription accounts.
+          // Gateways and hidden signed-out defaults take the family's rank in last place, so they
+          // never bump visible subscription accounts.
           providerDefinitions: data.settings.providerDefinitions.map((entry) => ({
             ...entry,
             policy: {
@@ -595,14 +594,14 @@ function ProviderCatalog({
                 rank.get(entry.providerType) ?? merged.length,
                 entry.accountSetup?.provider === "gateway"
                   ? Number.MAX_SAFE_INTEGER
-                  : (places.get(entry.id) ?? 0),
+                  : (places.get(entry.id) ?? Number.MAX_SAFE_INTEGER),
               ),
             },
           })),
         },
       });
     },
-    [data, change, families],
+    [data, change, detection, families],
   );
   const signInSources = useSignInSources(environments);
   // Where a provider sits in its on or off list, for the drag handle and the move buttons.
@@ -958,6 +957,7 @@ const styles = StyleSheet.create((theme) => ({
   titlePressed: { opacity: 0.7 },
   content: { flex: 1, minWidth: 0 },
   name: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  familyTitle: { flexShrink: 1, minWidth: 0 },
   summary: {
     flexShrink: 1,
     color: theme.colors.foregroundMuted,

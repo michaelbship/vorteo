@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
@@ -9,14 +9,21 @@ import {
   useSidebarPopoverAnchor,
 } from "@/components/sidebar/sidebar-popover";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAppVisible } from "@/hooks/use-app-visible";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useUsageHostId } from "@/usage/hosts";
 import { useUsageSetting } from "@/usage/setting";
 import { useOpenUsageScreen } from "@/usage/sidebar-item";
 import { quotaAccounts, type QuotaAccount } from "./global-quota";
 import { QuotaAccountList } from "./quota-account-list";
 import { QuotaFooter } from "./quota-footer";
-import { quotaCellLayout, quotaCellSeries, quotaChartWidth } from "./quota-timeline";
+import {
+  quotaCellLayout,
+  quotaCellSeries,
+  quotaChartWidth,
+  type QuotaCellSeries,
+} from "./quota-timeline";
 import { QuotaCells, quotaCellsLabel } from "./quota-timelines";
 import type { ProviderUsageView } from "./types";
 import { useProviderUsage } from "./use-provider-usage";
@@ -51,7 +58,11 @@ export function SidebarFooterQuota({
   // Readings refresh every minute, so minute-precision countdowns only need the render time.
   const now = useMemo(() => (view.kind === "ready" ? Date.now() : 0), [view]);
   const accounts = useMemo(() => quotaAccounts(view, now), [view, now]);
-  const series = useMemo(() => quotaCellSeries(accounts, now), [accounts, now]);
+  const { providerMark } = useAppSettings().settings;
+  const series = useMemo(
+    () => quotaCellSeries(accounts, now, providerMark),
+    [accounts, now, providerMark],
+  );
   // One measurement drives everything: the row's width and the name block's steady width. Two
   // live measurements would update on different frames while the sidebar is dragged and make the
   // chart jump between sizes.
@@ -66,6 +77,8 @@ export function SidebarFooterQuota({
     <SidebarPopoverRoot open={open} onOpenChange={setOpen}>
       <FooterQuotaTrigger
         label={quotaCellsLabel(series) || `${accounts.length} accounts`}
+        series={series}
+        popoverOpen={open}
         onOpen={setOpen}
       >
         <QuotaCells cells={layout.cells} cellWidth={layout.cellWidth} />
@@ -88,26 +101,49 @@ export function SidebarFooterQuota({
 
 function FooterQuotaTrigger({
   label,
+  series,
+  popoverOpen,
   onOpen,
   children,
 }: {
   label: string;
+  series: readonly QuotaCellSeries[];
+  /** The open Quotas panel already names every account, so the hover stays out of its way. */
+  popoverOpen: boolean;
   onOpen: (open: boolean) => void;
   children: ReactNode;
 }) {
   const { anchorTo } = useSidebarPopoverAnchor("SidebarFooterQuota");
   const press = useCallback(() => onOpen(true), [onOpen]);
   return (
-    <PressHighlight
-      ref={anchorTo}
-      accessibilityRole="button"
-      accessibilityLabel={`Quotas. ${label}`}
-      onPress={press}
-      style={triggerStyle}
-      testID="sidebar-footer-quota"
-    >
-      {children}
-    </PressHighlight>
+    <Tooltip delayDuration={300}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          ref={anchorTo}
+          accessibilityRole="button"
+          accessibilityLabel={`Quotas. ${label}`}
+          onPress={press}
+          style={triggerStyle}
+          testID="sidebar-footer-quota"
+        >
+          {children}
+        </PressHighlight>
+      </TooltipTrigger>
+      {series.length > 0 && !popoverOpen ? (
+        <TooltipContent side="top" align="end" maxWidth={320} testID="sidebar-footer-quota-tooltip">
+          {/* Each short label spelled out: its account, then lab and app, then what is left. */}
+          <View style={styles.hoverRows}>
+            {series.map((entry) => (
+              <TooltipText
+                key={entry.key}
+                label={`${entry.label} · ${entry.name} · ${entry.maker}`}
+                description={entry.summary}
+              />
+            ))}
+          </View>
+        </TooltipContent>
+      ) : null}
+    </Tooltip>
   );
 }
 
@@ -159,6 +195,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
   },
   overflow: { fontSize: theme.fontSize.sm - 2, color: theme.colors.foregroundMuted },
+  hoverRows: { gap: theme.spacing[2] },
   triggerHovered: { backgroundColor: theme.colors.surfaceSidebarHover },
   triggerHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
 }));
