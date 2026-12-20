@@ -1783,6 +1783,7 @@ export const ru: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "Группа «{{label}}»",
     statusBucket: {
+      unfinished: "Не завершено",
       needsInput: "Ожидает ввода",
       failed: "Ошибка",
       readyToReview: "На проверку",

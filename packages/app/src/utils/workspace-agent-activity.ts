@@ -4,7 +4,7 @@ import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { isBypassSafetyStop } from "@/open-questions/global-model";
 import { openQuestionCount } from "@/open-questions/model";
-import { showsReviewWait } from "@/task-checklist/review-wait";
+import { taskState } from "@/task-checklist/review-wait";
 import {
   STATUS_KEY_ORDER,
   deriveSidebarStateBucket,
@@ -60,7 +60,7 @@ function workspaceAgentStatus(agent: Agent): Agent["status"] {
 /**
  * The state one thread is shown in by itself: its tab, and its line when a workspace's threads are
  * folded out in the sidebar. The base per-thread rule lives here so the two start from the same state;
- * the line adds its own sub-agent and review overlays (`threadRow`).
+ * the line adds its own sub-agent and task overlays (`threadRow`).
  */
 export function deriveThreadStateBucket(agent: Agent): SidebarStateBucket {
   return deriveSidebarStateBucket({
@@ -133,6 +133,7 @@ function threadRow(
   agent: Agent,
   hasWorkingSubagent: boolean,
   hasSafetyStopSubagent: boolean,
+  waitsForFinish: boolean,
 ): WorkspaceThreadRow {
   const own = deriveThreadStateBucket(agent);
   let bucket = own;
@@ -141,13 +142,15 @@ function threadRow(
   } else if (hasWorkingSubagent && (own === "attention" || own === "done")) {
     bucket = "running";
   }
-  const reviewSteps = (agent.tasks ?? []).filter(
-    (task) => task.status === "review" && !task.completed,
-  ).length;
+  const tasks = taskState(agent, waitsForFinish);
   // A thread with nothing else to show that waits on its account's reset shows the held clock.
   const held = bucket === "done" && isUsageLimitHeld(agent);
-  let state: SidebarStatusKeyState = showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket;
+  let state: SidebarStatusKeyState = bucket;
+  // Only an idle row gives way to a confirmed wait; running, needs-input and failed say more.
+  if (tasks === "waiting" && (bucket === "attention" || bucket === "done")) state = "waiting";
   if (held) state = "quota_held";
+  // Open tasks with nothing confirmed to wake the thread. An unread result still reads as Ready.
+  else if (bucket === "done" && tasks === "unfinished") state = "unfinished";
   return {
     agentId: agent.id,
     title: agent.title ?? null,
@@ -189,8 +192,14 @@ function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsBy
   const threads = new Map<string, Agent[]>();
   const workingSubagents: Agent[] = [];
   const safetyStopSubagents: Agent[] = [];
+  const waitingCreators = new Set<string>();
   for (const agent of agents.values()) {
-    if (agent.archivedAt || !agent.workspaceId) continue;
+    if (agent.archivedAt) continue;
+    // A watched child confirms its creator waits for it to finish, even from another workspace.
+    if (agent.permissionWatchedByCreator === true && agent.createdByAgentId) {
+      waitingCreators.add(agent.createdByAgentId);
+    }
+    if (!agent.workspaceId) continue;
     const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
     if (isWorkspaceRootAgent(agent, parentAgent)) {
       const workspaceThreads = threads.get(agent.workspaceId);
@@ -225,6 +234,7 @@ function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsBy
             agent,
             withWorkingSubagents.has(agent.id),
             withSafetyStopSubagents.has(agent.id),
+            waitingCreators.has(agent.id),
           ),
         )
         .sort(compareThreadRows),

@@ -10,6 +10,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import { managedWorkerGroup, managedWorkerHold, type ManagedWorkerFacts } from "./row-group";
 import type { ManagedSubagentLookup } from "./archive-finished";
+import { taskState, type TaskState } from "@/task-checklist/review-wait";
 import type { AgentProfile, ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { presetNickname } from "@/agent-profiles/nickname";
 import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
@@ -37,6 +38,8 @@ export interface PaseoSubagentRow {
   openQuestionCount?: number;
   /** Something on its record will wake it: a blocked or review item, a usage hold, a goal. */
   recordedWait?: boolean;
+  /** Its checklist's state, by the thread rule (`taskState`). */
+  taskState?: TaskState;
   /** Concise reason why this worker is waiting (shown in the row tooltip). */
   waitReason?: string | null;
   usageLimitHeld?: boolean;
@@ -166,6 +169,7 @@ function ownWorkerFacts(agent: Agent): ManagedWorkerFacts {
     quotaPausedAt: agent.quotaPausedAt,
     goalState: agent.goalState,
   });
+  const tasks = taskState(agent);
   return {
     status: agent.status,
     turn: agent.turn,
@@ -173,6 +177,7 @@ function ownWorkerFacts(agent: Agent): ManagedWorkerFacts {
     pendingPermissionCount: agent.pendingPermissions.length,
     openQuestionCount: countOpenQuestions(agent.questions),
     recordedWait,
+    ...(tasks ? { taskState: tasks } : {}),
     ...(usageLimitHeld ? { usageLimitHeld } : {}),
     waitReason: recordedWait ? describeOwnWaitReason(agent) : null,
   };

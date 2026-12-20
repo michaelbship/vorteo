@@ -464,6 +464,90 @@ describe("workspace thread rows", () => {
     ]);
   });
 
+  describe("keeps confirmed waits apart from unfinished tasks, in priority order", () => {
+    const openTask = { id: "t1", text: "Ship", status: "pending", completed: false } as const;
+    const blockedTask = { ...openTask, status: "blocked", source: "vorteo" } as const;
+    const ownerQuestion = (audience?: "supervisor") =>
+      ({
+        id: "q1",
+        status: "open",
+        prompt: "Which way?",
+        blocks: ["t1"],
+        ...(audience ? { audience } : {}),
+      }) as unknown as NonNullable<Agent["questions"]>[number];
+    const idle = { id: "t", workspaceId: "w", updatedAt: "2026-01-01T00:01:00.000Z" };
+    it.each<{ name: string; thread: Agent; child?: Partial<Agent>; state: string }>([
+      { name: "idle with no tasks", thread: agent(idle), state: "done" },
+      {
+        name: "idle with an open task",
+        thread: agent({ ...idle, tasks: [openTask] }),
+        state: "unfinished",
+      },
+      {
+        name: "a blocked task alone is not a wait",
+        thread: agent({ ...idle, tasks: [blockedTask] }),
+        state: "unfinished",
+      },
+      {
+        name: "an owner question blocking the task is a wait",
+        thread: agent({ ...idle, tasks: [blockedTask], questions: [ownerQuestion()] }),
+        state: "waiting",
+      },
+      {
+        name: "a supervisor question is not an owner wait",
+        thread: agent({ ...idle, tasks: [blockedTask], questions: [ownerQuestion("supervisor")] }),
+        state: "unfinished",
+      },
+      {
+        name: "a watched child confirms its creator waits",
+        thread: agent({ ...idle, tasks: [openTask] }),
+        child: { permissionWatchedByCreator: true, createdByAgentId: "t" },
+        state: "waiting",
+      },
+      {
+        name: "an unread result outranks open tasks",
+        thread: agent({
+          ...idle,
+          tasks: [openTask],
+          requiresAttention: true,
+          attentionReason: "finished",
+        }),
+        state: "attention",
+      },
+      {
+        name: "a usage hold outranks open tasks",
+        thread: {
+          ...agent({ ...idle, tasks: [openTask] }),
+          usageLimitHold: { stoppedAt: "2026-01-01T00:00:00.000Z", attempts: 0 },
+        } as Agent,
+        state: "quota_held",
+      },
+      {
+        name: "work in progress outranks open tasks",
+        thread: agent({ ...idle, status: "running", tasks: [openTask] }),
+        state: "running",
+      },
+      {
+        name: "a failure outranks open tasks",
+        thread: agent({ ...idle, status: "error", tasks: [openTask] }),
+        state: "failed",
+      },
+    ])("$name", ({ thread, child, state }) => {
+      const agents = new Map<string, Agent>([[thread.id, thread]]);
+      if (child) {
+        // The watched child runs elsewhere, so it is not one of this workspace's threads.
+        const watched = {
+          ...agent({ id: "c", workspaceId: "x", updatedAt: idle.updatedAt }),
+          ...child,
+        };
+        agents.set(watched.id, watched);
+      }
+      const rows = buildWorkspaceThreadRows(agents, "w");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.state).toBe(state);
+    });
+  });
+
   it("shows a thread held at a usage limit as held, never as failed, with its reset", () => {
     const resetsAt = "2026-01-01T05:00:00.000Z";
     const held = (id: string, status: Agent["status"], hold: Partial<Agent["usageLimitHold"]>) => ({

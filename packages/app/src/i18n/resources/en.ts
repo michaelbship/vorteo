@@ -2330,6 +2330,7 @@ export const en = {
     },
     statusGroupAccessibility: "{{label}} group",
     statusBucket: {
+      unfinished: "Unfinished",
       needsInput: "Needs input",
       failed: "Failed",
       readyToReview: "Ready to review",

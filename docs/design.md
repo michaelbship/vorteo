@@ -407,9 +407,10 @@ In the project list, a workspace with two or more threads shows its thread count
 | Ready to review | Green dot                    |
 | Working         | Grey turning ring            |
 | Waiting         | Grey hourglass, draining     |
+| Unfinished      | Grey short list              |
 | Idle            | Faint grey dot               |
 
-- **Colour reports an outcome or a request.** Green went well, amber needs the owner or soon will, red failed. Working, Waiting and Idle ask nothing of the owner, so they are grey. The accent is never a status: it means selected, the primary action or a link.
+- **Colour reports an outcome or a request.** Green went well, amber needs the owner or soon will, red failed. Working, Waiting, Unfinished and Idle ask nothing of the owner, so they are grey. The accent is never a status: it means selected, the primary action or a link.
 - **A turning ring means live work right now, and nothing else.** A ring that stands still shows an amount, such as quota left or checklist progress. No ring stands for a state by itself.
 - **Shape tells the states that want the owner apart**, so Failed and Ready to review never differ by colour alone.
 - **Idle on an icon's corner draws nothing** (`cornerStateMark`), because the icon already holds the place. Where a mark has a slot of its own, such as a sidebar row, Idle keeps the faint dot so the rail has an edge.

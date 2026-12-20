@@ -1727,6 +1727,7 @@ export const ko: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "{{label}} 그룹",
     statusBucket: {
+      unfinished: "미완료",
       needsInput: "입력 필요",
       failed: "실패",
       readyToReview: "검토 대기",

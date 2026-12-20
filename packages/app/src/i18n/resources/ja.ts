@@ -1743,6 +1743,7 @@ export const ja: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "{{label}} グループ",
     statusBucket: {
+      unfinished: "未完了",
       needsInput: "入力待ち",
       failed: "失敗",
       readyToReview: "レビュー待ち",

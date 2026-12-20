@@ -236,10 +236,12 @@ export function buildSubagentRowDetails(t: TFunction, row: SubagentRow): string[
   const data = buildSubagentRowPresentationData(row);
   const state = row.kind === "paseo" ? data.statusBucket : null;
   const baseStatus = state ? agentStateWord(state, t) : t(`subagents.providerStatus.${row.status}`);
-  const status =
-    row.kind === "paseo" && state === "waiting" && row.waitReason
-      ? `${baseStatus} · ${row.waitReason}`
-      : baseStatus;
+  let status = baseStatus;
+  if (row.kind === "paseo" && state === "waiting" && row.waitReason) {
+    status = `${baseStatus} · ${row.waitReason}`;
+  } else if (state === "unfinished") {
+    status = `${baseStatus} · open tasks`;
+  }
   // Provider rows are named by their task; the worker type ("Explore") is the other title.
   const workerType = row.kind === "provider" ? resolveRowLabel(row.title) : null;
   const lines = [
@@ -257,6 +259,7 @@ export interface SubagentHeaderCounts {
   running: number;
   waiting: number;
   quotaHeld: number;
+  unfinished: number;
   done: number;
   total: number;
 }
@@ -268,6 +271,7 @@ export function countSubagentHeaderStates(rows: readonly SubagentRow[]): Subagen
     running: 0,
     waiting: 0,
     quotaHeld: 0,
+    unfinished: 0,
     done: 0,
     total: rows.length,
   };
@@ -279,6 +283,7 @@ export function countSubagentHeaderStates(rows: readonly SubagentRow[]): Subagen
     else if (bucket === "running") counts.running += 1;
     else if (bucket === "waiting") counts.waiting += 1;
     else if (bucket === "quota_held") counts.quotaHeld += 1;
+    else if (bucket === "unfinished") counts.unfinished += 1;
     else if (group === "working") counts.running += 1;
     else counts.done += 1;
   }
@@ -355,6 +360,18 @@ export function buildSubagentHeaderSummary(
       label: String(counts.quotaHeld),
       accessibilityLabel: label,
       testID: `subagents-group-${kind}-quota-held`,
+    });
+    parts.push(label);
+  }
+
+  if (counts.unfinished > 0) {
+    const label = `${counts.unfinished} ${agentStateWord("unfinished", t).toLowerCase()}`;
+    pills.push({
+      tone: "quiet",
+      mark: "unfinished",
+      label: String(counts.unfinished),
+      accessibilityLabel: label,
+      testID: `subagents-group-${kind}-unfinished`,
     });
     parts.push(label);
   }

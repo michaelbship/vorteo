@@ -111,6 +111,13 @@ function StatusIconRow({
       </IconLegendRow>
     );
   }
+  if (state === "unfinished") {
+    return (
+      <IconLegendRow label={label} testID="hover-card-icon-status-unfinished">
+        <StatusMark state="unfinished" surface="popover" />
+      </IconLegendRow>
+    );
+  }
   if (state === "waiting") {
     const summary = reviewWaitSummary(reviewTasks);
     const firstTitle = summary.rows[0]?.title;
