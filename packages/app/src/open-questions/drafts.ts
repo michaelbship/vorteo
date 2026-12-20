@@ -1,4 +1,8 @@
-import { QUESTION_ANSWER_MAX_ATTACHMENTS } from "@getpaseo/protocol/agent-questions";
+import {
+  QUESTION_ANSWER_MAX_ATTACHMENTS,
+  questionFingerprint,
+  type AgentQuestion,
+} from "@getpaseo/protocol/agent-questions";
 import { useCallback, useId, useRef } from "react";
 import { create } from "zustand";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
@@ -89,6 +93,22 @@ export const useQuestionDraftStore = create<DraftStore>((set) => ({
 }));
 
 export const EVERY_CARD = "*";
+
+/**
+ * A draft belongs to one version of one question on one thread of one host. Agents may reuse a
+ * question id on another thread, so the asking thread and time are part of the key; a question
+ * rewritten while the owner composes starts a fresh draft, so nothing chosen for the earlier
+ * wording is sent as the answer to the new one.
+ */
+export function questionDraftKey(serverId: string | undefined, question: AgentQuestion): string {
+  return [
+    serverId ?? "",
+    question.askedBy,
+    question.askedAt,
+    question.id,
+    questionFingerprint(question),
+  ].join("|");
+}
 
 /** Releases and deletes any unsent draft images for a question after a successful answer. */
 export function clearQuestionDraftAttachments(questionId: string): void {

@@ -37,7 +37,13 @@ import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
 import { QuestionAnswerMediaInput } from "./answer-media-input";
 import { DraftAnswerMediaStrip } from "./answer-media-strip";
-import { EVERY_CARD, sameComposer, useQuestionDraft, type DraftComposer } from "./drafts";
+import {
+  EVERY_CARD,
+  questionDraftKey,
+  sameComposer,
+  useQuestionDraft,
+  type DraftComposer,
+} from "./drafts";
 import {
   collectQuestionGallerySlides,
   OptionMediaTile,
@@ -47,6 +53,7 @@ import {
   composeOptionAnswer,
   composeTextAnswer,
   answerName,
+  openBoxContent,
   optionButtonLabel,
   type ComposedAnswer,
 } from "./model";
@@ -446,7 +453,7 @@ function TextAnswer({
     addAttachments,
     removeAttachment,
     clearAttachments,
-  } = useQuestionDraft(question.id, recommended);
+  } = useQuestionDraft(questionDraftKey(serverId, question), recommended);
   const setDraft = useCallback((value: string) => setText(value), [setText]);
   const photos = useDraftAnswerPhotos({
     enabled: mediaSupported,
@@ -751,7 +758,7 @@ function OptionAnswer({
   );
   const multi = input?.kind === "multi";
   const mediaSupported = useQuestionAnswerMediaSupported(serverId, question.askedBy);
-  const draft = useQuestionDraft(question.id, question.recommendedDefault);
+  const draft = useQuestionDraft(questionDraftKey(serverId, question), question.recommendedDefault);
   const {
     setSelected,
     setComposer,
@@ -804,9 +811,12 @@ function OptionAnswer({
       if (photos.processing) return;
       const option = options.find((item) => item.id === id);
       if (!option) return;
-      const hasBox = composer?.kind === "note" || composer?.kind === "other";
-      const words = hasBox ? text.slice(0, NOTE_MAX_LENGTH) : "";
-      const attached = hasBox ? attachments : [];
+      const { words, attachments: attached } = openBoxContent(
+        composer,
+        text,
+        attachments,
+        NOTE_MAX_LENGTH,
+      );
       const ownBox = composer?.kind === "note" && composer.optionId === id;
       if (option.needsNote && !(ownBox && (words.trim() || attached.length > 0))) {
         setComposer(() => ({ kind: "note", optionId: id }));
@@ -829,14 +839,9 @@ function OptionAnswer({
   );
   const submitMulti = useCallback(() => {
     if (photos.processing) return;
-    onAnswer(
-      composeOptionAnswer(
-        question,
-        selected,
-        composer?.kind === "selection" ? text.slice(0, NOTE_MAX_LENGTH) : "",
-        composer?.kind === "selection" ? attachments : [],
-      ),
-    );
+    // Words or photos in any open box, Other included, go with the selection.
+    const box = openBoxContent(composer, text, attachments, NOTE_MAX_LENGTH);
+    onAnswer(composeOptionAnswer(question, selected, box.words, box.attachments));
   }, [attachments, composer, onAnswer, photos.processing, question, selected, text]);
   const sendOther = useCallback(() => {
     if (photos.processing) return;

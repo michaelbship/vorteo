@@ -174,7 +174,7 @@ export function questionReviewNotes(
 /** Calm pill text for an in-chat question currently under quiet supervisor review. */
 export function triageReviewerLabel(reviewerTitle: string | null | undefined): string {
   const trimmed = reviewerTitle?.trim();
-  return trimmed ? `Under review by ${trimmed}` : "Under boss review";
+  return trimmed ? `Under review by ${trimmed}` : "Under review";
 }
 
 /** Display name of the supervisor who resolved a question, or null when the owner answered. */
@@ -229,6 +229,20 @@ export function workspaceOpenQuestionCount(
     count += openQuestionCount(agent.questions);
   }
   return count;
+}
+
+/**
+ * What an open answer box adds to the answer being sent: its typed words and photos, whichever
+ * box is open (a note, Other, or the selection's note). Nothing is added when no box is open.
+ */
+export function openBoxContent(
+  composer: { kind: "note" | "other" | "selection" } | null,
+  text: string,
+  attachments: readonly AttachmentMetadata[] | undefined,
+  maxLength: number,
+): { words: string; attachments: AttachmentMetadata[] } {
+  if (!composer) return { words: "", attachments: [] };
+  return { words: text.slice(0, maxLength), attachments: [...(attachments ?? [])] };
 }
 
 export interface ComposedAnswer {

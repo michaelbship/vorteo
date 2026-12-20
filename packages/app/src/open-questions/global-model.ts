@@ -155,7 +155,7 @@ export interface NextGlobalQuestionTarget {
  * 3. `null` when nothing is waiting.
  *
  * Pass `exclude` to skip items belonging to a specific thread (for example, jumping from the
- * currently open thread to the next waiting thread across Spaces).
+ * currently open thread to the next waiting thread).
  */
 export function selectNextGlobalQuestionTarget(
   globalQuestions: readonly GlobalOpenQuestion[],

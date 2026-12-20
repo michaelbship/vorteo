@@ -1,4 +1,8 @@
-import type { AgentQuestion, QuestionAnswerUpload } from "@getpaseo/protocol/agent-questions";
+import {
+  questionFingerprint,
+  type AgentQuestion,
+  type QuestionAnswerUpload,
+} from "@getpaseo/protocol/agent-questions";
 import { useMutation } from "@tanstack/react-query";
 import {
   ArrowUpRight,
@@ -58,7 +62,7 @@ import { formatTimeAgo } from "@/utils/time";
 import { useVortonTouch } from "@/vorton-touch";
 import { QuestionAnswerControls } from "./answer-controls";
 import { AnsweredMediaStrip } from "./answer-media-strip";
-import { clearQuestionDraftAttachments } from "./drafts";
+import { clearQuestionDraftAttachments, questionDraftKey } from "./drafts";
 import { QuestionReviewTrail } from "./escalation-ui";
 import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expanded-modal";
 import { QuestionForgeLinks } from "./forge-links";
@@ -109,6 +113,10 @@ const TOUCH_TARGET_BUTTON_STYLE = { minHeight: 44, minWidth: 44 } as const;
 
 export interface AnswerInput extends ComposedAnswer {
   questionId: string;
+  /** The version the owner answered, so a question changed meanwhile refuses the answer. */
+  shownFingerprint?: string;
+  /** The answer box's draft, cleared once the answer is saved. */
+  draftKey?: string;
 }
 
 export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; agentId: string }) {
@@ -239,9 +247,8 @@ function selectCardWaitingSources(state: CardSessionState): CardHostSources {
 }
 
 /**
- * Mounted only under the `desktop-jump-mobile-home` Lab Experiment on desktop so Stock pays zero
- * selector cost. Lets the owner jump straight to the next waiting FIFO thread right from the
- * right-hand question card without returning to the left sidebar.
+ * Lets the owner jump straight to the next waiting thread, oldest question first, from the
+ * thread's question card without returning to the sidebar.
  */
 function NextWaitingThreadHeaderAction({
   serverId,
@@ -611,7 +618,13 @@ export function useQuestionAnswer(serverId: string, agentId: string, readOnly: b
   const reportError = useReportActionError();
   const uploadedCacheRef = useRef<Map<string, QuestionAnswerUpload>>(new Map());
   const mutation = useMutation({
-    mutationFn: async ({ questionId, answer, attachments, ...details }: AnswerInput) => {
+    mutationFn: async ({
+      questionId,
+      answer,
+      attachments,
+      draftKey: _draftKey,
+      ...details
+    }: AnswerInput) => {
       if (!client || !connected || readOnly)
         throw new Error("Reconnect to an active thread before answering.");
       const uploaded = attachments?.length
@@ -635,7 +648,7 @@ export function useQuestionAnswer(serverId: string, agentId: string, readOnly: b
       for (const attachment of variables.attachments ?? []) {
         uploadedCacheRef.current.delete(`${serverId}:${attachment.id}`);
       }
-      clearQuestionDraftAttachments(variables.questionId);
+      if (variables.draftKey) clearQuestionDraftAttachments(variables.draftKey);
       useConversationTargetStore
         .getState()
         .clearQuestionHighlight(serverId, agentId, variables.questionId);
@@ -672,7 +685,6 @@ export function useQuestionDismiss(serverId: string, agentId: string, readOnly: 
       return client.dismissAgentQuestion(agentId, questionId);
     },
     onSuccess: (_questions, questionId) => {
-      clearQuestionDraftAttachments(questionId);
       useConversationTargetStore.getState().clearQuestionHighlight(serverId, agentId, questionId);
       useTriageOverrideStore
         .getState()
@@ -809,14 +821,21 @@ export function OpenQuestion({
     if (!onDismiss) return;
     try {
       await onDismiss(question.id);
+      clearQuestionDraftAttachments(questionDraftKey(serverId, question));
       setConfirmDeleteOpen(false);
     } catch {
       // useQuestionDismiss reports the error toast; leave the modal open for retry or cancel.
     }
-  }, [onDismiss, question.id]);
+  }, [onDismiss, question, serverId]);
   const answer = useCallback(
-    (composed: ComposedAnswer) => onAnswer({ questionId: question.id, ...composed }),
-    [onAnswer, question.id],
+    (composed: ComposedAnswer) =>
+      onAnswer({
+        questionId: question.id,
+        shownFingerprint: questionFingerprint(question),
+        draftKey: questionDraftKey(serverId, question),
+        ...composed,
+      }),
+    [onAnswer, question, serverId],
   );
   return (
     <View

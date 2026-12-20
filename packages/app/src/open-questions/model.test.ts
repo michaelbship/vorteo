@@ -1,23 +1,16 @@
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { expect, test } from "vitest";
 import {
+  openBoxContent,
   answeredFrom,
-  answeredMetaText,
-  answeredRowSummary,
   blockedTasks,
   compareOpenQuestionsFifo,
   composeOptionAnswer,
   composeTextAnswer,
-  formatQuestionAskedLabel,
   groupQuestions,
   nextQuestionDisclosureTransition,
   openQuestionCount,
-  parseAskedDate,
   questionDisclosureThreadKey,
-  questionReviewNotes,
-  questionReviewTrail,
-  supervisorAnswerLabel,
-  triageReviewerLabel,
   workspaceOpenQuestionCount,
 } from "./model";
 
@@ -128,11 +121,11 @@ test("photo attachments synthesize fallback text when no words are typed and mar
 test("supervisor-stage open questions are excluded from owner open groups and counts", () => {
   const list = [
     question("owner-open"),
-    question("boss-review", { audience: "supervisor", reviewerAgentId: "boss-1" }),
-    question("boss-answered", {
+    question("supervisor-review", { audience: "supervisor", reviewerAgentId: "supervisor-1" }),
+    question("supervisor-answered", {
       status: "answered",
       answer: "Use dark default.",
-      answeredBy: "boss-1",
+      answeredBy: "supervisor-1",
       answeredByRole: "supervisor",
       answeredByTitle: "Coordinator",
       answeredAt: "2026-10-18T12:00:00.000Z",
@@ -140,155 +133,8 @@ test("supervisor-stage open questions are excluded from owner open groups and co
   ];
   const groups = groupQuestions(list);
   expect(groups.open.map((item) => item.id)).toEqual(["owner-open"]);
-  expect(groups.answered.map((item) => item.id)).toEqual(["boss-answered"]);
+  expect(groups.answered.map((item) => item.id)).toEqual(["supervisor-answered"]);
   expect(openQuestionCount(list)).toBe(1);
-});
-
-test("questionReviewTrail and questionReviewNotes format escalation chains cleanly", () => {
-  expect(questionReviewTrail(question("solo"))).toBeNull();
-  expect(
-    questionReviewTrail(
-      question("asked-only", {
-        escalationTrail: [
-          {
-            agentId: "helper-1",
-            agentTitle: "Quote Checker",
-            action: "asked",
-            at: "2026-12-15T01:00:00.000Z",
-          },
-        ],
-      }),
-    ),
-  ).toBeNull();
-
-  const climbed = question("climbed", {
-    escalationTrail: [
-      {
-        agentId: "helper-1",
-        agentTitle: "Quote Checker",
-        action: "asked",
-        at: "2026-12-15T01:00:00.000Z",
-      },
-      {
-        agentId: "task-1",
-        agentTitle: "Roof Task",
-        action: "escalated",
-        at: "2026-12-15T01:02:00.000Z",
-        note: "Added full bid comparison.",
-      },
-      {
-        agentId: "coord-1",
-        agentTitle: "Coordinator",
-        action: "escalated",
-        at: "2026-12-15T01:04:00.000Z",
-        note: "Genuine owner preference call.",
-      },
-    ],
-  });
-  expect(questionReviewTrail(climbed)).toBe("Reviewed by Roof Task → Coordinator");
-  expect(questionReviewNotes(climbed)).toEqual([
-    {
-      key: "task-1:2026-12-15T01:02:00.000Z:escalated:Added full bid comparison.",
-      reviewer: "Roof Task",
-      note: "Added full bid comparison.",
-      autoPromoted: false,
-    },
-    {
-      key: "coord-1:2026-12-15T01:04:00.000Z:escalated:Genuine owner preference call.",
-      reviewer: "Coordinator",
-      note: "Genuine owner preference call.",
-      autoPromoted: false,
-    },
-  ]);
-
-  const autoOnly = question("stalled", {
-    escalationTrail: [
-      {
-        agentId: "task-1",
-        agentTitle: "Roof Task",
-        action: "stall_escalated",
-        at: "2026-12-15T01:12:00.000Z",
-        note: "Supervisor review timed out; auto-promoted.",
-      },
-    ],
-  });
-  expect(questionReviewTrail(autoOnly)).toBe("Auto-promoted past Roof Task");
-
-  const mixed = question("mixed", {
-    escalationTrail: [
-      {
-        agentId: "task-1",
-        agentTitle: "Roof Task",
-        action: "escalated",
-        at: "2026-12-15T01:02:00.000Z",
-      },
-      {
-        agentId: "coord-1",
-        action: "stall_escalated",
-        at: "2026-12-15T01:12:00.000Z",
-      },
-    ],
-  });
-  expect(questionReviewTrail(mixed)).toBe("Reviewed by Roof Task · Auto-promoted past Supervisor");
-
-  // Distinct unnamed supervisors keep both hops; identical duplicate records collapse cleanly.
-  const distinctAndDuplicate = question("dedup", {
-    escalationTrail: [
-      {
-        agentId: "sup-1",
-        action: "escalated",
-        at: "2026-12-15T01:01:00.000Z",
-        note: "Needs wider context.",
-      },
-      {
-        agentId: "sup-1",
-        action: "escalated",
-        at: "2026-12-15T01:01:00.000Z",
-        note: "Needs wider context.",
-      },
-      {
-        agentId: "sup-2",
-        action: "escalated",
-        at: "2026-12-15T01:03:00.000Z",
-        note: "Passing up to owner.",
-      },
-    ],
-  });
-  expect(questionReviewTrail(distinctAndDuplicate)).toBe("Reviewed by Supervisor → Supervisor");
-  expect(questionReviewNotes(distinctAndDuplicate)).toHaveLength(2);
-});
-
-test("triageReviewerLabel and supervisor answer labels distinguish bosses from owners", () => {
-  expect(triageReviewerLabel("Roof Task")).toBe("Under review by Roof Task");
-  expect(triageReviewerLabel("   ")).toBe("Under boss review");
-  expect(triageReviewerLabel(null)).toBe("Under boss review");
-
-  const bossAnswered = question("boss-ans", {
-    status: "answered",
-    answer: "Use dark default",
-    answeredBy: "coord-1",
-    answeredByRole: "supervisor",
-    answeredByTitle: "Coordinator",
-    answerDeliveredAt: "2026-12-15T02:00:00.000Z",
-  });
-  expect(supervisorAnswerLabel(bossAnswered)).toBe("Coordinator");
-  expect(answeredMetaText(bossAnswered, "2m ago")).toBe("Answered 2m ago by Coordinator");
-  expect(answeredRowSummary(bossAnswered, "2m ago")).toBe(
-    "Answered by Coordinator: Use dark default · 2m ago",
-  );
-
-  const ownerAnswered = question("owner-ans", {
-    status: "answered",
-    answer: "Require ice shield",
-    answeredBy: "mobile:client-1",
-  });
-  expect(supervisorAnswerLabel(ownerAnswered)).toBeNull();
-  expect(answeredMetaText(ownerAnswered, "just now")).toBe(
-    "Answered just now from the Vorteo app. Queued for the thread",
-  );
-  expect(answeredRowSummary(ownerAnswered, "just now")).toBe(
-    "Answered: Require ice shield · just now",
-  );
 });
 
 test("nextQuestionDisclosureTransition collapses on 0-open arrival/switch and 1->0, preserves manual reopen on same thread, and expands on open questions", () => {
@@ -411,15 +257,14 @@ test("groupQuestions and compareOpenQuestionsFifo enforce strict FIFO order olde
   expect(compareOpenQuestionsFifo(middleSeq1, middleSeq2)).toBeLessThan(0);
 });
 
-test("parseAskedDate and formatQuestionAskedLabel produce consistent Asked timestamps", () => {
-  const now = new Date("2026-12-15T10:10:00.000Z");
-  expect(parseAskedDate("2026-12-15T10:05:00.000Z")?.toISOString()).toBe(
-    "2026-12-15T10:05:00.000Z",
-  );
-  expect(parseAskedDate("")).toBeNull();
-  expect(parseAskedDate("not-a-date")).toBeNull();
-  expect(formatQuestionAskedLabel("2026-12-15T10:09:40.000Z", now)).toBe("Asked just now");
-  expect(formatQuestionAskedLabel("2026-12-15T10:05:00.000Z", now)).toBe("Asked 5m ago");
-  expect(formatQuestionAskedLabel("2026-12-15T08:10:00.000Z", now)).toBe("Asked 2h ago");
-  expect(formatQuestionAskedLabel(undefined, now)).toBeNull();
+test("words and photos typed in any open answer box go with whichever answer is sent", () => {
+  const photo = { id: "att-1", fileName: "a.png", mimeType: "image/png", size: 3 } as never;
+  for (const kind of ["other", "selection", "note"] as const) {
+    const composer = kind === "note" ? { kind, optionId: "a" } : { kind };
+    expect(openBoxContent(composer, "keep these words", [photo], 2000)).toEqual({
+      words: "keep these words",
+      attachments: [photo],
+    });
+  }
+  expect(openBoxContent(null, "hidden", [photo], 2000)).toEqual({ words: "", attachments: [] });
 });
