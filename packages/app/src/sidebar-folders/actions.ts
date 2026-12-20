@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { create } from "zustand";
-import { isSameSidebarFolderScope } from "@getpaseo/protocol/sidebar-folders";
+import { isSameSidebarFolderScope, sidebarThreadEntry } from "@getpaseo/protocol/sidebar-folders";
 import {
   SidebarStartingPlaceSchema,
   type SidebarFolderScope,
@@ -272,5 +272,26 @@ export function setStartingPlace(serverId: string, path: string | null): true | 
   const parsed = SidebarStartingPlaceSchema.nullable().safeParse(path === null ? null : { path });
   if (!parsed.success) return null;
   commitSidebarPatch({ startingPlaces: { [serverId]: parsed.data } });
+  return true;
+}
+
+// KNOWN-LIMITATION(archived-thread-entry-kept): only the owner's archive through
+// `useArchiveAgent` drops the entry, and only the archived thread's own. A thread archived by an
+// agent, by the Host's own rules, from another app, with its parent, or through the subagent
+// paths (`use-archive-finished`, `archive-subagent`, the session context's `_archiveAgent`) keeps
+// its saved entry; accepted because a stale entry only makes the Host keep a folder that tidy
+// would fold, the safe direction, and a subagent under its starter rarely has an entry of its
+// own; to close: drop the entry where the Host archives.
+/**
+ * Deletes an archived thread's saved position from every folder sidebar order, so it no longer
+ * counts as something its folder holds. Returns null when nothing is written: the feature is off,
+ * or no saved order names the thread. Call it only after the archive succeeded.
+ */
+export function forgetArchivedThread(thread: { serverId: string; threadId: string }): true | null {
+  if (!threadFoldersSupported()) return null;
+  const entry = sidebarThreadEntry(thread.serverId, thread.threadId);
+  const treeOrder = useSidebarFolderStore.getState().treeOrder ?? {};
+  if (!Object.values(treeOrder).some((entries) => entries.includes(entry))) return null;
+  commitSidebarPatch({ dropEntries: [entry] });
   return true;
 }
