@@ -12,6 +12,8 @@ export const LAYOUT_SETTINGS = {
   homeLinks: ["rows", "icons"],
   /** A thread line with its state as a word, or as a mark alone on a lit tree line. */
   sidebarRows: ["word", "mark"],
+  /** A workspace's threads most urgent first, or newest first and never moving. */
+  threadOrder: ["urgency", "newest"],
 } as const satisfies Record<string, readonly [string, string, ...string[]]>;
 
 export type LayoutSettingKey = keyof typeof LAYOUT_SETTINGS;

@@ -1035,6 +1035,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: device,
   },
   {
+    id: "appearance.threadOrder",
+    pane: "appearance.appearance",
+    label: "Thread order",
+    labelKey: "settings.appearance.layoutSettings.threadOrder.label",
+    hintKey: "settings.appearance.layoutSettings.threadOrder.hint",
+    keywords: ["layout", "threads", "order", "sort", "newest", "recent"],
+    scope: device,
+  },
+  {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
     label: "Workspace status line",

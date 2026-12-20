@@ -3901,6 +3901,15 @@ export const en = {
           hideSubagents_one: "Hide {{count}} subagent",
           hideSubagents_other: "Hide {{count}} subagents",
         },
+        threadOrder: {
+          label: "Thread order",
+          hint: "Most urgent first, or newest first so a thread keeps its place.",
+          urgency: "Most urgent first",
+          newest: "Newest first",
+          recent: "Recent activity",
+          switchToNewest: "Sort threads by newest first",
+          switchToRecent: "Sort threads by recent activity",
+        },
       },
       layout: {
         title: "Layout",

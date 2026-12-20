@@ -13,6 +13,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import {
   WorkspaceThreadFoldToggle,
@@ -293,6 +294,54 @@ describe("folding a workspace's threads out in the sidebar", () => {
     // Like the workspace row, a line lets the sidebar close before the thread opens.
     act(() => (lines[0] as HTMLElement).click());
     expect(navigation.opened).toEqual(["sidebar hidden", "asking"]);
+  });
+
+  it("keeps threads in creation order through a turn and can switch to recent activity", async () => {
+    const client = new QueryClient();
+    client.setQueryData(APP_SETTINGS_QUERY_KEY, {
+      ...DEFAULT_CLIENT_SETTINGS,
+      threadOrder: "newest",
+    });
+    const order = useSidebarThreadOrderStore.getState();
+    const older = thread("older", "w", { createdAt: new Date("2025-12-01T00:00:00.000Z") });
+    const newer = thread("newer", "w", { createdAt: new Date("2025-12-02T00:00:00.000Z") });
+    const working = {
+      ...older,
+      turn: OPEN_TURN as Agent["turn"],
+      status: "running",
+      lastActivityAt: new Date("2026-01-02T00:00:00.000Z"),
+    } satisfies Agent;
+    try {
+      order.setMode("created");
+      seed([working, newer]);
+      useSidebarThreadFoldStore.setState({ openWorkspaceKeys: new Set(["srv:w"]) });
+      const container = mount(
+        <QueryClientProvider client={client}>
+          <Row entry={workspace("w")} />
+        </QueryClientProvider>,
+      );
+      const threadIds = () =>
+        Array.from(
+          container.querySelectorAll(
+            '[data-testid="sidebar-workspace-thread-older"], [data-testid="sidebar-workspace-thread-newer"]',
+          ),
+          (line) => line.getAttribute("data-testid"),
+        );
+      const expected = ["sidebar-workspace-thread-newer", "sidebar-workspace-thread-older"];
+      expect(threadIds()).toEqual(expected);
+      await act(async () => {
+        seed([{ ...working, turn: older.turn, status: "idle" }, newer]);
+      });
+      expect(threadIds()).toEqual(expected);
+      await act(async () => {
+        order.toggleMode();
+      });
+      expect(threadIds()).toEqual(expected.toReversed());
+    } finally {
+      await act(async () => {
+        order.setMode(order.mode);
+      });
+    }
   });
 
   // Rows for every workspace are rebuilt when any agent on the host changes. A row must keep

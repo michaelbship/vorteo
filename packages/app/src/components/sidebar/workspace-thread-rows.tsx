@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { useThreadRowsInOrder } from "./thread-order";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useStoreWithEqualityFn } from "zustand/traditional";
@@ -140,7 +141,8 @@ export function WorkspaceThreadLines({
    */
   onBeforeNavigate?: () => void;
 }) {
-  const rows = useWorkspaceThreadRows(workspace.serverId, workspace.workspaceId);
+  const threadRows = useWorkspaceThreadRows(workspace.serverId, workspace.workspaceId);
+  const rows = useThreadRowsInOrder(workspace.serverId, threadRows);
   const open = useSidebarThreadFoldStore((state) =>
     state.openWorkspaceKeys.has(workspace.workspaceKey),
   );
