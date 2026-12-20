@@ -356,6 +356,31 @@ describe("agent lifecycle commands", () => {
     expect(heard).toEqual([]);
   });
 
+  test("L4: a stored internal or already archived thread does not reach the listener", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    storage.records.set("stored-internal", { ...storedAgent("stored-internal"), internal: true });
+    storage.records.set("already-archived", {
+      ...storedAgent("already-archived"),
+      archivedAt: "2026-05-09T10:00:00.000Z",
+    });
+    const heard: string[] = [];
+    registerThreadArchivedListener(storage, (record) => {
+      heard.push(record.id);
+    });
+
+    await archiveAgentCommand(
+      { agentManager: manager, agentStorage: storage, logger },
+      "stored-internal",
+    );
+    await archiveAgentCommand(
+      { agentManager: manager, agentStorage: storage, logger },
+      "already-archived",
+    );
+
+    expect(heard).toEqual([]);
+  });
+
   test("normalizes metadata updates and rejects empty updates", async () => {
     const storage = new FakeLifecycleAgentStorage();
     storage.records.set("agent-1", storedAgent("agent-1"));
