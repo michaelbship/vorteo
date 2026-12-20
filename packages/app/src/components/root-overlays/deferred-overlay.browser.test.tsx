@@ -1,3 +1,4 @@
+import { Component, type ReactNode } from "react";
 import { act, render, screen } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { expect, it, vi } from "vitest";
@@ -162,5 +163,43 @@ it("consumes Escape on keydown before global shortcuts and paints above another 
     underneath.remove();
     detach();
     pipeline.dispose();
+  }
+});
+
+const renderBoom = new Error("render boom");
+
+function BrokenOverlay(): never {
+  throw renderBoom;
+}
+
+const loadBrokenOverlay = () => Promise.resolve({ default: BrokenOverlay });
+
+it("DeferredOverlay lets runtime render errors propagate instead of showing Download failed", async () => {
+  const i18n = await createTestI18n();
+  let caught: unknown = null;
+  class Catcher extends Component<{ children: ReactNode }, { caught: boolean }> {
+    state = { caught: false };
+    static getDerivedStateFromError(error: unknown) {
+      caught = error;
+      return { caught: true };
+    }
+    render() {
+      return this.state.caught ? <div data-testid="outer-caught">caught</div> : this.props.children;
+    }
+  }
+  const onClose = vi.fn();
+  const { unmount } = render(
+    <I18nextProvider i18n={i18n}>
+      <Catcher>
+        <DeferredOverlay open load={loadBrokenOverlay} onClose={onClose} />
+      </Catcher>
+    </I18nextProvider>,
+  );
+  try {
+    await screen.findByTestId("outer-caught");
+    expect(caught).toBe(renderBoom);
+    expect(screen.queryByRole("dialog", { name: "Download failed" })).toBeNull();
+  } finally {
+    unmount();
   }
 });

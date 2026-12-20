@@ -88,17 +88,23 @@ export class AgentDirectoryReplica {
       serverId: this.serverId,
       agent: normalizeAgentSnapshot(payload, this.serverId),
     });
-    // Adoption and reopen can change the list without changing the activity time.
-    // Keep the newer directory list, including a clear, and still apply timeline details.
-    const preserveBackgroundWork =
+    // Adoption, reopen, queued messages and provider subagent counts can change without
+    // changing the activity time. Keep the newer directory fields and still apply timeline details.
+    const preserveLiveDirectoryFields =
       existing?.updatedAt.getTime() === timelineAgent.updatedAt.getTime() &&
       token.directoryRevision !== this.directoryRevisions.get(token.agentId);
     const normalized: Agent = {
       ...timelineAgent,
       projectPlacement: timelineAgent.projectPlacement ?? existing?.projectPlacement,
-      backgroundWork: preserveBackgroundWork
+      backgroundWork: preserveLiveDirectoryFields
         ? existing?.backgroundWork
         : timelineAgent.backgroundWork,
+      queuedMessageCount: preserveLiveDirectoryFields
+        ? existing?.queuedMessageCount
+        : timelineAgent.queuedMessageCount,
+      activeProviderSubagentCount: preserveLiveDirectoryFields
+        ? existing?.activeProviderSubagentCount
+        : timelineAgent.activeProviderSubagentCount,
     };
     const accepted = this.storeProjection.accept(normalized);
     this.members.add(accepted.id);

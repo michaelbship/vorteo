@@ -12,6 +12,7 @@ import {
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
+import { isWeb } from "@/constants/platform";
 import { Button } from "@/components/ui/button";
 
 /** A panel body's code failed to download, as distinct from an error the loaded body throws. */
@@ -107,14 +108,25 @@ class PanelBodyLoadBoundary extends Component<
   }
 }
 
+function reloadPage() {
+  if (isWeb) window.location.reload();
+}
+
 function PanelBodyLoadFailed({ onRetry }: { onRetry: () => void }) {
   const { t } = useTranslation();
   return (
     <View style={styles.container} testID="panel-body-load-failed">
       <Text style={styles.message}>{t("panels.loadFailed")}</Text>
-      <Button variant="outline" onPress={onRetry} testID="panel-body-load-retry">
-        {t("common.actions.retry")}
-      </Button>
+      <View style={styles.actions}>
+        {isWeb ? (
+          <Button variant="outline" onPress={reloadPage} testID="panel-body-load-reload">
+            {t("common.actions.reload")}
+          </Button>
+        ) : null}
+        <Button variant="outline" onPress={onRetry} testID="panel-body-load-retry">
+          {t("common.actions.retry")}
+        </Button>
+      </View>
     </View>
   );
 }
@@ -129,6 +141,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     padding: theme.spacing[4],
     backgroundColor: theme.colors.surface0,
+  },
+  actions: {
+    flexDirection: "row",
+    gap: theme.spacing[2],
   },
   message: {
     color: theme.colors.foregroundMuted,

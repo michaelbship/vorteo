@@ -2231,3 +2231,42 @@ test("deferred boot status retains prior Lab liveDev on read error and skips ful
   await model.pollRefresh();
   expect(fullAdminCalls).toBe(1);
 });
+
+test("a late restoreSession answer does not lock out a newer manual unlock", async () => {
+  let resolveRestore!: (value: boolean) => void;
+  const restorePromise = new Promise<boolean>((resolve) => {
+    resolveRestore = resolve;
+  });
+  const model = new InstallationPanelModel(
+    {
+      restartSummary: async () => ({ requested: 0, queued: 0, running: 0 }),
+      bootStatus: async () => ({ hasAttention: false, liveDev: null }),
+      restoreSession: () => restorePromise,
+      lock: async () => {},
+      unlock: async () => {},
+      passwordFile: null,
+      sessionsSupported: true,
+      profileSharingStatus: async () => null,
+      resolveProfileConflict: async () => {},
+      listRestarts: async () => [],
+      listHelpers: async () => [],
+      decide: async () => {
+        throw new Error("Unexpected decision");
+      },
+      decideHelper: async () => {
+        throw new Error("Unexpected helper decision");
+      },
+    },
+    { connectionsRegistered: true, deferAdminQueries: true },
+  );
+
+  const init = model.initialize();
+  model.expireSession();
+  model.setPassword("owner-secret");
+  await model.unlock();
+  expect(model.getState().unlocked).toBe(true);
+
+  resolveRestore(false);
+  await init;
+  expect(model.getState().unlocked).toBe(true);
+});

@@ -266,52 +266,67 @@ export class InstallationClient {
   // Whether the coordinator keeps owner sessions is unknown until a read answers it. Unknown is
   // never treated as a legacy coordinator: unlock resolves it first and lock always revokes.
   private sessionSupportKnown = false;
-  // Set when a session check failed before it could answer; unlock must then answer it first.
-  private sessionSupportCheckFailed = false;
+  // Set once restoreSession starts so a concurrent or post-failure unlock resolves session
+  // support before deciding whether to retain the password.
+  private sessionSupportCheckStarted = false;
+  // Incremented on every lock/unlock so a slow restoreSession cannot overwrite a newer state.
+  private sessionGeneration = 0;
   sessionsSupported = false;
   passwordFile: string | null = null;
 
   private async readOwnerAccessMetadata(): Promise<boolean> {
-    const response = await fetch("/api/installation/owner-access", {
-      cache: "no-store",
-      redirect: "error",
-    });
-    if (response.status === 404) {
-      this.sessionsSupported = false;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () =>
+        controller.abort(
+          new InstallationRequestTimedOut("owner-access", OWNER_BOOT_READ_TIMEOUT_MS),
+        ),
+      OWNER_BOOT_READ_TIMEOUT_MS,
+    );
+    try {
+      const response = await fetch("/api/installation/owner-access", {
+        cache: "no-store",
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (response.status === 404) {
+        this.sessionsSupported = false;
+        this.sessionSupportKnown = true;
+        return false;
+      }
+      if (!response.ok) throw new Error("Unable to check installation owner access");
+      const metadata = z
+        .strictObject({ sessions: z.literal(true), passwordFile: z.string().nullable() })
+        .parse(await response.json());
+      this.sessionsSupported = true;
       this.sessionSupportKnown = true;
-      return false;
+      this.passwordFile = metadata.passwordFile;
+      return true;
+    } finally {
+      clearTimeout(timer);
     }
-    if (!response.ok) throw new Error("Unable to check installation owner access");
-    const metadata = z
-      .strictObject({ sessions: z.literal(true), passwordFile: z.string().nullable() })
-      .parse(await response.json());
-    this.sessionsSupported = true;
-    this.sessionSupportKnown = true;
-    this.passwordFile = metadata.passwordFile;
-    return true;
   }
 
-  private async restoreSessionLegacy(): Promise<boolean> {
+  private async restoreSessionLegacy(generation: number): Promise<boolean> {
     if (!(await this.readOwnerAccessMetadata())) return false;
     const session = z
       .strictObject({ authenticated: z.boolean(), expiresAt: z.string().nullable() })
       .parse(await this.ports.request("session", "", {}));
-    if (!session.authenticated) return false;
-    await this.installConnections(await this.ports.request("connections", "", {}));
+    if (!session.authenticated || generation !== this.sessionGeneration) return false;
+    const connections = await this.ports.request("connections", "", {});
+    if (generation !== this.sessionGeneration) return false;
+    await this.installConnections(connections);
+    if (generation !== this.sessionGeneration) return false;
     this.password = "";
     return true;
   }
 
   async restoreSession(): Promise<boolean> {
-    try {
-      return await this.restoreSessionOnce();
-    } catch (error) {
-      if (!this.sessionSupportKnown) this.sessionSupportCheckFailed = true;
-      throw error;
-    }
+    this.sessionSupportCheckStarted = true;
+    return await this.restoreSessionOnce(this.sessionGeneration);
   }
 
-  private async restoreSessionOnce(): Promise<boolean> {
+  private async restoreSessionOnce(generation: number): Promise<boolean> {
     if (this.bootstrapSupported !== false) {
       try {
         // Strict like /session: a coordinator adds a bootstrap field only behind a request flag
@@ -330,10 +345,12 @@ export class InstallationClient {
         this.sessionsSupported = true;
         this.sessionSupportKnown = true;
         this.passwordFile = bootstrap.passwordFile;
+        if (generation !== this.sessionGeneration) return false;
         await this.installConnections({
           installationId: bootstrap.installationId,
           connections: bootstrap.connections,
         });
+        if (generation !== this.sessionGeneration) return false;
         this.password = "";
         return true;
       } catch (error) {
@@ -354,7 +371,7 @@ export class InstallationClient {
         }
       }
     }
-    return this.restoreSessionLegacy();
+    return this.restoreSessionLegacy(generation);
   }
 
   // Lock and unlock both change the owner session cookie and this client's password. They run one
@@ -369,6 +386,7 @@ export class InstallationClient {
   }
 
   lock(): Promise<void> {
+    this.sessionGeneration += 1;
     return this.changeSession(async () => {
       // Revoke unless the coordinator is known to keep no sessions. A legacy 404 has nothing
       // to revoke; any other failure leaves the controls unlocked and reports it.
@@ -391,9 +409,10 @@ export class InstallationClient {
   ) {}
 
   unlock(password: string): Promise<void> {
+    this.sessionGeneration += 1;
     return this.changeSession(async () => {
       // The password is kept for bearer requests only on a coordinator known to keep no sessions.
-      if (this.sessionSupportCheckFailed && !this.sessionSupportKnown)
+      if (this.sessionSupportCheckStarted && !this.sessionSupportKnown)
         await this.readOwnerAccessMetadata();
       await this.installConnections(await this.ports.request("unlock", password, {}));
       this.password = this.sessionsSupported ? "" : password;
@@ -1398,7 +1417,7 @@ async function sendOwnerRequest({ path, password, body, signal }: OwnerRequest):
   // the web page (200, text/html); newer ones answer 404. Either means the route is missing.
   // Any other answer that is not JSON stays an error.
   if (
-    path === "bootstrap" &&
+    (path === "bootstrap" || path === "boot-status/query") &&
     response.ok &&
     response.headers.get("content-type")?.includes("text/html")
   ) {

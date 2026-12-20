@@ -299,7 +299,7 @@ function pipeAsset(
   upstream.setTimeout(ASSET_TIMEOUT_MS, () => upstream.destroy());
   res.on("close", () => {
     clientClosed = true;
-    upstream.destroy();
+    if (!res.writableEnded) upstream.destroy();
   });
   upstream.on("error", () => {
     if (clientClosed || res.destroyed) return;

@@ -208,6 +208,22 @@ describe("page attention", () => {
     expect(attention.isAttended()).toBe(false);
   });
 
+  it("forgets a frame the pointer was over once the page hides", () => {
+    const clock = fakeClock();
+    const page = fakePage("visible");
+    const attention = createPageAttention({ target: page.target, clock: clock, timeoutMs: 1000 });
+    attention.subscribe(() => {});
+    const over = new Event("pointerover");
+    Object.defineProperty(over, "target", { value: { tagName: "IFRAME" } });
+    page.target.dispatchEvent(over);
+    // Switching tabs with the keyboard hides the page without sending pointerout on the iframe.
+    page.setVisibility("hidden");
+    expect(attention.isAttended()).toBe(false);
+    page.setVisibility("visible");
+    clock.advance(1100);
+    expect(attention.isAttended()).toBe(false);
+  });
+
   it("ends attention after the idle period of elapsed time even when the wall clock jumps back", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     try {

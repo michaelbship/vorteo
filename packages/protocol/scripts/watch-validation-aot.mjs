@@ -96,8 +96,7 @@ export async function isGeneratedAotStale(root = packageRoot) {
 }
 
 function runGenerateSync(root = packageRoot) {
-  const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
-  execFileSync(npmCommand, ["run", "generate:validators"], {
+  execFileSync(process.execPath, [join(root, "scripts", "generate-validation-aot.mjs")], {
     cwd: root,
     stdio: "inherit",
   });
@@ -110,14 +109,31 @@ function runGenerate() {
   }
 
   generateInFlight = true;
-  const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
-  const child = spawn(npmCommand, ["run", "generate:validators"], {
-    cwd: packageRoot,
-    stdio: "inherit",
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    generateInFlight = false;
+    if (generateAgain) {
+      generateAgain = false;
+      runGenerate();
+    }
+  };
+  const child = spawn(
+    process.execPath,
+    [join(packageRoot, "scripts", "generate-validation-aot.mjs")],
+    {
+      cwd: packageRoot,
+      stdio: "inherit",
+    },
+  );
+
+  child.on("error", (error) => {
+    console.error("validation AOT generation failed to start", error);
+    finish();
   });
 
   child.on("exit", (code, signal) => {
-    generateInFlight = false;
     if (code !== 0) {
       console.error(
         signal
@@ -125,11 +141,7 @@ function runGenerate() {
           : `validation AOT generation failed with exit code ${code}`,
       );
     }
-
-    if (generateAgain) {
-      generateAgain = false;
-      runGenerate();
-    }
+    finish();
   });
 }
 
@@ -145,12 +157,18 @@ async function poll() {
   }
 }
 
+function schedulePoll() {
+  setTimeout(() => {
+    void poll().finally(schedulePoll);
+  }, pollIntervalMs);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  currentFingerprint = await fingerprintSources();
   if (await isGeneratedAotStale(packageRoot)) {
     console.log("Generated validation AOT files are stale; regenerating before watching...");
     runGenerateSync(packageRoot);
   }
-  currentFingerprint = await fingerprintSources();
   console.log("Watching protocol schema sources for validation AOT changes...");
-  setInterval(poll, pollIntervalMs);
+  schedulePoll();
 }

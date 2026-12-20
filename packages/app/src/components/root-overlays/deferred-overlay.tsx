@@ -4,6 +4,7 @@ import {
   Suspense,
   useMemo,
   type ComponentType,
+  type ErrorInfo,
   type LazyExoticComponent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -16,6 +17,26 @@ import { Modal } from "@/components/ui/modal";
 import { useOverlayRegistration } from "@/keyboard";
 import { getOverlayRoot, useGlobalOverlayLayer } from "@/lib/overlay-root";
 
+/** An overlay's code failed to download, distinct from an error the loaded overlay throws. */
+export class OverlayDownloadError extends Error {
+  constructor(cause: unknown) {
+    super("The overlay's code failed to download", { cause });
+    this.name = "OverlayDownloadError";
+  }
+}
+
+function createLazyOverlay(
+  load: () => Promise<{ default: ComponentType }>,
+): LazyExoticComponent<ComponentType> {
+  return lazy(async () => {
+    try {
+      return await load();
+    } catch (error) {
+      throw new OverlayDownloadError(error);
+    }
+  });
+}
+
 interface DeferredOverlayProps {
   open: boolean;
   load: () => Promise<{ default: ComponentType }>;
@@ -24,45 +45,87 @@ interface DeferredOverlayProps {
 
 interface DeferredOverlayState {
   Overlay: LazyExoticComponent<ComponentType> | null;
-  failed: boolean;
+  error: unknown;
 }
 
 export class DeferredOverlay extends Component<DeferredOverlayProps, DeferredOverlayState> {
-  state: DeferredOverlayState = { Overlay: null, failed: false };
+  state: DeferredOverlayState = { Overlay: null, error: null };
 
   static getDerivedStateFromProps(
     { open, load }: DeferredOverlayProps,
-    { Overlay, failed }: DeferredOverlayState,
+    { Overlay, error }: DeferredOverlayState,
   ): DeferredOverlayState | null {
-    if (!open && failed) return { Overlay: null, failed: false };
-    if (open && !Overlay) return { Overlay: lazy(load), failed: false };
+    if (!open && error instanceof OverlayDownloadError) return { Overlay: null, error: null };
+    if (open && !Overlay) return { Overlay: createLazyOverlay(load), error: null };
     return null;
   }
 
-  static getDerivedStateFromError(): Pick<DeferredOverlayState, "failed"> {
-    return { failed: true };
+  static getDerivedStateFromError(error: unknown): Pick<DeferredOverlayState, "error"> {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    if (error instanceof OverlayDownloadError) {
+      console.warn("[Overlays] Overlay code failed to download", error.cause, info.componentStack);
+    }
   }
 
   private retry = () => {
     // React caches rejections on the lazy component. Retrying requires a new one.
-    this.setState({ Overlay: lazy(this.props.load), failed: false });
+    this.setState({ Overlay: createLazyOverlay(this.props.load), error: null });
   };
 
   render() {
-    const { Overlay, failed } = this.state;
+    const { Overlay, error } = this.state;
     const { open, onClose } = this.props;
 
-    if (failed) {
+    if (error !== null) {
+      // Only download failures belong here; render bugs in loaded overlays go to RootErrorBoundary.
+      if (!(error instanceof OverlayDownloadError)) throw error;
       return open ? <OverlayLoadError onClose={onClose} onRetry={this.retry} /> : null;
     }
 
     // Keep loaded hosts mounted so they handle close animations and restore focus.
-    return Overlay ? (
-      <Suspense fallback={null}>
-        <Overlay />
-      </Suspense>
-    ) : null;
+    return Overlay ? <OverlaySuspense Overlay={Overlay} open={open} onClose={onClose} /> : null;
   }
+}
+
+function OverlaySuspense({
+  Overlay,
+  open,
+  onClose,
+}: {
+  Overlay: LazyExoticComponent<ComponentType>;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const fallback = useMemo(
+    () => (open ? <PendingOverlayEscape onClose={onClose} /> : null),
+    [open, onClose],
+  );
+  return (
+    <Suspense fallback={fallback}>
+      <Overlay />
+    </Suspense>
+  );
+}
+
+function PendingOverlayEscape({ onClose }: { onClose: () => void }) {
+  const portalOnWeb = isWeb && typeof document !== "undefined";
+  const modalLayer = useGlobalOverlayLayer("modal", portalOnWeb);
+  useOverlayRegistration({
+    keys: ["Escape"],
+    active: portalOnWeb,
+    layer: modalLayer,
+    onKeyDown(event) {
+      if (event.key !== "Escape") return false;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return true;
+    },
+  });
+  return null;
 }
 
 function reloadPage() {
