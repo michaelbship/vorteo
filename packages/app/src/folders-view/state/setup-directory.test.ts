@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { applySidebarStatePatch, emptySidebarState } from "@getpaseo/protocol/sidebar-state";
+import { SidebarFolderPatchError } from "@getpaseo/protocol/sidebar-folders";
 import { planFolderSetup } from "@/folders-view/model/setup";
+import { commitFolderSetup } from "./use-folder-setup";
 import {
   isSetupAuthorityCurrent,
   refreshSetupDirectories,
@@ -84,6 +86,7 @@ it("continues to the next daemon when its predecessor fails local setup validati
           ],
         });
         if (patch) state = applySidebarStatePatch(state, patch);
+        return true;
       },
       onError(serverId) {
         failures.push(serverId);
@@ -93,6 +96,25 @@ it("continues to the next daemon when its predecessor fails local setup validati
 
   expect(failures).toEqual([invalidServerId]);
   expect(Object.keys(state.treeSetup ?? {})).toEqual(["host-b"]);
+});
+
+it("reports each failed daemon set-up once, whether its write was refused or threw", () => {
+  const reports: string[] = [];
+  runSetupForDaemons({
+    serverIds: ["host-refused", "host-thrown", "host-done"],
+    setup(serverId) {
+      if (serverId === "host-done") return true;
+      if (serverId === "host-thrown") throw new Error("Storage is unavailable");
+      return commitFolderSetup({}, () => {
+        throw new SidebarFolderPatchError("folder", "own_parent");
+      });
+    },
+    onError(serverId) {
+      reports.push(serverId);
+    },
+  });
+
+  expect(reports).toEqual(["host-refused", "host-thrown"]);
 });
 
 it("never commits an old setup pass to a replacement sidebar Host", () => {

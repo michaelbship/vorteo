@@ -176,16 +176,16 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
       runSetupForDaemons({
         serverIds: ready,
         setup(serverId) {
-          if (isFolderSetupInFlight()) return;
+          if (isFolderSetupInFlight()) return true;
           const {
             sidebarFolders,
             itemFolder,
             childOrder,
             treeSetup = {},
           } = useSidebarFolderStore.getState();
-          if (treeSetup[serverId] !== undefined) return;
+          if (treeSetup[serverId] !== undefined) return true;
           const input = setupInputForDaemon({ serverId, daemons, offlineServerIds });
-          if (!input) return;
+          if (!input) return true;
           const { projectOrder, workspaceOrderByProject } = useSidebarOrderStore.getState();
           const patch = planFolderSetup({
             serverId,
@@ -201,18 +201,19 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
             },
             ...input,
           });
-          if (!patch) return;
+          if (!patch) return true;
           let committed = false;
           useSetupSubmission.setState({ authorityId: expectedAuthority });
           try {
             committed = commitFolderSetup(patch, commitSidebarPatch);
-            if (!committed) toast.error(t("common.errors.unableToSave"));
           } finally {
             if (!committed) useSetupSubmission.setState({ authorityId: null });
           }
+          return committed;
         },
         onError(serverId, error) {
-          console.error("[FolderSidebar] set-up failed", { serverId, error });
+          if (error !== undefined)
+            console.error("[FolderSidebar] set-up failed", { serverId, error });
           toast.error(t("common.errors.unableToSave"));
         },
       });
