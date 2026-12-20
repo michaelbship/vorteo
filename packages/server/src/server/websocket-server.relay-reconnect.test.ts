@@ -134,6 +134,8 @@ const sessionMock = vi.hoisted(() => {
       this.credentialFor(source) === "password" &&
       this.hostLinkFor(source) === null &&
       !this.routedFor(source);
+    // No case here subscribes a browser, so the push offer stays off.
+    canManageWebPush = () => false;
     isRouted = () => this.routed;
     setHostSource = (sourceId: string) => {
       this.args.sourceId = sourceId;
@@ -335,6 +337,7 @@ function createServer(options?: {
       supportsChecklistWakeConditions: vi.fn(() => false),
       subscribe: vi.fn(() => () => {}),
       setAgentAttentionCallback: vi.fn(),
+      setQuestionAskedCallback: vi.fn(),
       setOwnerCommandRecords: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({
