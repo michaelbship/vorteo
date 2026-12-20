@@ -7201,7 +7201,16 @@ export class DaemonClient {
         "Update this environment before creating a workspace in the selected project.",
       );
     const resolvedRequestId = this.createRequestId(requestId ?? input.requestId);
-    if (input.agent) this.requireWorkflowLaunchSupport(resolveAgentConfig(input.agent).profileId);
+    if (input.agent) {
+      const agentConfig = resolveAgentConfig(input.agent);
+      this.requireWorkflowLaunchSupport(agentConfig.profileId);
+      // An older daemon would drop toolAccess and start the workspace's agent with every tool.
+      if (
+        agentConfig.toolAccess !== undefined &&
+        this.lastServerInfoMessage?.features?.agentToolAccess !== true
+      )
+        throw new Error("Update the Paseo host to create agents without tools.");
+    }
     if (input.background !== undefined || input.callerAgentId) this.requireBackgroundWorkspaces();
     if (input.agent?.background !== undefined)
       throw new Error("Configure background on the workspace, not its initial agent.");

@@ -615,6 +615,31 @@ test.each(["agent", "workspace"] as const)(
   },
 );
 
+test.each(["agent", "workspace"] as const)(
+  "an older Host without tool access support refuses a %s create without tools before sending",
+  async (kind) => {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "older-host-tool-access",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    transport.triggerOpen({ features: {} });
+    await connecting;
+    const agent = { provider: "codex", cwd: "/project", toolAccess: "none" as const };
+    const creation =
+      kind === "agent"
+        ? client.createAgent({ ...agent, initialPrompt: "Chat only" })
+        : client.createWorkspace({ source: { kind: "directory", path: "/project" }, agent });
+    // An older Host would drop toolAccess and start the agent with every tool.
+    await expect(creation).rejects.toThrow("Update the Paseo host to create agents without tools.");
+    expect(transport.sent).toEqual([]);
+  },
+);
+
 test("connection errors preserve legacy outcome flags and upstream context", () => {
   expect(
     isRequestOutcomeUnknown(
