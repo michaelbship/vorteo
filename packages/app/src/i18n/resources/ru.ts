@@ -3505,7 +3505,15 @@ export const ru: TranslationResources = {
         browserTitleBar: "Строка заголовка браузера",
         browserTitleBarHidden: "Скрыта",
         browserTitleBarShown: "Показана",
-        browserTitleBarUnavailable: "Недоступно",
+        browserTitleBarFullscreen: "Во весь экран",
+        browserTitleBarFullscreenHint:
+          "Выйдите из полноэкранного режима, чтобы воспользоваться стрелкой в заголовке окна установленного приложения.",
+        browserTitleBarMinimal: "Обновите и снова откройте Vorteo",
+        browserTitleBarMinimalHint:
+          "Обновите страницу, закройте окно и запустите Vorteo с помощью значка приложения. Нажмите стрелку в заголовке окна, чтобы скрыть его без перехода в полноэкранный режим.",
+        browserTitleBarTab: "Откройте в окне приложения",
+        browserTitleBarUnsupported: "Выберите совместимый браузер",
+        browserTitleBarDesktopApp: "Управляет Vorteo",
         browserTitleBarHiddenHint:
           "Верхняя строка Vorteo находится в самом верху этого окна. Чтобы снова показать строку заголовка, нажмите стрелку в правом верхнем углу.",
         browserTitleBarShownHint:

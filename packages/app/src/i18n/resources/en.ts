@@ -4193,7 +4193,15 @@ export const en = {
         browserTitleBar: "Browser title bar",
         browserTitleBarHidden: "Hidden",
         browserTitleBarShown: "Shown",
-        browserTitleBarUnavailable: "Not available",
+        browserTitleBarFullscreen: "Full screen",
+        browserTitleBarFullscreenHint:
+          "Exit full screen to use the title bar arrow in the installed app window.",
+        browserTitleBarMinimal: "Reload and reopen Vorteo",
+        browserTitleBarMinimalHint:
+          "Reload this window, close it, then launch Vorteo from its app icon. Use the arrow in the title bar to hide it while staying in a normal window.",
+        browserTitleBarTab: "Open in an app window",
+        browserTitleBarUnsupported: "Use a supported browser",
+        browserTitleBarDesktopApp: "Managed by Vorteo",
         browserTitleBarHiddenHint:
           "Vorteo's top row is the top of this window. To show the title bar again, click the arrow at the top right (Show title bar).",
         browserTitleBarShownHint:

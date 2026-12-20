@@ -3496,7 +3496,15 @@ export const ptBR: TranslationResources = {
         browserTitleBar: "Barra de título do navegador",
         browserTitleBarHidden: "Oculta",
         browserTitleBarShown: "Visível",
-        browserTitleBarUnavailable: "Indisponível",
+        browserTitleBarFullscreen: "Tela cheia",
+        browserTitleBarFullscreenHint:
+          "Saia da tela cheia para usar a seta da barra de título na janela do aplicativo instalado.",
+        browserTitleBarMinimal: "Recarregue e reabra o Vorteo",
+        browserTitleBarMinimalHint:
+          "Recarregue esta janela, feche-a e abra o Vorteo pelo ícone do aplicativo. Use a seta na barra de título para ocultá-la sem entrar em tela cheia.",
+        browserTitleBarTab: "Abra na janela do aplicativo",
+        browserTitleBarUnsupported: "Use um navegador compatível",
+        browserTitleBarDesktopApp: "Controlada pelo Vorteo",
         browserTitleBarHiddenHint:
           "A linha superior do Vorteo é o topo desta janela. Para mostrar a barra de título de novo, clique na seta no canto superior direito.",
         browserTitleBarShownHint:
