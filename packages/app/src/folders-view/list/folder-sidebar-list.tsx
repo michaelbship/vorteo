@@ -12,6 +12,7 @@ import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 import { useFolderSetup } from "../state/use-folder-setup";
+import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { presentFolderSidebar, useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRow } from "./folder-row";
 import { useFolderSidebarControls } from "./folder-sidebar-controls";
@@ -129,6 +130,7 @@ export function FolderSidebarList({
 }: FolderSidebarListProps) {
   const setupInFlight = useFolderSetup({ structure: "folders" });
   const sidebar = useFolderSidebar({ workspaceEntries });
+  useRevealOnOpen({ tree: sidebar.tree, treeState: sidebar.treeState, setupInFlight });
   const controls = useFolderSidebarControls({
     treeState: sidebar.treeState,
     tree: sidebar.tree,
