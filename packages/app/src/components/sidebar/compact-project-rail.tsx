@@ -66,7 +66,7 @@ const ProjectRailItem = memo(function ProjectRailItem({
  * A rule across the whole rail, through its margin and the sidebar's inset, like the rules
  * around the full sidebar's list. `hidden` keeps its place so the scroller never shifts.
  */
-function RailRule({ hidden = false, testID }: { hidden?: boolean; testID: string }) {
+export function RailRule({ hidden = false, testID }: { hidden?: boolean; testID: string }) {
   const inset = useContext(SidebarInsetContext);
   return (
     <View
@@ -82,7 +82,7 @@ function RailRule({ hidden = false, testID }: { hidden?: boolean; testID: string
 }
 
 /** Whether the projects fill the scroller down to the footer, as the full sidebar's list rule. */
-function useReachesFooter() {
+export function useReachesFooter() {
   const sizes = useRef({ viewport: 0, content: 0 });
   const [reaches, setReaches] = useState(true);
   const update = useCallback(() => {
