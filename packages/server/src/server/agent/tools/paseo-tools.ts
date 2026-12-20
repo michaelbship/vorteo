@@ -2306,7 +2306,7 @@ function createToolCatalog(
     {
       title: "Archive workspace",
       description:
-        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains. Open questions block.",
+        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
       inputSchema: {
         workspaceId: z.string().min(1),
         onlyIfEmpty: z.boolean().optional().describe("Refuse if any thread or terminal remains."),
@@ -3534,7 +3534,7 @@ function createToolCatalog(
     {
       title: "Archive agent",
       description:
-        "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list. Open questions block.",
+        "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list.",
       inputSchema: {
         agentId: z.string(),
       },

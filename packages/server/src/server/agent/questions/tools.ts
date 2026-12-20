@@ -82,7 +82,7 @@ const QuestionInputToolSchema = z.preprocess(
 const QuestionMutationToolSchema = z
   .object({
     operation: z.enum(["ask", "update", "withdraw", "resolve", "escalate"]),
-    id: z.string().optional().describe("Optional on ask."),
+    id: z.string().optional().describe("Optional fresh UUID on ask; existing ID otherwise."),
     question: z.string().optional().describe("Required for ask. One short line."),
     why: z
       .string()
@@ -209,7 +209,8 @@ export function createQuestionTools(
     {
       name: "get_questions",
       title: "Read your thread's open questions",
-      description: "Read questions and delivered answers; children: review.",
+      description:
+        "Read this thread's questions, statuses and delivered answers in ask order; children: review.",
       inputSchema: ReadQuestionsSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {
