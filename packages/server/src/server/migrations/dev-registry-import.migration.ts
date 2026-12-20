@@ -417,7 +417,7 @@ async function validateWorkspacePathsAtApply(
   candidate: PersistedWorkspaceRecord,
   pathContext: ImportedPathValidationContext,
   deadlineMs: number,
-): Promise<{ ok: true; resolvedCwd: string } | { ok: false; reason: string }> {
+): Promise<{ ok: true } | { ok: false; reason: string }> {
   const cwdCheck = await validateImportedHostPath({
     rawPath: candidate.cwd,
     field: "cwd",
@@ -439,7 +439,7 @@ async function validateWorkspacePathsAtApply(
       if (!check.ok) return check;
     }
   }
-  return { ok: true, resolvedCwd: cwdCheck.resolvedPath };
+  return { ok: true };
 }
 
 async function mergeImportedWorkspaces(input: {

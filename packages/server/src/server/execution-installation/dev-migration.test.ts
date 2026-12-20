@@ -2507,6 +2507,22 @@ describe("Legacy Dev container migration", () => {
         },
       ]),
     );
+    // Also seed conversations in each same-folder Dev workspace so we verify they keep their own
+    // workspaceIds rather than being remapped into wks_host_dup_cwd or into each other.
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-ws-1.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-ws-1", "/workspace/demo", "Quarterly Return Thread"),
+        workspaceId: "wks_dev_demo",
+      }),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-ws-2.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-ws-2", "/workspace/demo", "Missing Receipts Thread"),
+        workspaceId: "wks_dev_demo_2",
+      }),
+    );
     // Also place a corrupt Dev agent JSON to verify it is recorded as a conflict, not an uncaught throw
     await writeFile(path.join(f.devPaseo, "agents", "broken-agent.json"), "{not-valid-json");
 
@@ -2555,6 +2571,7 @@ describe("Legacy Dev container migration", () => {
     const cleanRes = clean.migration!.result!;
     expect(cleanRes.conflictsCount).toBe(0);
     expect(cleanRes.projectsMigrated).toBe(1);
+    expect(cleanRes.workspacesMigrated).toBe(2);
     // A Dev workspace sharing a Host workspace's folder is still its own workspace.
     expect(cleanRes.workspacesMatchedExisting).toBe(0);
     expect(cleanRes.workspacesSkippedExisting).toBe(0);
@@ -2584,7 +2601,7 @@ describe("Legacy Dev container migration", () => {
       projectsAdded: 1,
       workspacesAdded: 2,
       labelsAdded: 0,
-      conversationsAdded: 1,
+      conversationsAdded: 3,
     });
     await expect(stat(evilBackupDir)).rejects.toThrow();
 
@@ -2615,6 +2632,12 @@ describe("Legacy Dev container migration", () => {
       "Chase the missing receipts",
     ]);
 
+    // Conversations in same-folder Dev workspaces keep their own workspaceIds rather than being
+    // remapped into wks_host_dup_cwd or into a sibling workspace.
+    const hostAgents = new AgentStorage(path.join(f.hostHome, "agents"), silentLogger);
+    expect((await hostAgents.get("conv-ws-1"))?.workspaceId).toBe("wks_dev_demo");
+    expect((await hostAgents.get("conv-ws-2"))?.workspaceId).toBe("wks_dev_demo_2");
+
     // Rerunning migrate-data after Host renamed/moved conv-1 via AgentStorage MUST produce 0 conflicts
     // and NOT create a stale duplicate file at agents/conv-1.json!
     await mutateAgentViaStorage({
@@ -2632,6 +2655,9 @@ describe("Legacy Dev container migration", () => {
     const rerunRes = rerun.migration!.result!;
     expect(rerunRes.conflictsCount).toBe(0);
     expect(rerunRes.conversationsMigrated).toBe(0);
+    expect(rerunRes.workspacesMigrated ?? 0).toBe(0);
+    expect(rerunRes.workspacesMatchedExisting).toBe(0);
+    expect(rerunRes.registryImportPending).toBe(false);
     await expect(stat(path.join(f.hostHome, "agents", "conv-1.json"))).rejects.toThrow();
 
     // Corrupt staged import file MUST fail open (never throw), quarantine the file, and surface error

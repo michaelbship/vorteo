@@ -41,7 +41,7 @@ export interface StagedRegistryImportState {
   projectIdRemap: Map<string, string>;
   projectKeyRemap: Map<string, string>;
   workspaceIdRemap: Map<string, string>;
-  /** Final Host workspaceIds imported, folded, or matched by id in this run (for B1 agent validation). */
+  /** Final Host workspaceIds imported or matched by id in this run (for B1 agent validation). */
   validAgentWorkspaceIds: Set<string>;
 }
 
