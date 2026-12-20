@@ -45,35 +45,25 @@ describe("removing a folder from its menu", () => {
 const oak = { id: "oak", name: "Oak St Kitchen", parentId: null, createdAt: "" };
 
 describe("renaming a folder", () => {
-  it("N1 a name that only gains spaces closes without a write or an error", () => {
+  it("N1 a name that only gains spaces closes without a write; a new name is written trimmed", () => {
     const writes: string[] = [];
-    const outcome = submitFolderRename({
-      folder: oak,
-      typed: " Oak St Kitchen ",
-      renameFolder: (_id, name) => {
-        writes.push(name);
-        return false;
-      },
-    });
-    expect(outcome).toBe("close");
+    let saved = false;
+    function renameFolder(_id: string, name: string) {
+      writes.push(name);
+      return saved;
+    }
+    expect(submitFolderRename({ folder: oak, typed: " Oak St Kitchen ", renameFolder })).toBe(
+      "close",
+    );
     expect(writes).toEqual([]);
-  });
-
-  it.each([
-    [true, "close"],
-    [false, "failed"],
-  ] as const)("N2 a new name is written trimmed; a refused write is %s → %s", (saved, outcome) => {
-    const writes: string[] = [];
-    const result = submitFolderRename({
-      folder: oak,
-      typed: " Oak St Pantry ",
-      renameFolder: (_id, name) => {
-        writes.push(name);
-        return saved;
-      },
-    });
-    expect(result).toBe(outcome);
-    expect(writes).toEqual(["Oak St Pantry"]);
+    expect(submitFolderRename({ folder: oak, typed: " Oak St Pantry ", renameFolder })).toBe(
+      "failed",
+    );
+    saved = true;
+    expect(submitFolderRename({ folder: oak, typed: " Oak St Pantry ", renameFolder })).toBe(
+      "close",
+    );
+    expect(writes).toEqual(["Oak St Pantry", "Oak St Pantry"]);
   });
 });
 
@@ -86,9 +76,6 @@ describe("the preferred-place choices", () => {
       { ...stored, label: "/redwood/old-kitchen" },
       listed,
     ]);
-  });
-
-  it("N4 a listed stored place is offered once", () => {
     expect(placeOptions([listed], { serverId: "host", path: "/redwood/oak" })).toHaveLength(1);
   });
 });

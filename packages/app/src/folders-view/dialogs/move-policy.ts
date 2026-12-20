@@ -139,8 +139,9 @@ export function prepareMove(input: PrepareMoveInput): PreparedMove {
    */
   async function undoMove(): Promise<boolean> {
     const now = input.place();
-    if (now === undefined || (now !== input.to && now !== before)) return false;
-    return applyTo(input.from);
+    // A thread filed by rule reads no label before its own move is heard: undefined both times.
+    if (now === input.to || now === before) return applyTo(input.from);
+    return false;
   }
 }
 
