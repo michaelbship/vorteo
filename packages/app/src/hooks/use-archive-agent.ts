@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSessionStore } from "@/stores/session-store";
+import { forgetArchivedThread } from "@/sidebar-folders/actions";
 import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "./agent-history-query-key";
 
 export const ARCHIVE_AGENT_PENDING_QUERY_KEY = ["archive-agent-pending"] as const;
@@ -433,6 +434,7 @@ export function useArchiveAgent() {
         agentId: input.agentId,
         archivedAt: result.archivedAt,
       });
+      forgetArchivedThread({ serverId: input.serverId, threadId: input.agentId });
     },
     onError: (_error, input, context) => {
       if (!context) {

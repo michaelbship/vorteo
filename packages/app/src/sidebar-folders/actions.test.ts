@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { sidebarThreadEntry } from "@getpaseo/protocol/sidebar-folders";
 import { treeFolderIdForProject, treeFolderIdForSpace } from "@getpaseo/protocol/sidebar-tree";
 import {
   emptySidebarState,
@@ -13,6 +14,7 @@ import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import {
   fileThreadInFolder,
+  forgetArchivedThread,
   placeCreatedWorkspaceInFolder,
   placeSidebarEntry,
   reorderSidebarRows,
@@ -505,5 +507,19 @@ describe("folders that hold threads", () => {
     expect(setStartingPlace(HOST, "/work/ notes ")).toBe(true);
     stop();
     expect(patches).toEqual([{ startingPlaces: { [HOST]: { path: "/work/ notes " } } }]);
+  });
+
+  test("an archived thread's saved position is dropped, only when one is saved", () => {
+    const saved = sidebarThreadEntry(HOST, "thread-1");
+    applyLocalSidebar({ ...emptySidebarState(), treeOrder: { root: ["folder:shed", saved] } });
+    useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+    const { patches, stop } = recordPatches();
+    expect(forgetArchivedThread({ serverId: HOST, threadId: "thread-1" })).toBe(true);
+    // A thread with no saved position, and a sidebar host that does not file threads.
+    expect(forgetArchivedThread({ serverId: HOST, threadId: "thread-2" })).toBeNull();
+    useSidebarSyncStatus.setState({ threadFoldersSupported: false });
+    expect(forgetArchivedThread({ serverId: HOST, threadId: "thread-1" })).toBeNull();
+    stop();
+    expect(patches).toEqual([{ dropEntries: [saved] }]);
   });
 });
