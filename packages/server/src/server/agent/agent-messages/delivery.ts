@@ -49,6 +49,9 @@ interface Admitted extends Message {
  * steer into a turn that has started waiting on background tools.
  */
 export const AGENT_MESSAGE_DEFER_RETRY_MS = 30_000;
+/** What a sender is told when its message still could not go as the daemon stopped. */
+const UNDELIVERED_AT_SHUTDOWN =
+  "Not delivered: the recipient could not take this message before the daemon stopped.";
 /** A batch that yielded to the owner queue retries soon, in case that queue cannot start. */
 export const AGENT_MESSAGE_OWNER_YIELD_RETRY_MS = 5_000;
 /**
@@ -76,6 +79,11 @@ interface DispatchRequest {
   yieldToOwner: boolean;
   /** The batch already waited for one owner message, so it goes next (fair interleaving). */
   yieldedToOwner: boolean;
+  /**
+   * Delivery is closing and nothing retries afterwards: send the batch or throw. A batch that
+   * comes back as still waiting is refused to its sender.
+   */
+  lastAttempt: boolean;
   onDispatch(disposition: PromptDispatchDisposition): void;
   onOwnerCommandSettled(id: string, outcome: OwnerCommandDeliveryOutcome): void;
 }
@@ -262,14 +270,19 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       }
       // Interrupts may overtake waiting steers: their senders asked to replace the turn. Take
       // them from anywhere in the lane, in order, consecutive ones with the same mode together.
-      for (;;) {
+      // An interrupt that is itself turned away, as on a signed-out account, means the recipient
+      // takes nothing now: it returns to the lane and waits with everything behind it.
+      while (isSteer(group[0]!)) {
         const interrupt = takeInterrupts(current);
         if (!interrupt) break;
         try {
-          await dispatchNow(recipientId, interrupt);
+          if ((await dispatchNow(recipientId, interrupt)) === "delivered") continue;
         } catch {
           // Reported by dispatchNow.
+          continue;
         }
+        putBack(current, interrupt);
+        break;
       }
       if (!closed && current.messages.length) {
         current.cancel();
@@ -301,6 +314,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     // Once the provider has the prompt, a later failure (such as the run-start wait timing out)
     // must not tell the sender the message was lost.
     let handedOff = false;
+    // Read once: an attempt that began before shutdown may still defer and is flushed again.
+    const lastAttempt = closed;
     const request: DispatchRequest = {
       recipientId,
       messageIds: messages.map((message) => message.receipt.messageId),
@@ -320,9 +335,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       // wait forever on a coordinator that needs it, and a mode checked early can change before
       // the steer lands.
       deferWhenBusy:
-        !closed && isSteer(messages[0]!) && !messages.some((message) => message.sessionMode),
-      yieldToOwner: !closed && isSteer(messages[0]!),
+        !lastAttempt && isSteer(messages[0]!) && !messages.some((message) => message.sessionMode),
+      yieldToOwner: !lastAttempt && isSteer(messages[0]!),
       yieldedToOwner: messages.some((message) => message.yieldedToOwner),
+      lastAttempt,
       onOwnerCommandSettled: (id, outcome) => {
         const message = messages.find(
           (entry) => entry.receipt.messageId === id && entry.source.kind === "owner-command",
@@ -344,6 +360,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       for (const message of messages) message.beforeDispatch?.();
       const disposition = await dependencies.dispatch(request);
       if (disposition === "deferred" || disposition === "yield_to_owner") {
+        // Putting the batch back now would make shutdown flush it again without end, and
+        // discarding it would leave its receipt unsettled, so the sender is refused instead.
+        if (lastAttempt) throw new Error(UNDELIVERED_AT_SHUTDOWN);
         for (const message of messages) {
           message.deferredSince ??= startedAt;
           if (disposition === "yield_to_owner") message.yieldedToOwner = true;

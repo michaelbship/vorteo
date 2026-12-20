@@ -145,7 +145,7 @@ async function render(width: number) {
             view={view}
             now={now}
           />
-          <QuotaFooter view={view} onOpenUsage={vi.fn()} />
+          <QuotaFooter view={view} />
         </div>
       </QueryClientProvider>,
     );
@@ -160,10 +160,9 @@ for (const width of [390]) {
     expect(page.getByTestId("global-quota-best").element().textContent).toContain("Claude 1");
     expect(page.getByTestId("global-quota-best-then").element().textContent).toContain("Codex 2");
 
-    // Every account is one lane with its marks named beneath it until opened.
+    // Every account is one line with its lane until opened.
     for (const id of ["codex-2", "codex-3", "claude-1"]) {
       await expect.element(page.getByTestId(`global-quota-lane-${id}`)).toBeVisible();
-      await expect.element(page.getByTestId(`global-quota-summary-${id}`)).toBeVisible();
     }
     // The session burns out at the daemon's pace, then the weekly window carries on, low.
     expect(
@@ -171,20 +170,17 @@ for (const width of [390]) {
     ).toMatch(
       /nearly out until .+, then out of quota until .+, then running low until .+, then plan capacity$/,
     );
-    expect(page.getByTestId("global-quota-value-codex-2").element().textContent).toBe("6% left");
-    // Every mark is named beneath the lane, in order.
-    await expect
-      .element(page.getByTestId("global-quota-summary-codex-2"))
-      .toHaveTextContent(/runs out .+back .+Weekly resets /);
+    expect(page.getByTestId("global-quota-value-codex-2").element().textContent).toBe("6%");
+    // The row's button says what the lane draws, in order.
+    expect(
+      page.getByTestId("global-quota-toggle-codex-2").element().getAttribute("aria-label"),
+    ).toMatch(/6% left · runs out .+ · back /);
     expect(page.getByTestId("global-quota-window-codex-2-weekly").query()).toBeNull();
     expect(container!.querySelectorAll('[role="progressbar"]').length).toBe(0);
 
     // A disconnected account keeps its Reconnect control visible while collapsed.
     const signIn = page.getByTestId("global-quota-account-codex-3");
     expect(signIn.element().textContent).toContain("Reconnect");
-    await expect
-      .element(page.getByTestId("global-quota-summary-codex-3"))
-      .toHaveTextContent("Account disconnected");
 
     // Opening an account shows one bar per window with absolute resets and the pace warning.
     await page.getByTestId("global-quota-toggle-codex-2").click();
@@ -228,7 +224,9 @@ for (const width of [390]) {
     await page.getByTestId("global-quota-key-toggle").click();
     await expect.element(page.getByTestId("global-quota-key")).toBeVisible();
     expect(page.getByTestId("global-quota-key").element().textContent).toContain("Times in ");
-    expect(page.getByTestId("global-quota-freshness").element().textContent).toBe("Live · 2m ago");
+    expect(page.getByTestId("global-quota-freshness").element().textContent).toBe(
+      "Live · oldest reading 2m ago",
+    );
 
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await page.screenshot({ path: `.vitest-screenshots/global-quota-card-${width}.png` });

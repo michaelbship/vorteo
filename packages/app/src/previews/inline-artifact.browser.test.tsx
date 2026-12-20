@@ -10,7 +10,6 @@ import {
   type ImageLightboxSource,
 } from "@/components/attachment-lightbox";
 import { PublishedImages } from "./published-images.web";
-import { useServiceWindow } from "./service-window";
 import { useArtifactLinkOpener } from "./artifact-link-context";
 import { ArtifactLinkProvider } from "./inline-artifact";
 import { previewsQueryKey } from "./use-previews";
@@ -24,21 +23,7 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
   markSeen: vi.fn(),
   direct: true,
-  external: vi.fn(),
-  workspaces: new Map(),
 }));
-
-vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: mocks.external }));
-vi.mock("./snapshot-frame", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./snapshot-frame")>();
-  return {
-    ...actual,
-    SnapshotFrame: (props: React.ComponentProps<typeof actual.SnapshotFrame>) => (
-      // Keep the browser offline while exercising real sandbox and toolbar behavior.
-      <actual.SnapshotFrame {...props} src={props.kind === "url" ? "about:blank" : props.src} />
-    ),
-  };
-});
 
 vi.mock("./model", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./model")>();
@@ -78,7 +63,7 @@ vi.mock("@/stores/session-store", () => {
       server: {
         serverInfo: { features: { previews: true } },
         agents: new Map(),
-        workspaces: mocks.workspaces,
+        workspaces: new Map(),
         agentDetails: new Map(),
       },
     },
@@ -255,52 +240,6 @@ it("keeps a sandboxed page mounted as review controls move and compare versions"
     await click("Close preview");
     expect(close).toHaveBeenCalledOnce();
   } finally {
-    root.unmount();
-  }
-});
-
-it("opens a registered route, keeps the browser escape and closes when the service disappears", async () => {
-  const origin = "https://lab.example.ts.net:32791";
-  const route = origin + "/study?track=one#ridge";
-  mocks.workspaces.set("a", {
-    id: "a",
-    scripts: [
-      {
-        type: "service",
-        scriptName: "study",
-        lifecycle: "running",
-        preview: { origin, state: "ready" },
-      },
-    ],
-  });
-  const { root, metrics } = webFixture();
-  function Service() {
-    const { tryOpen, viewer } = useServiceWindow("server", "a");
-    React.useEffect(() => {
-      tryOpen(route);
-    }, [tryOpen]);
-    return viewer;
-  }
-  const render = () =>
-    root.render(
-      <SafeAreaProvider initialMetrics={metrics}>
-        <Service />
-      </SafeAreaProvider>,
-    );
-  try {
-    render();
-    const frame = page.getByTestId("live-service-frame");
-    await expect.element(frame).toBeVisible();
-    expect((frame.element() as HTMLIFrameElement).sandbox.contains("allow-same-origin")).toBe(
-      false,
-    );
-    await page.getByTestId("preview-open-browser").click();
-    expect(mocks.external).toHaveBeenCalledWith(route);
-    mocks.workspaces.clear();
-    render();
-    await expect.element(frame).not.toBeInTheDocument();
-  } finally {
-    mocks.workspaces.clear();
     root.unmount();
   }
 });

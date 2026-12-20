@@ -33,6 +33,8 @@ self.addEventListener("push", (event) => {
       data: message.data && typeof message.data === "object" ? message.data : {},
       icon: "/pwa-icon-192.png",
       badge: "/pwa-icon-192.png",
+      // An urgent notice, such as a signed-out account, stays up until the owner acts on it.
+      requireInteraction: message.requireInteraction === true,
     }),
   );
 });

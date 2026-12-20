@@ -681,21 +681,26 @@ export function setupFinishNotification(params: SetupFinishNotificationParams): 
     });
 
     const prompt = formatSystemNotificationPrompt(body);
-    try {
-      await sendPromptToAgent({
-        agentManager,
-        agentStorage,
-        agentId: callerAgentId,
-        prompt,
-        activeTurnBehavior: "steer",
-        unarchive: false,
-        logger,
-      });
-    } catch (error) {
-      // The caller's account would bill: the notification waits in its queue instead.
-      if (!isAccountOrderHoldError(error)) throw error;
-      await agentManager.queueOwnerMessage(callerAgentId, randomUUID(), prompt);
+    // On a signed-out account the turn would only fail. The notification waits in the caller's
+    // queue, which holds until the account signs in again.
+    if (!agentManager.isAgentAccountSignedOut(callerAgentId)) {
+      try {
+        await sendPromptToAgent({
+          agentManager,
+          agentStorage,
+          agentId: callerAgentId,
+          prompt,
+          activeTurnBehavior: "steer",
+          unarchive: false,
+          logger,
+        });
+        return;
+      } catch (error) {
+        // The caller's account would bill: the notification waits in its queue instead.
+        if (!isAccountOrderHoldError(error)) throw error;
+      }
     }
+    await agentManager.queueOwnerMessage(callerAgentId, randomUUID(), prompt);
   }
 
   function notifySafely(reason: FinishNotificationReason, options: NotifySafelyOptions = {}): void {

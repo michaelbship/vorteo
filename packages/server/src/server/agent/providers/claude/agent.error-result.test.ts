@@ -11,7 +11,7 @@ const LIMIT = "You've hit your session limit · resets 5:20pm (Asia/Singapore)";
 interface ScriptedTurn {
   // An API error reply as Claude Code writes it: a synthetic assistant message with `error`.
   errorReply?: string;
-  errorCode?: "rate_limit" | "server_error" | "invalid_request";
+  errorCode?: "rate_limit" | "server_error" | "invalid_request" | "authentication_failed";
   // Assistant text the model wrote before or after it.
   before?: string;
   after?: string;
@@ -219,6 +219,22 @@ test("a turn Claude Code ends on an API error fails with the error, shown once",
   // The session keeps working after a failed turn.
   expect(terminal(next)).toMatchObject({ type: "turn_completed" });
   expect(assistantTexts(next)).toEqual(["Done."]);
+});
+
+test("only a turn Claude Code refuses for its sign-in carries the sign-in code", async () => {
+  const [rejected, overloaded] = await runTurns([
+    {
+      errorReply: "Failed to authenticate: this login cannot be renewed.",
+      errorCode: "authentication_failed",
+      isError: true,
+    },
+    { errorReply: "API Error: 529 Overloaded", errorCode: "server_error", isError: true },
+  ]);
+
+  // The daemon holds the account on this code, so an ordinary failure must never carry it.
+  expect(terminal(rejected)).toMatchObject({ type: "turn_failed", code: "sign_in_required" });
+  expect(terminal(overloaded)).toMatchObject({ type: "turn_failed" });
+  expect(terminal(overloaded)).not.toHaveProperty("code", "sign_in_required");
 });
 
 test("a failed turn retains its final token counts and cost", async () => {

@@ -44,6 +44,11 @@ const retiredUpstreamTests = [
   // Asserts the chevron's CSS transform through an svg/../.. lookup; the testing budget in
   // AGENTS.md forbids CSS assertions.
   /usage-modal\.spec\.ts.* direct-route Usage Settings disclosure (desktop|compact) (light|dark)/,
+  // The Quotas popover no longer links to the Usage screen: the screen lists provider sign-ins,
+  // not Vorteo's accounts, and Host settings shows the same reports and settings. The screen
+  // stays at /usage, so the tests that open it by address stay routed in.
+  /usage-modal\.spec\.ts.* the Quota card opens Usage on the host once it connects after a cold load on a phone/,
+  /usage-modal\.spec\.ts.* a host picked on the Usage screen is the Quota card's host too, after a reload/,
   // Vorteo keeps sidebar order on the Host (c5fefc7f9). Once any device has initialized it, a
   // device's pre-beta local order is ignored by design, so upstream's restore step cannot apply.
   // Manual drag order across sorting and reloads stays covered by this file's other Manual tests.

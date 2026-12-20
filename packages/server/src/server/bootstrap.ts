@@ -14,6 +14,8 @@ import { RestartHoldError } from "./agent/restart-hold.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
+import { SignedOutAccounts, SignedOutAlerts } from "./agent/sign-in/signed-out-accounts.js";
+import { isAccountHoldError } from "./agent/sign-in/hold-error.js";
 import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
 import { readStartupAccountOrderMoves } from "./agent/account-order/moves-file.js";
 import { readStartupPaidUsage } from "./agent/account-order/paid-usage-file.js";
@@ -1238,6 +1240,8 @@ export async function createPaseoDaemon(
           logger.warn({ providerId }, "Installation account provider catalog refresh is pending");
         });
     },
+    // Fires only for requests after startup, once the signed-out accounts exist.
+    onSignInReplaced: (providerId) => signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
     // A key delivered again, such as the owner saving it again, reopens a cached rejection here.
     onGatewayKeyDelivered: (providerId) => providerSnapshotManager.gatewayKeyDelivered(providerId),
   });
@@ -1575,8 +1579,29 @@ export async function createPaseoDaemon(
     { staleQuotaPausesReleased },
     "Released quota pauses on accounts that are not limited",
   );
+  // Sign-outs seen before the notification sender exists wait here for it.
+  const signedOutAlerts = new SignedOutAlerts();
+  // The accounts whose sign-in died. Usage checks feed it, and everything that sends work on
+  // its own asks it through the quota gate, so one dead sign-in costs one failed turn.
+  const signedOutAccounts = await SignedOutAccounts.open({
+    file: path.join(config.paseoHome, "signed-out-accounts.json"),
+    logger,
+    onSignedOut: (account, agentId) => {
+      signedOutAlerts.raise({ provider: account.provider, agentId });
+      // The next usage check is taken fresh, so it can see the account without its sign-in
+      // and later see it work again.
+      providerUsageService.invalidate(account.provider);
+    },
+    onSignedIn: (provider) => {
+      providerUsageService.invalidate(provider);
+      void accountQuotaGate.recheckWaitingAgents(provider);
+      notifyScheduleQuotaRecovered?.(provider);
+    },
+  });
   const providerUsageService = new ProviderUsageService({
     logger,
+    onReadings: (readings) => signedOutAccounts.observeUsage(readings),
+    overlay: (reading) => signedOutAccounts.overlay(reading),
     // A provider out of use gets no built-in reader, so its account is never read.
     getProviderConfigs: () =>
       withProvidersOff(
@@ -1605,6 +1630,7 @@ export async function createPaseoDaemon(
     readHeldThreads: (provider) => agentManager.readHeldThreadsForProvider(provider),
     resolveProviderType: (provider) => agentManager.resolveProviderType(provider),
     onQueueWake: (agentId) => agentManager.wakeMessageQueue(agentId),
+    isSignedOut: (provider) => signedOutAccounts.isSignedOut(provider),
     onProviderRecovered: (provider) => {
       notifyScheduleQuotaRecovered?.(provider);
     },
@@ -1623,6 +1649,7 @@ export async function createPaseoDaemon(
     (provider) =>
       daemonConfigStore.get().providers?.[provider]?.autoResumeAfterUsageLimit !== false,
   );
+  agentManager.setSignedOutAccounts(signedOutAccounts);
   agentManager.setUsageLimitObserver((provider, stop, model) => {
     providerUsageService.recordUsageLimitStop(provider, stop);
     providerUsageService.invalidate(provider);
@@ -2464,8 +2491,9 @@ export async function createPaseoDaemon(
         runOptions: { origin: "agent", clientMessageId: messageId },
       });
     } catch (error) {
-      // Held by the account order: not delivered yet, so the sender tries again later.
-      if (isAccountOrderHoldError(error)) return false;
+      // Held by the account order or a dead sign-in: not delivered yet, so the sender tries
+      // again later.
+      if (isAccountHoldError(error)) return false;
       throw error;
     }
     return true;
@@ -2672,6 +2700,8 @@ export async function createPaseoDaemon(
       sendPrompt: async (agentId, prompt, options) => {
         const agent = await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
         if (!options.steer && agentManager.hasInFlightRun(agent.id)) return "busy";
+        // A signed-out account would only fail the turn: busy until it signs in again.
+        if (agentManager.isAccountSignedOut(agent.provider)) return "busy";
         try {
           await startAgentRun(
             agentManager,
@@ -3165,6 +3195,8 @@ export async function createPaseoDaemon(
                   readAccountOrderStatus(accountOrderTurns, model),
                 // The owner's app launches route through the session's own create path.
                 readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
+                onAccountConnected: (providerId) =>
+                  signedOutAccounts.confirmSignedIn(providerId, "sign-in"),
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -3226,6 +3258,8 @@ export async function createPaseoDaemon(
               providerUsageService,
               governorObservations,
             );
+            const alertSender = wsServer;
+            signedOutAlerts.ready((alert) => void alertSender.pushAccountSignedOut(alert));
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             await wsServer.startMessageQueue();
@@ -3360,6 +3394,7 @@ export async function createPaseoDaemon(
       await governorObservations.stop();
       await quotaReservePolling.stop();
       await providerUsageService.stopHistorySampling();
+      await signedOutAccounts.flush();
       unsubscribePluginSessionChanges();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await serviceProxy.stopStandalone().catch(() => undefined);
@@ -3443,6 +3478,9 @@ export async function createPaseoDaemon(
     step("quota reserve polling");
     await quotaReservePolling.stop();
     await providerUsageService.stopHistorySampling();
+    // A hold recorded moments before shutdown must be on disk, or the restart would release the
+    // account's queues and announce the same sign-out a second time.
+    await signedOutAccounts.flush();
     hostedIdleRelease.stop();
     idleSessionRelease.stop();
     step("detach hosted sessions");

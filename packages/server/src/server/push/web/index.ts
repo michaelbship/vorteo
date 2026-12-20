@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import {
@@ -35,6 +36,11 @@ export function clipNotificationText(text: string, maxCharacters: number): strin
     : `${characters.slice(0, maxCharacters - 1).join("")}…`;
 }
 
+/** A push topic for any subject: 32 URL-safe base64 characters, the most RFC 8030 allows. */
+export function pushTopicFor(subject: string): string {
+  return createHash("sha256").update(subject).digest("base64url").slice(0, 32);
+}
+
 /** What the service worker receives. No credential or address travels in it. */
 export interface WebPushMessage {
   title: string;
@@ -42,6 +48,8 @@ export interface WebPushMessage {
   /** Notifications with the same tag replace each other on the device. */
   tag: string;
   data: Record<string, string>;
+  /** Keeps the notification on screen until the owner acts on it, where the browser allows. */
+  requireInteraction?: boolean;
 }
 
 export interface WebPushSendOptions {
