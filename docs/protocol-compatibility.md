@@ -562,6 +562,80 @@ would form a cycle returns to its previous parent; and projects can map only to 
 workspaces only to folders of their own project when the flat orders show which project that is.
 The Host rejects only folder records stored under another id or naming themselves as parent.
 
+## Folders that hold threads
+
+`server_info.features.threadFolders` advertises that a thread can be filed in a sidebar folder
+and that the sidebar authority stores places (`COMPAT(threadFolders)`). Clients offer neither
+until it is advertised.
+
+A thread's folder is the reserved label `vorteo.folder-id` on the thread's own record, on
+whichever daemon runs it. Absent or blank means the top level. It is a label, not a sidebar
+field, because a daemon that is not the sidebar authority must be able to file the helpers it
+creates. A filed thread's position inside a folder is a `thread:<serverId>:<threadId>` entry in
+that folder's `childOrder`; the prefix keeps it apart from `serverId:workspaceId` keys.
+
+The sidebar state gains three optional records, keyed beside the folder record and never on it,
+because an older client renames a folder by writing its whole record back:
+
+- `folderPlaces`: folder id to `{ serverId, path }`, where the folder's new threads start.
+- `startingPlaces`: daemon server id to `{ path }`, where that daemon's new threads start.
+- `folderForward`: a removed folder's id to the surviving folder its contents moved to, or
+  `null` for the top level.
+
+In patches `folderPlaces` and `startingPlaces` merge by key and a `null` removes the key. In
+`folderForward` a `null` is a value. Removing a folder writes its forward and drops its place in
+the same repair step that moves its contents up, so a thread whose daemon was off still shows in
+the right folder: readers follow forwards with `resolveForwardedFolder`, which stops at the top
+level on a loop or an unknown id. A place whose folder does not exist is not stored, and a
+folder created again under a forwarded id clears that forward.
+
+Older clients drop the three records on read and never send them; the Host merges by key, so
+their patches leave them stored. They ignore the label and the `thread:` entries and keep
+showing each thread under its workspace. An older Host strips the three records and still keeps
+any label it is given, so turning the capability off leaves only inert data.
+
+### The folder sidebar's tree
+
+The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders
+above, which it never rewrites. A Host that stops advertising `threadFolders` therefore shows
+the earlier sidebar exactly as it was. The state gains seven more optional fields:
+
+- `treeFolders`: folder id to `{ id, name, parentId, createdAt }`. No scope; a tree folder holds
+  folders and threads.
+- `treeOrder`: `root` or `folder:<id>` to entries, each `folder:<id>` or
+  `thread:<serverId>:<threadId>`.
+- `treeCollapsed` and `treePinned`: folder id to a flag.
+- `treeArchived`: folder id to `{ at, threads }`.
+- `treeSetup`: daemon server id to `{ at }`, once that daemon's set-up has run.
+- `sidebarViewMode`: a plain word. It is not `groupMode`, whose fixed list an older client
+  could not read with a word it does not know.
+
+In patches the six records merge by key and a `null` removes the key. Applying a patch repairs
+the tree in the same pass as the scoped folders: a removed folder's folders and order move to
+its parent and it leaves a `folderForward` entry; a missing parent becomes the top level; a move
+that would form a cycle returns to its previous parent; and order, fold, pin and archive records
+of folders that are gone are dropped. A tree folder and a scoped folder may share an id, which
+is how a thread filed before the set-up shows in the same folder afterwards. A place lasts while
+a folder of either kind has its id. Once a tree exists, only its removals write forwards, and a
+forward ends when a tree folder has its id again.
+
+The patch field `createIfAbsent` carries a set-up for each daemon, keyed by server id:
+`{ at, treeFolders, treeOrder?, treePinned?, folderPlaces? }`. The Host applies a daemon's
+set-up only while `treeSetup` does not name that daemon, then records it. It adds a folder only
+when no tree folder and no forward has its id, so a rename stands and a folder folded away is
+not made again. A new folder whose planned parent is gone lands where that parent's forward
+leads. Pins and places apply to the folders it added, a container without a saved order takes
+the given one, and a container with one gains only the added folders, at the end. Sending the
+same set-up again, or from a second device, changes nothing. It writes nothing to any thread,
+workspace or project.
+
+`resolveThreadTreeFolder` is the one filing rule: a thread shows in the folder its label names,
+else the folder made for its workspace (`treeFolderIdForSpace`), else the one made for its
+project (`treeFolderIdForProject`), else the top level, each followed through the forwards. A
+label that is present but empty and a folder forwarded to the top level are answers; an id
+nobody knows is not, and the next rule decides. Derived ids longer than 200 characters use a
+stable hash of the key.
+
 ## Sidebar placement
 
 `server_info.features.sidebarPlacement` advertises that the sidebar authority applies the

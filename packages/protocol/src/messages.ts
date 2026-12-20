@@ -5587,6 +5587,8 @@ export const ServerInfoStatusPayloadSchema = z
         sidebarFolders: z.boolean().optional(),
         // COMPAT(sidebarPlacement): added 2026-11-03; gate placeFirst writes until the daemon floor includes them.
         sidebarPlacement: z.boolean().optional(),
+        // COMPAT(threadFolders): added 2026-12-19; gate filing a thread in a folder and the place writes until the daemon floor includes them.
+        threadFolders: z.boolean().optional(),
         // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
         scheduleEvents: z.boolean().optional(),
         checklistReviewStatus: z.boolean().optional(),
