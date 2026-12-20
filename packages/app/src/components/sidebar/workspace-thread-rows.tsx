@@ -21,8 +21,17 @@ import {
   type WorkspaceThreadRow,
 } from "@/utils/workspace-agent-activity";
 import { useVortonTouch } from "@/vorton-touch";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { sidebarIndentStyle } from "./indent";
+import {
+  ThreadOutlineRow,
+  threadOutlineLineStyles,
+  threadWantsYou,
+  useOpenThread,
+  type OpenThread,
+} from "./thread-outline";
 
 /** A workspace folds its threads out only when it has more than one; one thread is its own row. */
 export const MIN_FOLDABLE_THREADS = 2;
@@ -135,41 +144,159 @@ export function WorkspaceThreadLines({
   const open = useSidebarThreadFoldStore((state) =>
     state.openWorkspaceKeys.has(workspace.workspaceKey),
   );
+  // Thread rows as marks: each line sits on a tree line, lit for the thread on screen, with its
+  // state as a mark alone and its helpers as an outline below.
+  const glyphs = useLayoutSetting("sidebarRows") === "mark";
   if (rows.length < MIN_FOLDABLE_THREADS) return null;
+  const Lines = glyphs ? OutlinedThreadLines : StockThreadLines;
   return (
     <SidebarDisclosureBody expanded={open}>
       <View testID={`sidebar-workspace-threads-${workspace.workspaceKey}`}>
-        {rows.map((row) => (
-          <WorkspaceThreadLine
-            key={row.agentId}
-            serverId={workspace.serverId}
-            row={row}
-            indentLevel={indentLevel + 1}
-            onBeforeNavigate={onBeforeNavigate}
-          />
-        ))}
+        <Lines
+          workspace={workspace}
+          rows={rows}
+          indentLevel={indentLevel + 1}
+          onBeforeNavigate={onBeforeNavigate}
+        />
       </View>
     </SidebarDisclosureBody>
   );
 }
 
+interface ThreadLinesProps {
+  workspace: SidebarWorkspaceEntry;
+  rows: readonly WorkspaceThreadRow[];
+  indentLevel: number;
+  onBeforeNavigate?: () => void;
+}
+
+/** The stock lines. They mark no thread as open, so they read nothing about the open thread. */
+function StockThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }: ThreadLinesProps) {
+  return rows.map((row) => (
+    <WorkspaceThreadLine
+      key={row.agentId}
+      serverId={workspace.serverId}
+      workspaceId={workspace.workspaceId}
+      row={row}
+      indentLevel={indentLevel}
+      outline={null}
+      onBeforeNavigate={onBeforeNavigate}
+    />
+  ));
+}
+
+/** The lines as an outline; only these follow which thread is on screen. */
+function OutlinedThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }: ThreadLinesProps) {
+  const openThread = useOpenThread(workspace);
+  return rows.map((row) => (
+    <WorkspaceThreadLine
+      key={row.agentId}
+      serverId={workspace.serverId}
+      workspaceId={workspace.workspaceId}
+      row={row}
+      indentLevel={indentLevel}
+      outline={openThread}
+      onBeforeNavigate={onBeforeNavigate}
+    />
+  ));
+}
+
+/**
+ * One thread line. With `outline` (sidebar rows as glyphs) the same line is drawn inside an
+ * outline row: the tree line beside it carries the indent and lights for the open thread, and the
+ * state word leaves the line for the hover text and the accessibility label.
+ */
 function WorkspaceThreadLine({
+  serverId,
+  workspaceId,
+  row,
+  indentLevel,
+  outline,
+  onBeforeNavigate,
+}: {
+  serverId: string;
+  workspaceId: string;
+  row: WorkspaceThreadRow;
+  indentLevel: number;
+  /** The open thread, when lines are drawn as an outline; null for the stock line. */
+  outline: OpenThread | null;
+  onBeforeNavigate?: () => void;
+}) {
+  if (!outline) {
+    return (
+      <ThreadLine
+        serverId={serverId}
+        row={row}
+        indentLevel={indentLevel}
+        lit={null}
+        onBeforeNavigate={onBeforeNavigate}
+      />
+    );
+  }
+  return (
+    <ThreadOutlineRow
+      serverId={serverId}
+      workspaceId={workspaceId}
+      agentId={row.agentId}
+      indentLevel={indentLevel}
+      open={outline}
+      onBeforeNavigate={onBeforeNavigate}
+    >
+      {({ lit }) => (
+        <ThreadLine
+          serverId={serverId}
+          row={row}
+          indentLevel={indentLevel}
+          lit={lit}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      )}
+    </ThreadOutlineRow>
+  );
+}
+
+const SELECTED_LINE = { selected: true } as const;
+
+/** The stock line's styles, or the outline's when `lit` says the line is part of one. */
+function threadLineStyles(lit: boolean | null, wantsYou: boolean, touch: boolean, indent: number) {
+  if (lit === null) {
+    return {
+      line: [styles.line, touch && styles.lineTouch, sidebarIndentStyle(indent)],
+      title: [styles.title, wantsYou && styles.titleLit],
+    };
+  }
+  return {
+    line: [
+      styles.line,
+      touch && styles.lineTouch,
+      threadOutlineLineStyles.line,
+      lit && threadOutlineLineStyles.lineLit,
+    ],
+    title: [styles.title, wantsYou && styles.titleLit, lit && threadOutlineLineStyles.titleOpen],
+  };
+}
+
+function ThreadLine({
   serverId,
   row,
   indentLevel,
+  lit,
   onBeforeNavigate,
 }: {
   serverId: string;
   row: WorkspaceThreadRow;
   indentLevel: number;
+  /** null: the stock line. Otherwise the line is part of an outline, lit when its thread is open. */
+  lit: boolean | null;
   onBeforeNavigate?: () => void;
 }) {
   const { t } = useTranslation();
   const touch = useVortonTouch();
   const word = agentStateWord(row.state, t);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
-  const wantsYou =
-    row.state === "needs_input" || row.state === "failed" || row.state === "attention";
+  const wantsYou = threadWantsYou(row.state);
+  const outlined = lit !== null;
+  const lineStyles = threadLineStyles(lit, wantsYou, touch, indentLevel);
   const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
   const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
   const a11yLabel = row.migratedFromDev
@@ -190,22 +317,33 @@ function WorkspaceThreadLine({
         <PressHighlight
           accessibilityRole="button"
           accessibilityLabel={a11yLabel}
+          accessibilityState={lit ? SELECTED_LINE : undefined}
           onPress={handlePress}
-          style={[styles.line, touch && styles.lineTouch, sidebarIndentStyle(indentLevel)]}
+          style={lineStyles.line}
           highlightStyle={styles.linePressed}
           testID={`sidebar-workspace-thread-${row.agentId}`}
         >
           <View style={styles.markSlot}>
             <StatusMark
               state={row.state}
-              surface="surfaceSidebar"
-              tone={wantsYou ? "lit" : "calm"}
+              surface={lit ? "surfaceSidebarSelected" : "surfaceSidebar"}
+              tone={wantsYou || lit ? "lit" : "calm"}
               testID={`sidebar-workspace-thread-mark-${row.state}`}
             />
           </View>
-          <Text style={[styles.title, wantsYou && styles.titleLit]} numberOfLines={1}>
-            {title}
-          </Text>
+          {outlined ? (
+            <FadingSingleLineText
+              containerStyle={styles.titleClip}
+              style={lineStyles.title}
+              testID={`sidebar-workspace-thread-title-${row.agentId}`}
+            >
+              {title}
+            </FadingSingleLineText>
+          ) : (
+            <Text style={lineStyles.title} numberOfLines={1}>
+              {title}
+            </Text>
+          )}
           {row.migratedFromDev ? (
             <View
               style={styles.migratedBadge}
@@ -220,9 +358,11 @@ function WorkspaceThreadLine({
               <Text style={styles.questionText}>{row.openQuestions}</Text>
             </View>
           ) : null}
-          <Text style={styles.word} numberOfLines={1}>
-            {word}
-          </Text>
+          {outlined ? null : (
+            <Text style={styles.word} numberOfLines={1}>
+              {word}
+            </Text>
+          )}
         </PressHighlight>
       </TooltipTrigger>
       {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
@@ -287,6 +427,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   titleLit: {
     color: theme.colors.foreground,
+  },
+  titleClip: {
+    flex: 1,
+    minWidth: 0,
   },
   questionBadge: {
     flexDirection: "row",

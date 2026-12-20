@@ -10,6 +10,8 @@
 export const LAYOUT_SETTINGS = {
   /** Dashboard, History and Schedules as labelled rows, or as icons over a panel of global lists. */
   homeLinks: ["rows", "icons"],
+  /** A thread line with its state as a word, or as a mark alone on a lit tree line. */
+  sidebarRows: ["word", "mark"],
 } as const satisfies Record<string, readonly [string, string, ...string[]]>;
 
 export type LayoutSettingKey = keyof typeof LAYOUT_SETTINGS;

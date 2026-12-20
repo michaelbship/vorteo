@@ -10,6 +10,8 @@ import { WorkspaceRowInner } from "@/components/sidebar-workspace-list";
 import { SIDEBAR_WORKSPACE_HOVER_GROUP } from "@/components/sidebar/row-tone";
 import { SidebarWidthContext } from "@/components/sidebar/sidebar-width";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
+import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import {
@@ -321,6 +323,52 @@ describe("folding a workspace's threads out in the sidebar", () => {
     seed([thread("only", "solo")]);
     const container = mount(<Row entry={workspace("solo")} />);
     expect(container.querySelector('[data-testid^="sidebar-workspace-threads-"]')).toBeNull();
+  });
+});
+
+describe("sidebar rows as glyphs", () => {
+  function mountWithSettings(settings: Partial<AppSettings>): HTMLDivElement {
+    const client = new QueryClient();
+    client.setQueryData(APP_SETTINGS_QUERY_KEY, { ...DEFAULT_CLIENT_SETTINGS, ...settings });
+    seed([
+      thread("working", "w", { status: "running", turn: OPEN_TURN as Agent["turn"] }),
+      thread("quiet", "w"),
+    ]);
+    useSidebarThreadFoldStore.setState({ openWorkspaceKeys: new Set(["srv:w"]) });
+    return mount(
+      <QueryClientProvider client={client}>
+        <Row entry={workspace("w")} />
+      </QueryClientProvider>,
+    );
+  }
+  function line(container: HTMLDivElement): HTMLElement {
+    const found = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-workspace-thread-working"]',
+    );
+    if (!found) throw new Error("The working thread's line is not rendered");
+    return found;
+  }
+
+  it("keeps the state word on the line until the setting asks for glyphs", () => {
+    const container = mountWithSettings({});
+    expect(line(container).textContent).toContain("Working");
+    expect(container.querySelector('[data-testid^="sidebar-guide-"]')).toBeNull();
+  });
+
+  it("draws the state as a mark alone, on a tree line, and still says it to a reader", () => {
+    const container = mountWithSettings({ sidebarRows: "mark" });
+    expect(line(container).textContent).not.toContain("Working");
+    expect(line(container).getAttribute("aria-label")).toContain("Working");
+    expect(
+      line(container).querySelector('[data-testid="sidebar-workspace-thread-mark-running"]'),
+    ).not.toBeNull();
+    // Every line hangs off the tree line; none is lit while no thread of this workspace is open.
+    expect(container.querySelector('[data-testid="sidebar-guide-working"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-guide-quiet"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid^="sidebar-selected-guide-"]')).toBeNull();
+    // The line still opens its thread.
+    act(() => line(container).click());
+    expect(navigation.opened).toEqual(["sidebar hidden", "working"]);
   });
 });
 

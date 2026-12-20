@@ -1026,6 +1026,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: device,
   },
   {
+    id: "appearance.sidebarRows",
+    pane: "appearance.appearance",
+    label: "Thread rows",
+    labelKey: "settings.appearance.layoutSettings.sidebarRows.label",
+    hintKey: "settings.appearance.layoutSettings.sidebarRows.hint",
+    keywords: ["layout", "threads", "rows", "status", "mark", "tree line", "subagents", "outline"],
+    scope: device,
+  },
+  {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
     label: "Workspace status line",

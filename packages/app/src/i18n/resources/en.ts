@@ -3891,6 +3891,16 @@ export const en = {
           rows: "As rows",
           icons: "As icons",
         },
+        sidebarRows: {
+          label: "Thread rows",
+          hint: "A thread's status as a word, or as a mark with its subagents listed under it.",
+          word: "Status word",
+          mark: "Status mark",
+          showSubagents_one: "Show {{count}} subagent",
+          showSubagents_other: "Show {{count}} subagents",
+          hideSubagents_one: "Hide {{count}} subagent",
+          hideSubagents_other: "Hide {{count}} subagents",
+        },
       },
       layout: {
         title: "Layout",
