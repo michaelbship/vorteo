@@ -192,6 +192,26 @@ describe("desktop sidebar layout", () => {
     expect(docked.flat()).toEqual(floating.flat());
     expect(resolveDesktopSidebarPanels({ docked: true, compact: true })).toHaveLength(1);
     expect(resolveDesktopSidebarPanels({ docked: false, compact: true })).toHaveLength(1);
+    // Home links as icons: the Home panel follows the toolbar, in the upper box when docked.
+    const panelFloating = resolveDesktopSidebarPanels({
+      docked: false,
+      compact: false,
+      homePanel: true,
+    });
+    const panelDocked = resolveDesktopSidebarPanels({
+      docked: true,
+      compact: false,
+      homePanel: true,
+    });
+    expect(panelDocked).toEqual([
+      ["toolbar", "homePanel"],
+      ["list", "footer"],
+    ]);
+    expect(panelDocked.flat()).toEqual(panelFloating.flat());
+    expect(panelFloating).toHaveLength(1);
+    expect(resolveDesktopSidebarPanels({ docked: true, compact: true, homePanel: true })).toEqual([
+      ["toolbar", "list", "footer"],
+    ]);
   });
 });
 

@@ -27,6 +27,13 @@ import {
   SIDEBAR_ROW_ITEMS,
 } from "@/components/sidebar/display-preferences/row-items";
 import { DEFAULT_CONTENT_MAX_WIDTH, THEME_OPTIONS } from "@/styles/theme";
+import {
+  LAYOUT_SETTINGS,
+  LAYOUT_SETTING_KEYS,
+  layoutSettingFallback,
+  resolveLayoutSetting,
+} from "@/layout-settings/registry";
+import { isSettingsGroupDefault, settingsGroupDefaults } from "./reset-groups";
 
 const LEGACY_SETTINGS_KEY = "@paseo:settings";
 
@@ -1320,6 +1327,61 @@ describe("content max width", () => {
     expect((await load(100_000)).contentMaxWidth).toBe(4000);
     expect((await load(10)).contentMaxWidth).toBe(600);
     expect((await load("wide")).contentMaxWidth).toBeNull();
+  });
+});
+
+describe("layout settings", () => {
+  function loadStored(stored: Record<string, unknown>): Promise<AppSettings> {
+    return loadAppSettingsFromStorage(
+      makeDeps({
+        storage: createInMemoryKeyValueStorage({ [APP_SETTINGS_KEY]: JSON.stringify(stored) }),
+      }),
+    );
+  }
+
+  it("leaves every setting not set, so the stock layout is drawn", async () => {
+    const settings = await loadAppSettingsFromStorage(makeDeps());
+    for (const key of LAYOUT_SETTING_KEYS) {
+      expect(settings[key]).toBeNull();
+      expect(resolveLayoutSetting(key, settings[key])).toEqual({
+        value: LAYOUT_SETTINGS[key][0],
+        source: "default",
+      });
+    }
+  });
+
+  it("resolves this device's value, and the stock layout for anything that is not a word", () => {
+    expect(resolveLayoutSetting("homeLinks", "icons")).toEqual({
+      value: "icons",
+      source: "device",
+    });
+    expect(resolveLayoutSetting("homeLinks", null).value).toBe(layoutSettingFallback("homeLinks"));
+    expect(resolveLayoutSetting("homeLinks", "sideways").source).toBe("default");
+  });
+
+  it("keeps a picked value, and Reset on the group returns it to not set", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+
+    await saveAppSettings({ queryClient, updates: { homeLinks: "icons" }, deps });
+    const picked = await loadAppSettingsFromStorage(deps);
+    expect(picked.homeLinks).toBe("icons");
+    expect(isSettingsGroupDefault(picked, "layout")).toBe(false);
+
+    await saveAppSettings({ queryClient, updates: settingsGroupDefaults("layout"), deps });
+    const reset = await loadAppSettingsFromStorage(deps);
+    expect(reset.homeLinks).toBeNull();
+    expect(isSettingsGroupDefault(reset, "layout")).toBe(true);
+  });
+
+  it("reads a stored value that is not one of the setting's words as not set", async () => {
+    const settings = await loadStored({
+      homeLinks: "sideways",
+      // A neighbouring key this version does not know must not switch anything on.
+      homeLinksIcons: true,
+    });
+    expect(settings.homeLinks).toBeNull();
+    expect((await loadStored({ homeLinks: "icons" })).homeLinks).toBe("icons");
   });
 });
 

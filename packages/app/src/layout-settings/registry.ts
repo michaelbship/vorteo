@@ -7,10 +7,10 @@
  * The settings store, the Appearance rows and the resolver all read this one list. A new setting
  * adds a line here, its strings and its search entry.
  */
-export const LAYOUT_SETTINGS = {} as const satisfies Record<
-  string,
-  readonly [string, string, ...string[]]
->;
+export const LAYOUT_SETTINGS = {
+  /** Dashboard, History and Schedules as labelled rows, or as icons over a panel of global lists. */
+  homeLinks: ["rows", "icons"],
+} as const satisfies Record<string, readonly [string, string, ...string[]]>;
 
 export type LayoutSettingKey = keyof typeof LAYOUT_SETTINGS;
 export type LayoutSettingWord<K extends LayoutSettingKey> = (typeof LAYOUT_SETTINGS)[K][number];

@@ -1,4 +1,6 @@
 import { usesDesktopBindings } from "@/keyboard";
+import { resolveHomeLinksParts } from "@/components/sidebar/home-links";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -8,6 +10,7 @@ import {
   Folder,
   FolderPlus,
   History,
+  LayoutDashboard,
   Home,
   Import,
   Keyboard,
@@ -40,6 +43,9 @@ import { buildGroupingContribution } from "./root-contributions";
 
 const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const DashboardIcon = withUnistyles(LayoutDashboard, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedHistory = withUnistyles(History, (theme) => ({
@@ -132,6 +138,10 @@ export function CommandCenterRootActions() {
     () => ({ isMac: getShortcutOs() === "mac", usesDesktopBindings }),
     [],
   );
+  // With Home links as icons, Dashboard has no labelled row, so the palette offers it.
+  const { dashboardCommand } = resolveHomeLinksParts({
+    homeLinks: useLayoutSetting("homeLinks"),
+  });
   const actions = useMemo<CommandCenterContribution[]>(() => {
     const availableActions: CommandCenterContribution[] = [
       {
@@ -317,6 +327,26 @@ export function CommandCenterRootActions() {
       });
     }
 
+    if (dashboardCommand) {
+      availableActions.push({
+        id: "dashboard",
+        group: "actions",
+        groupRank: 0,
+        rank: 3.5,
+        keywords: ["dashboard", "overview"],
+        visibility: "always",
+        run: () => {
+          clearCommandCenterFocusRestoreElement();
+          router.navigate("/dashboard");
+        },
+        presentation: {
+          kind: "action",
+          title: "Dashboard",
+          sectionTitle: t("shell.commandCenter.actions"),
+          icon: DashboardIcon,
+        },
+      });
+    }
     availableActions.push(
       buildGroupingContribution({
         groupMode,
@@ -332,6 +362,7 @@ export function CommandCenterRootActions() {
 
     return availableActions;
   }, [
+    dashboardCommand,
     groupMode,
     homeRoute,
     keyboardActionDispatcher,

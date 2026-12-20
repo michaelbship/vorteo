@@ -3884,7 +3884,14 @@ export const en = {
         codeSizeHint: "Used for code, diffs, and terminal output",
         codeSizeAccessibility: "Code font size",
       },
-      layoutSettings: {},
+      layoutSettings: {
+        homeLinks: {
+          label: "Dashboard, History and Schedules",
+          hint: "As rows in the sidebar, or as icons at the top with a panel of app-wide lists.",
+          rows: "As rows",
+          icons: "As icons",
+        },
+      },
       layout: {
         title: "Layout",
         contentWidth: "Content width",

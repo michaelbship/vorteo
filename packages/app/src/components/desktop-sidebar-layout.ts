@@ -138,17 +138,22 @@ export function canDesktopAppSidebarShare(input: {
 }
 
 /** The parts of the expanded desktop sidebar, top to bottom. */
-export type DesktopSidebarPart = "toolbar" | "list" | "footer";
+export type DesktopSidebarPart = "toolbar" | "homePanel" | "list" | "footer";
 
 /**
  * How the desktop sidebar groups its parts into panels. A floating frame draws one panel. A docked
  * frame draws two boxes on an expanded sidebar: the toolbar above the list and the footer. The
  * parts and their order are the same either way, and the collapsed rail is one panel in both.
+ * With Home links as icons, the Home panel follows the toolbar, in the upper box when docked;
+ * the rail has no room for it.
  */
 export function resolveDesktopSidebarPanels(input: {
   docked: boolean;
   compact: boolean;
+  homePanel?: boolean;
 }): DesktopSidebarPart[][] {
-  if (!input.docked || input.compact) return [["toolbar", "list", "footer"]];
-  return [["toolbar"], ["list", "footer"]];
+  if (input.compact) return [["toolbar", "list", "footer"]];
+  const top: DesktopSidebarPart[] = input.homePanel ? ["toolbar", "homePanel"] : ["toolbar"];
+  if (!input.docked) return [[...top, "list", "footer"]];
+  return [top, ["list", "footer"]];
 }

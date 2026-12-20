@@ -1017,6 +1017,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     webOnly: true,
   },
   {
+    id: "appearance.homeLinks",
+    pane: "appearance.appearance",
+    label: "Dashboard, History and Schedules",
+    labelKey: "settings.appearance.layoutSettings.homeLinks.label",
+    hintKey: "settings.appearance.layoutSettings.homeLinks.hint",
+    keywords: ["layout", "dashboard", "history", "schedules", "sidebar", "home", "icons"],
+    scope: device,
+  },
+  {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
     label: "Workspace status line",
