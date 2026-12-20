@@ -200,7 +200,10 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
       inFlight.current = true;
       try {
         await performDirectoryAction({
-          confirm: () => confirmDirectoryAction(action),
+          confirm: () =>
+            confirmDirectoryAction(action, (count) =>
+              t("workspace.tabs.confirmations.bulk.terminals", { terminals: count }),
+            ),
           run: () => runDirectoryAction(action, t("sidebar.threads.untitled")),
           setFeedback,
         });

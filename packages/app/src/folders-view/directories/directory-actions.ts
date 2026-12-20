@@ -10,6 +10,7 @@ import {
   samePlan,
   type MergePlan,
 } from "./merge-plan";
+import { archiveConfirmMessage, type TerminalCount } from "./perform-action";
 import { runMerge } from "./run-merge";
 import { buildDirectories } from "./use-directories";
 import { DIRECTORY_WORDS as words, threadCount } from "./words";
@@ -37,11 +38,26 @@ export function planDirectoryMerge(node: DirectoryNode, agents: Iterable<Agent>)
   return planMerge({ node, agents: inputs });
 }
 
-export async function confirmDirectoryAction(action: DirectoryAction): Promise<boolean> {
+async function countRecordTerminals(serverId: string, workspaceId: string): Promise<TerminalCount> {
+  const client = getHostRuntimeStore().getSnapshot(serverId)?.client;
+  if (!client) return { kind: "unknown" };
+  try {
+    const listed = await client.listTerminals(undefined, undefined, { workspaceId });
+    return { kind: "known", count: listed.terminals.length };
+  } catch {
+    return { kind: "unknown" };
+  }
+}
+
+export async function confirmDirectoryAction(
+  action: DirectoryAction,
+  closeTerminals: (count: number) => string,
+): Promise<boolean> {
   if (action.kind === "archive") {
+    const terminals = await countRecordTerminals(action.node.serverId, action.recordId);
     return confirmDialog({
       title: words.archiveTitle,
-      message: `${words.archiveMessage} ${words.archiveTerminalsClose}`,
+      message: archiveConfirmMessage({ terminals, closeTerminals }),
       confirmLabel: words.archive,
       destructive: true,
     });
