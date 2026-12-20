@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { Check, Folder, Search } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -17,13 +17,14 @@ import type { TreeState } from "@/folders-view/model/tree-wire";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
+import { liveMovePlace } from "./move-location";
 import {
   moveDestinations,
   prepareMove,
+  submitPreparedMove,
   type MoveDestination,
   type MovingEntry,
 } from "./move-policy";
-import { MOVE_FAILED, MOVE_INTO_ITSELF, MOVE_TARGET_GONE } from "./words";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedFolder = withUnistyles(Folder);
@@ -81,35 +82,30 @@ function MovePicker({
   const [selected, setSelected] = useState<MoveDestination | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const destinations = moveDestinations({ tree, parents, order, moving, search });
+  const topLevelName = t("sidebar.folders.dialogs.topLevel");
+  const destinations = moveDestinations({ tree, parents, order, moving, search, topLevelName });
+  // A move can settle after the picker has closed; then it must not report or close anything.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
 
   const submitMove = useCallback(async () => {
     if (selected === null || pending) return;
     const to = selected.folderId;
-    const plan = prepareMove({ parents, moving, from, to, actions, thread });
-    switch (plan.refusal) {
-      case "same-place":
-        onClose();
-        return;
-      case "target-gone":
-        setError(MOVE_TARGET_GONE);
-        return;
-      case "into-itself":
-        setError(MOVE_INTO_ITSELF);
-        return;
-      case null:
-        break;
-    }
+    const place = () => liveMovePlace(moving, thread);
+    const plan = prepareMove({ parents, moving, from, to, actions, thread, place });
     setError(null);
-    setPending(true);
-    const moved = await plan.apply();
-    setPending(false);
-    if (!moved) {
-      setError(MOVE_FAILED);
-      return;
-    }
-    if (plan.undo !== null) onMoved({ undo: plan.undo });
-    onClose();
+    await submitPreparedMove(plan, {
+      isOpen: () => open.current,
+      showError: setError,
+      setPending,
+      onMoved,
+      onClose,
+    });
   }, [actions, from, moving, onClose, onMoved, parents, pending, selected, thread]);
 
   const submit = useCallback(() => {
@@ -185,20 +181,17 @@ function MovePicker({
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
           >
-            {destinations.map((destination) => {
-              const top = destination.folderId === null;
-              return (
-                <MoveRow
-                  key={destination.folderId ?? ""}
-                  destination={destination}
-                  label={top ? t("sidebar.folders.dialogs.topLevel") : destination.name}
-                  checked={selected !== null && selected.folderId === destination.folderId}
-                  touch={touch}
-                  disabled={pending}
-                  onSelect={selectDestination}
-                />
-              );
-            })}
+            {destinations.map((destination) => (
+              <MoveRow
+                key={destination.folderId ?? ""}
+                destination={destination}
+                label={destination.name}
+                checked={selected !== null && selected.folderId === destination.folderId}
+                touch={touch}
+                disabled={pending}
+                onSelect={selectDestination}
+              />
+            ))}
           </ScrollView>
         ) : (
           <Text style={styles.empty}>{t("common.empty.noOptionsMatchSearch")}</Text>
