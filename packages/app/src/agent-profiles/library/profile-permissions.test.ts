@@ -7,66 +7,50 @@ const TYPES: Record<string, string> = {
   "gateway-account-1": "claude",
 };
 const typeOf = (provider: string) => TYPES[provider] ?? provider;
+const copilotAgent = "https://agentclientprotocol.com/protocol/session-modes#agent";
+const profile = { permissionLevel: "auto" };
+const claudeWithoutAuto = () => ({
+  modes: [
+    { id: "default", label: "Always Ask" },
+    { id: "acceptEdits", label: "Accept File Edits" },
+  ],
+});
 
 describe("profile permission level: what a save writes", () => {
-  const cases: Array<{
-    name: string;
-    level: string;
-    line: ProfileModelEntry;
-    writes: ProfileModelEntry;
-    shows: string;
-  }> = [
+  it.each([
     {
-      name: "a line already within the level keeps its mode",
-      level: "unattended",
-      line: { provider: "codex", modeId: "auto" },
-      writes: { provider: "codex", modeId: "auto" },
-      shows: "level",
+      name: "choosing Auto rewrites Claude and Codex and steps down for Copilot",
+      lines: [
+        { provider: "claude", modeId: "plan" },
+        { provider: "codex", modeId: "read-only" },
+        { provider: "copilot", modeId: "allow-all" },
+      ],
+      modes: ["auto", "auto-review", copilotAgent],
     },
     {
-      name: "a wider line is lowered to the mode vouched for at the level",
-      level: "read-only",
-      line: { provider: "claude", modeId: "bypassPermissions" },
-      writes: { provider: "claude", modeId: "plan" },
-      shows: "level",
+      name: "an account without Claude Auto writes Accept File Edits",
+      lines: [{ provider: "claude-account-work", modeId: "bypassPermissions" }],
+      catalogs: claudeWithoutAuto,
+      modes: ["acceptEdits"],
     },
     {
-      name: "a provider with no mode at the level cannot run and keeps its saved mode",
-      level: "read-only",
-      line: { provider: "copilot", modeId: "allow-all" },
-      writes: { provider: "copilot", modeId: "allow-all" },
-      shows: "cannot-run",
+      name: "a pay-per-use account keeps its reference while its mode changes",
+      lines: [{ provider: "gateway-account-1", modeId: "bypassPermissions" }],
+      modes: ["auto"],
     },
-    {
-      name: "a mode Vorteo cannot check is kept and marked as set by the provider",
-      level: "attended",
-      line: { provider: "claude", modeId: "someFutureMode" },
-      writes: { provider: "claude", modeId: "someFutureMode" },
-      shows: "provider-set",
-    },
-    {
-      name: "a line naming one account keeps it; the daemon decides which account serves it",
-      level: "attended",
-      line: { provider: "claude-account-work", modeId: "default" },
-      writes: { provider: "claude-account-work", modeId: "default" },
-      shows: "level",
-    },
-    {
-      name: "a line naming a pay-per-use gateway keeps its account",
-      level: "attended",
-      line: { provider: "gateway-account-1", modeId: "bypassPermissions" },
-      writes: { provider: "gateway-account-1", modeId: "default" },
-      shows: "level",
-    },
-  ];
-
-  it.each(cases)("$name", ({ level, line, writes, shows }) => {
-    const profile = { permissionLevel: level };
-    expect(linesForSave(profile, [line], typeOf)).toEqual([writes]);
-    expect(permissionRowState(profile, [line], typeOf).lines).toEqual([shows]);
+  ])("$name", ({ lines, catalogs, modes }) => {
+    const written = linesForSave(profile, lines, typeOf, catalogs, true);
+    expect(written.map((line) => line.modeId)).toEqual(modes);
+    expect(written.map((line) => line.provider)).toEqual(lines.map((line) => line.provider));
   });
 
-  it("never changes the lines passed in", () => {
+  it("flags a Grok line that cannot run at Auto", () => {
+    expect(permissionRowState(profile, [{ provider: "grok" }], typeOf).lines).toEqual([
+      { kind: "cannot-run" },
+    ]);
+  });
+
+  it("does not mutate the saved line when resolving a new mode", () => {
     const line: ProfileModelEntry = {
       provider: "claude-account-work",
       modeId: "bypassPermissions",
@@ -77,16 +61,26 @@ describe("profile permission level: what a save writes", () => {
 });
 
 describe("profile permission level: the row before a save", () => {
-  it("proposes the tightest level the lines use when none is saved", () => {
+  it("proposes Accept edits from Planner and marks OpenCode as set by the tool", () => {
     const state = permissionRowState(
       {},
       [
         { provider: "claude", modeId: "bypassPermissions" },
         { provider: "codex", modeId: "auto" },
+        { provider: "opencode", modeId: "build" },
       ],
       typeOf,
     );
-    expect(state).toMatchObject({ level: "attended", proposed: true, linesDiffer: true });
+    expect(state).toMatchObject({
+      level: "accept-edits",
+      proposed: true,
+      linesDiffer: true,
+      lines: [
+        { kind: "mode", modeId: "bypassPermissions" },
+        { kind: "mode", modeId: "auto" },
+        { kind: "provider-set", modeId: "build" },
+      ],
+    });
   });
 
   it("shows no level for a word this build does not know", () => {

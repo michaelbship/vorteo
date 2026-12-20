@@ -62,10 +62,10 @@ import {
 } from "./unified-model-picker-model";
 import { ProfilePermissionsRow } from "./profile-permissions-row";
 import {
-  LINE_CANNOT_RUN,
-  lineSetBy,
   linesForSave,
+  permissionLineDisplay,
   permissionRowState,
+  type PermissionCatalogFor,
 } from "./profile-permissions";
 import type { ProfilePermissionLevel } from "@getpaseo/protocol/profile-permission-level";
 
@@ -83,12 +83,13 @@ interface Props extends Pick<ReturnType<typeof useProfileLibrary>, "save" | "unl
 function profileProblem(
   name: string,
   modelThatCannotRun: string | undefined,
-  validation: string | undefined,
+  models: ProfileModelEntry[],
+  existing: boolean,
 ): string | undefined {
   if (!name.trim()) return "Enter an agent profile name.";
   if (modelThatCannotRun)
     return `${modelThatCannotRun} cannot run at this permission level. Remove it or choose another level.`;
-  return validation;
+  return existing ? undefined : validateUnifiedNewProfile({ name, models }).reason;
 }
 
 interface Draft {
@@ -203,6 +204,7 @@ function AgentProfileEditor({
   serverId,
   entries,
   typeOf,
+  catalogFor,
   draft,
   step,
   disabled,
@@ -221,6 +223,7 @@ function AgentProfileEditor({
   serverId: string;
   entries: readonly ProviderSnapshotEntry[] | undefined;
   typeOf: (provider: string) => string;
+  catalogFor: PermissionCatalogFor;
   draft: Draft;
   step: Step;
   disabled: boolean;
@@ -255,8 +258,8 @@ function AgentProfileEditor({
     [entries, typeOf],
   );
   const permissions = useMemo(
-    () => permissionRowState(profile, models, typeOf),
-    [profile, models, typeOf],
+    () => permissionRowState(profile, models, typeOf, catalogFor),
+    [profile, models, typeOf, catalogFor],
   );
   const rows = useMemo(() => {
     const active = base ? withProfileModels(base, models) : undefined;
@@ -267,24 +270,33 @@ function AgentProfileEditor({
       const key = JSON.stringify([entry.provider, entry.model]);
       const count = seen.get(key) ?? 0;
       seen.set(key, count + 1);
-      const line = permissions.lines[index];
+      const provider = typeOf(entry.provider);
+      const { runsAs, reason, mark } = permissionLineDisplay(
+        permissions.lines[index],
+        provider,
+        providerDisplay(catalogs, provider).label,
+        permissions.level,
+        catalogFor(entry.provider),
+      );
       const detail = [
         providerDisplay(catalogs, entry.provider).label,
         entry.thinkingOptionId ? effortDisplay(model, entry.thinkingOptionId).label : undefined,
-        line === "provider-set" ? lineSetBy(catalog?.label ?? entry.provider) : undefined,
-        line === "cannot-run" ? LINE_CANNOT_RUN : undefined,
+        !wide ? runsAs : undefined,
+        reason,
+        mark,
       ];
       return {
         key: key + count,
         title: modelDisplay(catalog, entry.model).label,
         detail: detail.filter(Boolean).join(" · "),
+        runsAs: wide ? runsAs : undefined,
         testID: `profile-model-${index}`,
         restriction: active
           ? removeModelBlocker(active, index, catalog?.label ?? entry.provider)
           : undefined,
       };
     });
-  }, [base, models, catalogs, permissions]);
+  }, [base, models, catalogs, permissions, typeOf, catalogFor, wide]);
   const patch = useCallback(
     (fields: Partial<ProfileWideFields>) => {
       onEdit({ ...draft, fields: { ...draft.fields, ...fields } });
@@ -294,8 +306,13 @@ function AgentProfileEditor({
   const setName = useCallback((name: string) => patch({ name }), [patch]);
   const setNodes = useCallback((nodeAccess: ProfileNodeAccess) => patch({ nodeAccess }), [patch]);
   const setLevel = useCallback(
-    (permissionLevel: ProfilePermissionLevel) => patch({ permissionLevel }),
-    [patch],
+    (permissionLevel: ProfilePermissionLevel) =>
+      onEdit({
+        ...draft,
+        fields: { ...draft.fields, permissionLevel },
+        models: linesForSave({ permissionLevel }, models, typeOf, catalogFor, true),
+      }),
+    [draft, models, typeOf, catalogFor, onEdit],
   );
   const doneDetails = useCallback(
     (fields: Partial<ProfileWideFields>) => {
@@ -349,9 +366,8 @@ function AgentProfileEditor({
     },
     [disabled, rows, models, draft, onEdit, profile.name],
   );
-  const validate = base ? null : validateUnifiedNewProfile({ name: profile.name, models });
-  const blocked = rows.find((_, index) => permissions.lines[index] === "cannot-run");
-  const problem = profileProblem(profile.name, blocked?.title, validate?.reason);
+  const blocked = rows.find((_, index) => permissions.lines[index]?.kind === "cannot-run");
+  const problem = profileProblem(profile.name, blocked?.title, models, Boolean(base));
   const dirty = hasEdits(draft);
   const actions = (
     <ActionFooter style={dock ? styles.footer : undefined}>
@@ -369,7 +385,7 @@ function AgentProfileEditor({
         style={styles.touch}
         testID="profile-library-save"
         onPress={onSave}
-        disabled={!dirty || disabled || !!problem || stale}
+        disabled={!dirty || disabled || !!problem || permissions.unknownLevel || stale}
       >
         Save changes
       </Button>
@@ -432,6 +448,7 @@ function AgentProfileEditor({
               </Text>
               <FlowList
                 rows={rows}
+                showRunMode={wide}
                 addLabel="Add model"
                 addID="profile-library-add-model"
                 disabled={disabled}
@@ -514,6 +531,10 @@ export function ProfileLibraryEditor({
 }: Props) {
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
   const typeOf = useProviderTypeOf(serverId);
+  const catalogFor = useCallback<PermissionCatalogFor>(
+    (provider) => resolveCatalogEntryForProvider(entries, provider, typeOf),
+    [entries, typeOf],
+  );
   const { wide, height } = useFlowBounds();
   const frame = useMemo(() => [styles.frame, { height }], [height]);
   const [draft, setDraft] = useState<Draft | undefined>(() =>
@@ -607,11 +628,9 @@ export function ProfileLibraryEditor({
         const source = created ? findProfile(created.library, created.id) : current;
         if (!source) return false;
         const merged: AgentProfile = { ...source, ...fields, name };
-        // A save that changes neither the models nor the level keeps every model as stored, so
-        // editing a detail changes nothing else. A proposed level is never stored by itself.
-        const rewrite =
-          merged.permissionLevel !== undefined || !equal(models, profileModels(source));
-        const lines = rewrite ? linesForSave(merged, models, typeOf) : models;
+        // Unleveled drafts keep their saved modes. A leveled profile preserves valid tighter
+        // modes and repairs a wider mode saved by an older writer before storing it again.
+        const lines = linesForSave(merged, models, typeOf, catalogFor);
         const next = withProfileModels(merged, lines);
         const result = await save(
           revision,
@@ -621,7 +640,18 @@ export function ProfileLibraryEditor({
         setDraft(edit(findProfile(result.profileLibrary ?? library, next.id) ?? next));
         return true;
       }),
-    [draft, current, library, revision, save, preserveWorkerSettings, stale, write, typeOf],
+    [
+      draft,
+      current,
+      library,
+      revision,
+      save,
+      preserveWorkerSettings,
+      stale,
+      write,
+      typeOf,
+      catalogFor,
+    ],
   );
   const makePrimary = useCallback(
     () =>
@@ -740,6 +770,7 @@ export function ProfileLibraryEditor({
           serverId={serverId}
           entries={entries}
           typeOf={typeOf}
+          catalogFor={catalogFor}
           draft={draft}
           step={step}
           onEdit={setDraft}

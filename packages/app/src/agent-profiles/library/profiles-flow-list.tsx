@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, type Ref } from "react";
 import { AccessibilityInfo, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { GripVertical, Plus, Trash2 } from "lucide-react-native";
+import { ChevronRight, GripVertical, Plus, Trash2 } from "lucide-react-native";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 const Grip = withUnistyles(GripVertical);
+const Chevron = withUnistyles(ChevronRight);
 const Trash = withUnistyles(Trash2);
 const Add = withUnistyles(Plus);
 const muted = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -22,6 +23,7 @@ export interface FlowRow {
   key: string;
   title: string;
   detail: string;
+  runsAs?: string;
   selected?: boolean;
   restriction?: string;
   testID: string;
@@ -29,6 +31,7 @@ export interface FlowRow {
 
 interface ListProps {
   rows: FlowRow[];
+  showRunMode?: boolean;
   addLabel: string;
   addID: string;
   disabled: boolean;
@@ -39,6 +42,23 @@ interface ListProps {
 }
 const rowKey = (item: FlowRow) => item.key;
 
+function FlowRowLabel({ item, showRunMode }: { item: FlowRow; showRunMode?: boolean }) {
+  return (
+    <View style={styles.openContent}>
+      <View style={styles.openLabel}>
+        <Text style={styles.title}>{item.title}</Text>
+        <Text style={settingsStyles.rowHint}>{item.detail}</Text>
+      </View>
+      {showRunMode ? (
+        <>
+          <Text style={styles.runMode}>{item.runsAs}</Text>
+          <Chevron size={ICON_SIZE.sm} uniProps={muted} />
+        </>
+      ) : null}
+    </View>
+  );
+}
+
 /** A grip is also a button. A short tap offers precise moves without dragging. */
 function Row({
   info,
@@ -47,11 +67,12 @@ function Row({
   onOpen,
   onRemove,
   move,
+  showRunMode,
 }: {
   info: DraggableRenderItemInfo<FlowRow>;
   count: number;
   move: (from: number, to: number) => Promise<boolean>;
-} & Pick<ListProps, "disabled" | "onOpen" | "onRemove">) {
+} & Pick<ListProps, "disabled" | "onOpen" | "onRemove" | "showRunMode">) {
   const { item, index, isActive } = info;
   const [choosing, setChoosing] = useState(false);
   const removeRef = useRef<View>(null);
@@ -125,13 +146,13 @@ function Row({
         <PressHighlight
           accessibilityRole="button"
           accessibilityLabel={item.title}
+          accessibilityHint={item.runsAs}
           disabled={disabled}
           onPress={open}
           testID={item.testID}
           style={openStyle}
         >
-          <Text style={styles.title}>{item.title}</Text>
-          <Text style={settingsStyles.rowHint}>{item.detail}</Text>
+          <FlowRowLabel item={item} showRunMode={showRunMode} />
         </PressHighlight>
         <PressHighlight
           ref={removeRef}
@@ -175,6 +196,7 @@ function Row({
 
 export function FlowList({
   rows,
+  showRunMode,
   addLabel,
   addID,
   disabled,
@@ -223,12 +245,14 @@ export function FlowList({
         move={move}
         onOpen={onOpen}
         onRemove={onRemove}
+        showRunMode={showRunMode}
       />
     ),
-    [rows.length, disabled, move, onOpen, onRemove],
+    [rows.length, disabled, move, onOpen, onRemove, showRunMode],
   );
   return (
     <View style={styles.list}>
+      {showRunMode && rows.length > 0 ? <Text style={styles.runModeHeading}>Runs as</Text> : null}
       <DraggableList
         data={rows}
         keyExtractor={rowKey}
@@ -271,6 +295,22 @@ const styles = StyleSheet.create((theme) => {
     selected: { ...row, backgroundColor: theme.colors.accentSubtle },
     open: { ...label, ...hover },
     openSelected: label,
+    openContent: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+    openLabel: { flex: 1, minWidth: 0 },
+    runMode: {
+      flexShrink: 1,
+      maxWidth: "40%",
+      textAlign: "right",
+      color: theme.colors.foreground,
+      fontSize: theme.fontSize.sm,
+    },
+    runModeHeading: {
+      textAlign: "right",
+      paddingRight: 44 + ICON_SIZE.sm + theme.spacing[2],
+      paddingTop: theme.spacing[2],
+      color: theme.colors.foregroundMuted,
+      fontSize: theme.fontSize.sm,
+    },
     handle: {
       ...slot,
       touchAction: "none",

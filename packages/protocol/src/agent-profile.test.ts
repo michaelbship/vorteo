@@ -219,118 +219,154 @@ describe("profile nodeAccess schema & migration", () => {
 });
 
 describe("one permission level for a profile: what each model line launches with", () => {
+  const copilotAgent = "https://agentclientprotocol.com/protocol/session-modes#agent";
+  const mode = (modeId: string, steppedDown = false): ProfileLineMode => ({
+    kind: "mode",
+    modeId,
+    ...(steppedDown ? { steppedDown: true } : {}),
+  });
+  const tool = (modeId?: string, steppedDown = false): ProfileLineMode => ({
+    kind: "provider-set",
+    modeId,
+    ...(steppedDown ? { steppedDown: true } : {}),
+  });
+  const cannotRun = { kind: "cannot-run" } as const;
+  const thirdPartyModes = [{ id: "unrestricted", isUnattended: true }, { id: "ask" }];
   const rows: Array<{
     row: string;
-    level: string | undefined;
+    level?: string;
     provider: string;
-    line: string | undefined;
-    offered?: string[];
+    line?: string;
+    offered?: Array<{ id: string; isUnattended?: boolean }>;
+    defaultModeId?: string;
     expected: ProfileLineMode;
   }> = [
     {
-      row: "P1",
-      level: undefined,
+      row: "R1",
       provider: "claude",
       line: "bypassPermissions",
-      expected: { kind: "mode", modeId: "bypassPermissions" },
+      expected: mode("bypassPermissions"),
     },
     {
-      row: "P2",
-      level: "attended",
+      row: "R2",
+      level: "future",
       provider: "claude",
-      line: "acceptEdits",
-      expected: { kind: "mode", modeId: "acceptEdits" },
+      expected: { kind: "unknown-level", level: "future" },
     },
     {
-      row: "P2",
-      level: "attended",
+      row: "R3",
+      level: "auto",
       provider: "codex",
       line: "auto-review",
-      expected: { kind: "mode", modeId: "auto-review" },
+      expected: mode("auto-review"),
+    },
+    { row: "R4", level: "accept-edits", provider: "codex", expected: mode("auto") },
+    {
+      row: "R5 / E4",
+      level: "ask-first",
+      provider: "codex",
+      offered: [{ id: "auto" }],
+      expected: mode("read-only", true),
+    },
+    { row: "R6", level: "read-only", provider: "omp", line: "full", expected: cannotRun },
+    {
+      row: "R7",
+      level: "ask-first",
+      provider: "plugin-x",
+      line: "custom",
+      expected: tool("custom"),
     },
     {
-      row: "P3",
-      level: "unattended",
+      row: "R8",
+      level: "full-access",
+      provider: "plugin-x",
+      offered: thirdPartyModes,
+      expected: mode("unrestricted"),
+    },
+    {
+      row: "R9 explicit",
+      level: "auto",
+      provider: "plugin-x",
+      line: "unrestricted",
+      offered: thirdPartyModes,
+      expected: tool("ask"),
+    },
+    {
+      row: "R9 default",
+      level: "auto",
+      provider: "plugin-x",
+      defaultModeId: "unrestricted",
+      offered: thirdPartyModes,
+      expected: tool("ask"),
+    },
+    {
+      row: "R9 no alternative",
+      level: "auto",
+      provider: "plugin-x",
+      defaultModeId: "unrestricted",
+      offered: [{ id: "unrestricted", isUnattended: true }],
+      expected: cannotRun,
+    },
+    { row: "E1", level: "auto", provider: "grok", expected: cannotRun },
+    { row: "E2", level: "full-access", provider: "pi", line: "custom", expected: tool("custom") },
+    { row: "E3", level: "auto", provider: "copilot", expected: tool(copilotAgent, true) },
+    {
+      row: "E5",
+      level: "auto",
       provider: "claude",
-      line: "plan",
-      expected: { kind: "mode", modeId: "plan" },
+      offered: [{ id: "acceptEdits" }, { id: "default" }],
+      expected: mode("acceptEdits", true),
     },
+    { row: "E6", level: "auto", provider: "antigravity", expected: tool("auto") },
     {
-      row: "P4",
-      level: "read-only",
+      row: "Antigravity Accept edits",
+      level: "accept-edits",
+      provider: "antigravity",
+      expected: tool("accept-edits"),
+    },
+    { row: "E7", level: "full-access", provider: "antigravity", expected: mode("full-access") },
+    {
+      row: "E8",
+      level: "auto",
       provider: "claude",
       line: "bypassPermissions",
-      expected: { kind: "mode", modeId: "plan" },
+      expected: mode("auto"),
     },
     {
-      row: "P4",
+      row: "E9",
+      level: "auto",
+      provider: "claude",
+      line: "default",
+      expected: mode("default", true),
+    },
+    { row: "E10", level: "ask-first", provider: "omp", line: "write", expected: mode("ask") },
+    {
+      row: "E11",
       level: "attended",
-      provider: "codex",
-      line: undefined,
-      expected: { kind: "mode", modeId: "auto" },
-    },
-    {
-      row: "P5",
-      level: "read-only",
-      provider: "omp",
-      line: "full",
-      expected: { kind: "cannot-run" },
-    },
-    {
-      row: "P5",
-      level: "read-only",
-      provider: "codex",
-      line: "full-access",
-      offered: ["auto", "full-access"],
-      expected: { kind: "cannot-run" },
-    },
-    {
-      row: "P6",
-      level: "read-only",
-      provider: "opencode",
-      line: "build",
-      expected: { kind: "provider-set", modeId: "build" },
-    },
-    {
-      row: "P6",
-      level: "attended",
-      provider: "plugin-x",
-      line: "anything",
-      expected: { kind: "provider-set", modeId: "anything" },
-    },
-    {
-      row: "P7",
-      level: "careful",
       provider: "claude",
       line: "plan",
-      expected: { kind: "unknown-level", level: "careful" },
-    },
-    {
-      row: "P8",
-      level: "read-only",
-      provider: "codex",
-      line: "full-access",
-      expected: { kind: "mode", modeId: "read-only" },
+      expected: { kind: "unknown-level", level: "attended" },
     },
   ];
   it.each(rows)(
     "$row: $level on $provider line $line",
-    ({ level, provider, line, offered, expected }) => {
+    ({ level, provider, line, offered, defaultModeId, expected }) => {
       expect(
         resolveProfileLineMode(
           level === undefined ? {} : { permissionLevel: level },
           line === undefined ? {} : { modeId: line },
           provider,
           offered,
+          defaultModeId,
         ),
       ).toEqual(expected);
     },
   );
 
-  it("a line no mode fits at the level is found, so the save is refused (P5)", () => {
+  it("a line no mode fits at the level is found, so the save is refused (R6)", () => {
     const lines = [
       { provider: "claude", model: "opus", modeId: "bypassPermissions" },
-      { provider: "copilot", model: "gpt", modeId: "allow-all" },
+      { provider: "grok", model: "grok", modeId: "full-access" },
       { provider: "omp", model: "local", modeId: "full" },
     ];
     expect(
@@ -361,7 +397,7 @@ describe("one permission level for a profile: what each model line launches with
     expect(profileModels(olderReader).map((line) => line.modeId)).toEqual([
       "plan",
       "read-only",
-      "build",
+      "plan",
     ]);
     expect(olderReader.modeId).toBe("plan");
     expect(profileModels(olderReader)[0]?.thinkingOptionId).toBe("high");

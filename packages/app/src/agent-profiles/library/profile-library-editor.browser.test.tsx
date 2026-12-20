@@ -272,6 +272,14 @@ test.each([1440, 900, 390])(
     await byId("flow-model-done").click();
     // Permissions are set once for the profile, not per model.
     await expect.element(byId("profile-permissions-row")).toBeVisible();
+    // On a phone-width screen the level list opens as a bottom sheet, which this browser test
+    // cannot show: test-stubs/gorhom-bottom-sheet.ts renders the sheet as nothing. The phone sheet
+    // with all five levels is checked in the Demo pictures instead.
+    const choosesLevel = width !== 390;
+    if (choosesLevel) {
+      await byId("profile-permissions-level").click();
+      await byId("profile-permissions-level-auto").click();
+    }
     await expect.element(byId("profile-model-1")).toBeVisible();
     expect(plannerModels()).toHaveLength(1);
     checkLayout();
@@ -285,6 +293,9 @@ test.each([1440, 900, 390])(
     await byId("profile-library-save").click();
     await expect.poll(() => plannerModels()[0]?.provider).toBe("codex");
     const updated = library().profiles[1]!;
+    expect(updated.permissionLevel).toBe(
+      choosesLevel ? "auto" : seed().profiles[0]!.permissionLevel,
+    );
     expect(updated).toMatchObject({
       maxWorkers: 3,
       workerProfileIds: seed().profiles[0]!.workerProfileIds,

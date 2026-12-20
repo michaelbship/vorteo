@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { resolveProfileLaunch } from "./profile.js";
 import {
-  PROFILE_MODE_TIERS,
-  PROFILE_PERMISSION_LEVEL_MODES,
+  PROFILE_LEVEL_LADDER,
+  PROFILE_PERMISSION_LEVELS,
+  type ProfilePermissionLevel,
 } from "@getpaseo/protocol/profile-permission-level";
-import { PERMISSION_MODE_TABLE } from "../access-ceiling/levels.js";
+import { attendedClass, PERMISSION_MODE_TABLE } from "../access-ceiling/levels.js";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { planProviderPreferencesMigration } from "../provider-preferences/migration.js";
 import { sharedWorkflowProfileId, sharedProfileId } from "@getpaseo/protocol/provider-preferences";
@@ -672,14 +673,33 @@ describe("profile Node selection at launch", () => {
 });
 
 describe("one permission level for a whole profile", () => {
-  it("the protocol's mode tiers and vouched modes match the access table (drift guard)", () => {
-    for (const [provider, modes] of Object.entries(PROFILE_MODE_TIERS)) {
+  it("checks the profile ladder's tiers and attended classes against the access table", () => {
+    const classes: Partial<Record<ProfilePermissionLevel, ReturnType<typeof attendedClass>>> = {
+      "ask-first": "owner-gated-writes",
+      "accept-edits": "unprompted-writes",
+      auto: "machine-reviewed",
+    };
+    const tiers = {
+      "read-only": "read-only",
+      "ask-first": "attended",
+      "accept-edits": "attended",
+      auto: "attended",
+      "full-access": "unattended",
+    } as const;
+    for (const [provider, ladder] of Object.entries(PROFILE_LEVEL_LADDER)) {
+      if (!ladder) continue;
       const rows = PERMISSION_MODE_TABLE.filter((row) => row.provider === provider);
-      expect(Object.fromEntries(rows.map((row) => [row.mode, row.tier])), provider).toEqual(modes);
-    }
-    for (const [provider, cells] of Object.entries(PROFILE_PERMISSION_LEVEL_MODES)) {
-      for (const [level, mode] of Object.entries(cells)) {
-        expect(PROFILE_MODE_TIERS[provider]?.[mode], `${provider}/${mode}`).toBe(level);
+      if (rows.length === 0) continue;
+      for (const level of PROFILE_PERMISSION_LEVELS) {
+        const cell = ladder[level];
+        if (cell?.checkedBy !== "vorteo") continue;
+        const row = rows.find(({ mode }) => mode === cell.mode);
+        const description = `${provider}/${cell.mode} at ${level}`;
+        expect(row?.tier, description).toBe(tiers[level]);
+        const expectedClass = classes[level];
+        if (expectedClass) {
+          expect(attendedClass({ provider, modeId: cell.mode }), description).toBe(expectedClass);
+        }
       }
     }
   });
@@ -690,8 +710,9 @@ describe("one permission level for a whole profile", () => {
         { id: "role", name: "Reviewer", provider, model: "m", modeId, permissionLevel },
       ]).modeId;
     expect(launch("claude", "bypassPermissions")).toBe("plan");
-    expect(launch("claude", "plan", "unattended")).toBe("plan");
-    expect(launch("opencode", "build")).toBe("build");
+    expect(launch("claude", "plan", "full-access")).toBe("plan");
+    expect(launch("claude", "bypassPermissions", "auto")).toBe("auto");
+    expect(launch("opencode", "build", "ask-first")).toBe("build");
     expect(() => launch("omp", "full")).toThrow("No permission mode of omp fits");
     expect(() => launch("claude", "plan", "careful")).toThrow("This profile needs a newer Vorteo");
   });

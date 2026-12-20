@@ -1,112 +1,150 @@
 import type { AgentProfile, ProfileModelEntry } from "./agent-profile.js";
 
 /**
- * One permission level for a whole profile: how freely an agent
- * may act describes its role, not its model. Each model line keeps its own effort.
- *
- * COMPAT(profilePermissionLevel): added 2026-12-19. `permissionLevel` is an optional string on
- * the wire so a Host that does not know a later word refuses the profile instead of the whole
- * list (P7). A writer that knows the field also writes every line's `modeId` to the result of
- * resolveProfileLineMode, so a reader that ignores the field launches the same modes; no
- * capability gate is needed.
+ * COMPAT(profilePermissionLevel): added 2026-12-19. A Host that does not know a level refuses
+ * only that profile. A writer saves the resolved mode on each model line, so a reader that
+ * ignores the optional field still launches with the saved mode. No capability gate is needed.
  */
-export const PROFILE_PERMISSION_LEVELS = ["read-only", "attended", "unattended"] as const;
+export const PROFILE_PERMISSION_LEVELS = [
+  "read-only",
+  "ask-first",
+  "accept-edits",
+  "auto",
+  "full-access",
+] as const;
 export type ProfilePermissionLevel = (typeof PROFILE_PERMISSION_LEVELS)[number];
-type Tier = ProfilePermissionLevel | "unresolved";
+
+type LadderCell = Readonly<{ mode: string; checkedBy: "vorteo" | "tool" }>;
+type Ladder = Readonly<Partial<Record<ProfilePermissionLevel, LadderCell>>>;
 
 const COPILOT_AGENT = "https://agentclientprotocol.com/protocol/session-modes#agent";
 const COPILOT_PLAN = "https://agentclientprotocol.com/protocol/session-modes#plan";
-const COPILOT_AUTOPILOT = "https://agentclientprotocol.com/protocol/session-modes#autopilot";
 
-/**
- * The tier of each known mode, by provider type. A copy of the daemon's access table
- * (`access-ceiling/levels.ts`, PERMISSION_MODE_TABLE) for the providers below; a server test
- * fails when the two differ.
- */
-// prettier-ignore
-export const PROFILE_MODE_TIERS: Readonly<Record<string, Readonly<Record<string, Tier>>>> = {
-  claude: { plan: "read-only", default: "attended", acceptEdits: "attended", auto: "attended", bypassPermissions: "unattended" },
-  codex: { "read-only": "read-only", auto: "attended", "auto-review": "attended", "full-access": "unattended" },
-  copilot: { [COPILOT_PLAN]: "unresolved", [COPILOT_AGENT]: "unresolved", "allow-all": "unattended", [COPILOT_AUTOPILOT]: "unattended" },
-  opencode: { plan: "unresolved", build: "unresolved", "full-access": "unattended" },
-  omp: { ask: "attended", write: "unresolved", full: "unattended" },
+export const PROFILE_LEVEL_LADDER: Readonly<Partial<Record<string, Ladder>>> = {
+  claude: {
+    "read-only": { mode: "plan", checkedBy: "vorteo" },
+    "ask-first": { mode: "default", checkedBy: "vorteo" },
+    "accept-edits": { mode: "acceptEdits", checkedBy: "vorteo" },
+    auto: { mode: "auto", checkedBy: "vorteo" },
+    "full-access": { mode: "bypassPermissions", checkedBy: "vorteo" },
+  },
+  codex: {
+    "read-only": { mode: "read-only", checkedBy: "vorteo" },
+    "accept-edits": { mode: "auto", checkedBy: "vorteo" },
+    auto: { mode: "auto-review", checkedBy: "vorteo" },
+    "full-access": { mode: "full-access", checkedBy: "vorteo" },
+  },
+  antigravity: {
+    "read-only": { mode: "plan", checkedBy: "tool" },
+    "ask-first": { mode: "default", checkedBy: "tool" },
+    "accept-edits": { mode: "accept-edits", checkedBy: "tool" },
+    auto: { mode: "auto", checkedBy: "tool" },
+    "full-access": { mode: "full-access", checkedBy: "vorteo" },
+  },
+  copilot: {
+    "read-only": { mode: COPILOT_PLAN, checkedBy: "tool" },
+    "ask-first": { mode: COPILOT_AGENT, checkedBy: "tool" },
+    "full-access": { mode: "allow-all", checkedBy: "vorteo" },
+  },
+  opencode: {
+    "read-only": { mode: "plan", checkedBy: "tool" },
+    "ask-first": { mode: "build", checkedBy: "tool" },
+    "full-access": { mode: "full-access", checkedBy: "vorteo" },
+  },
+  omp: {
+    "ask-first": { mode: "ask", checkedBy: "vorteo" },
+    "full-access": { mode: "full", checkedBy: "vorteo" },
+  },
+  grok: { "full-access": { mode: "full-access", checkedBy: "vorteo" } },
 };
 
-/** The one mode Vorteo vouches for, for each provider type and level. Missing: none. */
-// prettier-ignore
-export const PROFILE_PERMISSION_LEVEL_MODES: Readonly<Record<string, Partial<Record<ProfilePermissionLevel, string>>>> = {
-  claude: { "read-only": "plan", attended: "default", unattended: "bypassPermissions" },
-  codex: { "read-only": "read-only", attended: "auto", unattended: "full-access" },
-  copilot: { unattended: "allow-all" },
-  opencode: { unattended: "full-access" },
-  omp: { attended: "ask", unattended: "full" },
-};
-
-/**
- * What a line does when the profile's level cannot be checked for its provider: keep the line's
- * own mode, marked as set by that tool, or refuse it like a line no mode fits. One constant, so
- * the choice is one edit.
- */
 export const UNVERIFIABLE_LINE_RULE: "keep-marked" | "refuse" = "keep-marked";
 
 export function isProfilePermissionLevel(value: unknown): value is ProfilePermissionLevel {
   return (PROFILE_PERMISSION_LEVELS as readonly unknown[]).includes(value);
 }
 
+export function profileLevelLadder(providerType: string): Ladder | undefined {
+  return Object.hasOwn(PROFILE_LEVEL_LADDER, providerType)
+    ? PROFILE_LEVEL_LADDER[providerType]
+    : undefined;
+}
+
+export type OfferedProfileMode = Readonly<{ id: string; isUnattended?: boolean }>;
+
 export type ProfileLineMode =
-  /** P1 to P4: launch this mode (undefined: the provider's default, as a line without a mode). */
-  | { kind: "mode"; modeId: string | undefined }
-  /** P6: the provider decides; Vorteo cannot check this line against the level. */
-  | { kind: "provider-set"; modeId: string | undefined }
-  /** P5: no mode of this provider fits the level; the line cannot run. */
+  | { kind: "mode" | "provider-set"; modeId: string | undefined; steppedDown?: true }
   | { kind: "cannot-run" }
-  /** P7: this build does not know the profile's level word. */
   | { kind: "unknown-level"; level: string };
 
-const RANK: Record<ProfilePermissionLevel, number> = {
-  "read-only": 0,
-  attended: 1,
-  unattended: 2,
-};
+function fromLadderCell(cell: LadderCell, steppedDown: boolean): ProfileLineMode {
+  return {
+    kind: cell.checkedBy === "vorteo" ? "mode" : "provider-set",
+    modeId: cell.mode,
+    ...(steppedDown ? { steppedDown: true } : {}),
+  };
+}
+
+function resolveUnverifiableMode(
+  providerType: string,
+  level: ProfilePermissionLevel,
+  lineMode: string | undefined,
+  offeredModes: readonly OfferedProfileMode[] | undefined,
+  defaultModeId: string | null | undefined,
+): ProfileLineMode {
+  if (level === "full-access") {
+    const unattended = offeredModes?.find((mode) => mode.isUnattended);
+    if (unattended && providerType !== "pi") return { kind: "mode", modeId: unattended.id };
+  } else if (
+    offeredModes?.some((mode) => mode.isUnattended && mode.id === (lineMode ?? defaultModeId))
+  ) {
+    const narrower = offeredModes.find((mode) => !mode.isUnattended);
+    if (!narrower) return { kind: "cannot-run" };
+    return { kind: "provider-set", modeId: narrower.id };
+  }
+  return UNVERIFIABLE_LINE_RULE === "keep-marked"
+    ? { kind: "provider-set", modeId: lineMode }
+    : { kind: "cannot-run" };
+}
 
 /**
- * The mode one model line launches with under its profile's permission level. The only copy of
- * this rule: launch, profile updates, the default-profile check and the editor all call it.
- * `offeredModeIds`, when known, is the provider's own mode list: a table mode it does not offer
- * counts as none.
+ * Resolve a line for launch or display. The editor supplies the account's mode list and its
+ * default when known. Launch callers use the saved line and the shared ladder.
  */
 export function resolveProfileLineMode(
   profile: Pick<AgentProfile, "permissionLevel">,
   line: Pick<ProfileModelEntry, "modeId">,
   providerType: string,
-  offeredModeIds?: readonly string[],
+  offeredModes?: readonly OfferedProfileMode[],
+  defaultModeId?: string | null,
 ): ProfileLineMode {
   const level = profile.permissionLevel;
   const lineMode = line.modeId?.trim() || undefined;
   if (level === undefined) return { kind: "mode", modeId: lineMode };
   if (!isProfilePermissionLevel(level)) return { kind: "unknown-level", level };
-  const tiers = PROFILE_MODE_TIERS[providerType];
-  const lineTier = lineMode ? tiers?.[lineMode] : undefined;
-  if (!tiers || lineTier === "unresolved" || (lineMode !== undefined && lineTier === undefined))
-    return unverifiable(lineMode);
-  if (lineTier !== undefined && RANK[lineTier] <= RANK[level])
-    return { kind: "mode", modeId: lineMode };
-  const vouched = PROFILE_PERMISSION_LEVEL_MODES[providerType]?.[level];
-  if (vouched && (offeredModeIds === undefined || offeredModeIds.includes(vouched)))
-    return { kind: "mode", modeId: vouched };
+  const ladder = profileLevelLadder(providerType);
+  if (!ladder)
+    return resolveUnverifiableMode(providerType, level, lineMode, offeredModes, defaultModeId);
+
+  const eligible = PROFILE_PERMISSION_LEVELS.slice(0, PROFILE_PERMISSION_LEVELS.indexOf(level) + 1);
+  for (const candidate of eligible) {
+    const cell = ladder[candidate];
+    if (cell && cell.mode === lineMode) return fromLadderCell(cell, candidate !== level);
+  }
+  for (const candidate of eligible.toReversed()) {
+    const cell = ladder[candidate];
+    if (
+      cell &&
+      (offeredModes === undefined ||
+        (providerType === "codex" && candidate === "read-only") ||
+        offeredModes.some((mode) => mode.id === cell.mode))
+    ) {
+      return fromLadderCell(cell, candidate !== level);
+    }
+  }
   return { kind: "cannot-run" };
 }
 
-function unverifiable(modeId: string | undefined): ProfileLineMode {
-  return UNVERIFIABLE_LINE_RULE === "keep-marked"
-    ? { kind: "provider-set", modeId }
-    : { kind: "cannot-run" };
-}
-
-/**
- * The lines no mode of their provider fits at the profile's level (row P5). A profile with such a
- * line is not saved: a reader that ignores `permissionLevel` would launch its wider saved mode.
- */
 export function linesThatCannotRun(
   profile: Pick<AgentProfile, "permissionLevel">,
   lines: readonly ProfileModelEntry[],
@@ -117,11 +155,6 @@ export function linesThatCannotRun(
   );
 }
 
-/**
- * The save rule: sets the level and writes every line's `modeId` to what it launches with, so a
- * reader that ignores `permissionLevel` launches the same modes. Saves refuse a profile with a
- * line that cannot run (linesThatCannotRun), so every saved line has such a mode.
- */
 export function linesForPermissionLevel(
   profile: Pick<AgentProfile, "permissionLevel">,
   lines: readonly ProfileModelEntry[],
@@ -130,7 +163,10 @@ export function linesForPermissionLevel(
   return lines.map((line) => {
     const next = structuredClone(line);
     const result = resolveProfileLineMode(profile, line, typeOf(line.provider));
-    if (result.kind === "mode" && result.modeId !== undefined) next.modeId = result.modeId;
+    if (result.kind === "mode" || result.kind === "provider-set") {
+      if (result.modeId === undefined) delete next.modeId;
+      else next.modeId = result.modeId;
+    }
     return next;
   });
 }
