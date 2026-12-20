@@ -261,10 +261,15 @@ vi.mock("react-native-reanimated", () => ({
   useAnimatedStyle: () => ({}),
   withTiming: (value: unknown) => value,
 }));
-vi.mock("react-native-unistyles", () => ({
-  StyleSheet: { create: () => ({}) },
-  withUnistyles: (component: unknown) => component,
-}));
+vi.mock("react-native-unistyles", async (importOriginal) => {
+  const { StyleSheet, UnistylesRuntime } =
+    await importOriginal<typeof import("react-native-unistyles")>();
+  return {
+    StyleSheet: { create: () => ({}), addChangeListener: StyleSheet.addChangeListener },
+    UnistylesRuntime,
+    withUnistyles: (component: unknown) => component,
+  };
+});
 vi.mock("@/storage/app-storage", () => ({
   readItemSync: () => null,
   default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
