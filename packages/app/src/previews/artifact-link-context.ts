@@ -9,6 +9,3 @@ export const ArtifactLinkContext = createContext<OpenArtifactLink | null>(null);
 export function useArtifactLinkOpener(): OpenArtifactLink | null {
   return useContext(ArtifactLinkContext);
 }
-
-/** Returns false for ordinary links so their normal navigation stays intact. */
-export const LiveLinkContext = createContext<((url: string) => boolean) | null>(null);

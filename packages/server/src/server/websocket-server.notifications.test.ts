@@ -102,6 +102,8 @@ function createServer(
     supportsChecklistWakeConditions: vi.fn(() => false),
     subscribe: vi.fn(() => () => {}),
     setAgentAttentionCallback: vi.fn(),
+    // The server registers its question push hook at construction.
+    setQuestionAskedCallback: vi.fn(),
     setOwnerCommandRecords: vi.fn(),
     getAgent: vi.fn(() => ({ workspaceId: WORKSPACE_ID, pendingPermissions: new Map() })),
     getLastAssistantMessage: vi.fn(async () => null),
@@ -383,11 +385,18 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
   });
 });
 
+/** Per-socket gates the server info payload asks the session about; closed in these cases. */
+const closedFeatureGates = {
+  canMutateExecutionNodes: () => false,
+  canManageWebPush: () => false,
+};
+
 // Clients draw the daemon's pace forecast only when the daemon says it sends one.
 it("advertises the quota pace forecast", async () => {
   const { server } = createServer();
   const internals = asInternals<WebSocketServerInternals>(server);
   const session = {
+    ...closedFeatureGates,
     getPermissions: () => [],
     getHostSourceId: () => "owner",
   };
@@ -408,6 +417,7 @@ it.each(["ready", "failed", "absent"] as const)(
     const internals = asInternals<WebSocketServerInternals>(server);
     const publishToSource = vi.fn();
     const session = {
+      ...closedFeatureGates,
       getPermissions: () => [],
       getHostSourceId: () => "owner",
       wantsSourceEvent: () => true,

@@ -14,6 +14,12 @@ export interface InstallationAccountConsumerOptions {
   hostKeys: HostKeyStore;
   /** Called with the provider whose installation account credentials changed. */
   onApplied(providerId: string): void;
+  /**
+   * Called when the owner connected a setup-token account again. Its usage cannot be checked,
+   * so nothing else tells this daemon the account works. Refreshed sign-ins are not reported:
+   * their usage check shows whether they work.
+   */
+  onSignInReplaced?(providerId: string): void;
   /** Called after a gateway key was delivered to this daemon, even an unchanged one. */
   onGatewayKeyDelivered?(providerId: string): void;
   /**

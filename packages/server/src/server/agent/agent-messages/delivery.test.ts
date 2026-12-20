@@ -833,6 +833,103 @@ test("an interrupt overtakes a deferred steer, and a completion wait ignores lat
   await delivery.close();
 });
 
+// The daemon turns away every agent message for a thread on a signed-out account until the owner
+// signs it in again. These dispatchers do the same, with a ceiling on attempts so a regression
+// fails the test instead of spinning.
+function heldRecipient(maxAttempts: number) {
+  const state = { held: true, attempts: [] as string[][], lastAttempts: [] as boolean[] };
+  const dispatch = async (batch: { messageIds: readonly string[]; lastAttempt: boolean }) => {
+    state.attempts.push([...batch.messageIds]);
+    state.lastAttempts.push(batch.lastAttempt);
+    if (state.attempts.length > maxAttempts) throw new Error("dispatch attempts exceeded");
+    return state.held ? ("deferred" as const) : ("turn_started" as const);
+  };
+  return { state, dispatch };
+}
+
+test("an interrupt turned away by a held recipient stays queued and goes once the hold ends", async () => {
+  const clock = createClock();
+  const { state, dispatch } = heldRecipient(10);
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    now: clock.now,
+    dispatch,
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const send = (
+    recipientId: string,
+    messageId: string,
+    activeTurnBehavior: "steer" | "interrupt",
+  ) =>
+    delivery.enqueue({
+      recipientId,
+      messageId,
+      prompt: messageId,
+      source: { kind: "agent-message", agentId: "worker" },
+      activeTurnBehavior,
+    });
+  // A standalone interrupt turned away under a hold is tried once and waits in its lane.
+  const solo = send("solo", "solo-interrupt", "interrupt");
+  clock.advance(2000);
+  await settle();
+  expect(state.attempts).toEqual([["solo-interrupt"]]);
+  expect(delivery.hasPending("solo")).toBe(true);
+  // An interrupt that overtakes a waiting steer and is turned away too must not be dropped.
+  const steer = send("held", "steer", "steer");
+  clock.advance(2000);
+  await settle();
+  const interrupt = send("held", "interrupt", "interrupt");
+  clock.advance(2000);
+  await settle();
+  expect(state.attempts).toEqual([["solo-interrupt"], ["steer"], ["steer"], ["interrupt"]]);
+  expect(delivery.hasPending("held")).toBe(true);
+  state.held = false;
+  delivery.retry("solo");
+  delivery.retry("held");
+  await expect(solo.dispatched).resolves.toBe("turn_started");
+  await expect(steer.dispatched).resolves.toBe("turn_started");
+  await expect(interrupt.dispatched).resolves.toBe("turn_started");
+  expect(state.attempts.slice(4)).toEqual([["solo-interrupt"], ["steer"], ["interrupt"]]);
+  expect(delivery.hasPending("solo")).toBe(false);
+  expect(delivery.hasPending("held")).toBe(false);
+  await delivery.close();
+});
+
+test("shutdown refuses a message its recipient still turns away instead of retrying without end", async () => {
+  const clock = createClock();
+  const { state, dispatch } = heldRecipient(8);
+  const failures: unknown[] = [];
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    now: clock.now,
+    dispatch,
+    onError: (error) => failures.push(error),
+  });
+  const receipts = (["steer", "interrupt"] as const).map((activeTurnBehavior) =>
+    delivery.enqueue({
+      recipientId: "held",
+      messageId: activeTurnBehavior,
+      prompt: activeTurnBehavior,
+      source: { kind: "agent-message", agentId: "worker" },
+      activeTurnBehavior,
+    }),
+  );
+  clock.advance(2000);
+  await settle();
+  const before = state.attempts.length;
+  expect(state.lastAttempts.every((flag) => !flag)).toBe(true);
+  await delivery.close();
+  for (const receipt of receipts)
+    await expect(receipt.dispatched).rejects.toThrow("before the daemon stopped");
+  // One last attempt each, flagged as final, then the sender is told.
+  expect(state.attempts.slice(before)).toEqual([["steer"], ["interrupt"]]);
+  expect(state.lastAttempts.slice(before)).toEqual([true, true]);
+  expect(failures).toHaveLength(2);
+  expect(delivery.hasPending("held")).toBe(false);
+});
+
 test("a message that sets the recipient's mode is never deferred but still yields to the owner", async () => {
   const clock = createClock();
   const requests: Array<{ ids: string[]; deferWhenBusy: boolean }> = [];

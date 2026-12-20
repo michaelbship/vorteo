@@ -13,6 +13,7 @@ import { SharedQueueView } from "@/message-queue/queue-view";
 import { useMessageQueue } from "@/message-queue/use-message-queue";
 import { goalQueueNotice } from "@/goals/goal-presentation";
 import { LegacyQueueImport } from "@/message-queue/legacy-import";
+import { SignedOutNotice } from "@/signed-out/notice";
 import { UsageLimitNotice } from "@/usage-limit/notice";
 
 const ignoreCreatedDraft = () => {};
@@ -85,13 +86,12 @@ export function AgentQueueCards({
 }) {
   const queue = useMessageQueue(serverId, agentId);
   const goal = useAgentGoal(serverId, agentId);
+  const queuedCount = queue.snapshot?.items.length ?? 0;
   return (
     <>
-      <UsageLimitNotice
-        serverId={serverId}
-        agentId={agentId}
-        queuedCount={queue.snapshot?.items.length ?? 0}
-      />
+      <SignedOutNotice serverId={serverId} agentId={agentId} queuedCount={queuedCount}>
+        <UsageLimitNotice serverId={serverId} agentId={agentId} queuedCount={queuedCount} />
+      </SignedOutNotice>
       <LegacyQueueImport serverId={serverId} agentId={agentId} cwd={cwd} />
       <SharedQueueView
         serverId={serverId}
