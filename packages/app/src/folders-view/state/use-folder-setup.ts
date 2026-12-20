@@ -1,5 +1,5 @@
 import { SidebarFolderPatchError } from "@getpaseo/protocol/sidebar-folders";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import { create } from "zustand";
@@ -31,14 +31,40 @@ interface SetupReadiness {
   treeSetup: Readonly<Record<string, { at: string }>>;
   loaded: Readonly<Record<string, boolean>>;
   connected: ReadonlySet<string>;
+  /** Daemons whose set-up the Host refused on this connection; they wait for a reconnect. */
+  refused?: ReadonlySet<string>;
+}
+
+interface RefusedSetups {
+  authorityId: string;
+  connectionKey: string;
+  serverIds: readonly string[];
 }
 
 interface SetupSubmission {
   authorityId: string | null;
+  /** The daemons whose set-up waits for the Host's answer. */
+  serverIds: readonly string[];
+  refused: RefusedSetups | null;
 }
 
 // The compact and desktop lists use the same sidebar and can remount while it is saving.
-const useSetupSubmission = create<SetupSubmission>(() => ({ authorityId: null }));
+const useSetupSubmission = create<SetupSubmission>(() => ({
+  authorityId: null,
+  serverIds: [],
+  refused: null,
+}));
+
+/**
+ * After the Host has answered a set-up: the daemons it set up carry its marker. One without the
+ * marker was refused, even though the queue reports "synced".
+ */
+export function refusedSetups(
+  submitted: readonly string[],
+  treeSetup: Readonly<Record<string, { at: string }>>,
+): string[] {
+  return submitted.filter((serverId) => treeSetup[serverId] === undefined);
+}
 
 /** A set-up is a structural edit and carries its own id; a fresh one per attempt is fine. */
 function newEditId(): string {
@@ -58,7 +84,9 @@ export function daemonsReadyForSetup(input: SetupReadiness): string[] {
 
   const connectedIds = [...connected];
   if (connectedIds.some((serverId) => loaded[serverId] !== true)) return [];
-  return connectedIds.filter((serverId) => treeSetup[serverId] === undefined);
+  return connectedIds.filter(
+    (serverId) => treeSetup[serverId] === undefined && input.refused?.has(serverId) !== true,
+  );
 }
 
 export function commitFolderSetup(patch: TreePatch, commit: (patch: TreePatch) => void): boolean {
@@ -109,14 +137,40 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
   const submittedAuthority = useSetupSubmission((state) => state.authorityId);
   const setupInFlight = submittedAuthority !== null && submittedAuthority === authorityId;
 
+  const refusedHere = useSetupSubmission((state) => state.refused);
+  const refused = useMemo(
+    () =>
+      new Set(
+        refusedHere &&
+          refusedHere.authorityId === authorityId &&
+          refusedHere.connectionKey === connectionKey
+          ? refusedHere.serverIds
+          : [],
+      ),
+    [authorityId, connectionKey, refusedHere],
+  );
+
   useEffect(() => {
     if (submittedAuthority === null) return;
-    if (useSetupSubmission.getState().authorityId !== submittedAuthority) return;
+    const submission = useSetupSubmission.getState();
+    if (submission.authorityId !== submittedAuthority) return;
     const sync = useSidebarSyncStatus.getState();
     const acknowledged = sync.hostSnapshotApplied && sync.status === "synced";
     if (submittedAuthority === sync.serverId && !acknowledged) return;
-    useSetupSubmission.setState({ authorityId: null });
-  }, [authorityId, hostSnapshotApplied, status, submittedAuthority]);
+    // Taken here once, so the compact and desktop lists cannot both report it.
+    useSetupSubmission.setState({ authorityId: null, serverIds: [] });
+    if (submittedAuthority !== sync.serverId) return;
+    const notSetUp = refusedSetups(
+      submission.serverIds,
+      useSidebarFolderStore.getState().treeSetup ?? {},
+    );
+    if (notSetUp.length === 0) return;
+    console.warn("[FolderSidebar] the sidebar host refused a set-up", { serverIds: notSetUp });
+    useSetupSubmission.setState({
+      refused: { authorityId: submittedAuthority, connectionKey, serverIds: notSetUp },
+    });
+    toast.error(t("common.errors.unableToSave"));
+  }, [authorityId, connectionKey, hostSnapshotApplied, status, submittedAuthority, t, toast]);
 
   useEffect(() => {
     if (!authorityId || retrying || setupInFlight) return;
@@ -131,6 +185,7 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
       loaded,
       connected,
       treeSetup: useSidebarFolderStore.getState().treeSetup ?? {},
+      refused,
     });
     if (ready.length === 0) return;
 
@@ -203,11 +258,11 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
           });
           if (!patch) return true;
           let committed = false;
-          useSetupSubmission.setState({ authorityId: expectedAuthority });
+          useSetupSubmission.setState({ authorityId: expectedAuthority, serverIds: [serverId] });
           try {
             committed = commitFolderSetup(patch, commitSidebarPatch);
           } finally {
-            if (!committed) useSetupSubmission.setState({ authorityId: null });
+            if (!committed) useSetupSubmission.setState({ authorityId: null, serverIds: [] });
           }
           return committed;
         },
@@ -234,6 +289,7 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
     hostSnapshotApplied,
     loaded,
     readConnections,
+    refused,
     retrying,
     runtime,
     setupInFlight,
