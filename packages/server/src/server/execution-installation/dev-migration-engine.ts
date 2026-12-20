@@ -911,7 +911,7 @@ function importWorkspace(
   recordConflictOrExclude({
     state,
     bareKey: relPath,
-    detail: `${relPath}: references workspace "${workspaceId}" that was not imported or folded in this run`,
+    detail: `${relPath}: references workspace "${workspaceId}" that was not imported or matched in this run`,
     countsAsSourceFile: true,
   });
   return null;

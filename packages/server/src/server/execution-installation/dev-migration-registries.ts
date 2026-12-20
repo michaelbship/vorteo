@@ -19,7 +19,6 @@ import {
 } from "../workspace-registry.js";
 import {
   isContainerLocalPath,
-  resolvePathPreservingMissingTail,
   validateImportedHostPath,
   type ImportedPathValidationContext,
 } from "./dev-migration-paths.js";
@@ -42,7 +41,7 @@ export interface StagedRegistryImportState {
   projectIdRemap: Map<string, string>;
   projectKeyRemap: Map<string, string>;
   workspaceIdRemap: Map<string, string>;
-  /** Final Host workspaceIds imported, folded, or matched by id in this run (for B1 agent validation). */
+  /** Final Host workspaceIds imported or matched by id in this run (for B1 agent validation). */
   validAgentWorkspaceIds: Set<string>;
 }
 
@@ -278,13 +277,12 @@ async function prepareWorkspaceCandidate(input: {
   staged: StagedRegistryImportState;
   result: DevMigrationResult;
 }): Promise<
-  | { ok: true; candidateObj: unknown; didRemap: boolean; resolvedCwd?: string }
+  | { ok: true; candidateObj: unknown; didRemap: boolean }
   | { ok: false; reason: string; unavailable?: boolean }
 > {
   if (!isRecordObject(input.raw)) return { ok: true, candidateObj: input.raw, didRemap: false };
   const next = stripDaemonOwnedWorkspaceFields(input.raw);
   let didRemap = false;
-  let resolvedCwd: string | undefined;
   for (const field of WORKSPACE_PATH_FIELDS) {
     const rawVal = input.raw[field];
     if (typeof rawVal !== "string") continue;
@@ -298,10 +296,7 @@ async function prepareWorkspaceCandidate(input: {
     if (pathRes.unremapped) {
       input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
     }
-    if (field === "cwd") {
-      resolvedCwd = pathRes.resolvedPath;
-      if (pathRes.remapped) didRemap = true;
-    }
+    if (field === "cwd" && pathRes.remapped) didRemap = true;
     if (pathRes.remapped) {
       next[field] = pathRes.value;
     }
@@ -330,22 +325,7 @@ async function prepareWorkspaceCandidate(input: {
       next.projectMembership = { ...input.raw.projectMembership, key: mappedKey };
     }
   }
-  return { ok: true, candidateObj: next, didRemap, resolvedCwd };
-}
-
-async function indexHostWorkspacesByCwd(
-  hostItems: readonly PersistedWorkspaceRecord[],
-): Promise<Map<string, PersistedWorkspaceRecord>> {
-  const hostByResolvedCwd = new Map<string, PersistedWorkspaceRecord>();
-  for (const hostWs of hostItems) {
-    const resolved = await resolvePathPreservingMissingTail(hostWs.cwd);
-    const existing = hostByResolvedCwd.get(resolved);
-    // Prefer active Host workspace over archived when folding by cwd.
-    if (!existing || (existing.archivedAt !== null && hostWs.archivedAt === null)) {
-      hostByResolvedCwd.set(resolved, hostWs);
-    }
-  }
-  return hostByResolvedCwd;
+  return { ok: true, candidateObj: next, didRemap };
 }
 
 async function planWorkspacesRegistry(input: {
@@ -361,8 +341,9 @@ async function planWorkspacesRegistry(input: {
   recordExcluded: (key: string) => void;
   recordConflict: (key: string, detail: string) => void;
 }): Promise<{ added: number; hadConflicts: boolean }> {
+  // A workspace is identified by its id, not its folder: one project holds many workspaces that
+  // share a `cwd`, each with its own title and conversations. Only an identical id is a duplicate.
   const hostIds = new Set(input.hostItems.map((item) => item.workspaceId));
-  const hostByResolvedCwd = await indexHostWorkspacesByCwd(input.hostItems);
 
   let added = 0;
   let hadConflicts = false;
@@ -421,21 +402,10 @@ async function planWorkspacesRegistry(input: {
       input.result.workspacesSkippedExisting = (input.result.workspacesSkippedExisting ?? 0) + 1;
       continue;
     }
-    const resolvedCwd =
-      prepared.resolvedCwd ?? (await resolvePathPreservingMissingTail(record.cwd));
-    const matchedHostWs = hostByResolvedCwd.get(resolvedCwd);
-    if (matchedHostWs) {
-      // Fold same-cwd Dev workspace into the existing Host workspace rather than duplicating.
-      input.staged.workspaceIdRemap.set(record.workspaceId, matchedHostWs.workspaceId);
-      input.staged.validAgentWorkspaceIds.add(matchedHostWs.workspaceId);
-      input.result.workspacesMatchedExisting = (input.result.workspacesMatchedExisting ?? 0) + 1;
-      continue;
-    }
     if (prepared.didRemap) input.result.cwdRemapped += 1;
     input.staged.workspaces.push(record);
     input.staged.validAgentWorkspaceIds.add(record.workspaceId);
     hostIds.add(record.workspaceId);
-    hostByResolvedCwd.set(resolvedCwd, record);
     added += 1;
   }
 
