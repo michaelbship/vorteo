@@ -930,6 +930,11 @@ export interface CreateAgentOptions {
   workspaceId: string | undefined;
   owner?: AgentOwner;
   createdByAgentId?: string | null;
+  /**
+   * The agent whose Nodes bounded this thread's at launch. Registration narrows the thread
+   * against it again when it is not the thread's Node parent (a detached or lead launch).
+   */
+  launchCallerAgentId?: string;
 }
 
 export interface AgentConfigEditOptions {
@@ -6095,6 +6100,7 @@ export class AgentManager {
       inheritWorkerNodes: true,
       // The authenticated creating agent, passed by create_agent; never read from labels (#659).
       createdByAgentId: options.createdByAgentId ?? undefined,
+      launchCallerAgentId: options.launchCallerAgentId,
       launchEnv: options.env ? { ...options.env } : undefined,
       historyPrimed: true,
     });
@@ -10047,7 +10053,9 @@ export class AgentManager {
         nextParentId: nodeParent(live),
       };
     }
-    const stored = await this.registry?.get(agentId);
+    // Behind any queued write, and absent while it is being deleted: a Node removal or deletion
+    // still being saved must narrow the child, not the copy cached before it.
+    const stored = await this.readQueuedStoredRecord(agentId);
     if (!stored) return null;
     // A parent stored without settings holds no Nodes; lifecycle-command reads it the same way.
     return {
@@ -10066,6 +10074,45 @@ export class AgentManager {
       if (!parent) return;
       intersectChildNodeBindingWithParent(child.config, parent.config.attachedNodeIds ?? []);
       cursor = nodeParent(parent);
+    }
+  }
+
+  /**
+   * A thread whose Nodes were cut to a caller that is not its Node parent takes the caller's
+   * current Nodes and its chain as the bound. A caller that is gone leaves it none.
+   */
+  private async narrowChildNodesAgainstLaunchCaller(
+    agentId: string,
+    config: AgentSessionConfig,
+    callerId: string,
+  ): Promise<void> {
+    if (config.nodePolicy?.independent || !config.attachedNodeIds?.length) return;
+    const caller = await this.readParentNodeScope(callerId);
+    if (!caller) {
+      intersectChildNodeBindingWithParent(config, []);
+      delete config.hostExcluded;
+      return;
+    }
+    intersectChildNodeBindingWithParent(config, caller.attachedNodeIds);
+    await this.narrowChildNodesAgainstAncestors(
+      agentId,
+      config,
+      caller.nextParentId ?? undefined,
+      null,
+    );
+  }
+
+  /** The live pass of narrowChildNodesAgainstLaunchCaller, with no await before publication. */
+  private narrowChildNodesAgainstLiveLaunchCaller(child: ManagedAgent, callerId: string): void {
+    if (child.config.nodePolicy?.independent || !child.config.attachedNodeIds?.length) return;
+    const visited = new Set<string>([child.id]);
+    let cursor: string | null = callerId;
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const ancestor = this.agents.get(cursor);
+      if (!ancestor) return;
+      intersectChildNodeBindingWithParent(child.config, ancestor.config.attachedNodeIds ?? []);
+      cursor = nodeParent(ancestor);
     }
   }
 
@@ -12980,6 +13027,8 @@ export class AgentManager {
     agentId: string,
     options?: {
       inheritWorkerNodes?: boolean;
+      /** See CreateAgentOptions.launchCallerAgentId. */
+      launchCallerAgentId?: string;
       createdAt?: Date;
       updatedAt?: Date;
       lastUserMessageAt?: Date | null;
@@ -13064,6 +13113,18 @@ export class AgentManager {
         nodeParent(managed) ?? undefined,
         null,
       );
+      // A caller that is not the Node parent (a detached or lead launch) bounded these Nodes at
+      // launch, and no cascade reaches this thread from it: narrow against it as it is now.
+      const launchCaller =
+        options?.launchCallerAgentId && options.launchCallerAgentId !== nodeParent(managed)
+          ? options.launchCallerAgentId
+          : undefined;
+      if (launchCaller)
+        await this.narrowChildNodesAgainstLaunchCaller(
+          resolvedAgentId,
+          managed.config,
+          launchCaller,
+        );
       this.assertRegistrationCanFinish();
       // Take the current grant immediately before publication so a detach during
       // provider startup cannot be undone by an earlier copy of the parent config.
@@ -13071,6 +13132,7 @@ export class AgentManager {
       // Live ancestors once more with no await before the child is listed: from here on the
       // cascade sees the child.
       this.narrowChildNodesAgainstLiveAncestors(managed);
+      if (launchCaller) this.narrowChildNodesAgainstLiveLaunchCaller(managed, launchCaller);
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       void this.deliverPendingAnswers(resolvedAgentId).catch((error: unknown) => {

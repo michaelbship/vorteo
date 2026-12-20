@@ -727,16 +727,21 @@ async function admitAndCreateAgent(
   }
   const { resolved } = admitted;
   dependencies = admitted.dependencies;
+  const nodeLaunch = profileNodeLaunch(dependencies, input);
   resolved.config = await applyProfileNodeSelection({
     config: resolved.config,
-    launch: profileNodeLaunch(dependencies, input),
+    launch: nodeLaunch,
     registry: dependencies.executionNodes,
     logger: dependencies.logger,
   });
   const snapshot = await dependencies.agentManager.createAgent(
     resolved.config,
     input.kind === "session" ? input.agentId : undefined,
-    resolved.createOptions,
+    // The caller bounded these Nodes; registration checks it again (detached and lead launches).
+    // A thread that starts with no Nodes has nothing to narrow.
+    nodeLaunch.caller && resolved.config.attachedNodeIds?.length
+      ? { ...resolved.createOptions, launchCallerAgentId: nodeLaunch.caller.id }
+      : resolved.createOptions,
   );
   // The owner pressed this account for the new thread in his own app: its later turns may go past
   // the plan on readable paid usage under every "When a plan runs out" setting

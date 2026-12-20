@@ -79,6 +79,7 @@ import { createAgentQueueDelivery } from "../../message-queue/agent-delivery.js"
 import { ACCOUNT_ORDER_HELD_MESSAGE } from "../account-order/hold-error.js";
 import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import { AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
+import { writeFileAtomic } from "../../atomic-file.js";
 import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
 import type {
   AgentClient,
@@ -306,6 +307,7 @@ class FakeClient implements AgentClient {
   runtimeThinkingOptionId?: string | null;
   runtimeModel?: string | null;
   beforeCatalog?: () => Promise<void>;
+  beforeCreateSession?: () => Promise<void>;
   beforeTurn?: () => void;
 
   constructor(readonly provider: AgentProvider) {}
@@ -339,6 +341,7 @@ class FakeClient implements AgentClient {
     this.providerCalls += 1;
     if (this.createError) throw this.createError;
     this.created.push(config);
+    await this.beforeCreateSession?.();
     const session = new FakeSession(
       this.provider,
       [],
@@ -382,8 +385,12 @@ class TestSwitchHistory extends SwitchHistoryStore {
 class TestStorage extends AgentStorage {
   override readonly switchHistory: TestSwitchHistory;
 
-  constructor(directory: string, logger: ReturnType<typeof createTestLogger>) {
-    super(directory, logger);
+  constructor(
+    directory: string,
+    logger: ReturnType<typeof createTestLogger>,
+    writeRecordFile?: typeof writeFileAtomic,
+  ) {
+    super(directory, logger, writeRecordFile);
     this.switchHistory = new TestSwitchHistory({
       directory: (agentId) => join(directory, "..", "agent-switch-history", agentId),
       logger,
@@ -443,7 +450,19 @@ test("switching restores a paused goal with only the remaining budget and leaves
 async function fixture(parent = tmpdir()) {
   const workdir = mkdtempSync(join(parent, "profile-switch-"));
   const logger = createTestLogger();
-  const storage = new TestStorage(join(workdir, "agents"), logger);
+  // Holds the record write of one thread while `release` is pending, like a slow disk.
+  const writeHold: {
+    agentId?: string;
+    release?: Promise<void>;
+    entered?: () => void;
+  } = {};
+  const storage = new TestStorage(join(workdir, "agents"), logger, async (path, text) => {
+    if (writeHold.agentId && writeHold.release && path.includes(writeHold.agentId)) {
+      writeHold.entered?.();
+      await writeHold.release;
+    }
+    return writeFileAtomic(path, text);
+  });
   await storage.initialize();
   const codex = new FakeClient("codex");
   const claude = new FakeClient("claude");
@@ -465,12 +484,34 @@ async function fixture(parent = tmpdir()) {
   return {
     workdir,
     storage,
+    writeHold,
     codex,
     claude,
     second,
     manager,
     cleanup: () => rmSync(workdir, { recursive: true, force: true }),
   };
+}
+
+async function expectNodeAccessRefused(input: {
+  manager: AgentManager;
+  agentId: string;
+  fingerprint: string;
+}): Promise<void> {
+  const { registerExecutionNodeTools } = await import("../../nodes/agent-tools.js");
+  const { manager, agentId, fingerprint } = input;
+  const handlers = new Map<string, (input: { nodeId: string }) => Promise<unknown>>();
+  const registry = createStub<ExecutionNodeRegistry>({
+    getNode: async () => ({ nodeId: "node_a", fingerprint }),
+  });
+  registerExecutionNodeTools((name, _config, handler) => handlers.set(name, handler), registry, {
+    hostId: "srv_host",
+    callerAgentId: agentId,
+    resolveScope: () => manager.getAgent(agentId)?.config ?? {},
+  });
+  const nodeStatus = handlers.get("node_status");
+  if (!nodeStatus) throw new Error("The Node status tool was not registered");
+  await expect(nodeStatus({ nodeId: "node_a" })).rejects.toThrow(/not attached/);
 }
 
 test.each([
@@ -512,6 +553,16 @@ test.each([
     expected: ["node_a", "node_b"],
   },
   {
+    kind: "detached helper after its caller loses the Node during provider startup",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+    expected: [],
+  },
+  {
+    kind: "detached helper whose caller closed and has its Node removal still being saved",
+    nodeAccess: { mode: "selected" as const, nodeIds: ["node_a"] },
+    expected: [],
+  },
+  {
     kind: "stored worker from before launch selection tracking",
     nodeAccess: undefined,
     expected: ["node_a", "node_b"],
@@ -520,7 +571,7 @@ test.each([
   "a worker of a parent that shares its Nodes: $kind",
   async ({ kind, nodeAccess, requested, expected }) => {
     const { applyProfileNodeSelection } = await import("../create-agent/node-request.js");
-    const { workdir, manager, storage, cleanup } = await fixture();
+    const { workdir, manager, storage, writeHold, codex, cleanup } = await fixture();
     try {
       const parent = await manager.createAgent(
         { provider: "codex", cwd: workdir, model: "model", modeId: "auto" },
@@ -533,6 +584,63 @@ test.each([
         attachedNodeFingerprints: pins,
         nodePolicy: { shareWithWorkers: true },
       });
+      const detachedKinds = [
+        "detached helper after its caller loses the Node during provider startup",
+        "detached helper whose caller closed and has its Node removal still being saved",
+      ];
+      if (detachedKinds.includes(kind)) {
+        let pendingRemoval: Promise<unknown> = Promise.resolve();
+        codex.beforeCreateSession = async () => {
+          if (kind === detachedKinds[0]) {
+            await manager.updateAgentMetadata(parent.id, { attachedNodeIds: [] });
+            return;
+          }
+          // The caller closes, then its Node removal is queued but not yet on disk when the
+          // helper registers: only a read behind the queued write sees the removal.
+          await manager.closeAgent(parent.id);
+          const entered = new Promise<void>((resolve) => {
+            writeHold.entered = resolve;
+          });
+          writeHold.agentId = parent.id;
+          writeHold.release = new Promise((resolve) => setTimeout(resolve, 100));
+          pendingRemoval = manager.updateAgentMetadata(parent.id, { attachedNodeIds: [] });
+          await entered;
+        };
+        const { snapshot } = await createAgentCommand(
+          {
+            ...switchDependencies(manager, storage),
+            getAgentProfiles: () => [
+              {
+                id: "p",
+                name: "Planner",
+                provider: "codex",
+                model: "model",
+                modeId: "auto",
+                nodeAccess,
+              },
+            ],
+            executionNodes: {
+              listNodes: async () => [{ nodeId: "node_a", fingerprint: pins.node_a }],
+            },
+          },
+          {
+            kind: "mcp",
+            callerAgentId: parent.id,
+            profileId: "p",
+            provider: "codex/model",
+            title: "Detached helper",
+            workspaceId: "test-workspace",
+            detached: true,
+            notifyOnFinish: false,
+          },
+        );
+        expect(snapshot.createdByAgentId).toBeUndefined();
+        await expectNodeAccessRefused({ manager, agentId: snapshot.id, fingerprint: pins.node_a });
+        expect(snapshot.config.attachedNodeIds).toEqual(expected);
+        expect(snapshot.config.attachedNodeFingerprints).toBeUndefined();
+        await pendingRemoval;
+        return;
+      }
       const config = await applyProfileNodeSelection({
         config: {
           provider: "codex",
@@ -574,23 +682,7 @@ test.each([
           logger: createTestLogger(),
         });
 
-        const { registerExecutionNodeTools } = await import("../../nodes/agent-tools.js");
-        const handlers = new Map<string, (input: { nodeId: string }) => Promise<unknown>>();
-        const registry = createStub<ExecutionNodeRegistry>({
-          getNode: async () => ({ nodeId: "node_a", fingerprint: pins.node_a }),
-        });
-        registerExecutionNodeTools(
-          (name, _config, handler) => handlers.set(name, handler),
-          registry,
-          {
-            hostId: "srv_host",
-            callerAgentId: child.id,
-            resolveScope: () => manager.getAgent(child.id)?.config ?? {},
-          },
-        );
-        const nodeStatus = handlers.get("node_status");
-        if (!nodeStatus) throw new Error("The Node status tool was not registered");
-        await expect(nodeStatus({ nodeId: "node_a" })).rejects.toThrow(/not attached/);
+        await expectNodeAccessRefused({ manager, agentId: child.id, fingerprint: pins.node_a });
         expect(reopened.config.attachedNodeIds).toEqual([]);
         expect(reopened.config.attachedNodeFingerprints).toBeUndefined();
         return;
