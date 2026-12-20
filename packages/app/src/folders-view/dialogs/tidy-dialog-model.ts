@@ -1,4 +1,4 @@
-import type { TidyCandidate, TidyChoices } from "@/folders-view/model/tidy";
+import type { TidyCandidate, TidyChoices, TidyPlan } from "@/folders-view/model/tidy";
 
 export interface TidyDialogState {
   listed: TidyCandidate[];
@@ -27,4 +27,60 @@ export function shownName(candidate: TidyCandidate, state: TidyDialogState): str
   }
   if (state.naming === "folder") return candidate.folderName;
   return candidate.threadTitle;
+}
+
+/**
+ * The dialog after a tidy that skipped rows. The rows it folded leave the list, so they can never
+ * be sent again. Every other row is shown as it is now, so the owner reviews what changed; a row
+ * that is no longer a folder holding one thread leaves the list too.
+ */
+export function afterTidy(
+  state: TidyDialogState,
+  plan: Pick<TidyPlan, "skipped">,
+  current: readonly TidyCandidate[],
+): TidyDialogState {
+  const skipped = new Set(plan.skipped.map(({ folderId }) => folderId));
+  const now = new Map(current.map((candidate) => [candidate.folderId, candidate]));
+  const listed: TidyCandidate[] = [];
+  for (const { folderId } of state.listed) {
+    const folded = !state.keep.has(folderId) && !skipped.has(folderId);
+    const candidate = now.get(folderId);
+    if (!folded && candidate) listed.push(candidate);
+  }
+  const ids = new Set(listed.map(({ folderId }) => folderId));
+  const names = Object.fromEntries(Object.entries(state.names).filter(([id]) => ids.has(id)));
+  const keep = new Set([...state.keep].filter((id) => ids.has(id)));
+  return { ...state, listed, names, keep };
+}
+
+/** A ticked row whose typed name is blank while the folder's name is the choice. */
+function hasBlankFolderName(candidate: TidyCandidate, state: TidyDialogState): boolean {
+  if (state.naming !== "folder" || state.keep.has(candidate.folderId)) return false;
+  const typed = state.names[candidate.folderId];
+  return typed !== undefined && typed.trim() === "";
+}
+
+/**
+ * Whether "Tidy now" may run: the list is whole, at least one row is ticked, and no ticked row
+ * has a blank name under "Its folder", which would otherwise fall back to the folder's name
+ * without saying so.
+ */
+export function canApplyTidy(state: TidyDialogState, complete: boolean): boolean {
+  const ticked = state.listed.filter(({ folderId }) => !state.keep.has(folderId));
+  return complete && ticked.length > 0 && !ticked.some((row) => hasBlankFolderName(row, state));
+}
+
+/** Rows whose blank name must be filled in or unticked before the tidy can run. */
+export function blankNameRows(state: TidyDialogState): string[] {
+  return state.listed
+    .filter((candidate) => hasBlankFolderName(candidate, state))
+    .map(({ folderId }) => folderId);
+}
+
+/** What an emptied name field shows: the name the row keeps when nothing is typed. */
+export function namePlaceholder(
+  candidate: TidyCandidate,
+  naming: TidyDialogState["naming"],
+): string | null {
+  return naming === "folder" ? candidate.folderName : candidate.threadTitle;
 }
