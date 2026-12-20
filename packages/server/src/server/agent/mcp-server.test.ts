@@ -2612,6 +2612,16 @@ describe("create_agent MCP tool", () => {
         (issue: { path: Array<string | number> }) => issue.path[0] === "provider",
       ),
     ).toBe(true);
+    // A saved profile may stand in for the provider, or repeat its provider or account.
+    for (const provider of [undefined, "claude-work"]) {
+      const saved = await tool.inputSchema.safeParseAsync({
+        title: "Planner",
+        initialPrompt: "Plan",
+        profileId: "planner",
+        provider,
+      });
+      expect(saved.success).toBe(true);
+    }
 
     const providerWithoutModel = await tool.inputSchema.safeParseAsync({
       ...detachedDirectoryWorkspace(existingCwd),

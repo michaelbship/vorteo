@@ -1606,6 +1606,9 @@ function createToolCatalog(
   };
   const canonicalTopLevelInputSchema = {
     ...canonicalCreateAgentFields,
+    provider: ProviderOrProviderModelInputSchema.optional().describe(
+      "provider/model pair, for example codex/gpt-5.4. Optional with profileId, which then decides; a bare provider may repeat the profile's.",
+    ),
     notifyOnFinish: z
       .boolean()
       .optional()
@@ -1622,6 +1625,7 @@ function createToolCatalog(
   };
   const legacyTopLevelCreateAgentInputSchema = {
     ...commonCreateAgentFields,
+    provider: canonicalTopLevelInputSchema.provider,
     relationship: legacyCreateAgentPlacementFields.relationship.optional(),
     workspace: legacyCreateAgentPlacementFields.workspace.optional(),
     notifyOnFinish: canonicalTopLevelInputSchema.notifyOnFinish,
@@ -1680,10 +1684,28 @@ function createToolCatalog(
           "provider must be provider/model, for example codex/gpt-5.4, unless you pass profileId",
       });
   }
+  // A top-level call names a saved profile, or a provider/model pair; a bare provider is accepted
+  // only beside a profile, as for an agent.
+  function requireProviderWithoutProfile(
+    value: { profileId?: string; provider?: string },
+    ctx: z.RefinementCtx,
+  ): void {
+    if (!value.provider && !value.profileId)
+      ctx.addIssue({
+        code: "custom",
+        path: ["provider"],
+        message:
+          "provider is required as provider/model, for example codex/gpt-5.4, unless you pass profileId",
+      });
+    requireModelWithoutProfile(value, ctx);
+  }
   const createAgentInputSchema =
     scope === "agent"
       ? z.object(agentToAgentInputSchema).passthrough().superRefine(requireModelWithoutProfile)
-      : z.object(canonicalTopLevelInputSchema).passthrough();
+      : z
+          .object(canonicalTopLevelInputSchema)
+          .passthrough()
+          .superRefine(requireProviderWithoutProfile);
   const agentToAgentCreateAgentArgsSchema = z
     .object(agentToAgentInputSchema)
     .strict()
@@ -1692,10 +1714,14 @@ function createToolCatalog(
     .object(legacyAgentToAgentInputSchema)
     .strict()
     .superRefine(requireModelWithoutProfile);
-  const canonicalTopLevelCreateAgentArgsSchema = z.object(canonicalTopLevelInputSchema).strict();
+  const canonicalTopLevelCreateAgentArgsSchema = z
+    .object(canonicalTopLevelInputSchema)
+    .strict()
+    .superRefine(requireProviderWithoutProfile);
   const legacyTopLevelCreateAgentArgsSchema = z
     .object(legacyTopLevelCreateAgentInputSchema)
-    .strict();
+    .strict()
+    .superRefine(requireProviderWithoutProfile);
   const commonSendAgentPromptInputSchema = {
     activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
       "Steer joins the turn and may queue for agents. Interrupt replaces it. Agents default to steer, others to interrupt.",
