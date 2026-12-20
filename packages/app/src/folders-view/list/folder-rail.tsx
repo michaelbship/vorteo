@@ -32,14 +32,16 @@ const FolderRailItem = memo(function FolderRailItem({
 }) {
   const select = useCallback(() => onSelect(entry.folderId), [entry.folderId, onSelect]);
   const { placeKey } = entry;
+  // A place whose name is not known yet would draw an empty initial; the folder icon says more.
+  const showsPlace = placeKey !== null && placeName.trim() !== "";
   const icon = useMemo(
     () =>
-      placeKey === null ? (
-        <SidebarFolderIcon />
-      ) : (
+      showsPlace && placeKey !== null ? (
         <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={16} />
+      ) : (
+        <SidebarFolderIcon />
       ),
-    [placeKey, placeName],
+    [showsPlace, placeKey, placeName],
   );
   return (
     <Tooltip enabledOnMobile={false}>
