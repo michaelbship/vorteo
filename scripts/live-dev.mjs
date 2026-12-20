@@ -628,8 +628,8 @@ function realignLocked(paths, oldHead, mainSha, log) {
 
 /**
  * Merges only when Git can do it without conflicts, checked first in memory, so conflict
- * markers never reach the watched tree and the owner's tab. Fast-forwards when HEAD is an
- * ancestor of the target so linear updates do not create unnecessary merge commits.
+ * markers never reach the watched tree and the owner's tab. Always creates a merge commit
+ * through the repository hooks so unverified local branches cannot bypass pre-commit checks.
  */
 function mergeLocked(paths, commitish, label, log) {
   requireLiveBranch(paths);
@@ -637,10 +637,7 @@ function mergeLocked(paths, commitish, label, log) {
   requireRestoredMergeBuild(paths);
   const oldHead = git(paths.checkout, ["rev-parse", "HEAD"]);
   const target = git(paths.checkout, ["rev-parse", "--verify", `${commitish}^{commit}`]);
-  if (oldHead === target || isAncestor(paths.checkout, oldHead, target)) {
-    return fastForwardLocked(paths, oldHead, target, label, log);
-  }
-  if (isAncestor(paths.checkout, target, oldHead)) {
+  if (oldHead === target || isAncestor(paths.checkout, target, oldHead)) {
     writeRevision(paths);
     refreshDependencies(paths, log);
     return oldHead;

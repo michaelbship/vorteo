@@ -121,7 +121,7 @@ function makeLiveFixture({ buildMarkerFile = null } = {}) {
   };
 }
 
-test("promote fast-forwards cleanly without creating a merge commit when live/main is an ancestor", () => {
+test("promote preserves the merge hook gate and sync realigns live/main once the branch reaches origin/main", () => {
   const fixture = makeLiveFixture();
   try {
     runGit(fixture.checkout, "checkout", "--quiet", "-b", "feat/linear", fixture.baseSha);
@@ -129,10 +129,16 @@ test("promote fast-forwards cleanly without creating a merge commit when live/ma
     runGit(fixture.checkout, "checkout", "--quiet", "live/main");
 
     const logs = [];
-    const head = promote(fixture.paths, "test-thread", "feat/linear", (line) => logs.push(line));
-    assert.equal(head, branchTip);
-    assert.equal(runGit(fixture.checkout, "rev-parse", "HEAD"), branchTip);
-    assert.equal(runGit(fixture.checkout, "rev-list", "--merges", `${fixture.baseSha}..HEAD`), "");
+    const promotedHead = promote(fixture.paths, "test-thread", "feat/linear", (line) =>
+      logs.push(line),
+    );
+    // promote keeps a real merge commit so repository pre-commit hooks always run on local branches.
+    assert.notEqual(promotedHead, branchTip);
+    assert.equal(runGit(fixture.checkout, "rev-parse", "HEAD"), promotedHead);
+    assert.equal(
+      runGit(fixture.checkout, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").length,
+      3,
+    );
 
     const revision = JSON.parse(
       readFileSync(
@@ -140,13 +146,28 @@ test("promote fast-forwards cleanly without creating a merge commit when live/ma
         "utf8",
       ),
     );
-    assert.equal(revision.head, branchTip);
+    assert.equal(revision.head, promotedHead);
 
-    // Repeating promote on the same commit is a clean no-op.
+    // Repeating promote on the already-merged branch is a clean no-op.
     assert.equal(
       promote(fixture.paths, "test-thread", "feat/linear", (line) => logs.push(line)),
-      branchTip,
+      promotedHead,
     );
+
+    // Once the promoted change lands on origin/main (even under a new commit hash), sync realigns
+    // live/main back onto origin/main with a backup ref and aheadOfMain === 0.
+    const mainSha = fixture.commitFile(fixture.origin, "app.txt", "linear\n", "PR merge of linear");
+    const syncedHead = sync(fixture.paths, "test-thread", (line) => logs.push(line));
+    assert.equal(syncedHead, mainSha);
+    assert.equal(runGit(fixture.checkout, "rev-parse", "HEAD"), mainSha);
+    assert.equal(status(fixture.paths).aheadOfMain, 0);
+    const backupRefs = runGit(
+      fixture.checkout,
+      "for-each-ref",
+      "--format=%(objectname)",
+      "refs/vorteo/live-sync-backups/",
+    );
+    assert.equal(backupRefs, promotedHead);
   } finally {
     fixture.cleanup();
   }
