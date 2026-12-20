@@ -125,6 +125,30 @@ async function createEscalationFixture(options?: {
   return { root, storage, manager, previews, notifications, queuedAnswers, toolFor };
 }
 
+function waitForOwnerQuestion(manager: AgentManager, questionId: string): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  manager.setQuestionAskedCallback(({ question }) => {
+    if (question.id === questionId) resolve();
+  });
+  return promise;
+}
+
+function waitForSupervisorQuestion(
+  manager: AgentManager,
+  notifications: SupervisorQuestionNotification[],
+  questionId: string,
+  supervisorId: string,
+): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  manager.setQuestionEscalationNotifier((notification) => {
+    notifications.push(notification);
+    if (notification.questionId === questionId && notification.recipientId === supervisorId) {
+      resolve();
+    }
+  });
+  return promise;
+}
+
 test("solo thread with no supervisor goes straight to owner inbox immediately", async () => {
   const { root, manager, notifications } = await createEscalationFixture();
   const solo = await manager.createAgent(
@@ -325,7 +349,12 @@ test("supervisor resolves child question directly and wakes helper with zero own
 });
 
 test("stall timeout auto-advances and archiving a supervisor immediately promotes to owner", async () => {
-  const { root, manager, notifications } = await createEscalationFixture({ timeoutMs: 40 });
+  const hopTimeoutMs = 40;
+  let now = Date.now();
+  const { root, manager, notifications } = await createEscalationFixture({
+    timeoutMs: hopTimeoutMs,
+    now: () => now,
+  });
   const topSupervisor = await manager.createAgent(
     { provider: "codex", cwd: root, title: "Coordinator" },
     undefined,
@@ -350,7 +379,13 @@ test("stall timeout auto-advances and archiving a supervisor immediately promote
     },
   );
   const qid = randomUUID();
-  await manager.mutateQuestions(helper.id, {
+  const supervisorNotified = waitForSupervisorQuestion(
+    manager,
+    notifications,
+    qid,
+    topSupervisor.id,
+  );
+  const asked = await manager.mutateQuestions(helper.id, {
     operation: "ask",
     id: qid,
     question: "Stall test question?",
@@ -358,11 +393,14 @@ test("stall timeout auto-advances and archiving a supervisor immediately promote
     recommendedDefault: "Proceed",
   });
 
-  // Wait for midSupervisor stall timeout -> auto-advances to topSupervisor.
-  await vi.waitFor(() => {
-    const q = manager.getAgent(helper.id)?.questions?.find((item) => item.id === qid);
-    expect(q?.reviewerAgentId).toBe(topSupervisor.id);
-  });
+  // Expire only the middle supervisor's deadline before archiving the top supervisor.
+  const question = asked.find((item) => item.id === qid);
+  if (!question) throw new Error("The supervisor question was not saved.");
+  now = Date.parse(question.reviewerAssignedAt ?? question.askedAt) + hopTimeoutMs;
+  await supervisorNotified;
+  expect(manager.getAgent(helper.id)?.questions?.find((q) => q.id === qid)?.reviewerAgentId).toBe(
+    topSupervisor.id,
+  );
   expect(notifications.some((n) => n.recipientId === topSupervisor.id)).toBe(true);
 
   // Archive topSupervisor -> immediately promotes to owner!
@@ -886,6 +924,12 @@ test("transient escalation write failure retries with bounded backoff without re
   });
 
   const qid = randomUUID();
+  const supervisorNotified = waitForSupervisorQuestion(
+    manager,
+    notifications,
+    qid,
+    topSupervisor.id,
+  );
   await manager.mutateQuestions(helper.id, {
     operation: "ask",
     id: qid,
@@ -894,13 +938,8 @@ test("transient escalation write failure retries with bounded backoff without re
     recommendedDefault: "Retry",
   });
 
-  // Wait for first timeout attempt (fails once) + bounded retry (succeeds to topSupervisor).
-  await vi.waitFor(() => {
-    const q = manager.getAgent(helper.id)?.questions?.find((item) => item.id === qid);
-    expect(q?.reviewerAgentId).toBe(topSupervisor.id);
-  });
+  await supervisorNotified;
   expect(failures).toBe(1);
-  // Top supervisor notified exactly once — no double notification.
   expect(
     notifications.filter((n) => n.recipientId === topSupervisor.id && n.questionId === qid),
   ).toHaveLength(1);
@@ -955,6 +994,7 @@ test("synchronous notification failure followed by a failed fallback write binds
   });
 
   const qid = randomUUID();
+  const ownerNotified = waitForOwnerQuestion(manager, qid);
   await manager.mutateQuestions(helper.id, {
     operation: "ask",
     id: qid,
@@ -963,11 +1003,10 @@ test("synchronous notification failure followed by a failed fallback write binds
     recommendedDefault: "Escalate",
   });
 
-  await vi.waitFor(() => {
-    const q = manager.getAgent(helper.id)?.questions?.find((item) => item.id === qid);
-    expect(q?.audience).toBe("owner");
-    expect(q?.reviewerAgentId).toBeUndefined();
-  });
+  await ownerNotified;
+  const question = manager.getAgent(helper.id)?.questions?.find((item) => item.id === qid);
+  expect(question?.audience).toBe("owner");
+  expect(question?.reviewerAgentId).toBeUndefined();
   expect(topNotifyCalls).toBe(1);
   expect(fallbackFailures).toBe(1);
   expect(
@@ -996,6 +1035,7 @@ test("async supervisor notification failure schedules reviewer-bound retry when 
   );
 
   const qid = randomUUID();
+  const ownerNotified = waitForOwnerQuestion(manager, qid);
   await manager.mutateQuestions(worker.id, {
     operation: "ask",
     id: qid,
@@ -1021,11 +1061,10 @@ test("async supervisor notification failure schedules reviewer-bound retry when 
   expect(fallbackFailures).toBe(1);
 
   // Bounded 20ms retry promotes to owner promptly (well before the 10-minute normal timeout).
-  await vi.waitFor(() => {
-    const q = manager.getAgent(worker.id)?.questions?.find((item) => item.id === qid);
-    expect(q?.audience).toBe("owner");
-    expect(q?.reviewerAgentId).toBeUndefined();
-  });
+  await ownerNotified;
+  const question = manager.getAgent(worker.id)?.questions?.find((item) => item.id === qid);
+  expect(question?.audience).toBe("owner");
+  expect(question?.reviewerAgentId).toBeUndefined();
 });
 
 test("bypasses supervisor interception for owner-engaged threads, auto-extract, option media, and explicit audience: owner", async () => {
@@ -1298,15 +1337,13 @@ test("mid-flight quota hold, turn failure, and supervisor turn completion withou
   );
 
   // 2) Once dispatched, finishing a turn without calling resolve/escalate auto-promotes immediately!
+  const ownerNotified1 = waitForOwnerQuestion(manager, q1);
   manager.markSupervisorQuestionDispatched(worker.id, q1, supervisor.id);
   for await (const _ of manager.streamAgent(supervisor.id, "Prose reply forgetting tool call")) {
     // consume stream
   }
-  await vi.waitFor(() => {
-    expect(manager.getAgent(worker.id)?.questions?.find((q) => q.id === q1)?.audience).toBe(
-      "owner",
-    );
-  });
+  await ownerNotified1;
+  expect(manager.getAgent(worker.id)?.questions?.find((q) => q.id === q1)?.audience).toBe("owner");
 
   // 3) Mid-flight turn failure (lifecycle = error) immediately promotes without waiting for timeout.
   const q2 = randomUUID();
@@ -1317,14 +1354,12 @@ test("mid-flight quota hold, turn failure, and supervisor turn completion withou
     why: "Supervisor crashes mid-triage.",
     recommendedDefault: "Yes",
   });
+  const ownerNotified2 = waitForOwnerQuestion(manager, q2);
   for await (const _ of manager.streamAgent(supervisor.id, "emit a turn failure")) {
     // consume stream
   }
-  await vi.waitFor(() => {
-    expect(manager.getAgent(worker.id)?.questions?.find((q) => q.id === q2)?.audience).toBe(
-      "owner",
-    );
-  });
+  await ownerNotified2;
+  expect(manager.getAgent(worker.id)?.questions?.find((q) => q.id === q2)?.audience).toBe("owner");
 
   // 4) Mid-flight usage limit stop (usageLimitHold) immediately promotes without waiting for timeout.
   const supervisor2 = await manager.createAgent(
@@ -1349,14 +1384,12 @@ test("mid-flight quota hold, turn failure, and supervisor turn completion withou
     why: "Supervisor hits usage limit mid-triage.",
     recommendedDefault: "Yes",
   });
+  const ownerNotified3 = waitForOwnerQuestion(manager, q3);
   for await (const _ of manager.streamAgent(supervisor2.id, "emit a usage limit stop")) {
     // consume stream
   }
-  await vi.waitFor(() => {
-    expect(manager.getAgent(worker2.id)?.questions?.find((q) => q.id === q3)?.audience).toBe(
-      "owner",
-    );
-  });
+  await ownerNotified3;
+  expect(manager.getAgent(worker2.id)?.questions?.find((q) => q.id === q3)?.audience).toBe("owner");
 });
 
 test("hard total wait cap skips extra hops, startup restore re-notifies live supervisor, and coarse fallback retry prevents orphaning", async () => {
@@ -1403,6 +1436,7 @@ test("hard total wait cap skips extra hops, startup restore re-notifies live sup
   });
 
   const qCap = randomUUID();
+  const ownerNotified = waitForOwnerQuestion(manager, qCap);
   await manager.mutateQuestions(helper.id, {
     operation: "ask",
     id: qCap,
@@ -1410,12 +1444,9 @@ test("hard total wait cap skips extra hops, startup restore re-notifies live sup
     why: "Must never orphan in triageQuestions.",
     recommendedDefault: "Proceed",
   });
-  await vi.waitFor(
-    () => {
-      const q = manager.getAgent(helper.id)?.questions?.find((item) => item.id === qCap);
-      expect(q?.audience).toBe("owner");
-    },
-    { timeout: 5_000 },
+  await ownerNotified;
+  expect(manager.getAgent(helper.id)?.questions?.find((q) => q.id === qCap)?.audience).toBe(
+    "owner",
   );
   expect(failuresRemaining).toBe(0);
   escalateSpy.mockRestore();

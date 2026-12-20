@@ -246,7 +246,7 @@ export function createQuestionTools(
     {
       name: "update_questions",
       title: "Ask or revise a question for the owner",
-      description: "Ask all questions here. Resolve or escalate reviews.",
+      description: "Use for every question, including non-blocking questions.",
       inputSchema: UpdateQuestionsToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

@@ -49,6 +49,7 @@ const SVG_BYTES = Buffer.from(
 let root: string;
 let previewsStore: PreviewStore;
 let previews: PreviewsService;
+let flushManagerHarness: (() => Promise<void>) | undefined;
 
 async function writeUpload(uploadId: string, fileName: string, bytes: Buffer) {
   const dir = path.join(root, "uploads", uploadId);
@@ -78,7 +79,12 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  try {
+    await flushManagerHarness?.();
+  } finally {
+    flushManagerHarness = undefined;
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 describe("raster image MIME detection and freezing", () => {
@@ -346,6 +352,12 @@ describe("question model, MCP get_questions, queue delivery, and active-turn ste
       registry: storage,
       logger,
     });
+    flushManagerHarness = async () => {
+      manager.prepareForShutdown();
+      await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+      await manager.flushForShutdown();
+      await storage.flush();
+    };
     manager.previews = previews;
     const queueStore = new MessageQueueStore(path.join(root, "queue"));
     const queueAttachments = new QueueAttachmentStore(root);
