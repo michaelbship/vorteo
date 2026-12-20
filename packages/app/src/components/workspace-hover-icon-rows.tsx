@@ -1,5 +1,8 @@
+import type { WorkspaceQuotaHold } from "@getpaseo/protocol/usage-limit";
 import type { ReactNode } from "react";
 import { StatusKey } from "@/components/sidebar/status-key";
+import { useQuotaHoldSummary } from "@/usage-limit/use-quota-hold-summary";
+import { useSessionStore } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -90,12 +93,21 @@ function IconLegendRow({
 function StatusIconRow({
   state,
   reviewTasks,
+  serverId,
+  quotaHold,
 }: {
   state: SidebarStatusKeyState;
   reviewTasks: readonly TodoEntry[];
+  serverId: string;
+  quotaHold?: WorkspaceQuotaHold | null;
 }) {
   const { t } = useTranslation();
   const label = agentStateWord(state, t);
+  const quotaSummary = useQuotaHoldSummary({
+    serverId,
+    quotaHold,
+    enabled: state === "quota_held",
+  });
 
   if (state === "running") {
     return (
@@ -125,6 +137,21 @@ function StatusIconRow({
     return (
       <IconLegendRow label={reviewLabel} testID="hover-card-icon-status-review">
         <StatusMark state="waiting" surface="popover" />
+      </IconLegendRow>
+    );
+  }
+  // A held workspace names the account that ran out and when it resets, as its threads do.
+  if (state === "quota_held" && quotaSummary) {
+    return (
+      <IconLegendRow label={quotaSummary.description} testID="hover-card-icon-status-quota-held">
+        <StatusMark state="quota_held" surface="popover" />
+      </IconLegendRow>
+    );
+  }
+  if (state === "quota_held") {
+    return (
+      <IconLegendRow label={label} testID="hover-card-icon-status-quota-held">
+        <StatusMark state="quota_held" surface="popover" />
       </IconLegendRow>
     );
   }
@@ -341,10 +368,23 @@ export function WorkspaceHoverIconRows({
     bucket: loading ? "running" : workspace.statusBucket,
   });
   // A row shown with its project icon reports the workspace's own status, without the wait.
-  const current = showProjectIcon && state === "waiting" ? workspace.statusBucket : state;
+  const shown = showProjectIcon && state === "waiting" ? workspace.statusBucket : state;
+  // The row draws the held clock from the Host's report before threads load; the card follows it.
+  const current = shown === "done" && workspace.usageLimitHeld ? "quota_held" : shown;
+  // The sidebar entry carries only whether it is held; the Host's hold names the account.
+  const quotaHold = useSessionStore(
+    (session) =>
+      session.sessions[workspace.serverId]?.workspaces.get(workspace.workspaceId)?.quotaHold ??
+      null,
+  );
   return (
     <>
-      <StatusIconRow state={current} reviewTasks={reviewTasks} />
+      <StatusIconRow
+        state={current}
+        reviewTasks={reviewTasks}
+        serverId={workspace.serverId}
+        quotaHold={quotaHold}
+      />
       {showThreadFold ? <ThreadFoldIconRow workspace={workspace} /> : null}
       {showPinMarker ? (
         <IconLegendRow label="Pinned" testID="hover-card-icon-pinned">
