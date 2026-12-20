@@ -2007,4 +2007,27 @@ describe("archiveByScope preview broker cleanup", () => {
     expect(events).toEqual(["join:start", "join:done", "assertEmpty"]);
     expect(deps.activeWorkspaces.map((workspace) => workspace.workspaceId)).toEqual([workspaceId]);
   });
+
+  test("refuses a request carrying both assertEmpty and assertNoThreads before anything changes", async () => {
+    const workspaceId = "wks_checks_conflict";
+    const deps = createArchiveDeps({
+      paseoHome: "/tmp/paseo-checks-conflict",
+      activeWorkspaces: [
+        { workspaceId, cwd: "/tmp/paseo-checks-conflict/repo", kind: "local_checkout" },
+      ],
+    });
+    const markWorkspaceArchiving = vi.fn();
+    deps.markWorkspaceArchiving = markWorkspaceArchiving;
+
+    await expect(
+      archiveByScope(deps, {
+        scope: { kind: "workspace", workspaceId },
+        requestId: "req-checks-conflict",
+        assertEmpty: async () => {},
+        assertNoThreads: async () => {},
+      }),
+    ).rejects.toMatchObject({ code: "archive_checks_conflict" });
+    expect(markWorkspaceArchiving).not.toHaveBeenCalled();
+    expect(deps.activeWorkspaces.map((workspace) => workspace.workspaceId)).toEqual([workspaceId]);
+  });
 });

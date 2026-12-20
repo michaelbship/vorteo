@@ -485,6 +485,7 @@ import {
 import {
   archiveByScope,
   assertNoUnarchivedThreads,
+  WorkspaceEmptyCheckUnavailableError,
   WorkspaceNotEmptyError,
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
@@ -12788,9 +12789,7 @@ export class Session {
       if (requireEmpty) {
         // The check is atomic only under the record's lifecycle lock; refuse without one.
         if (!this.workspaceLock) {
-          throw new Error(
-            "This daemon cannot check that the workspace is empty while archiving it, so nothing was archived.",
-          );
+          throw new WorkspaceEmptyCheckUnavailableError(existing.workspaceId);
         }
         // Refuse before setup is stopped; the same check repeats inside the lock below.
         await assertNoUnarchivedThreads(this.agentStorage, existing.workspaceId);
@@ -12847,10 +12846,21 @@ export class Session {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to archive workspace";
-      this.sessionLogger.error(
-        { err: error, workspaceId: request.workspaceId },
-        "Failed to archive workspace",
-      );
+      if (
+        error instanceof WorkspaceNotEmptyError ||
+        error instanceof WorkspaceEmptyCheckUnavailableError
+      ) {
+        // An expected refusal, not a failure.
+        this.sessionLogger.info(
+          { workspaceId: request.workspaceId, reason: error.code },
+          "Workspace archive refused",
+        );
+      } else {
+        this.sessionLogger.error(
+          { err: error, workspaceId: request.workspaceId },
+          "Failed to archive workspace",
+        );
+      }
       this.emit({
         type: "archive_workspace_response",
         payload: {
