@@ -42,7 +42,9 @@ import { DiffStat } from "@/components/diff-stat";
 import { aggregateProjectTasks, type ProjectTaskSummary } from "./sidebar/project-task-summary";
 import { WorkspaceThreadFoldToggle, WorkspaceThreadLines } from "./sidebar/workspace-thread-rows";
 import { useVortonTouch, VORTON_ACTION_SLOT } from "@/vorton-touch";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import {
   View,
   Text,
@@ -1302,6 +1304,8 @@ function ProjectHeaderRow({
   const [isPressed, setIsPressed] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const touch = useVortonTouch();
+  // Thread rows as marks also fade a long project name at its edge instead of an ellipsis.
+  const fadeTitle = useLayoutSetting("sidebarRows") === "mark";
   const isMobileBreakpoint = useIsCompactFormFactor();
   const localDaemonServerId = useLocalDaemonServerId();
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
@@ -1392,9 +1396,19 @@ function ProjectHeaderRow({
       />
 
       <View style={styles.projectTitleGroup}>
-        <Text style={projectTitleStyle(calm)} numberOfLines={1}>
-          {displayName}
-        </Text>
+        {fadeTitle ? (
+          <FadingSingleLineText
+            containerStyle={styles.projectTitleClip}
+            style={projectTitleStyle(calm)}
+            testID={`sidebar-project-title-${project.viewKey}`}
+          >
+            {displayName}
+          </FadingSingleLineText>
+        ) : (
+          <Text style={projectTitleStyle(calm)} numberOfLines={1}>
+            {displayName}
+          </Text>
+        )}
       </View>
     </View>
   );
@@ -4186,6 +4200,10 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   calmTitle: { color: theme.colors.foregroundExtraMuted },
+  projectTitleClip: {
+    flex: 1,
+    minWidth: 0,
+  },
   calmTrailing: {
     opacity: SIDEBAR_CALM_OPACITY,
     _web: { "_has(:focus-visible)": { opacity: 1 } },

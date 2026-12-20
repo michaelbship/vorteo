@@ -49,6 +49,8 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
 import { StatusMark } from "@/components/status-mark";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { WorkspaceLabelChip } from "@/workspace-labels/chip";
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
@@ -297,14 +299,19 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   const layout = useSidebarWorkspaceBudget()?.layout;
   const titleWidth = layout?.titleWidth ?? 48;
   const titleGap = layout && inlineUnistylesStyle({ gap: layout.titleGap });
+  // Thread rows as marks also fade a long Space name at its edge instead of an ellipsis.
+  const fadeTitle = useLayoutSetting("sidebarRows") === "mark";
+  const workspaceBranchTitleClipStyle = useMemo(
+    () => [styles.workspaceBranchTitleClip, inlineUnistylesStyle({ minWidth: titleWidth })],
+    [titleWidth],
+  );
   const workspaceBranchTextStyle = useMemo(
     () => [
       styles.workspaceBranchText,
-      inlineUnistylesStyle({ minWidth: titleWidth }),
       isCreating && styles.workspaceBranchTextCreating,
       calm && styles.managedText,
     ],
-    [isCreating, calm, titleWidth],
+    [isCreating, calm],
   );
 
   return (
@@ -338,9 +345,22 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
           )}
           <View style={styles.workspaceContentColumn}>
             <View style={[styles.workspaceTitleRow, styles.alignedRow, titleGap]}>
-              <Text style={workspaceBranchTextStyle} numberOfLines={1}>
-                {workspaceLabel}
-              </Text>
+              {fadeTitle ? (
+                <FadingSingleLineText
+                  containerStyle={workspaceBranchTitleClipStyle}
+                  style={[workspaceBranchTitleClipStyle, workspaceBranchTextStyle]}
+                  testID={`sidebar-workspace-title-${workspace.workspaceKey}`}
+                >
+                  {workspaceLabel}
+                </FadingSingleLineText>
+              ) : (
+                <Text
+                  style={[workspaceBranchTitleClipStyle, workspaceBranchTextStyle]}
+                  numberOfLines={1}
+                >
+                  {workspaceLabel}
+                </Text>
+              )}
               <View style={[sidebarWorkspaceRowStyles.rowRight, styles.alignedActions]}>
                 {children}
               </View>
@@ -759,16 +779,20 @@ const styles = StyleSheet.create((theme) => ({
   workspaceStatusRing: {
     transform: [{ scale: 0.8 }],
   },
+  // The Space title's share of its row. The text always carries it, since native draws the fading
+  // title as plain text; on web the fading title's clip carries it too.
+  workspaceBranchTitleClip: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: "auto",
+    minWidth: 0,
+  },
   workspaceBranchText: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: "400",
     lineHeight: TITLE_LINE_HEIGHT,
     opacity: 0.76,
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: "auto",
-    minWidth: 0,
   },
   workspaceBranchTextCreating: {
     opacity: 0.92,
