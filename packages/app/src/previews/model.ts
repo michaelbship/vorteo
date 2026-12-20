@@ -151,48 +151,6 @@ export function matchLivePreview<S extends LiveLinkScript>(
   return found;
 }
 
-type ServiceScript = LiveLinkScript & {
-  lifecycle?: string | null;
-  preview?: { origin?: string | null; state?: string; restart?: { status: string } | null };
-};
-
-/** A port or published link alone never grants permission to embed a page. */
-export function privateServiceUrl(
-  url: string | undefined,
-  workspaceId: string | null | undefined,
-  workspaces: Iterable<{ id: string; scripts: readonly ServiceScript[] }> | undefined,
-  appOrigin: string,
-): string | null {
-  if (!url || !workspaceId || !workspaces) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (
-    parsed.protocol !== "https:" ||
-    !parsed.hostname.endsWith(".ts.net") ||
-    parsed.username ||
-    parsed.password ||
-    parsed.origin === appOrigin
-  )
-    return null;
-  const match = matchLivePreview(
-    url,
-    Array.from(workspaces, ({ id, scripts }) => ({ workspaceId: id, scripts })),
-  );
-  if (
-    match?.workspaceId !== workspaceId ||
-    match.script.lifecycle !== "running" ||
-    match.script.preview?.state !== "ready" ||
-    match.script.preview.restart?.status === "starting" ||
-    match.script.preview.restart?.status === "stopping"
-  )
-    return null;
-  return parsed.href;
-}
-
 // ---- Daemon HTTP routes ----------------------------------------------------------------
 
 function route(base: string, path: string): string {

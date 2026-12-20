@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -9,7 +10,7 @@ import { z } from "zod";
  * account as connected while every new agent on it failed (2026-11-12).
  */
 const REFRESH_REJECTED =
-  /access token could not be refreshed|refresh token (has expired|was already used|has been revoked|is (no longer )?valid)/i;
+  /access token could not be refreshed|refresh token (has expired|was already used|has been revoked|is (no longer valid|not valid|invalid))/i;
 
 /** Lives beside the Host-owned sign-in journal; holds file metadata only, never a credential. */
 const MARKER = join(".vorteo-signin", "refresh-rejected.json");
@@ -40,6 +41,20 @@ export async function readCodexAuthGeneration(
 
 function sameGeneration(a: CodexAuthGeneration, b: CodexAuthGeneration): boolean {
   return a.authMtimeMs === b.authMtimeMs && a.authSize === b.authSize;
+}
+
+/**
+ * Whether `<codexHome>/auth.json` still holds the sign-in `generation`, captured when a turn
+ * started. Synchronous, so a failing turn can be judged in the same tick that reports it: once a
+ * newer sign-in replaced the file, the turn's refusal describes a sign-in that is already gone.
+ */
+export function codexSignInUnchanged(codexHome: string, generation: CodexAuthGeneration): boolean {
+  try {
+    const auth = statSync(join(codexHome, "auth.json"));
+    return sameGeneration({ authMtimeMs: auth.mtimeMs, authSize: auth.size }, generation);
+  } catch {
+    return false;
+  }
 }
 
 /**

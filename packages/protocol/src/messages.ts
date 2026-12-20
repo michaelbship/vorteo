@@ -5230,6 +5230,9 @@ export const ServerInfoStatusPayloadSchema = z
         heavyJobStatus: z.boolean().optional(),
         // COMPAT(usageLimitResume): added 2026-10-22; gate the usage-limit resume controls.
         usageLimitResume: z.boolean().optional(),
+        // COMPAT(signedOutAccountHold): added 2026-12-19, remove gate after 2027-06-19; the daemon holds a
+        // signed-out account's threads and marks its usage reading with `signedOutSince`.
+        signedOutAccountHold: z.boolean().optional(),
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06; usage windows may carry `forecast`.
         providerUsageForecast: z.boolean().optional(),
         coordinatorBootstrapReview: z.boolean().optional(),
@@ -8502,6 +8505,10 @@ export const ProviderUsageSchema = z.object({
   authRecovery: z
     .object({ instructions: z.string(), method: z.literal("device_code").optional() })
     .optional(),
+  // COMPAT(signedOutAccountHold): added 2026-12-19. When the daemon began holding this account's
+  // queues, schedules and worker launches because its sign-in died. Omitted while nothing is held,
+  // including after a single refused usage check, and by daemons that predate the hold.
+  signedOutSince: z.string().optional(),
   // No credentials exist for this account, so it cannot start agents until someone signs in.
   // Omitted when credentials exist or the daemon predates the field.
   credentialsMissing: z.boolean().optional(),

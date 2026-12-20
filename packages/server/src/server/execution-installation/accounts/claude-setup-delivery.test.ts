@@ -80,10 +80,13 @@ test("reports changed only on first apply, recovery from pending, or new revisio
   const f = fixture();
   const first = await f.service.applyWithResult(delivery);
   expect(first.changed).toBe(true);
+  expect(first.replaced).toBe(true);
   expect(first.receipt.phase).toBe("applied");
 
   const replay = await f.service.applyWithResult(delivery);
   expect(replay.changed).toBe(false);
+  // The same token again is not the owner signing in again.
+  expect(replay.replaced).toBe(false);
   expect(replay.receipt).toEqual(first.receipt);
 
   // Failing mid-write leaves a pending receipt; retrying that same revision must report changed.
@@ -109,4 +112,17 @@ test("reports changed only on first apply, recovery from pending, or new revisio
     credential: null,
   });
   expect(withdrawnReplay.changed).toBe(false);
+
+  // Only a token arriving where another, or none, was applied means the owner signed in again.
+  // A removal and a policy change carrying the same token do not.
+  expect(recovered.replaced).toBe(false);
+  const reconnected = await f.service.applyWithResult({ ...delivery, revision: 3 });
+  expect(reconnected.replaced).toBe(true);
+  const policyChange = await f.service.applyWithResult({
+    ...delivery,
+    revision: 4,
+    policyRevision: delivery.policyRevision + 1,
+  });
+  expect(policyChange.changed).toBe(true);
+  expect(policyChange.replaced).toBe(false);
 });

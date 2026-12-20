@@ -72,9 +72,12 @@ export function SidebarPopoverSurface({
   title,
   sheetTrailing,
   testID,
+  size,
   children,
 }: {
   section: SidebarSection;
+  /** Overrides the plugin popover's default limits; the viewport still caps them. */
+  size?: { minWidth?: number; maxWidth?: number; maxHeight?: number };
   /** The bottom sheet's title. */
   title: string;
   /** Controls on the right of the bottom sheet's title. */
@@ -91,6 +94,7 @@ export function SidebarPopoverSurface({
       align={placement.align}
       offset={8}
       testID={testID}
+      {...size}
     >
       {children}
     </PluginPopoverSurface>

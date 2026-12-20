@@ -65,6 +65,8 @@ import { ProviderUsageService } from "../../../services/quota-fetcher/service.js
 
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 
+import { SignedOutAccounts } from "../sign-in/signed-out-accounts.js";
+
 const logger = createTestLogger();
 
 function createRealAgentManager(storage: AgentStorage): AgentManager {
@@ -224,6 +226,7 @@ test("MCP quota admission preserves log and throw failure modes", async () => {
           createAgent: vi.fn(async () => snapshot),
           getAgent: vi.fn(() => snapshot),
           checkQuotaReserveLaunch: vi.fn(async () => {}),
+          isAccountSignedOut: vi.fn(() => false),
           prepareQuotaReserveAdmission,
           streamAgent,
         } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
@@ -363,6 +366,7 @@ test("mcp create accepts provider-only internal input and leaves model undefined
     agentManager: {
       createAgent,
       getAgent: vi.fn(() => snapshot),
+      isAccountSignedOut: vi.fn(() => false),
     } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
     agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
     logger: createTestLogger(),
@@ -764,6 +768,7 @@ test.each([undefined, "agent"] as const)(
         hasInFlightRun: vi.fn(() => false),
         reloadStalePluginSession: vi.fn(async () => {}),
         streamAgent,
+        isAccountSignedOut: vi.fn(() => false),
         waitForAgentRunStart: vi.fn(async () => undefined),
       } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
       agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
@@ -860,6 +865,57 @@ test("top-level MCP creation records canonical agent origin without inventing a 
     expect(created.snapshot.labels).not.toHaveProperty(PARENT_AGENT_ID_LABEL);
     expect(await new TaskOwnerEvidenceStore(workdir).list(created.snapshot.id)).toEqual([]);
     expect(agentManager.listAgents()).toHaveLength(1);
+  } finally {
+    await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
+  }
+});
+
+// A worker launched onto a dead sign-in would only fail and burn a turn, so nothing is created.
+test("a worker cannot start on a signed-out account, while the owner still can", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "signed-out-launch-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const agentManager = createRealAgentManager(storage);
+  const signedOut = new SignedOutAccounts({ file: null, logger });
+  signedOut.reportTurnFailure("codex", "earlier-thread", null);
+  agentManager.setSignedOutAccounts(signedOut);
+  const dependencies = {
+    agentManager,
+    agentStorage: storage,
+    logger,
+    providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+  };
+  const session = {
+    kind: "session" as const,
+    config: { provider: "codex", cwd: workdir },
+    workspaceId: "signed-out-workspace",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+    initialPrompt: "Carry on",
+  };
+  try {
+    await expect(
+      createAgentCommand(dependencies, {
+        kind: "mcp",
+        provider: "codex",
+        title: "Worker on a dead sign-in",
+        cwd: workdir,
+        workspaceId: "signed-out-workspace",
+        initialPrompt: "Do the work",
+        background: false,
+        notifyOnFinish: false,
+      }),
+    ).rejects.toMatchObject({ code: "signed-out" });
+    // A Factory runner launches through the session path and says an agent asked.
+    await expect(
+      createAgentCommand(dependencies, { ...session, origin: "agent" }),
+    ).rejects.toMatchObject({ code: "signed-out" });
+    expect(agentManager.listAgents()).toEqual([]);
+    expect(await storage.list()).toEqual([]);
+
+    // The owner may be starting the very thread they will sign in from.
+    const owned = await createAgentCommand(dependencies, session);
+    expect(owned.initialPromptStarted).toBe(true);
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
   }

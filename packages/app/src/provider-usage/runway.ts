@@ -335,20 +335,24 @@ function resetChanges(before: Probe, after: Probe): boolean {
 }
 
 /**
- * Local midnights inside the horizon, for the shared day axis. Each day is labeled at its
- * middle so the name sits over the day it names; a partial day at either end may fall outside.
+ * Local midnights on a lane of `horizonMs` whose now sits at `origin`, as fractions of the lane.
+ * Each day is labeled at its middle so the name sits over the day it names; a partial day at
+ * either end may fall outside. A lane that starts before now also gets the day already under
+ * way at its left edge, with `at` at or below zero: it has a name but no line to draw.
  */
-export function dayTicks(now: number, horizonMs = RUNWAY_HORIZON_MS): DayTick[] {
+export function dayTicks(now: number, horizonMs = RUNWAY_HORIZON_MS, origin = 0): DayTick[] {
   const ticks: DayTick[] = [];
   const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-  const day = new Date(now);
-  day.setHours(24, 0, 0, 0);
-  while (day.getTime() < now + horizonMs) {
+  const begin = now - origin * horizonMs;
+  const day = new Date(begin);
+  // A lane starting at now calls its first, partial day "Now" instead of naming it.
+  day.setHours(origin > 0 ? 0 : 24, 0, 0, 0);
+  while (day.getTime() < begin + horizonMs) {
     const start = day.getTime();
     day.setDate(day.getDate() + 1);
     ticks.push({
-      at: (start - now) / horizonMs,
-      center: ((start + day.getTime()) / 2 - now) / horizonMs,
+      at: (start - begin) / horizonMs,
+      center: ((start + day.getTime()) / 2 - begin) / horizonMs,
       label: weekday.format(start),
     });
   }
@@ -548,92 +552,101 @@ export function runwayLabels(
   });
 }
 
-/** Marks closer than this read as one moment and share a label. */
-const MIN_MARK_GAP = 24;
-/** A label may start this far right of its mark before it stops reading as that mark's. */
-const MAX_LABEL_DRIFT = 80;
-
-/** Where a label goes: its left edge and width in pixels, and the marks it stands for. */
-export interface LaneLabelBox {
-  left: number;
-  width: number;
-  items: number[];
+/**
+ * The nearest thing ahead in a few words, for a row with room to name one: "runs out ~Wed 9 AM",
+ * "back Sun 8:00 AM". Anything after it is in the row's detail.
+ */
+export function runwayNext(
+  account: QuotaAccount,
+  runway: Runway,
+  now: number,
+  timeZone?: string,
+): LaneLabel["parts"][number] | null {
+  return runwayLabels(account, runway, now, timeZone)[0]?.parts[0] ?? null;
 }
 
 /**
- * Places each label under its mark without overlap. A label is centred on its mark and slid
- * inward at the lane's edges. Two that collide first spread apart, the left one ending at its
- * mark and the right one starting at its own. Failing that, the right one moves just past its
- * neighbour when the lane has room, and otherwise the two share one label, joined in order. A
- * label wider than the lane starts at its left edge; the drawing gives a joined one a line per
- * mark instead of truncating it.
+ * Where now sits on the quotas card's lane: the middle, so half the week is recorded behind it
+ * and half is projected ahead. The footer's cells keep now at their left edge.
  */
-export function layoutLaneLabels(
-  items: readonly { x: number; width: number }[],
-  laneWidth: number,
-  { gap = 10, separator = 0 }: { gap?: number; separator?: number } = {},
-): LaneLabelBox[] {
-  type Mode = "centre" | "start" | "end";
-  interface Cluster extends LaneLabelBox {
-    mode: Mode;
+export const LANE_NOW = 0.5;
+
+/** A recorded level behind now. */
+export interface RunwayPastPoint {
+  /** Fraction of the horizon before now, so zero or negative. */
+  at: number;
+  /** Percent left. */
+  level: number;
+}
+
+type Recorded = QuotaWindowRow["history"];
+
+/**
+ * Used percent just before and at `t`. Usage only falls at a reset, so a fall between two
+ * samples is held at the earlier reading and drops at the later one: a step, not a slope.
+ */
+function usedAround(history: Recorded, t: number): { before: number; after: number } | null {
+  if (!history.length || t < history[0]!.at) return null;
+  let index = 0;
+  while (index + 1 < history.length && history[index + 1]!.at <= t) index += 1;
+  const here = history[index]!;
+  if (here.at === t) {
+    const previous = history[index - 1];
+    return {
+      before: previous && here.used < previous.used ? previous.used : here.used,
+      after: here.used,
+    };
   }
-  const place = (cluster: Cluster) => {
-    const marks = cluster.items.map((index) => items[index]!);
-    cluster.width =
-      marks.reduce((sum, mark) => sum + mark.width, 0) + separator * (marks.length - 1);
-    const first = marks[0]!.x;
-    let left = first - cluster.width / 2;
-    if (marks.length > 1) left = first - 2;
-    else if (cluster.mode === "end") left = first - cluster.width + 3;
-    else if (cluster.mode === "start") left = first - 3;
-    cluster.left = Math.max(0, Math.min(laneWidth - cluster.width, left));
-  };
-  const clear = (left: Cluster | undefined, right: Cluster | undefined) =>
-    !left || !right || right.left >= left.left + left.width + gap;
-  const clusters = items
-    .map((_, index): Cluster => ({ left: 0, width: 0, items: [index], mode: "centre" }))
-    .sort((left, right) => items[left.items[0]!]!.x - items[right.items[0]!]!.x);
-  clusters.forEach(place);
-  let index = 1;
-  while (index < clusters.length) {
-    const left = clusters[index - 1]!;
-    const right = clusters[index]!;
-    if (clear(left, right)) {
-      index += 1;
-      continue;
-    }
-    const before = [left.mode, left.left, right.mode, right.left] as const;
-    if (left.items.length === 1) left.mode = "end";
-    if (right.items.length === 1) right.mode = "start";
-    place(left);
-    place(right);
-    if (clear(left, right) && clear(clusters[index - 2], left)) {
-      index += 1;
-      continue;
-    }
-    [left.mode, left.left, right.mode, right.left] = before;
-    // A label with room to its neighbour's right stays whole there rather than joining it,
-    // as long as its own mark is a distinct one and stays near.
-    const pushed = left.left + left.width + gap;
-    const mark = items[right.items[0]!]!.x;
-    const apart = mark - items[left.items[left.items.length - 1]!]!.x >= MIN_MARK_GAP;
-    const near = pushed - mark <= MAX_LABEL_DRIFT;
-    if (right.items.length === 1 && apart && near && pushed + right.width <= laneWidth) {
-      right.left = pushed;
-      index += 1;
-      continue;
-    }
-    clusters.splice(index - 1, 2, {
-      left: 0,
-      width: 0,
-      items: [...left.items, ...right.items],
-      mode: "centre",
-    });
-    place(clusters[index - 1]!);
-    // The joined label is wider, so check it against its left neighbour again.
-    index = Math.max(1, index - 1);
+  const next = history[index + 1];
+  if (!next || next.used < here.used) return { before: here.used, after: here.used };
+  const used = here.used + ((next.used - here.used) * (t - here.at)) / (next.at - here.at);
+  return { before: used, after: used };
+}
+
+/**
+ * What the account had left over the stretch of lane behind now, oldest first, from the usage
+ * the host recorded. Like the projection, the level is the lowest of the windows that stop
+ * ordinary work. It starts where recording does, so a host that has recorded for a day draws a
+ * day, and ends at the present reading so the two halves of the lane meet at now.
+ */
+export function accountPast(
+  account: QuotaAccount,
+  runway: Runway,
+  now: number,
+  horizonMs = RUNWAY_HORIZON_MS,
+  origin = LANE_NOW,
+): RunwayPastPoint[] {
+  const begin = now - origin * horizonMs;
+  const recorded = account.windows
+    .filter((window) => !window.separate && window.history.length > 0)
+    .map((window) => window.history);
+  if (!recorded.length) return [];
+  const times = new Set<number>();
+  for (const history of recorded) {
+    // Recording older than the lane still says what was left where the lane begins.
+    if (history[0]!.at < begin) times.add(begin);
+    for (const point of history) if (point.at >= begin && point.at <= now) times.add(point.at);
   }
-  return clusters.map(({ left, width, items: marks }) => ({ left, width, items: marks }));
+  const points: RunwayPastPoint[] = [];
+  for (const t of [...times].sort((left, right) => left - right)) {
+    let before: number | null = null;
+    let after: number | null = null;
+    for (const history of recorded) {
+      const used = usedAround(history, t);
+      if (!used) continue;
+      before = Math.min(before ?? 100, 100 - used.before);
+      after = Math.min(after ?? 100, 100 - used.after);
+    }
+    if (before === null || after === null) continue;
+    const at = (t - now) / horizonMs;
+    points.push({ at, level: Math.max(0, before) });
+    if (Math.abs(after - before) > 0.5) points.push({ at, level: Math.max(0, after) });
+  }
+  const present = runway.segments[0];
+  if (points.length && present && present.state !== "unknown") {
+    points.push({ at: 0, level: present.from });
+  }
+  return points;
 }
 
 const STATE_TEXT: Record<RunwayState, string> = {

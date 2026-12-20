@@ -112,6 +112,8 @@
               "server/agent/providers/claude/project-dir.ts": ["realpathSync"],
               // TODO: Codex Chrome checks the Chrome profile and resolves npx synchronously at session setup; move both probes to async startup.
               "server/agent/providers/codex/chrome-devtools.ts": ["existsSync", "realpathSync"],
+              // A refused Codex sign-in is judged in the synchronous event mapper, in the tick that reports the failed turn: one stat of auth.json on a rare failure path. Deferring it would reorder the turn's terminal event.
+              "server/agent/providers/codex/refresh-rejection.ts": ["statSync"],
               // TODO: live subagent output is read by a synchronous event mapper; add bounded async loading at ingestion.
               // TODO: setup-token sign-in creates its private config directory synchronously; move it to the async sign-in boundary.
               "server/agent/providers/claude/setup-token-runtime.ts": ["mkdirSync"],

@@ -29,6 +29,7 @@ interface ConsumerOptions {
   paseoHome: string;
   store: DaemonConfigStore;
   onApplied?(providerId: string): void;
+  onSignInReplaced?(providerId: string): void;
 }
 
 /**
@@ -139,8 +140,9 @@ export function mountClaudeSetupConsumer(app: Express, options: ConsumerOptions)
           });
           consumers.set(delivery.providerId, consumer);
         }
-        const { receipt, changed } = await consumer.applyWithResult(delivery);
+        const { receipt, changed, replaced } = await consumer.applyWithResult(delivery);
         if (changed) options.onApplied?.(delivery.providerId);
+        if (replaced) options.onSignInReplaced?.(delivery.providerId);
         res.json(receipt);
       } catch {
         // Never pass credential-bearing validation or I/O errors to the generic logger.

@@ -17,6 +17,7 @@ import {
   formatSwitchInstructions,
   newBoundaryToken,
   workerStandingInstructions,
+  type SwitchInstructions,
   type SwitchInstructionsInput,
 } from "./context.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
@@ -462,7 +463,9 @@ function switchOrigin(
 const BOUNDARY_ATTEMPTS = 4;
 
 /** Switch instructions behind a boundary token that the recorded context does not contain. */
-function formatWithFreshBoundary(input: Omit<SwitchInstructionsInput, "boundary">): string {
+function formatWithFreshBoundary(
+  input: Omit<SwitchInstructionsInput, "boundary">,
+): SwitchInstructions {
   for (let attempt = 0; attempt < BOUNDARY_ATTEMPTS; attempt += 1) {
     const instructions = formatSwitchInstructions({ ...input, boundary: newBoundaryToken() });
     if (instructions !== null) return instructions;
