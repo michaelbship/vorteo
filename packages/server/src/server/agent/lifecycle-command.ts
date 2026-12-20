@@ -10,6 +10,7 @@ import {
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProviderNotice } from "./agent-sdk-types.js";
+import { notifyThreadArchived } from "../thread-worktree-release/listener.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal"> & {
   createdByAgentId?: string | null;
@@ -180,6 +181,7 @@ export async function archiveAgentCommand(
     throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
   }
 
+  notifyThreadArchived(dependencies.agentStorage, record);
   return {
     agentId,
     archivedAt: record.archivedAt,
