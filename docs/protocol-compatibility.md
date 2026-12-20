@@ -569,10 +569,13 @@ and that the sidebar authority stores places (`COMPAT(threadFolders)`). Clients 
 until it is advertised.
 
 A thread's folder is the reserved label `vorteo.folder-id` on the thread's own record, on
-whichever daemon runs it. Absent or blank means the top level. It is a label, not a sidebar
-field, because a daemon that is not the sidebar authority must be able to file the helpers it
-creates. A filed thread's position inside a folder is a `thread:<serverId>:<threadId>` entry in
-that folder's `childOrder`; the prefix keeps it apart from `serverId:workspaceId` keys.
+whichever daemon runs it. Blank means the top level, by choice. Absent means nobody filed the
+thread: the folder sidebar then files it by rule, and the earlier sidebar shows it under its
+workspace as always. It is a label, not a sidebar field, because a daemon that is not the
+sidebar authority must be able to file the helpers it creates. A filed thread's position inside
+a folder is a `thread:<serverId>:<threadId>` entry in the folder sidebar's `treeOrder`, below.
+Thread entries are never written to `childOrder`: clients without thread support rewrite those
+lists from the workspaces and folders they know, and would erase them.
 
 The sidebar state gains three optional records, keyed beside the folder record and never on it,
 because an older client renames a folder by writing its whole record back:
@@ -598,12 +601,19 @@ The label is reserved. The owner's app sets or clears it with `update_agent_requ
 value means the top level, because label writes merge by key and cannot remove one. Every other
 client, and an agent that sends it in `labels`, is refused. Agents use the optional `folderId`
 argument of `create_agent` and `update_agent` instead: a new thread takes its starter's folder
-unless one is named, and an agent files only itself or a thread whose recorded creator it is. A
-folder id that names no folder is stored as given. A `sidebar.state.change.request` from anyone
-but the owner's app, as the owner, loses its `folderPlaces` and `startingPlaces` and otherwise
-applies. A `create_agent` call forwarded to another daemon passes `folderId` through unchanged,
-and the receiving daemon does not know the caller's folder, so nothing is inherited across
-daemons.
+unless one is named, an empty `folderId` is the top level, and a starter the owner put at the top
+level hands that on. An agent files only itself or a thread whose recorded creator it is. A
+folder id that names no folder is stored as given; a reader follows forwards, and an id nobody
+knows leaves the thread filed by rule. A `sidebar.state.change.request` from anyone but the
+owner's app, as the owner, loses its `folderPlaces` and `startingPlaces` and otherwise applies.
+`folderForward` is the Host's: it is dropped from every client's change, the owner's included,
+because a forward also stops the set-up making a folder with that id.
+
+A thread an agent starts on another daemon is not filed in the agent's folder. The forwarded
+create request has no folder field and the label is reserved on the receiving daemon, so
+`create_agent` refuses a `folderId` for another daemon with a plain message, and the thread
+shows where the filing rule puts it, in its workspace's folder
+(`KNOWN-LIMITATION(folder-across-daemons)`).
 
 ### The folder sidebar's tree
 
@@ -619,7 +629,8 @@ the earlier sidebar exactly as it was. The state gains seven more optional field
 - `treeArchived`: folder id to `{ at, threads }`.
 - `treeSetup`: daemon server id to `{ at }`, once that daemon's set-up has run.
 - `sidebarViewMode`: a plain word. It is not `groupMode`, whose fixed list an older client
-  could not read with a word it does not know.
+  could not read with a word it does not know. A reader treats a word it does not know as its
+  default view. A patch replaces the word and cannot clear it.
 
 In patches the six records merge by key and a `null` removes the key. Applying a patch repairs
 the tree in the same pass as the scoped folders: a removed folder's folders and order move to
@@ -646,6 +657,41 @@ project (`treeFolderIdForProject`), else the top level, each followed through th
 label that is present but empty and a folder forwarded to the top level are answers; an id
 nobody knows is not, and the next rule decides. Derived ids longer than 200 characters use a
 stable hash of the key.
+
+On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces` and
+`startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
+are dropped and the rest of the change applies. Before the first set-up is written to a sidebar
+file that has none, the Host copies the file to `sidebar-state.json.before-folders-<time>`.
+
+`create_agent_request` gains the optional `reuseDirectoryRecord`. When the request names no
+workspace and one must be made, the Host uses the oldest live workspace at exactly that
+directory instead: not archived, not background, not a system or Factory workspace, and in a
+project that is not archived. Without the field, or with no such workspace, it makes one as
+before. Older Hosts ignore the field. Agent tools do not carry it.
+
+Order lists hold at most 10,000 entries. A client's own list over that is refused, as before.
+Lists the Host builds after that check (a removed folder's entries moved into its parent, a
+set-up's added folders, placement) are bounded to the first 10,000 before saving, and the whole
+repaired state is checked as a reader checks it, so nothing derived can be saved and then
+refused on the next load. An entry that loses its saved position still shows, in its default
+order. A stored file that already holds a longer list is read with the list bounded instead of
+being refused. Applying a patch that changes nothing leaves the stored text unchanged, so a
+set-up sent again writes nothing.
+
+A set-up and the removal of one of its folders can reach the Host as one patch, when a device
+queued both before sending. The removal wins: the folder is not made and gets a forward to its
+planned parent. A folder created and removed again before either was sent reaches the Host only
+as a removal of an id it never knew, so no forward is written; a client that files a thread in
+a folder it has not yet saved must send the creation first.
+
+The folder label needs the owner principal as well as the app's kind of client, the same as a
+place. Both read the client kind of the socket that sent the request, so a resumed session's
+first socket lends its kind to no other. A helper takes the folder its starter was last saved
+in, so a filing whose save failed is not handed on.
+
+The Host configuration line `daemon.threadFolders: false` stops the Host advertising
+`threadFolders`. Clients then show the earlier sidebar from its own records, which the tree
+never rewrote, and the tree stays stored for when the line is removed. It is read at startup.
 
 ## Sidebar placement
 

@@ -73,6 +73,7 @@ import { buildAgentPrompt } from "../prompt-attachments.js";
 import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
 import { resolveCreateAgentIntent } from "./intent.js";
+import { savedLabelsForFiling } from "../thread-folder-filing.js";
 import { assertProfileEnvironment, ProfileLaunchError, resolveProfileLaunch } from "./profile.js";
 import {
   applyProfileNodeSelection,
@@ -1823,7 +1824,7 @@ async function resolveMcpWorkspaceIntent(params: {
           id: parentAgent.id,
           cwd: parentAgent.cwd,
           workspaceId: parentAgent.workspaceId,
-          labels: parentAgent.labels,
+          labels: await savedLabelsForFiling(dependencies.agentStorage, parentAgent),
         }
       : null,
     labels: input.labels,

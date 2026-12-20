@@ -1,10 +1,14 @@
 import {
   THREAD_FOLDER_ID_LABEL,
   THREAD_FOLDER_ID_MAX_LENGTH,
-  getThreadFolderId,
+  getThreadFolderLabel,
 } from "@getpaseo/protocol/agent-labels";
-import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
-import { isOwnerAppClient } from "./lead-launch/fence.js";
+import {
+  SidebarStatePatchSchema,
+  type SidebarStateChange,
+  type SidebarStatePatch,
+} from "@getpaseo/protocol/sidebar-state";
+import { assertNoReservedLabels, isOwnerAppClient } from "./lead-launch/fence.js";
 
 /*
  * Who may file a thread in a sidebar folder, and who may say where threads start. Anything not
@@ -12,8 +16,9 @@ import { isOwnerAppClient } from "./lead-launch/fence.js";
  *
  * | #   | Caller and request                                                    | Result  | Where |
  * | --- | --------------------------------------------------------------------- | ------- | ----- |
- * | F1  | The owner's app sets or clears the folder label with a thread update  | Allow   | session, reserved-label check |
- * | F2  | A command line, service, plugin or hub client sends the folder label  | Refuse  | session, reserved-label check |
+ * | F1  | The owner's app, as the owner, sets or clears the folder label        | Allow   | session, reserved-label check |
+ * | F2  | A command line, service, plugin or hub client sends the folder label, | Refuse  | session, reserved-label check and assertMayWriteFolderLabel |
+ * |     | or a session of the app's kind that is not the owner principal        |         |       |
  * | F3  | An agent sends the folder label in `labels` on a tool call            | Refuse  | agent tools, reserved-label check |
  * | F4  | An agent creates a thread and names no folder                         | The new thread takes the caller's folder, or none | folderLabelForNewThread |
  * | F5  | An agent creates a thread and names a folder                          | Allow   | folderLabelForNewThread |
@@ -21,9 +26,13 @@ import { isOwnerAppClient } from "./lead-launch/fence.js";
  * | F7  | An agent files any other thread, or one that cannot be found          | Refuse  | assertAgentMayFileThread |
  * | F8  | The calling agent is not a loaded thread                              | Refuse  | assertAgentMayFileThread; create paths refuse it already |
  * | F9  | The folder id is not a string, or is longer than 200 characters       | Refuse; an empty string is the top level | parseFolderIdArgument |
- * | F10 | The folder id names no folder (removed, or its Host is off)           | Stored as given; readers follow forwards or show the top level | not checked here |
- * | F11 | The owner files an archived or stored thread                          | Allow, as F1; a label write reaches stored records | session |
- * | F12 | Anyone but the owner's app, as the owner, sets a place                | Those keys are dropped; the rest of the change applies | withoutUnpermittedSidebarPlaces |
+ * | F10 | The folder id names no folder (removed, or its Host is off)           | Stored as given; readers follow forwards, and an id nobody knows leaves the thread filed by rule | not checked here |
+ * | F11 | The owner files an archived or stored thread                          | Allow, as F1; the label reaches the stored record and survives restore | session |
+ * | F12 | Anyone but the owner's app, as the owner, sets a place, runs the      | Those keys are dropped; the rest of the change applies | admitSidebarChange |
+ * |     | folder sidebar's set-up, marks it run or archives a folder            |         |       |
+ * | F15 | Any client, the owner's app included, writes a removed folder's       | That key is dropped; only the Host's repair writes forwards | admitSidebarChange |
+ * |     | forward                                                               |         |       |
+ * | F16 | An agent names a folder for a thread it starts on another daemon      | Refuse, plainly; the thread is filed by rule there | assertFolderIdStaysLocal |
  * | F13 | An agent removes, renames or archives a folder                        | Not offered as a tool | — |
  * | F14 | A tool call with no calling agent names a folder                      | Allow, as for every reserved label | agent tools |
  *
@@ -66,38 +75,104 @@ export function assertAgentMayFileThread(input: {
 }
 
 /**
- * Rows F4 and F5, for both create paths. Returns the folder to record, `null` to record none, or
- * `undefined` to leave `labels` as sent: a folder label that reached here came from the owner's
- * app, because every other sender was refused earlier (F1 to F3).
+ * Row F16. The other daemon's create request has no folder field, and the folder label is
+ * reserved there, so a folder named for a thread started elsewhere could not be honoured.
+ */
+// KNOWN-LIMITATION(folder-across-daemons): a thread an agent starts on another daemon is not filed in the agent's folder and cannot be given one at creation; accepted because it still shows in the folder made for its workspace and the owner can file it; to close: add an optional, capability-gated folder field to the forwarded create request.
+export function assertFolderIdStaysLocal(folderId: unknown): void {
+  if (folderId !== undefined)
+    throw new ThreadFolderRefusal(
+      "folderId applies only on this daemon. Leave it out to start a thread on another daemon.",
+    );
+}
+
+/**
+ * Row F4. A live thread's labels change in memory before they are saved, and a save can fail.
+ * A subagent takes the folder its starter was last saved in, so a rejected filing is not handed on.
+ * A starter with no saved record yet has only its live labels.
+ */
+export async function savedLabelsForFiling(
+  storage: {
+    get(agentId: string): Promise<{ labels?: Record<string, string> } | null | undefined>;
+  },
+  caller: { id: string; labels: Record<string, string> },
+): Promise<Record<string, string>> {
+  return (await storage.get(caller.id))?.labels ?? caller.labels;
+}
+
+/**
+ * Rows F4 and F5, for both create paths. Returns the label to record, where `""` is the top
+ * level by choice, or `undefined` to leave `labels` as sent: a folder label that reached here
+ * came from the owner's app, because every other sender was refused earlier (F1 to F3). A
+ * caller the owner put at the top level hands that on, so its subagent shows beside it.
  */
 export function folderLabelForNewThread(input: {
   folderId?: string;
   labels?: Record<string, string>;
   callerLabels?: Record<string, unknown> | null;
-}): string | null | undefined {
-  if (input.folderId !== undefined) return parseFolderIdArgument(input.folderId) || null;
+}): string | undefined {
+  if (input.folderId !== undefined) return parseFolderIdArgument(input.folderId);
   if (input.labels && Object.hasOwn(input.labels, THREAD_FOLDER_ID_LABEL)) return undefined;
-  return getThreadFolderId(input.callerLabels) ?? undefined;
+  return getThreadFolderLabel(input.callerLabels);
 }
 
-/** Row F12. A place decides where agents start, so only the owner's app, as the owner, sets one. */
-export function mayWriteSidebarPlaces(session: {
+/**
+ * Row F12. The sidebar keys only the owner's app, as the owner, may write: a place decides where
+ * agents start, the set-up adds folders for everything the installation holds, and an archive
+ * puts threads away.
+ */
+const OWNER_ONLY_SIDEBAR_KEYS = [
+  "folderPlaces",
+  "startingPlaces",
+  "treeArchived",
+  "treeSetup",
+  "createIfAbsent",
+] as const;
+
+/** Row F12: the one owner check for sidebar writes. */
+export function mayWriteOwnerOnlySidebarKeys(session: {
   clientType: string | undefined;
   principalId: string | null | undefined;
 }): boolean {
   return isOwnerAppClient(session.clientType) && session.principalId === "owner";
 }
 
-/** Row F12. Drops the place keys from a change its sender may not make; the rest still applies. */
-export function withoutUnpermittedSidebarPlaces(
+/** The change's body without the named keys, checked again so it keeps its type. */
+function withoutKeys(body: SidebarStatePatch, keys: readonly string[]): SidebarStatePatch {
+  return SidebarStatePatchSchema.parse(
+    Object.fromEntries(Object.entries(body).filter(([key]) => !keys.includes(key))),
+  );
+}
+
+/**
+ * Rows F1 and F2. The reserved-label check looks at the kind of client alone. The folder label
+ * also needs the owner principal, the same as a place, so a session that only claims to be the
+ * app cannot file threads.
+ */
+export function assertMayWriteFolderLabel(
+  labels: Record<string, unknown> | null | undefined,
+  ownerApp: boolean,
+): void {
+  if (!ownerApp && labels && Object.hasOwn(labels, THREAD_FOLDER_ID_LABEL))
+    assertNoReservedLabels(labels);
+}
+
+/** Row F15. Written only by the Host's own repair when a folder is removed. */
+const HOST_ONLY_SIDEBAR_KEYS = ["folderForward"] as const;
+
+/**
+ * Rows F12 and F15: what of a client's sidebar change the Host takes. Host-only keys are dropped
+ * from every change, owner-only keys from a change the owner's app did not send as the owner.
+ * The rest applies.
+ */
+export function admitSidebarChange(
   change: SidebarStateChange,
-  permitted: boolean,
+  sender: { ownerApp: boolean },
 ): SidebarStateChange {
-  if (permitted) return change;
-  if (change.type === "initialize") {
-    const { folderPlaces: _folderPlaces, startingPlaces: _startingPlaces, ...state } = change.state;
-    return { type: "initialize", state };
-  }
-  const { folderPlaces: _folderPlaces, startingPlaces: _startingPlaces, ...patch } = change.patch;
-  return { type: "patch", patch };
+  const dropped: readonly string[] = sender.ownerApp
+    ? HOST_ONLY_SIDEBAR_KEYS
+    : [...HOST_ONLY_SIDEBAR_KEYS, ...OWNER_ONLY_SIDEBAR_KEYS];
+  return change.type === "initialize"
+    ? { type: "initialize", state: withoutKeys(change.state, dropped) }
+    : { type: "patch", patch: withoutKeys(change.patch, dropped) };
 }

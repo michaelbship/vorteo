@@ -41,6 +41,8 @@ export interface ResolveOrCreateWorkspaceIdInput {
   initialTitle: string | null;
   background?: boolean;
   callerWorkspaceId?: string;
+  /** Use the live public workspace at `cwd`, when there is one, instead of making another. */
+  reuseDirectoryRecord?: boolean;
 }
 
 export interface ImportWorkspaceInput {
@@ -498,11 +500,34 @@ export function createWorkspaceProvisioningService(deps: {
     return createWorkspaceForDirectory(normalizedCwd);
   }
 
+  /**
+   * The oldest live workspace at exactly this directory that the owner can see and that nothing
+   * else owns: not archived, not background or system, not a Factory workspace (Factory keeps
+   * one for each role on purpose), and in a project that is not archived. A worktree has its
+   * own directory and so never shares a record with its repository.
+   */
+  async function findReusableWorkspaceForDirectory(
+    input: ResolveOrCreateWorkspaceIdInput,
+  ): Promise<PersistedWorkspaceRecord | null> {
+    if ((await resolveBackground(input)) === true) return null;
+    const candidates = await listPublicWorkspacesAt(logicalPath(input.cwd));
+    for (const workspace of candidates) {
+      if (workspace.archivedAt || workspace.factoryMembership) continue;
+      const project = await projectRegistry.get(workspace.projectId);
+      if (project && !project.archivedAt) return workspace;
+    }
+    return null;
+  }
+
   async function resolveOrCreateWorkspaceIdForCreateAgent(
     input: ResolveOrCreateWorkspaceIdInput,
   ): Promise<string> {
     if (input.createdWorktree) return input.createdWorktree.workspace.workspaceId;
     if (input.requestedWorkspaceId) return input.requestedWorkspaceId;
+    if (input.reuseDirectoryRecord) {
+      const reusable = await findReusableWorkspaceForDirectory(input);
+      if (reusable) return reusable.workspaceId;
+    }
     return (
       await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
         expectsInitialAgent: true,

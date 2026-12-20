@@ -587,6 +587,8 @@ export interface PaseoDaemonConfig {
     maxProcessConcurrency: number;
   };
   autoArchiveAfterMerge?: boolean;
+  /** `false` stops the Host advertising `threadFolders`. Absent means on. */
+  threadFolders?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
@@ -3279,6 +3281,7 @@ export async function createPaseoDaemon(
                 ownerCommandLedger,
                 workspaceLock,
                 maintenanceRestart: config.maintenanceRestart,
+                threadFolders: config.threadFolders,
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,

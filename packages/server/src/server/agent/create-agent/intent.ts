@@ -14,6 +14,10 @@ export interface CreateAgentPlacement {
   cwd: string;
 }
 
+export interface CreateWorkspaceOptions {
+  reuseDirectoryRecord: boolean;
+}
+
 export interface CreateAgentIntent {
   workspaceId: string;
   cwd: string;
@@ -27,9 +31,14 @@ export async function resolveCreateAgentIntent(input: {
   labels?: Record<string, string>;
   /** The sidebar folder an agent named for the new thread; an empty string is the top level. */
   folderId?: string;
+  /**
+   * When a workspace must be made, use the live one at the same directory instead. It is read
+   * only then: a named workspace or the caller's own decides the record without it.
+   */
+  reuseDirectoryRecord?: boolean;
   childAgentDefaultLabels?: Record<string, string>;
   resolveWorkspace: (workspaceId: string) => Promise<CreateAgentPlacement>;
-  createWorkspace: () => Promise<CreateAgentPlacement>;
+  createWorkspace: (options: CreateWorkspaceOptions) => Promise<CreateAgentPlacement>;
   legacyDetached?: boolean;
 }): Promise<CreateAgentIntent> {
   const parentAgentId = input.legacyDetached ? null : (input.caller?.id ?? null);
@@ -53,8 +62,7 @@ export async function resolveCreateAgentIntent(input: {
     labels: input.labels,
     callerLabels: input.caller?.labels,
   });
-  if (folderId === null) delete labels[THREAD_FOLDER_ID_LABEL];
-  else if (folderId !== undefined) labels[THREAD_FOLDER_ID_LABEL] = folderId;
+  if (folderId !== undefined) labels[THREAD_FOLDER_ID_LABEL] = folderId;
 
   return { ...placement, parentAgentId, labels };
 }
@@ -62,8 +70,9 @@ export async function resolveCreateAgentIntent(input: {
 async function resolvePlacement(input: {
   explicitWorkspaceId?: string;
   caller: CreateAgentCaller | null;
+  reuseDirectoryRecord?: boolean;
   resolveWorkspace: (workspaceId: string) => Promise<CreateAgentPlacement>;
-  createWorkspace: () => Promise<CreateAgentPlacement>;
+  createWorkspace: (options: CreateWorkspaceOptions) => Promise<CreateAgentPlacement>;
 }): Promise<CreateAgentPlacement> {
   if (input.explicitWorkspaceId) {
     return input.resolveWorkspace(input.explicitWorkspaceId);
@@ -74,5 +83,5 @@ async function resolvePlacement(input: {
     }
     return { workspaceId: input.caller.workspaceId, cwd: input.caller.cwd };
   }
-  return input.createWorkspace();
+  return input.createWorkspace({ reuseDirectoryRecord: input.reuseDirectoryRecord === true });
 }

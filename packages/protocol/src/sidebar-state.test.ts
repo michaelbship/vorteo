@@ -8,12 +8,15 @@ import {
 } from "./sidebar-folders.js";
 import {
   resolveThreadTreeFolder,
+  sidebarPatchRunsTreeSetup,
   treeFolderIdForProject,
   treeFolderIdForSpace,
 } from "./sidebar-tree.js";
 import {
+  SIDEBAR_ORDER_LIMIT,
   SidebarStatePatchSchema,
   SidebarStateSchema,
+  parseStoredSidebarSnapshot,
   applySidebarStatePatch,
   emptySidebarState,
   mergeSidebarStatePatch,
@@ -261,7 +264,9 @@ describe("folders that hold threads", () => {
       expect(SidebarStatePatchSchema.safeParse(bad).success).toBe(false);
   });
 
-  test("removing a folder writes the forward, drops its place and keeps thread entries", () => {
+  // Thread entries belong in `treeOrder`. This shows only that the Host's repair of the scoped
+  // folders never drops an entry it does not understand.
+  test("removing a folder writes the forward, drops its place and leaves unknown entries", () => {
     const thread = sidebarThreadEntry("host", "t1");
     const state = stateWith([folder("top", null), folder("mid", "top"), folder("leaf", "mid")], {
       childOrder: { "folder:mid": [thread, "folder:leaf"], "folder:leaf": [thread] },
@@ -437,7 +442,7 @@ describe("the folder sidebar's tree", () => {
       "sidebarViewMode",
       "folderPlaces",
     ] as const) {
-      expect(full[key]).toBeDefined();
+      expect(Object.keys(full)).toContain(key);
       expect(next[key]).toEqual(full[key]);
     }
   });
@@ -540,5 +545,180 @@ describe("the folder sidebar's tree", () => {
     expect(treeFolderIdForProject(long)).toBe(ids[0]);
     expect(treeFolderIdForSpace("host", "w1")).toBe("s:host:w1");
     expect(treeFolderIdForProject("host:/work/site")).toBe("p:host:/work/site");
+  });
+});
+
+describe("what the Host derives can always be read back", () => {
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const node = (id: string, parentId: string | null = null) => ({
+    id,
+    name: id,
+    parentId,
+    createdAt,
+  });
+  const threads = (count: number) =>
+    Array.from({ length: count }, (_, index) => `thread:h:${index}`);
+  const reads = (state: SidebarState) => SidebarStateSchema.safeParse(state).success;
+
+  test("O1: a client's own list over the limit is refused", () => {
+    const patch = { treeOrder: { root: threads(SIDEBAR_ORDER_LIMIT + 1) } };
+    expect(SidebarStatePatchSchema.safeParse(patch).success).toBe(false);
+  });
+
+  test("O2: removing a folder into a full list keeps the list within the limit", () => {
+    const tree = applySidebarStatePatch(emptySidebarState(), {
+      treeFolders: { f: node("f") },
+      treeOrder: {
+        root: [...threads(SIDEBAR_ORDER_LIMIT - 1), "folder:f"],
+        "folder:f": ["thread:h:x", "thread:h:y"],
+      },
+    });
+    const next = applySidebarStatePatch(tree, { treeFolders: { f: null } });
+    expect(next.treeOrder?.root).toHaveLength(SIDEBAR_ORDER_LIMIT);
+    expect(next.treeOrder?.root?.at(-1)).toBe("thread:h:x");
+    expect(reads(next)).toBe(true);
+    // The earlier sidebar's folders are bounded the same way.
+    const scoped = applySidebarStatePatch(stateWith([folder("f", null)]), {
+      childOrder: {
+        root: [...threads(SIDEBAR_ORDER_LIMIT - 1), "folder:f"],
+        "folder:f": ["a", "b"],
+      },
+    });
+    expect(reads(applySidebarStatePatch(scoped, { sidebarFolders: { f: null } }))).toBe(true);
+  });
+
+  test("O3: a set-up that adds a folder to a full list keeps the list within the limit", () => {
+    const full = applySidebarStatePatch(emptySidebarState(), {
+      treeOrder: { root: threads(SIDEBAR_ORDER_LIMIT) },
+    });
+    const next = applySidebarStatePatch(full, {
+      createIfAbsent: {
+        dev: { at: createdAt, treeFolders: { f: node("f") }, treeOrder: { root: ["folder:f"] } },
+      },
+    });
+    expect(next.treeFolders).toEqual({ f: node("f") });
+    expect(next.treeOrder?.root).toHaveLength(SIDEBAR_ORDER_LIMIT);
+    expect(reads(next)).toBe(true);
+  });
+
+  test("O4: placement into a full list keeps the list within the limit", () => {
+    const full = applySidebarStatePatch(emptySidebarState(), {
+      projectOrder: threads(SIDEBAR_ORDER_LIMIT),
+    });
+    const next = applySidebarStatePatch(full, { placeFirst: { projectOrder: ["new"] } });
+    expect(next.projectOrder).toHaveLength(SIDEBAR_ORDER_LIMIT);
+    expect(next.projectOrder[0]).toBe("new");
+  });
+
+  test("O5: a stored file with a list over the limit is read, not refused", () => {
+    const state = {
+      ...emptySidebarState(),
+      treeFolders: { f: node("f") },
+      treeOrder: { root: threads(SIDEBAR_ORDER_LIMIT + 5) },
+    };
+    const read = parseStoredSidebarSnapshot({ revision: 7, state });
+    expect(read.revision).toBe(7);
+    expect(read.state?.treeOrder?.root).toHaveLength(SIDEBAR_ORDER_LIMIT);
+    expect(read.state?.treeFolders).toEqual({ f: node("f") });
+    expect(parseStoredSidebarSnapshot({ revision: 0, state: null }).state).toBeNull();
+  });
+
+  test("O6: a stored file that is wrong in another way is still refused", () => {
+    expect(() =>
+      parseStoredSidebarSnapshot({ revision: 1, state: { ...emptySidebarState(), groupMode: 4 } }),
+    ).toThrow();
+  });
+
+  test("L1: an edit that changes nothing leaves the stored text unchanged", () => {
+    const setup = {
+      host: {
+        at: createdAt,
+        treeFolders: { f: node("f") },
+        folderPlaces: { f: { serverId: "host", path: "/work" } },
+      },
+    };
+    const saved = applySidebarStatePatch(emptySidebarState(), { createIfAbsent: setup });
+    const loaded = SidebarStateSchema.parse(JSON.parse(JSON.stringify(saved)));
+    const again = applySidebarStatePatch(loaded, { createIfAbsent: setup });
+    expect(JSON.stringify(again)).toBe(JSON.stringify(loaded));
+  });
+
+  test("L2: whether a set-up would run is judged as applying the patch judges it", () => {
+    const covered = applySidebarStatePatch(emptySidebarState(), {
+      createIfAbsent: { host: { at: createdAt, treeFolders: {} } },
+    });
+    const setup = { host: { at: createdAt, treeFolders: { f: node("f") } } };
+    expect(sidebarPatchRunsTreeSetup(covered, { createIfAbsent: setup })).toBe(false);
+    const cleared = { treeSetup: { host: null }, createIfAbsent: setup };
+    expect(sidebarPatchRunsTreeSetup(covered, cleared)).toBe(true);
+    expect(applySidebarStatePatch(covered, cleared).treeFolders).toEqual({ f: node("f") });
+    const marked = { treeSetup: { host: { at: createdAt } }, createIfAbsent: setup };
+    expect(sidebarPatchRunsTreeSetup(emptySidebarState(), marked)).toBe(false);
+    expect(applySidebarStatePatch(emptySidebarState(), marked).treeFolders ?? {}).toEqual({});
+  });
+
+  test("L3: a folder id made from a key with outer whitespace can still be named by a label", () => {
+    const id = treeFolderIdForProject("host:/work/site ");
+    expect(id).toBe(id.trim());
+    expect(id).not.toBe(treeFolderIdForProject("host:/work/site"));
+    expect(
+      resolveThreadTreeFolder({
+        labels: { [THREAD_FOLDER_ID_LABEL]: id },
+        serverId: "host",
+        treeFolders: { [id]: node(id) },
+        folderForward: undefined,
+      }),
+    ).toBe(id);
+  });
+
+  test("L4: a set-up's order for a parent that was folded away goes where that parent went", () => {
+    const tidied = applySidebarStatePatch(
+      applySidebarStatePatch(emptySidebarState(), {
+        treeFolders: { top: node("top"), old: node("old", "top") },
+      }),
+      { treeFolders: { old: null } },
+    );
+    const next = applySidebarStatePatch(tidied, {
+      createIfAbsent: {
+        dev: {
+          at: createdAt,
+          treeFolders: { a: node("a", "old"), b: node("b", "old") },
+          treeOrder: { "folder:old": ["folder:b", "folder:a"] },
+        },
+      },
+    });
+    expect(next.treeOrder?.["folder:top"]).toEqual(["folder:b", "folder:a"]);
+  });
+
+  test("L5: a folder called constructor is a folder like any other", () => {
+    const next = applySidebarStatePatch(emptySidebarState(), {
+      createIfAbsent: {
+        host: {
+          at: createdAt,
+          treeFolders: { constructor: node("constructor") },
+          folderPlaces: { constructor: { serverId: "host", path: "/work" } },
+        },
+      },
+    });
+    expect(Object.keys(next.treeFolders ?? {})).toEqual(["constructor"]);
+    expect(Object.keys(next.folderPlaces ?? {})).toEqual(["constructor"]);
+    const removed = applySidebarStatePatch(next, { treeFolders: { constructor: null } });
+    expect(Object.keys(removed.folderForward ?? {})).toEqual(["constructor"]);
+    expect(Object.keys(removed.folderPlaces ?? {})).toEqual([]);
+  });
+
+  test("M4: a set-up and the removal of one of its folders, sent as one patch, keep the removal", () => {
+    const setup = {
+      host: { at: createdAt, treeFolders: { p: node("p"), s: node("s", "p") } },
+    };
+    const queued = mergeSidebarStatePatch({ createIfAbsent: setup }, { treeFolders: { s: null } });
+    const next = applySidebarStatePatch(emptySidebarState(), queued);
+    expect(Object.keys(next.treeFolders ?? {})).toEqual(["p"]);
+    expect(next.folderForward).toEqual({ s: "p" });
+    // A later daemon's set-up does not bring it back either.
+    const later = applySidebarStatePatch(next, {
+      createIfAbsent: { dev: { at: createdAt, treeFolders: { s: node("s", "p") } } },
+    });
+    expect(Object.keys(later.treeFolders ?? {})).toEqual(["p"]);
   });
 });

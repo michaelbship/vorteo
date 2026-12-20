@@ -14,17 +14,21 @@ export function sidebarFolderEntry(folderId: string): string {
 const SIDEBAR_THREAD_ENTRY_PREFIX = "thread:";
 
 /**
- * A filed thread's entry in a folder's `childOrder`. The prefix keeps it apart from the
- * `serverId:workspaceId` keys, so nothing that tidies workspace keys mistakes it for one.
+ * A filed thread's entry in the folder sidebar's `treeOrder`. Thread entries are never written
+ * to `childOrder`: clients without thread support rewrite those lists from what they know and
+ * would erase them. The prefix keeps an entry apart from `serverId:workspaceId` keys.
  */
 export function sidebarThreadEntry(serverId: string, threadId: string): string {
   return `${SIDEBAR_THREAD_ENTRY_PREFIX}${serverId}:${threadId}`;
 }
 
-/** Thread ids hold no colon, so the last one divides the entry; a server id may hold more. */
-export function parseSidebarThreadEntry(
-  entry: string,
-): { serverId: string; threadId: string } | null {
+export interface SidebarThreadEntryParts {
+  serverId: string;
+  threadId: string;
+}
+
+/** Thread ids are UUIDs, so the last colon divides the entry; a server id may hold more. */
+export function parseSidebarThreadEntry(entry: string): SidebarThreadEntryParts | null {
   if (!entry.startsWith(SIDEBAR_THREAD_ENTRY_PREFIX)) return null;
   const rest = entry.slice(SIDEBAR_THREAD_ENTRY_PREFIX.length);
   const divider = rest.lastIndexOf(":");

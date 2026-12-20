@@ -7621,17 +7621,16 @@ test("a CLI or other non-app client cannot write daemon-only labels (#360)", asy
   );
 });
 
-// Rows F1 and F2 of the filing table in agent/thread-folder-filing.ts.
-test.each([
-  ["F1: the owner's app sets the folder label", "browser", "f1", true],
-  ["F1: the owner's app clears the folder label", "mobile", "", true],
-  ["F2: the command line sends the folder label", "cli", "f1", false],
-  ["F2: a client of no known kind sends the folder label", undefined, "f1", false],
-] as const)("%s", async (_name, clientType, folderId, allowed) => {
+// Rows F1 and F2 of the filing table in agent/thread-folder-filing.ts. The app's kind of client
+// is not enough: the session must also be the owner principal, as for a place.
+async function sendFolderLabel(
+  sender: Pick<SessionForTestOptions, "clientType" | "principalId">,
+  folderId: string,
+) {
   const updateAgentMetadata = vi.fn(async () => ({ labelWriteSkipped: false }));
   const messages: unknown[] = [];
   const session = createSessionForTest({
-    clientType,
+    ...sender,
     messages,
     agentManager: { updateAgentMetadata, getAgent: vi.fn(() => null) },
   });
@@ -7641,13 +7640,32 @@ test.each([
     labels: { "vorteo.folder-id": folderId },
     requestId: "file",
   } as SessionInboundMessage);
-  if (allowed) {
-    expect(updateAgentMetadata).toHaveBeenCalledWith(
-      "agent-1",
-      expect.objectContaining({ labels: { "vorteo.folder-id": folderId } }),
-    );
-    return;
-  }
+  return { updateAgentMetadata, messages };
+}
+
+test.each([
+  ["F1: the owner's app sets the folder label", "browser", "f1"],
+  ["F1: the owner's app clears the folder label", "mobile", ""],
+] as const)("%s", async (_name, clientType, folderId) => {
+  const { updateAgentMetadata } = await sendFolderLabel(
+    { clientType, principalId: "owner" },
+    folderId,
+  );
+  expect(updateAgentMetadata).toHaveBeenCalledWith(
+    "agent-1",
+    expect.objectContaining({ labels: { "vorteo.folder-id": folderId } }),
+  );
+});
+
+test.each([
+  ["F2: the command line sends the folder label", "cli", "owner"],
+  ["F2: a client of no known kind sends the folder label", undefined, "owner"],
+  ["F2: a plugin session of the app's kind sends the folder label", "browser", null],
+] as const)("%s", async (_name, clientType, principalId) => {
+  const { updateAgentMetadata, messages } = await sendFolderLabel(
+    { clientType, principalId },
+    "f1",
+  );
   expect(updateAgentMetadata).not.toHaveBeenCalled();
   expect(messages).toContainEqual(
     expect.objectContaining({
@@ -7657,40 +7675,100 @@ test.each([
   );
 });
 
-// Row F12: only the owner's app, as the owner, sets where threads start. Anyone else's patch
-// loses those two keys and the rest of it still applies. A service cannot change the sidebar.
-test.each([
-  ["F12: the owner's app sets places", "browser", "owner", "kept"],
-  ["F12: the command line sets places", "cli", "owner", "dropped"],
-  ["F12: a plugin session sets places", "browser", null, "dropped"],
-  ["F12: a service sets places", "browser", "service:svc_1", "refused"],
-] as const)("%s", async (_name, clientType, principalId, places) => {
+// Rows F12 and F15: only the owner's app, as the owner, sets where threads start, runs the
+// folder sidebar's set-up, marks it run or archives a folder. Each of those keys is sent on its
+// own, so no key hides behind another, once as a patch and once as an initialize. Anyone else's
+// change loses the key and the rest of it still applies. Nobody's change keeps a removed
+// folder's forward: the Host writes those. A service cannot change the sidebar at all.
+const SIDEBAR_AT = "2026-12-19T00:00:00.000Z";
+const SIDEBAR_SETUP = {
+  at: SIDEBAR_AT,
+  treeFolders: { "p:site": { id: "p:site", name: "Site", parentId: null, createdAt: SIDEBAR_AT } },
+  // A place inside a set-up is still a place.
+  folderPlaces: { "p:site": { serverId: "srv", path: "/elsewhere" } },
+};
+const OWNER_ONLY_SIDEBAR_WRITES = [
+  ["folderPlaces", { folderPlaces: { f1: { serverId: "srv", path: "/work/site" } } }],
+  ["startingPlaces", { startingPlaces: { srv: { path: "/work" } } }],
+  ["treeArchived", { treeArchived: { f1: { at: SIDEBAR_AT, threads: [] } } }],
+  ["treeSetup", { treeSetup: { srv: { at: SIDEBAR_AT } } }],
+  ["createIfAbsent", { createIfAbsent: { srv: SIDEBAR_SETUP } }],
+] as const;
+const ANYONES_SIDEBAR_WRITE = {
+  projectOrder: ["a"],
+  treeFolders: { f1: { id: "f1", name: "Site", parentId: null, createdAt: SIDEBAR_AT } },
+};
+const SIDEBAR_CHANGE_KINDS = ["patch", "initialize"] as const;
+
+/** Sends one owner-only key, with an ordinary edit and a forward beside it, and returns what reached the store. */
+async function sendSidebarChange(
+  sender: Pick<SessionForTestOptions, "clientType" | "principalId">,
+  kind: (typeof SIDEBAR_CHANGE_KINDS)[number],
+  ownerOnly: object,
+) {
   const change = vi.fn(async () => ({ revision: 1, state: null }));
-  const session = createSessionForTest({ clientType, principalId, sidebarState: { change } });
-  const sentPlaces = {
-    folderPlaces: { f1: { serverId: "srv", path: "/work/site" } },
-    startingPlaces: { srv: { path: "/work" } },
-  };
-  for (const sent of [
-    { type: "patch", patch: { projectOrder: ["a"], ...sentPlaces } },
-    { type: "initialize", state: { projectOrder: ["a"], ...sentPlaces } },
-  ] as const) {
-    change.mockClear();
-    await session.handleMessage({
-      type: "sidebar.state.change.request",
-      requestId: "places",
-      change: sent,
-    } as SessionInboundMessage);
-    if (places === "refused") {
-      expect(change).not.toHaveBeenCalled();
-      continue;
-    }
-    const body = { projectOrder: ["a"], ...(places === "kept" ? sentPlaces : {}) };
-    expect(change).toHaveBeenCalledExactlyOnceWith(
-      sent.type === "patch" ? { type: "patch", patch: body } : { type: "initialize", state: body },
+  const session = createSessionForTest({ ...sender, sidebarState: { change } });
+  const sent = { ...ANYONES_SIDEBAR_WRITE, ...ownerOnly, folderForward: { "p:site": null } };
+  await session.handleMessage({
+    type: "sidebar.state.change.request",
+    requestId: "owner-only",
+    change: kind === "patch" ? { type: kind, patch: sent } : { type: kind, state: sent },
+  } as SessionInboundMessage);
+  return change;
+}
+
+function sidebarChangeOf(kind: (typeof SIDEBAR_CHANGE_KINDS)[number], body: object) {
+  return kind === "patch" ? { type: kind, patch: body } : { type: kind, state: body };
+}
+
+const SIDEBAR_KEY_CASES = OWNER_ONLY_SIDEBAR_WRITES.flatMap(([key, write]) =>
+  SIDEBAR_CHANGE_KINDS.map((kind) => [key, kind, write] as const),
+);
+
+test.each(SIDEBAR_KEY_CASES)(
+  "F12: the owner's app sends %s in a %s and it is kept, without the forward (F15)",
+  async (_key, kind, write) => {
+    const change = await sendSidebarChange(
+      { clientType: "browser", principalId: "owner" },
+      kind,
+      write,
     );
-  }
-});
+    expect(change).toHaveBeenCalledExactlyOnceWith(
+      sidebarChangeOf(kind, { ...ANYONES_SIDEBAR_WRITE, ...write }),
+    );
+  },
+);
+
+test.each(
+  (
+    [
+      ["the command line", "cli", "owner"],
+      ["a plugin session", "browser", null],
+    ] as const
+  ).flatMap(([writer, clientType, principalId]) =>
+    SIDEBAR_KEY_CASES.map(
+      ([key, kind, write]) => [writer, key, kind, clientType, principalId, write] as const,
+    ),
+  ),
+)(
+  "F12: %s sends %s in a %s and only the rest of the change applies",
+  async (_writer, _key, kind, clientType, principalId, write) => {
+    const change = await sendSidebarChange({ clientType, principalId }, kind, write);
+    expect(change).toHaveBeenCalledExactlyOnceWith(sidebarChangeOf(kind, ANYONES_SIDEBAR_WRITE));
+  },
+);
+
+test.each(SIDEBAR_KEY_CASES)(
+  "F12: a service sends %s in a %s and the whole change is refused",
+  async (_key, kind, write) => {
+    const change = await sendSidebarChange(
+      { clientType: "browser", principalId: "service:svc_1" },
+      kind,
+      write,
+    );
+    expect(change).not.toHaveBeenCalled();
+  },
+);
 
 // Every owner-only Factory field, refused from the CLI and accepted from the app, plus the calls
 // role threads still make through the CLI.
@@ -8259,10 +8337,12 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
     { opened: "cli" as const, resumed: "browser" as const },
   ]) {
     const read = vi.fn(async () => null);
+    const change = vi.fn(async () => ({ revision: 1, state: null }));
     const session = createSessionForTest({
       principalId: "owner",
       clientType: order.opened,
       agentStorage: { get: read },
+      sidebarState: { change },
     });
     const first = {};
     const second = {};
@@ -8291,6 +8371,26 @@ test("owner-only requests on a resumed socket follow that socket's own client ty
       );
       expect(read, JSON.stringify(order)).toHaveBeenCalled();
       read.mockClear();
+    }
+    // A folder write (row F12): where new threads start is the owner's app's alone.
+    const place = { startingPlaces: { srv: { path: "/work" } } };
+    for (const [socket, patch] of [
+      [cliSocket, {}],
+      [appSocket, place],
+    ] as const) {
+      change.mockClear();
+      await session.handleMessage(
+        {
+          type: "sidebar.state.change.request",
+          requestId: "place",
+          change: { type: "patch", patch: place },
+        } as SessionInboundMessage,
+        socket,
+      );
+      expect(change, JSON.stringify(order)).toHaveBeenCalledExactlyOnceWith({
+        type: "patch",
+        patch,
+      });
     }
     await session.cleanup();
   }

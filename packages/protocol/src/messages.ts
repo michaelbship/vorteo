@@ -2817,6 +2817,10 @@ export const CreateAgentRequestMessageSchema = z.object({
   internal: z.boolean().optional(),
   // Workspace creation intent, rejected when selecting an existing workspace.
   background: z.boolean().optional(),
+  // COMPAT(threadFolders): added 2026-12-19. When no workspace is named and one must be made,
+  // use the live workspace at the same directory instead. Older daemons ignore it and make one;
+  // send it only when `features.threadFolders` is advertised.
+  reuseDirectoryRecord: z.boolean().optional(),
   // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),

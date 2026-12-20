@@ -84,7 +84,11 @@ import {
   THREAD_FOLDER_ID_LABEL,
   THREAD_FOLDER_ID_MAX_LENGTH,
 } from "@getpaseo/protocol/agent-labels";
-import { assertAgentMayFileThread, parseFolderIdArgument } from "../thread-folder-filing.js";
+import {
+  assertAgentMayFileThread,
+  assertFolderIdStaysLocal,
+  parseFolderIdArgument,
+} from "../thread-folder-filing.js";
 import {
   assertNoReservedLabels,
   checkPresetFence,
@@ -1110,6 +1114,7 @@ function createToolCatalog(
     input: Record<string, unknown>,
   ): Promise<void> => {
     if (name !== "create_agent" || destination === options.serverId) return;
+    assertFolderIdStaysLocal(input.folderId);
     if (callerAgentId) assertNoReservedLabels(input.labels as Record<string, unknown> | undefined);
     await presetFence("remote_create_agent", {
       kind: "launch",
@@ -3646,11 +3651,11 @@ function createToolCatalog(
         success: z.boolean(),
       },
     },
-    async ({ agentId, name, labels: sentLabels, folderId, settings }) => {
+    async ({ agentId, name, labels, folderId, settings }) => {
       assertAgentCanSetFeatures(settings?.features);
-      if (callerAgentId) assertNoReservedLabels(sentLabels);
+      if (callerAgentId) assertNoReservedLabels(labels);
       const folderLabel = await folderLabelForUpdate(agentId, folderId);
-      const labels = folderLabel ? { ...sentLabels, ...folderLabel } : sentLabels;
+      const labelsToWrite = folderLabel ? { ...labels, ...folderLabel } : labels;
       await presetFence("update_agent", {
         kind: "change",
         targetAgentId: agentId,
@@ -3659,7 +3664,7 @@ function createToolCatalog(
           settings?.thinkingOptionId !== undefined ||
           settings?.features !== undefined,
         mode: settings?.modeId !== undefined,
-        labels: sentLabels ?? null,
+        labels: labels ?? null,
       });
       const ceiling = ceilingReport("update_agent");
       if (settings?.modeId !== undefined) {
@@ -3679,7 +3684,7 @@ function createToolCatalog(
         }
       }
 
-      await updateAgentCommand({ agentManager }, { agentId, name, labels });
+      await updateAgentCommand({ agentManager }, { agentId, name, labels: labelsToWrite });
 
       return {
         content: [],

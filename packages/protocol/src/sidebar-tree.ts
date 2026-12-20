@@ -1,4 +1,4 @@
-import { THREAD_FOLDER_ID_LABEL } from "./agent-labels.js";
+import { getThreadFolderLabel } from "./agent-labels.js";
 import {
   SIDEBAR_ROOT_CONTAINER,
   SidebarFolderPatchError,
@@ -33,13 +33,25 @@ function hashKey(key: string): string {
   }
   high = Math.imul(high ^ (high >>> 16), 2246822507) ^ Math.imul(low ^ (low >>> 13), 3266489909);
   low = Math.imul(low ^ (low >>> 16), 2246822507) ^ Math.imul(high ^ (high >>> 13), 3266489909);
-  const hex = (value: number) => (value >>> 0).toString(16).padStart(8, "0");
   return `${hex(high)}${hex(low)}`;
 }
 
+function hex(value: number): string {
+  return (value >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * Labels and tool arguments are trimmed, so an id with outer whitespace could never be named by
+ * one. Such a key, like one that is too long, gets the hashed form.
+ */
 function derivedFolderId(prefix: string, key: string): string {
   const id = `${prefix}${key}`;
-  return id.length <= FOLDER_ID_MAX_LENGTH ? id : `${prefix}~${hashKey(key)}`;
+  return id.length <= FOLDER_ID_MAX_LENGTH && id === id.trim() ? id : `${prefix}~${hashKey(key)}`;
+}
+
+/** Records come from JSON, so a key such as `constructor` must not read as present. */
+function has(record: object | undefined, key: string): boolean {
+  return record !== undefined && Object.hasOwn(record, key);
 }
 
 /** The id of the tree folder the set-up makes for a workspace. Every device derives the same id. */
@@ -62,9 +74,9 @@ function followForward(
   const seen = new Set<string>();
   let current = folderId;
   while (!seen.has(current)) {
-    if (folders && Object.hasOwn(folders, current)) return { kind: "folder", id: current };
+    if (has(folders, current)) return { kind: "folder", id: current };
     seen.add(current);
-    if (!folderForward || !Object.hasOwn(folderForward, current)) return { kind: "unknown" };
+    if (!folderForward || !has(folderForward, current)) return { kind: "unknown" };
     const next = folderForward[current];
     if (next === null || next === undefined) return { kind: "top" };
     current = next;
@@ -87,11 +99,9 @@ export function resolveThreadTreeFolder(input: {
   folderForward: Readonly<Record<string, string | null>> | undefined;
 }): string | null {
   const candidates: string[] = [];
-  const label = input.labels?.[THREAD_FOLDER_ID_LABEL];
-  if (typeof label === "string") {
-    if (label.trim() === "") return null;
-    candidates.push(label.trim());
-  }
+  const label = getThreadFolderLabel(input.labels);
+  if (label === "") return null;
+  if (label !== undefined) candidates.push(label);
   if (input.spaceId) candidates.push(treeFolderIdForSpace(input.serverId, input.spaceId));
   if (input.projectKey) candidates.push(treeFolderIdForProject(input.projectKey));
   for (const candidate of candidates) {
@@ -125,30 +135,48 @@ function applyOneSetup(
   state: SidebarState,
   serverId: string,
   setup: SidebarTreeSetup,
+  removedInPatch: Record<string, unknown> | undefined,
 ): SidebarState {
   const treeFolders: TreeFolders = { ...state.treeFolders };
-  const forward = state.folderForward;
+  const forward: Record<string, string | null> = { ...state.folderForward };
+  function landing(parentId: string | null): string | null {
+    if (parentId === null || has(treeFolders, parentId)) return parentId;
+    const followed = followForward(treeFolders, forward, parentId);
+    return followed.kind === "folder" ? followed.id : null;
+  }
   // A folder that exists keeps its record, and one that was folded away stays folded away.
-  const created = Object.values(setup.treeFolders).filter(
-    (folder) => !treeFolders[folder.id] && !(forward && Object.hasOwn(forward, folder.id)),
+  const absent = Object.values(setup.treeFolders).filter(
+    (folder) => !has(treeFolders, folder.id) && !has(forward, folder.id),
   );
+  // One device can queue a set-up and then remove one of its folders before either is sent.
+  // The two reach the Host as one patch; the removal still wins.
+  function isRemoved(id: string): boolean {
+    return has(removedInPatch, id) && removedInPatch?.[id] === null;
+  }
+  const created = absent.filter((folder) => !isRemoved(folder.id));
   for (const folder of created) treeFolders[folder.id] = folder;
-  for (const folder of created) {
-    if (folder.parentId === null || treeFolders[folder.parentId]) continue;
-    const parent = followForward(treeFolders, forward, folder.parentId);
-    treeFolders[folder.id] = { ...folder, parentId: parent.kind === "folder" ? parent.id : null };
+  for (const folder of created)
+    treeFolders[folder.id] = { ...folder, parentId: landing(folder.parentId) };
+  let wroteForward = false;
+  for (const folder of absent.filter((entry) => isRemoved(entry.id))) {
+    forward[folder.id] = landing(folder.parentId);
+    wroteForward = true;
   }
   const createdIds = new Set(created.map((folder) => folder.id));
   const createdEntries = new Set(created.map((folder) => sidebarFolderEntry(folder.id)));
 
   const treeOrder = { ...state.treeOrder };
-  for (const [container, entries] of Object.entries(setup.treeOrder ?? {})) {
+  for (const [planned, entries] of Object.entries(setup.treeOrder ?? {})) {
+    // An order planned for a parent that is gone goes where that parent's folders went.
+    const container = planned.startsWith("folder:")
+      ? containerKey(landing(planned.slice("folder:".length)))
+      : planned;
     const saved = treeOrder[container];
-    if (!saved) treeOrder[container] = entries;
+    if (!saved && container === planned) treeOrder[container] = entries;
     else {
       const present = new Set(saved);
       const added = entries.filter((entry) => createdEntries.has(entry) && !present.has(entry));
-      if (added.length > 0) treeOrder[container] = [...saved, ...added];
+      if (added.length > 0) treeOrder[container] = [...(saved ?? []), ...added];
     }
   }
   const treePinned = { ...state.treePinned };
@@ -156,7 +184,7 @@ function applyOneSetup(
     if (createdIds.has(id)) treePinned[id] = pinned;
   const folderPlaces = { ...state.folderPlaces };
   for (const [id, place] of Object.entries(setup.folderPlaces ?? {}))
-    if (createdIds.has(id) && !folderPlaces[id]) folderPlaces[id] = place;
+    if (createdIds.has(id) && !has(folderPlaces, id)) folderPlaces[id] = place;
 
   return {
     ...state,
@@ -164,6 +192,7 @@ function applyOneSetup(
     treeOrder,
     treePinned,
     folderPlaces,
+    ...(wroteForward ? { folderForward: forward } : {}),
     treeSetup: { ...state.treeSetup, [serverId]: { at: setup.at } },
   };
 }
@@ -175,22 +204,27 @@ function applyOneSetup(
 export function applySidebarTreeSetups(
   state: SidebarState,
   setups: Record<string, SidebarTreeSetup>,
+  removedInPatch?: Record<string, unknown>,
 ): SidebarState {
   let next = state;
   for (const serverId of Object.keys(setups).sort()) {
-    if (next.treeSetup && Object.hasOwn(next.treeSetup, serverId)) continue;
-    next = applyOneSetup(next, serverId, setups[serverId]!);
+    if (has(next.treeSetup, serverId)) continue;
+    next = applyOneSetup(next, serverId, setups[serverId]!, removedInPatch);
   }
   return next;
 }
 
-/** True when applying the patch's set-ups to this state would write one. */
+/**
+ * True when applying the patch's set-ups to this state would write one. It judges the markers
+ * as applying the patch does: the patch's own `treeSetup` edits come first.
+ */
 export function sidebarPatchRunsTreeSetup(
   state: SidebarState | null,
   patch: SidebarStatePatch,
 ): boolean {
+  const markers: Record<string, unknown> = { ...state?.treeSetup, ...patch.treeSetup };
   return Object.keys(patch.createIfAbsent ?? {}).some(
-    (serverId) => !(state?.treeSetup && Object.hasOwn(state.treeSetup, serverId)),
+    (serverId) => !has(markers, serverId) || markers[serverId] === null,
   );
 }
 
@@ -307,14 +341,14 @@ function breakTreeCycles(
 
 function pruneMissingTreeFolders(repair: TreeRepair): void {
   const isMissingFolder = (entry: string) =>
-    entry.startsWith("folder:") && !repair.folders[entry.slice("folder:".length)];
+    entry.startsWith("folder:") && !has(repair.folders, entry.slice("folder:".length));
   for (const [container, entries] of Object.entries(repair.order)) {
     if (isMissingFolder(container)) delete repair.order[container];
     else if (entries.some(isMissingFolder))
       repair.order[container] = entries.filter((entry) => !isMissingFolder(entry));
   }
   for (const record of [repair.collapsed, repair.pinned, repair.archived])
-    for (const id of Object.keys(record)) if (!repair.folders[id]) delete record[id];
+    for (const id of Object.keys(record)) if (!has(repair.folders, id)) delete record[id];
 }
 
 /**
@@ -327,8 +361,10 @@ function settleSharedFolderRecords(state: SidebarState): SidebarState {
   const scoped = state.sidebarFolders ?? {};
   const tree = state.treeFolders;
   const shown = tree ?? scoped;
-  const places = Object.entries(folderPlaces ?? {}).filter(([id]) => scoped[id] || tree?.[id]);
-  const forwards = Object.entries(folderForward ?? {}).filter(([id]) => !shown[id]);
+  const places = Object.entries(folderPlaces ?? {}).filter(
+    ([id]) => has(scoped, id) || has(tree, id),
+  );
+  const forwards = Object.entries(folderForward ?? {}).filter(([id]) => !has(shown, id));
   return {
     ...rest,
     // Absent until used, so a state that never had them is stored exactly as before.
@@ -367,11 +403,13 @@ export function normalizeSidebarTree(input: {
   };
   const patched = Object.entries(patch.treeFolders ?? {});
   const removedIds = patched
-    .filter(([id, folder]) => folder === null && previousFolders[id] && !repair.folders[id])
+    .filter(
+      ([id, folder]) => folder === null && has(previousFolders, id) && !has(repair.folders, id),
+    )
     .map(([id]) => id);
   if (removedIds.length > 0) removeTreeFolders(repair, previousFolders, removedIds);
   for (const folder of Object.values(repair.folders)) {
-    if (folder.parentId !== null && !repair.folders[folder.parentId])
+    if (folder.parentId !== null && !has(repair.folders, folder.parentId))
       repair.folders[folder.id] = { ...folder, parentId: null };
   }
   const changed = new Set(patched.filter(([, folder]) => folder !== null).map(([id]) => id));

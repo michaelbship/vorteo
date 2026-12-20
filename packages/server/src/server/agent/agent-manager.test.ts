@@ -15862,6 +15862,35 @@ test("unarchiveSnapshot skips native provider unarchive for active records", asy
   expect(client.unarchivedHandles).toEqual([]);
 });
 
+// Row F11 of the filing table in thread-folder-filing.ts.
+test("F11: a folder label written to an archived thread survives its restore", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-folder-label-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new NativeArchiveRecordingClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.archiveAgent(agent.id);
+    await manager.updateAgentMetadata(agent.id, { labels: { "vorteo.folder-id": "f1" } });
+    const archived = await storage.get(agent.id);
+    expect(archived?.archivedAt).toEqual(expect.any(String));
+    expect(archived?.labels["vorteo.folder-id"]).toBe("f1");
+
+    await manager.unarchiveSnapshot(agent.id);
+    const restored = await storage.get(agent.id);
+    expect(restored?.archivedAt).toBeNull();
+    expect(restored?.labels["vorteo.folder-id"]).toBe("f1");
+  } finally {
+    for (const live of manager.listAgents()) await manager.closeAgent(live.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 async function retainedRecoveryFixture() {
   const directory = mkdtempSync(join(tmpdir(), "retained-agent-recovery-"));
   const storage = new AgentStorage(join(directory, "agents"), logger);
