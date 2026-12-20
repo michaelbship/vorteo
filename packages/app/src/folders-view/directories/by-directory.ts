@@ -37,18 +37,25 @@ export function readDirectoryWorkspaceKind(
   return kind === "checkout" ? "local_checkout" : kind;
 }
 
+// Every trailing slash goes, so "/a/b//" and "/a/b" are one directory; "/" stays the root.
 function normalizePath(path: string): string {
-  if (path === "/") return path;
-  return path.replace(/\/$/, "");
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed === "" && path.startsWith("/") ? "/" : trimmed;
 }
 
 function directoryKey(serverId: string, path: string): string {
   return `${serverId}\n${path}`;
 }
 
+// A missing or invalid date sorts last, so such a record is never kept over a dated one.
+function createdTime(record: DirectoryRecordInput): number {
+  const time = record.createdAt?.getTime();
+  return time !== undefined && Number.isFinite(time) ? time : Infinity;
+}
+
 function compareRecords(left: DirectoryRecordInput, right: DirectoryRecordInput): number {
-  const leftTime = left.createdAt?.getTime() ?? Infinity;
-  const rightTime = right.createdAt?.getTime() ?? Infinity;
+  const leftTime = createdTime(left);
+  const rightTime = createdTime(right);
   if (leftTime !== rightTime) return leftTime - rightTime;
   if (left.id === right.id) return 0;
   return left.id < right.id ? -1 : 1;
@@ -119,7 +126,7 @@ interface GroupByDirectoryInput {
 export function groupByDirectory(input: GroupByDirectoryInput): DirectoryNode[] {
   const recordsByDirectory = new Map<string, DirectoryRecordInput[]>();
   for (const record of input.records) {
-    if (record.hidden || record.workspaceDirectory === "") continue;
+    if (record.hidden || record.workspaceDirectory.trim() === "") continue;
     const key = directoryKey(record.serverId, normalizePath(record.workspaceDirectory));
     const records = recordsByDirectory.get(key);
     if (records) records.push(record);
@@ -145,7 +152,7 @@ export function groupByDirectory(input: GroupByDirectoryInput): DirectoryNode[] 
       kind = "worktree";
     } else if (repository) {
       kind = "repository";
-      name = repository.projectDisplayName;
+      name = repository.projectDisplayName.trim() || name;
     }
 
     const node: DirectoryNode = {
@@ -187,4 +194,16 @@ export function groupByDirectory(input: GroupByDirectoryInput): DirectoryNode[] 
   }
 
   return nestDirectories({ nodesByKey, repositoriesByProject, worktreeProjects });
+}
+
+/** One entry per daemon; with more than one, each is labelled so same-named folders differ. */
+export function daemonSections(
+  serverIds: readonly string[],
+  labels: ReadonlyMap<string, string>,
+): Array<{ serverId: string; label: string | null }> {
+  const unique = [...new Set(serverIds)];
+  return unique.map((serverId) => ({
+    serverId,
+    label: unique.length > 1 ? labels.get(serverId)?.trim() || serverId : null,
+  }));
 }

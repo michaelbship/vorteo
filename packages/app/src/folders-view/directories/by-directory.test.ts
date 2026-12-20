@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  daemonSections,
   groupByDirectory,
   readDirectoryWorkspaceKind,
   type DirectoryNode,
@@ -233,6 +234,53 @@ describe("groupByDirectory", () => {
         threadIds: [],
         children: ["/work/redwood-homes"],
       },
+    ]);
+  });
+
+  it("sorts an invalid date last, so its record is never the one kept", () => {
+    const [node] = groupByDirectory({
+      records: [
+        record({ id: "a-corrupt", createdAt: new Date("not a date") }),
+        record({ id: "z-real", createdAt: new Date("2026-12-05") }),
+      ],
+      threads: [],
+    });
+    expect(node?.recordIds).toEqual(["z-real", "a-corrupt"]);
+  });
+
+  it("strips every trailing slash, skips blank paths and names a blank repository by folder", () => {
+    const nodes = groupByDirectory({
+      records: [
+        record({ id: "slashes", workspaceDirectory: "/work/redwood-homes//" }),
+        record({ id: "plain", createdAt: new Date("2026-12-03") }),
+        record({ id: "blank-path", workspaceDirectory: "   " }),
+        record({
+          id: "blank-name",
+          projectId: "cedar-project",
+          projectDisplayName: "  ",
+          projectRootPath: "/work/cedar-lofts",
+          workspaceDirectory: "/work/cedar-lofts",
+        }),
+      ],
+      threads: [],
+    });
+    expect(nodes.map((node) => [node.path, node.name, node.recordIds])).toEqual([
+      ["/work/cedar-lofts", "cedar-lofts", ["blank-name"]],
+      ["/work/redwood-homes", "Redwood Homes", ["slashes", "plain"]],
+    ]);
+  });
+});
+
+describe("daemonSections", () => {
+  it("lists each daemon once and labels them only when there are several", () => {
+    const labels = new Map([
+      ["host-a", "Studio"],
+      ["host-b", "Laptop"],
+    ]);
+    expect(daemonSections(["host-a"], labels)).toEqual([{ serverId: "host-a", label: null }]);
+    expect(daemonSections(["host-a", "host-b", "host-a"], labels)).toEqual([
+      { serverId: "host-a", label: "Studio" },
+      { serverId: "host-b", label: "Laptop" },
     ]);
   });
 });

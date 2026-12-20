@@ -3,7 +3,13 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 
 import type { DirectoryNode } from "./by-directory";
-import { mayArchiveEmptyRecord, planMerge, samePlan, type MergePlan } from "./merge-plan";
+import {
+  hostMovesThreads,
+  mayArchiveEmptyRecord,
+  planMerge,
+  samePlan,
+  type MergePlan,
+} from "./merge-plan";
 import { runMerge } from "./run-merge";
 import { buildDirectories } from "./use-directories";
 import { DIRECTORY_WORDS as words, threadCount } from "./words";
@@ -31,11 +37,11 @@ export function planDirectoryMerge(node: DirectoryNode, agents: Iterable<Agent>)
   return planMerge({ node, agents: inputs });
 }
 
-async function confirmAction(action: DirectoryAction): Promise<boolean> {
+export async function confirmDirectoryAction(action: DirectoryAction): Promise<boolean> {
   if (action.kind === "archive") {
     return confirmDialog({
       title: words.archiveTitle,
-      message: words.archiveMessage,
+      message: `${words.archiveMessage} ${words.archiveTerminalsClose}`,
       confirmLabel: words.archive,
       destructive: true,
     });
@@ -49,12 +55,11 @@ async function confirmAction(action: DirectoryAction): Promise<boolean> {
   });
 }
 
+/** Runs an action the owner has already confirmed. */
 export async function runDirectoryAction(
   action: DirectoryAction,
   untitledThread: string,
 ): Promise<string | null> {
-  if (!(await confirmAction(action))) return null;
-
   const { serverId, key } = action.node;
   const snapshot = getHostRuntimeStore().getSnapshot(serverId);
   if (snapshot?.connectionStatus !== "online" || !snapshot.client) return words.disconnected;
@@ -78,6 +83,7 @@ export async function runDirectoryAction(
     return archived.error ?? words.archiveSuccess;
   }
 
+  if (!hostMovesThreads(session.serverInfo?.features)) return words.updateHostToMerge;
   const plan = planDirectoryMerge(node, agents.values());
   if (plan.kind !== "plan" || !samePlan(action.plan, plan)) return words.changed;
 
@@ -85,10 +91,15 @@ export async function runDirectoryAction(
   const result = await runMerge({
     plan,
     moveAgent: (agentId, workspaceId) => client.moveAgent(agentId, workspaceId),
+    isConnected: () => getHostRuntimeStore().getSnapshot(serverId)?.connectionStatus === "online",
   });
   const refusals = result.refused.map(({ agentId, message }) => {
-    const title = agents.get(agentId)?.title ?? untitledThread;
+    const title = agents.get(agentId)?.title?.trim() || untitledThread;
     return `${title} — ${message}`;
   });
-  return [`${words.moved} ${threadCount(result.moved.length)}.`, ...refusals].join(" · ");
+  const summary =
+    result.moved.length > 0
+      ? `${words.moved} ${threadCount(result.moved.length)}.`
+      : words.nothingMoved;
+  return [summary, ...refusals].join(" · ");
 }

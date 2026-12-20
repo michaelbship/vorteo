@@ -19,6 +19,7 @@ describe("runMerge", () => {
   it("M2 continues after the second move is refused", async () => {
     const result = await runMerge({
       plan,
+      isConnected: () => true,
       async moveAgent(agentId) {
         if (agentId === "helper") throw new Error("Thread is protected");
       },
@@ -34,6 +35,7 @@ describe("runMerge", () => {
     const calls: Array<[string, string]> = [];
     const result = await runMerge({
       plan,
+      isConnected: () => true,
       async moveAgent(agentId, workspaceId) {
         calls.push([agentId, workspaceId]);
       },
@@ -46,6 +48,7 @@ describe("runMerge", () => {
   it("M7 resolves with a refusal for every attempt when the Host rejects all moves", async () => {
     const result = await runMerge({
       plan,
+      isConnected: () => true,
       async moveAgent() {
         throw new Error("Record is unavailable");
       },
@@ -55,5 +58,48 @@ describe("runMerge", () => {
       moved: [],
       refused: threads.map(({ id }) => ({ agentId: id, message: "Record is unavailable" })),
     });
+  });
+
+  it("does not move a subagent whose starter was not moved", async () => {
+    const calls: string[] = [];
+    const result = await runMerge({
+      plan: {
+        kind: "plan",
+        keep: "keep",
+        emptied: ["secondary"],
+        moves: [
+          { agentId: "starter", from: "secondary", to: "keep" },
+          { agentId: "helper", from: "secondary", to: "keep", startedBy: "starter" },
+          { agentId: "nested", from: "secondary", to: "keep", startedBy: "helper" },
+        ],
+      },
+      isConnected: () => true,
+      async moveAgent(agentId) {
+        calls.push(agentId);
+        if (agentId === "starter") throw new Error("Thread is busy");
+      },
+    });
+
+    expect(calls).toEqual(["starter"]);
+    expect(result.moved).toEqual([]);
+    expect(result.refused.map(({ agentId }) => agentId)).toEqual(["starter", "helper", "nested"]);
+  });
+
+  it("stops at a disconnect and moves nothing after it", async () => {
+    const calls: string[] = [];
+    let connected = true;
+    const result = await runMerge({
+      plan,
+      isConnected: () => connected,
+      async moveAgent(agentId) {
+        calls.push(agentId);
+        connected = false;
+        throw new Error("Socket closed");
+      },
+    });
+
+    expect(calls).toEqual(["starter"]);
+    expect(result.moved).toEqual([]);
+    expect(result.refused).toHaveLength(3);
   });
 });

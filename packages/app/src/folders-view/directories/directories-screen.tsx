@@ -11,14 +11,24 @@ import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
-import { useHostRuntimeAgentDirectoryStatus } from "@/runtime/host-runtime";
+import { useOpenAddProject } from "@/hooks/use-open-add-project";
+import {
+  useHostRuntimeAgentDirectoryStatus,
+  useHostRuntimeIsConnected,
+} from "@/runtime/host-runtime";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
-import { buildHostWorkspaceRoute, buildOpenProjectRoute } from "@/utils/host-routes";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 
 import type { DirectoryNode } from "./by-directory";
-import { planDirectoryMerge, runDirectoryAction, type DirectoryAction } from "./directory-actions";
-import { mayArchiveEmptyRecord } from "./merge-plan";
+import {
+  confirmDirectoryAction,
+  planDirectoryMerge,
+  runDirectoryAction,
+  type DirectoryAction,
+} from "./directory-actions";
+import { hostMovesThreads, mayArchiveEmptyRecord } from "./merge-plan";
+import { performDirectoryAction, type DirectoryFeedback } from "./perform-action";
 import { useDirectories } from "./use-directories";
 import { DIRECTORY_KIND_LABELS, DIRECTORY_WORDS as words, threadCount } from "./words";
 
@@ -27,6 +37,7 @@ interface DirectoryRowsProps {
   depth: number;
   busy: boolean;
   canReadEmptyRecords: boolean;
+  canMove: boolean;
   agents: ReadonlyMap<string, Agent> | undefined;
   occupiedRecords: ReadonlySet<string>;
   records: ReadonlyMap<string, WorkspaceDescriptor> | undefined;
@@ -51,6 +62,7 @@ function DirectoryRow({
   depth,
   busy,
   canReadEmptyRecords,
+  canMove,
   agents,
   occupiedRecords,
   records,
@@ -66,9 +78,17 @@ function DirectoryRow({
     }
     return planDirectoryMerge(node, directoryAgents);
   }, [agents, node]);
-  const mergePlan = plan?.kind === "plan" && plan.moves.length > 0 ? plan : null;
+  // An older Host cannot move threads, so it is never offered Merge.
+  const mergePlan = canMove && plan?.kind === "plan" && plan.moves.length > 0 ? plan : null;
+  // Only records with no thread, no running script or setup, and no protected or standing flag.
   const emptyRecords = canReadEmptyRecords
-    ? node.recordIds.slice(1).filter((id) => !occupiedRecords.has(id))
+    ? node.recordIds.slice(1).filter((id) =>
+        mayArchiveEmptyRecord({
+          node,
+          record: records?.get(id),
+          hasUnarchivedThread: occupiedRecords.has(id),
+        }),
+      )
     : [];
 
   const merge = useCallback(() => {
@@ -87,8 +107,12 @@ function DirectoryRow({
           style={[sidebarContainerRowStyles.main, styles.directoryLink]}
         >
           <View style={styles.directoryIdentity}>
-            <Text style={styles.name}>{node.name}</Text>
-            <Text style={sidebarContainerRowStyles.title}>{node.path}</Text>
+            <Text numberOfLines={1} style={styles.name}>
+              {node.name}
+            </Text>
+            <Text numberOfLines={1} style={sidebarContainerRowStyles.title}>
+              {node.path}
+            </Text>
           </View>
           <Text style={styles.metadata}>{DIRECTORY_KIND_LABELS[node.kind]}</Text>
           <Text style={styles.metadata}>{threadCount(node.threadIds.length)}</Text>
@@ -134,23 +158,16 @@ function EmptyRecord({ node, depth, busy, record, onAction }: EmptyRecordProps) 
   }, [node, record, onAction]);
   if (!record) return null;
 
-  const mayArchive = mayArchiveEmptyRecord({ node, record, hasUnarchivedThread: false });
   return (
     <View style={[styles.emptyRecord, sidebarIndentStyle(depth)]}>
-      <Text style={styles.metadata}>
-        {record.name} · {words.empty}
+      <Text numberOfLines={1} style={styles.metadata}>
+        {record.name.trim() || record.id} · {words.empty}
       </Text>
-      {mayArchive && (
-        <Button variant="outline" disabled={busy} onPress={archive}>
-          {words.archive}
-        </Button>
-      )}
+      <Button variant="outline" disabled={busy} onPress={archive}>
+        {words.archive}
+      </Button>
     </View>
   );
-}
-
-function openAddDirectory() {
-  router.push(buildOpenProjectRoute());
 }
 
 export function DirectoriesScreen({ serverId }: { serverId: string }) {
@@ -160,6 +177,12 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
   const records = useSessionStore((state) => state.sessions[serverId]?.workspaces);
   const hydrated = useSessionStore((state) => state.sessions[serverId]?.hasHydratedWorkspaces);
   const directoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
+  const connected = useHostRuntimeIsConnected(serverId);
+  const canMove = useSessionStore((state) =>
+    hostMovesThreads(state.sessions[serverId]?.serverInfo?.features),
+  );
+  const openAddProject = useOpenAddProject();
+  const openAddDirectory = useCallback(() => openAddProject(serverId), [openAddProject, serverId]);
   const occupiedRecords = useMemo(() => {
     const occupied = new Set<string>();
     for (const agent of agents?.values() ?? []) {
@@ -169,25 +192,29 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
   }, [agents]);
 
   const inFlight = useRef(false);
-  const [feedback, setFeedback] = useState({ pending: false, message: "" });
+  const [feedback, setFeedback] = useState<DirectoryFeedback>({ pending: false, message: "" });
 
   const perform = useCallback(
     async (action: DirectoryAction) => {
       if (inFlight.current) return;
       inFlight.current = true;
-      setFeedback({ pending: true, message: words.updatingDirectory });
       try {
-        const message = await runDirectoryAction(action, t("sidebar.threads.untitled"));
-        setFeedback({ pending: false, message: message ?? "" });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        setFeedback({ pending: false, message });
+        await performDirectoryAction({
+          confirm: () => confirmDirectoryAction(action),
+          run: () => runDirectoryAction(action, t("sidebar.threads.untitled")),
+          setFeedback,
+        });
       } finally {
         inFlight.current = false;
       }
     },
     [t],
   );
+  const ready = hydrated === true && directoryStatus === "ready";
+  let placeholder: string | null = null;
+  if (!connected) placeholder = words.disconnected;
+  else if (!ready) placeholder = words.loading;
+  else if (nodes.length === 0) placeholder = words.noDirectories;
   const submit = useCallback(
     (action: DirectoryAction) => {
       void perform(action);
@@ -208,12 +235,14 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
           {feedback.message}
         </Text>
       )}
+      {placeholder !== null && <Text style={styles.placeholder}>{placeholder}</Text>}
       <ScrollView style={styles.scroll}>
         <DirectoryRows
           nodes={nodes}
           depth={0}
           busy={feedback.pending}
-          canReadEmptyRecords={hydrated === true && directoryStatus === "ready"}
+          canReadEmptyRecords={ready}
+          canMove={canMove}
           agents={agents}
           occupiedRecords={occupiedRecords}
           records={records}
@@ -240,6 +269,11 @@ const styles = StyleSheet.create((theme) => ({
   scroll: {
     flex: 1,
     paddingHorizontal: theme.spacing[3],
+  },
+  placeholder: {
+    color: theme.colors.foregroundMuted,
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[2],
   },
   feedback: {
     color: theme.colors.foreground,

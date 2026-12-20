@@ -4,8 +4,10 @@ import { StyleSheet } from "react-native-unistyles";
 
 import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
 import { sidebarIndentStyle } from "@/components/sidebar/indent";
+import { useDirectoryDemand } from "@/hooks/use-directory-demand";
+import { useHosts } from "@/runtime/host-runtime";
 
-import type { DirectoryNode } from "./by-directory";
+import { daemonSections, type DirectoryNode } from "./by-directory";
 import { useDirectories } from "./use-directories";
 import { DIRECTORY_KIND_LABELS, threadCount } from "./words";
 
@@ -51,14 +53,22 @@ function DirectoryBranch({ node, depth, renderThread }: DirectoryBranchProps) {
 
 interface DaemonDirectoriesProps {
   serverId: string;
+  label: string | null;
   renderThread: RenderThread;
 }
 
-function DaemonDirectories({ serverId, renderThread }: DaemonDirectoriesProps) {
+function DaemonDirectories({ serverId, label, renderThread }: DaemonDirectoriesProps) {
+  // The list asks for each daemon's directory itself, so a cold mount fills in.
+  useDirectoryDemand(serverId);
   const { nodes } = useDirectories(serverId);
-  return nodes.map((node) => (
-    <DirectoryBranch key={node.key} node={node} depth={0} renderThread={renderThread} />
-  ));
+  return (
+    <View>
+      {label !== null && <Text style={styles.daemon}>{label}</Text>}
+      {nodes.map((node) => (
+        <DirectoryBranch key={node.key} node={node} depth={0} renderThread={renderThread} />
+      ))}
+    </View>
+  );
 }
 
 interface ByDirectoryListProps {
@@ -67,12 +77,25 @@ interface ByDirectoryListProps {
 }
 
 export function ByDirectoryList({ serverIds, renderThread }: ByDirectoryListProps) {
-  return serverIds.map((serverId) => (
-    <DaemonDirectories key={serverId} serverId={serverId} renderThread={renderThread} />
+  const hosts = useHosts();
+  const labels = new Map(hosts.map((host) => [host.serverId, host.label]));
+  return daemonSections(serverIds, labels).map(({ serverId, label }) => (
+    <DaemonDirectories
+      key={serverId}
+      serverId={serverId}
+      label={label}
+      renderThread={renderThread}
+    />
   ));
 }
 
 const styles = StyleSheet.create((theme) => ({
+  daemon: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    paddingHorizontal: theme.spacing[2],
+    paddingTop: theme.spacing[2],
+  },
   metadata: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
