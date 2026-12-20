@@ -136,6 +136,48 @@ async function isAncestor(
   }
 }
 
+const MERGE_TREE_MAX_BUFFER = 16 * 1024 * 1024;
+
+async function treeContained(
+  checkout: string,
+  revision: string,
+  head: string,
+): Promise<boolean | null> {
+  let headTree: string;
+  try {
+    const { stdout } = await run(
+      "git",
+      ["-C", checkout, "rev-parse", "--verify", "--quiet", `${head}^{tree}`],
+      { timeout: READ_TIMEOUT_MS },
+    );
+    headTree = stdout.trim();
+  } catch {
+    return null;
+  }
+  try {
+    const { stdout } = await run(
+      "git",
+      ["-C", checkout, "merge-tree", "--write-tree", "--no-messages", revision, head],
+      { timeout: READ_TIMEOUT_MS, maxBuffer: MERGE_TREE_MAX_BUFFER },
+    );
+    const newline = stdout.indexOf("\n");
+    const mergedTree = (newline === -1 ? stdout : stdout.slice(0, newline)).trim();
+    return mergedTree === headTree;
+  } catch (error) {
+    if (!isRecord(error)) return null;
+    // Exit 1 means merge conflicts, so the revision is not contained in head.
+    if (error.code === 1) return false;
+    // Unrelated histories (such as across a shallow boundary) cannot prove tree containment.
+    if (
+      error.code === 128 &&
+      typeof error.stderr === "string" &&
+      /unrelated histories/i.test(error.stderr)
+    )
+      return false;
+    return null;
+  }
+}
+
 export async function checkoutContainment(
   checkout: string,
   revision: string,
@@ -148,14 +190,19 @@ export async function checkoutContainment(
   const contained = await isAncestor(checkout, revision, head);
   if (contained === null) return "unknown";
   if (contained) return "yes";
-  const shallow = await isShallow(checkout);
-  if (shallow === null) return "unknown";
-  if (!shallow) return "no";
 
-  // A checkout can prove it is behind the installed build even with a shallow boundary.
+  // A checkout provably behind the installed build is never treated as containing it.
   const behind = await isAncestor(checkout, head, revision);
   if (behind === null) return "unknown";
-  return behind ? "no" : "probably-not";
+  if (behind) return "no";
+
+  const treeMatches = await treeContained(checkout, revision, head);
+  if (treeMatches === null) return "unknown";
+  if (treeMatches) return "yes";
+
+  const shallow = await isShallow(checkout);
+  if (shallow === null) return "unknown";
+  return shallow ? "probably-not" : "no";
 }
 
 /**

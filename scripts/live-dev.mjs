@@ -36,6 +36,8 @@ import {
 } from "./lib/live-dev-console-errors.mjs";
 
 const LIVE_BRANCH = "live/main";
+const LIVE_SYNC_BACKUP_PREFIX = "refs/vorteo/live-sync-backups/";
+const MERGE_TREE_MAX_BUFFER = 16 * 1024 * 1024;
 /** A lock directory with no owner record is still being created, unless it is this old. */
 const ORPHAN_LOCK_MS = 10 * 60_000;
 /**
@@ -43,6 +45,17 @@ const ORPHAN_LOCK_MS = 10 * 60_000;
  * keep both sides. Tweaks record their notes in change fragments instead.
  */
 const UNION_FILES = ["VORTEO_CHANGELOG.md", "docs/vorteo-customizations.md"];
+const SERVER_STACK_PACKAGES = [
+  "packages/protocol/",
+  "packages/client/",
+  "packages/server/",
+  "packages/plugin/",
+  "packages/highlight/",
+  "packages/relay/",
+  "packages/cli/",
+];
+const APP_DEP_ONLY_PACKAGES = ["packages/expo-two-way-audio/"];
+const ALL_BUILT_PACKAGES = [...SERVER_STACK_PACKAGES, ...APP_DEP_ONLY_PACKAGES];
 
 export class LiveDevRefusal extends Error {}
 
@@ -468,58 +481,216 @@ function rebuildMergedDeclarations(paths, log) {
   return reinstall;
 }
 
+function isAncestor(checkout, ancestor, descendant) {
+  try {
+    git(checkout, ["merge-base", "--is-ancestor", ancestor, descendant]);
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
+}
+
 /**
- * Merges only when Git can do it without conflicts, checked first in memory, so conflict
- * markers never reach the watched tree and the owner's tab.
+ * Whether every file change in `source` is already present in `target`: either the trees are
+ * identical, or a 3-way merge of `source` into `target` produces `target`'s exact tree with
+ * zero conflicts.
  */
-function merge(paths, by, commitish, label, log) {
-  return withLock(paths, by, () => {
-    requireLiveBranch(paths);
-    requireClean(paths);
-    requireRestoredMergeBuild(paths);
-    try {
-      unionGit(paths, ["merge-tree", "--write-tree", "--name-only", "HEAD", commitish]);
-    } catch (error) {
-      // Output: the tree ID, conflicted paths, a blank line, then informational messages.
-      const lines = (error.stdout ?? "").split("\n").slice(1);
-      const end = lines.indexOf("");
-      const conflicted = (end === -1 ? lines : lines.slice(0, end)).filter(Boolean);
-      throw new LiveDevRefusal(
-        `${label} conflicts with the live checkout${
-          conflicted.length ? ` in ${conflicted.join(", ")}` : ""
-        }; nothing changed.`,
-      );
-    }
-    let rebuiltDependencies;
-    try {
-      unionGit(paths, ["merge", "--no-commit", "--no-ff", commitish]);
-      // A union merge drops blank lines between entries; restore the repository's formatting.
-      execFileSync("npm", ["run", "format:files", "--", ...UNION_FILES], {
-        cwd: paths.checkout,
-        stdio: "ignore",
-      });
-      git(paths.checkout, ["add", "--", ...UNION_FILES]);
-      rebuiltDependencies = rebuildMergedDeclarations(paths, log);
-      // Repository hooks run on the merge commit as on any other.
-      git(paths.checkout, ["commit", "-m", `Merge ${label} into ${LIVE_BRANCH}`]);
-    } catch (error) {
-      git(paths.checkout, ["merge", "--abort"]);
-      const refusal = `Merging ${label} was refused. ${error.stderr ?? error.message}`.trim();
-      try {
-        restoreMergeBuild(paths, log);
-      } catch (recoveryError) {
-        throw new LiveDevRefusal(
-          `${refusal}\nBuild recovery failed. Run live-dev prepare. ${recoveryError.message}`,
-        );
-      }
-      throw new LiveDevRefusal(refusal);
-    }
-    rmSync(paths.mergeBuildPending, { force: true });
-    if (rebuiltDependencies) requestDevRestart(paths);
+function isTreeContained(checkout, source, target) {
+  const sourceTree = git(checkout, ["rev-parse", "--verify", `${source}^{tree}`]);
+  const targetTree = git(checkout, ["rev-parse", "--verify", `${target}^{tree}`]);
+  if (sourceTree === targetTree) return true;
+  try {
+    const output = git(checkout, ["merge-tree", "--write-tree", "--no-messages", source, target], {
+      maxBuffer: MERGE_TREE_MAX_BUFFER,
+    });
+    const newline = output.indexOf("\n");
+    const mergedTree = (newline === -1 ? output : output.slice(0, newline)).trim();
+    return mergedTree === targetTree;
+  } catch (error) {
+    if (error.status === 1) return false;
+    if (error.status === 128 && /unrelated histories/i.test(String(error.stderr ?? "")))
+      return false;
+    throw error;
+  }
+}
+
+function compactTimestamp(now = new Date()) {
+  return now.toISOString().replace(/[-:.]/g, "");
+}
+
+/**
+ * Rebuilds built packages whose sources changed between `oldHead` and `newHead` (during a
+ * fast-forward or realignment, where no commit hook runs). Returns true when any build or
+ * reinstall ran so the caller can request a dev server restart.
+ */
+function rebuildUpdatedPackages(paths, oldHead, newHead, log) {
+  const changed = git(paths.checkout, [
+    "diff",
+    "--name-status",
+    "--no-renames",
+    oldHead,
+    newHead,
+    "--",
+    ...ALL_BUILT_PACKAGES,
+  ]);
+  if (!changed) return false;
+  const entries = changed.split("\n").filter(Boolean);
+  const clean = entries.some((entry) => entry.startsWith("D\t"));
+  const reinstall = dependencyKey(paths.checkout, "worktree") !== preparedDependencyKey(paths);
+  const serverChanged = entries.some((entry) =>
+    SERVER_STACK_PACKAGES.some((prefix) => entry.includes(`\t${prefix}`)),
+  );
+  const audioChanged = entries.some((entry) =>
+    APP_DEP_ONLY_PACKAGES.some((prefix) => entry.includes(`\t${prefix}`)),
+  );
+  writeFileSync(
+    paths.mergeBuildPending,
+    reinstall || audioChanged ? "dependencies" : "declarations",
+  );
+  if (reinstall) {
+    rmSync(paths.preparedKey, { force: true });
+    installAndBuild(paths, log, { clean });
+    return true;
+  }
+  log("The update changes built packages. Rebuilding their outputs.");
+  if (serverChanged) {
+    buildMergeDeclarations(paths, clean ? "build:server:clean" : "build:server");
+  }
+  if (audioChanged) {
+    buildMergeDeclarations(paths, clean ? "build:app-deps:clean" : "build:app-deps:after-server");
+  }
+  return true;
+}
+
+function fastForwardLocked(paths, oldHead, target, label, log) {
+  if (oldHead === target) {
     writeRevision(paths);
     refreshDependencies(paths, log);
-    return git(paths.checkout, ["rev-parse", "HEAD"]);
-  });
+    return oldHead;
+  }
+  let rebuilt = false;
+  try {
+    git(paths.checkout, ["merge", "--ff-only", target]);
+    rebuilt = rebuildUpdatedPackages(paths, oldHead, target, log);
+  } catch (error) {
+    if (git(paths.checkout, ["rev-parse", "HEAD"]) !== oldHead) {
+      git(paths.checkout, ["reset", "--hard", oldHead]);
+    }
+    const refusal = `Fast-forwarding ${label} was refused. ${error.stderr ?? error.message}`.trim();
+    try {
+      restoreMergeBuild(paths, log);
+    } catch (recoveryError) {
+      throw new LiveDevRefusal(
+        `${refusal}\nBuild recovery failed. Run live-dev prepare. ${recoveryError.message}`,
+      );
+    }
+    throw new LiveDevRefusal(refusal);
+  }
+  rmSync(paths.mergeBuildPending, { force: true });
+  if (rebuilt) requestDevRestart(paths);
+  writeRevision(paths);
+  refreshDependencies(paths, log);
+  return git(paths.checkout, ["rev-parse", "HEAD"]);
+}
+
+function realignLocked(paths, oldHead, mainSha, log) {
+  const backupRef = `${LIVE_SYNC_BACKUP_PREFIX}${compactTimestamp()}-${oldHead.slice(0, 12)}`;
+  git(paths.checkout, ["update-ref", backupRef, oldHead]);
+  let rebuilt = false;
+  try {
+    git(paths.checkout, ["reset", "--hard", mainSha]);
+    rebuilt = rebuildUpdatedPackages(paths, oldHead, mainSha, log);
+  } catch (error) {
+    if (git(paths.checkout, ["rev-parse", "HEAD"]) !== oldHead) {
+      git(paths.checkout, ["reset", "--hard", oldHead]);
+    }
+    const refusal =
+      `Realigning ${LIVE_BRANCH} onto main was refused. ${error.stderr ?? error.message}`.trim();
+    try {
+      restoreMergeBuild(paths, log);
+    } catch (recoveryError) {
+      throw new LiveDevRefusal(
+        `${refusal}\nBuild recovery failed. Run live-dev prepare. ${recoveryError.message}`,
+      );
+    }
+    throw new LiveDevRefusal(refusal);
+  }
+  rmSync(paths.mergeBuildPending, { force: true });
+  if (rebuilt) requestDevRestart(paths);
+  writeRevision(paths);
+  refreshDependencies(paths, log);
+  log(
+    `Realigned ${LIVE_BRANCH} onto origin/main (${mainSha.slice(0, 12)}); saved previous HEAD at ${backupRef}.`,
+  );
+  return git(paths.checkout, ["rev-parse", "HEAD"]);
+}
+
+/**
+ * Merges only when Git can do it without conflicts, checked first in memory, so conflict
+ * markers never reach the watched tree and the owner's tab. Fast-forwards when HEAD is an
+ * ancestor of the target so linear updates do not create unnecessary merge commits.
+ */
+function mergeLocked(paths, commitish, label, log) {
+  requireLiveBranch(paths);
+  requireClean(paths);
+  requireRestoredMergeBuild(paths);
+  const oldHead = git(paths.checkout, ["rev-parse", "HEAD"]);
+  const target = git(paths.checkout, ["rev-parse", "--verify", `${commitish}^{commit}`]);
+  if (oldHead === target || isAncestor(paths.checkout, oldHead, target)) {
+    return fastForwardLocked(paths, oldHead, target, label, log);
+  }
+  if (isAncestor(paths.checkout, target, oldHead)) {
+    writeRevision(paths);
+    refreshDependencies(paths, log);
+    return oldHead;
+  }
+  try {
+    unionGit(paths, ["merge-tree", "--write-tree", "--name-only", "HEAD", target]);
+  } catch (error) {
+    // Output: the tree ID, conflicted paths, a blank line, then informational messages.
+    const lines = (error.stdout ?? "").split("\n").slice(1);
+    const end = lines.indexOf("");
+    const conflicted = (end === -1 ? lines : lines.slice(0, end)).filter(Boolean);
+    throw new LiveDevRefusal(
+      `${label} conflicts with the live checkout${
+        conflicted.length ? ` in ${conflicted.join(", ")}` : ""
+      }; nothing changed.`,
+    );
+  }
+  let rebuiltDependencies;
+  try {
+    unionGit(paths, ["merge", "--no-commit", "--no-ff", target]);
+    // A union merge drops blank lines between entries; restore the repository's formatting.
+    execFileSync("npm", ["run", "format:files", "--", ...UNION_FILES], {
+      cwd: paths.checkout,
+      stdio: "ignore",
+    });
+    git(paths.checkout, ["add", "--", ...UNION_FILES]);
+    rebuiltDependencies = rebuildMergedDeclarations(paths, log);
+    // Repository hooks run on the merge commit as on any other.
+    git(paths.checkout, ["commit", "-m", `Merge ${label} into ${LIVE_BRANCH}`]);
+  } catch (error) {
+    git(paths.checkout, ["merge", "--abort"]);
+    const refusal = `Merging ${label} was refused. ${error.stderr ?? error.message}`.trim();
+    try {
+      restoreMergeBuild(paths, log);
+    } catch (recoveryError) {
+      throw new LiveDevRefusal(
+        `${refusal}\nBuild recovery failed. Run live-dev prepare. ${recoveryError.message}`,
+      );
+    }
+    throw new LiveDevRefusal(refusal);
+  }
+  rmSync(paths.mergeBuildPending, { force: true });
+  if (rebuiltDependencies) requestDevRestart(paths);
+  writeRevision(paths);
+  refreshDependencies(paths, log);
+  return git(paths.checkout, ["rev-parse", "HEAD"]);
+}
+
+function merge(paths, by, commitish, label, log) {
+  return withLock(paths, by, () => mergeLocked(paths, commitish, label, log));
 }
 
 /** Only local branches on Host: a remote ref could carry unreviewed code from elsewhere. */
@@ -547,8 +718,20 @@ export function sync(paths, by, log = console.log) {
     "origin",
     "+refs/heads/main:refs/remotes/origin/main",
   ]);
-  const commitish = git(paths.checkout, ["rev-parse", "--verify", "refs/remotes/origin/main"]);
-  return merge(paths, by, commitish, "main", log);
+  const mainSha = git(paths.checkout, ["rev-parse", "--verify", "refs/remotes/origin/main"]);
+  return withLock(paths, by, () => {
+    requireLiveBranch(paths);
+    requireClean(paths);
+    requireRestoredMergeBuild(paths);
+    const oldHead = git(paths.checkout, ["rev-parse", "HEAD"]);
+    if (oldHead === mainSha || isAncestor(paths.checkout, oldHead, mainSha)) {
+      return fastForwardLocked(paths, oldHead, mainSha, "main", log);
+    }
+    if (isTreeContained(paths.checkout, oldHead, mainSha)) {
+      return realignLocked(paths, oldHead, mainSha, log);
+    }
+    return mergeLocked(paths, mainSha, "main", log);
+  });
 }
 
 /** Installs dependencies and builds what the web app imports from sibling packages. */
