@@ -1,0 +1,53 @@
+import { foldersTopDown, threadWithHelpers, type FolderTree, type FolderViewThread } from "./rows";
+
+/**
+ * The status rule, handed in. The folder sidebar writes no status rule of its own: the caller
+ * passes the sidebar's one rule for a thread's state and its one way of collapsing many states
+ * into the most urgent (`aggregateSidebarStateBuckets` in `utils/sidebar-agent-state`).
+ *
+ * `rollUp` is applied level by level: a folder's state is the roll-up of its own threads' states
+ * and the states of the folders inside it. So it must give the same answer for a list as for the
+ * roll-ups of that list's parts, which "the most urgent" does.
+ */
+export interface FolderStatusRule<T, S> {
+  stateOf: (thread: T) => S;
+  rollUp: (states: Iterable<S>) => S;
+}
+
+export interface FolderRollup<S> {
+  /** The one mark for everything below the folder; null for a folder that holds no thread. */
+  state: S | null;
+  /** Unarchived threads anywhere below, subagents included. */
+  threadCount: number;
+}
+
+/** One state mark and one count for each folder, from every thread below it. Nothing is stored. */
+export function rollUpFolders<T extends FolderViewThread, S>(
+  tree: FolderTree<T>,
+  rule: FolderStatusRule<T, S>,
+): Map<string, FolderRollup<S>> {
+  const rollups = new Map<string, FolderRollup<S>>();
+  // Innermost folders first, so each folder finds the folders inside it already rolled up.
+  for (const node of foldersTopDown(tree).toReversed()) {
+    const states: S[] = [];
+    let threadCount = 0;
+    for (const child of node.children) {
+      if (child.kind === "thread") {
+        for (const row of threadWithHelpers(child)) states.push(rule.stateOf(row.thread));
+        continue;
+      }
+      const inner = rollups.get(child.folder.id);
+      if (!inner) continue;
+      threadCount += inner.threadCount;
+      if (inner.state !== null) states.push(inner.state);
+    }
+    for (const child of node.children) {
+      if (child.kind === "thread") threadCount += threadWithHelpers(child).length;
+    }
+    rollups.set(node.folder.id, {
+      state: states.length > 0 ? rule.rollUp(states) : null,
+      threadCount,
+    });
+  }
+  return rollups;
+}
