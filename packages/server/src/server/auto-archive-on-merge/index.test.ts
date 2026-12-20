@@ -74,6 +74,7 @@ test("fans one fresh observation out to every workspace attached to its exact cw
     resolveFinished = resolvePromise;
   });
   const deps: AutoArchiveOnMergeDependencies = {
+    archiveThreadsIfSafe: vi.fn(),
     archiveIfSafe: async (input) => {
       calls.push({
         workspaceId: input.workspaceId,
@@ -130,6 +131,7 @@ test("serializes the complete fan-out for duplicate merge events on one cwd", as
     resolveFinished = resolvePromise;
   });
   const deps: AutoArchiveOnMergeDependencies = {
+    archiveThreadsIfSafe: vi.fn(),
     archiveIfSafe: async (input) => {
       archivedWorkspaceIds.push(input.workspaceId);
       if (input.workspaceId === "workspace-a") {
@@ -177,7 +179,11 @@ test("does not fan out a stale merged event when the fresh observation has no PR
     ]),
   } as unknown as AutoArchiveOnMergeOptions;
 
-  setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
+  setupAutoArchiveOnMerge(options, {
+    archiveIfSafe,
+    archiveThreadsIfSafe: vi.fn(),
+    resolvePath: resolve,
+  });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   onSnapshotUpdated(createSnapshot("/repo/worktree", "open"));
   onSnapshotUpdated(eventSnapshot);
@@ -206,7 +212,11 @@ test("logs and skips when the fresh observation cannot be read", async () => {
     listActiveWorkspaces: vi.fn(),
   } as unknown as AutoArchiveOnMergeOptions;
 
-  setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
+  setupAutoArchiveOnMerge(options, {
+    archiveIfSafe,
+    archiveThreadsIfSafe: vi.fn(),
+    resolvePath: resolve,
+  });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   onSnapshotUpdated(createSnapshot("/repo/worktree", "open"));
   onSnapshotUpdated(createSnapshot("/repo/worktree"));
@@ -237,7 +247,11 @@ test("does not read an observation when auto-archive is disabled", async () => {
     listActiveWorkspaces: vi.fn(),
   } as unknown as AutoArchiveOnMergeOptions;
 
-  setupAutoArchiveOnMerge(options, { archiveIfSafe, resolvePath: resolve });
+  setupAutoArchiveOnMerge(options, {
+    archiveIfSafe,
+    archiveThreadsIfSafe: vi.fn(),
+    resolvePath: resolve,
+  });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   onSnapshotUpdated(createSnapshot("/repo/worktree"));
   expect(getSnapshot).not.toHaveBeenCalled();
