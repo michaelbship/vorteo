@@ -575,6 +575,8 @@ export async function generateStructuredAgentResponseWithFallback<T>(
       continue;
     }
 
+    signal?.throwIfAborted();
+
     try {
       const result = await runStructured({
         manager,

@@ -1,7 +1,7 @@
 import { resolveHistoryLookupAccess } from "./history/access.js";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import { projectQueueGoalState } from "../message-queue/goal-hold.js";
-import { snapshotQuestions } from "./questions/model.js";
+import { snapshotQuestions, snapshotTriageQuestions } from "./questions/model.js";
 import { isSameOrDescendantPath } from "../path-utils.js";
 import type {
   AgentListItemPayload,
@@ -221,6 +221,19 @@ function projectHistoryLookup(
   };
 }
 
+function projectQuestionsPayload(
+  questions: ManagedAgent["questions"],
+  includeUndefined: boolean,
+): Pick<AgentSnapshotPayload, "questions" | "triageQuestions"> {
+  const triageQuestions = snapshotTriageQuestions(questions);
+  return {
+    ...(questions === undefined && !includeUndefined
+      ? {}
+      : { questions: snapshotQuestions(questions) }),
+    ...(triageQuestions ? { triageQuestions } : {}),
+  };
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -236,7 +249,7 @@ export function toAgentPayload(
     ...(agent.tasks === undefined ? {} : { tasks: agent.tasks }),
     ...(agent.backgroundWork === undefined ? {} : { backgroundWork: agent.backgroundWork }),
     ...(agent.journal === undefined ? {} : { journal: agent.journal }),
-    ...(agent.questions === undefined ? {} : { questions: snapshotQuestions(agent.questions) }),
+    ...projectQuestionsPayload(agent.questions, false),
     id: agent.id,
     ...projectLaunchMetadata(agent.config),
     ...projectFailedCarry(agent.profileSwitches),
@@ -364,7 +377,7 @@ export function buildStoredAgentPayload(
   return {
     ...(record.tasks === undefined ? {} : { tasks: record.tasks }),
     ...(record.journal === undefined ? {} : { journal: record.journal }),
-    questions: snapshotQuestions(record.questions),
+    ...projectQuestionsPayload(record.questions, true),
     id: record.id,
     ...projectLaunchMetadata(record.config),
     ...projectFailedCarry(record.profileSwitches),

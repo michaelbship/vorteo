@@ -3,15 +3,29 @@ import { z } from "zod";
 import { QuestionMutationSchema, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import {
   answerJournalEntryId,
+  answerJournalText,
   answerMessage,
   answerQuestion,
+  escalateQuestion,
   markAnswerDelivered,
   mutateQuestions,
   pendingQuestionBlockReason,
   QUESTION_GUIDANCE,
   QuestionError,
+  questionHasOptionMedia,
+  resolveQuestionBySupervisor,
   snapshotQuestions,
+  snapshotTriageQuestions,
 } from "./model.js";
+import {
+  DEFAULT_QUESTION_ESCALATION_TIMEOUT_MS,
+  DEFAULT_QUESTION_ESCALATION_TOTAL_CAP_MS,
+  formatSupervisorQuestionPrompt,
+  isEligibleQuestionSupervisor,
+  isQuestionReviewMessageId,
+  questionEscalationDeadline,
+  questionReviewMessageId,
+} from "./escalation.js";
 import { AGENT_LAUNCH_GUIDANCE } from "../system-prompt.js";
 import { createQuestionTools } from "./tools.js";
 
@@ -345,4 +359,284 @@ test("pendingQuestionBlockReason detects open questions and undelivered answers 
   const secondId = "22222222-2222-4222-8222-222222222222";
   const mixed = mutateQuestions(answered, { ...ask, id: secondId }, context);
   expect(pendingQuestionBlockReason(mixed)).toBe("open_question");
+});
+
+test("ask accepts an omitted id and generates a UUID while keeping explicit UUID idempotency", async () => {
+  const { id: _omitted, ...askWithoutId } = ask;
+  expect(QuestionMutationSchema.safeParse(askWithoutId).success).toBe(true);
+  expect(QuestionMutationSchema.safeParse({ operation: "update", why: "x" }).success).toBe(false);
+  expect(QuestionMutationSchema.safeParse({ operation: "withdraw" }).success).toBe(false);
+
+  const created = mutateQuestions([], askWithoutId, context);
+  expect(created).toHaveLength(1);
+  expect(created[0]?.id).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+  );
+
+  // Explicit UUID still deduplicates identical retries and rejects conflicting rewrites.
+  const withExplicit = mutateQuestions([], ask, context);
+  expect(mutateQuestions(withExplicit, ask, context)).toBe(withExplicit);
+  expect(() => mutateQuestions(withExplicit, { ...ask, question: "Other?" }, context)).toThrow(
+    "already used",
+  );
+
+  // The MCP tool also generates a valid UUID when the caller omits id on ask.
+  const captured: unknown[] = [];
+  const tool = createQuestionTools(
+    {
+      readQuestions: async () => [],
+      mutateQuestions: async (_agentId, mutation) => {
+        captured.push(mutation);
+        return [];
+      },
+    },
+    "agent",
+  ).find((item) => item.name === "update_questions")!;
+  await tool.handler(await (tool.inputSchema as z.ZodType).parseAsync({ mutation: askWithoutId }));
+  expect(captured[0]).toMatchObject({
+    operation: "ask",
+    id: expect.stringMatching(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    ),
+    question: ask.question,
+  });
+});
+
+test("fail-open guardrails: reject supervisor resolve on option media, auto-promote media updates, and bound deadlines", () => {
+  expect(QUESTION_GUIDANCE).toMatch(/audience "owner"/i);
+  expect(DEFAULT_QUESTION_ESCALATION_TIMEOUT_MS).toBe(3 * 60_000);
+  expect(DEFAULT_QUESTION_ESCALATION_TOTAL_CAP_MS).toBe(5 * 60_000);
+
+  // Explicit audience: "owner" routing is recorded cleanly and visible to owner.
+  const directOwner = mutateQuestions(
+    [],
+    { ...ask, audience: "owner" },
+    { ...context, routing: { audience: "owner" } },
+  );
+  expect(directOwner[0]?.audience).toBe("owner");
+  expect(snapshotQuestions(directOwner)).toHaveLength(1);
+  expect(snapshotTriageQuestions(directOwner)).toBeUndefined();
+  expect(() =>
+    resolveQuestionBySupervisor(directOwner, {
+      questionId: id,
+      supervisorAgentId: "boss-1",
+      answer: "Nope",
+      now: "2026-10-18T10:05:00.000Z",
+    }),
+  ).toThrow(QuestionError);
+
+  // Defense in depth: resolveQuestionBySupervisor rejects option-media questions even if somehow routed to supervisor.
+  const mediaInput = {
+    kind: "choice" as const,
+    options: [
+      { id: "a", label: "Mock A", media: [{ id: "media_token_1234567890" }] },
+      { id: "b", label: "Mock B" },
+    ],
+  };
+  expect(questionHasOptionMedia(mediaInput)).toBe(true);
+  const routedWithMedia = mutateQuestions(
+    [],
+    { ...ask, input: mediaInput, recommendedOptionIds: ["a"] },
+    { ...context, routing: { audience: "supervisor", reviewerAgentId: "boss-1" } },
+  );
+  expect(() =>
+    resolveQuestionBySupervisor(routedWithMedia, {
+      questionId: id,
+      supervisorAgentId: "boss-1",
+      answer: "Mock A",
+      optionIds: ["a"],
+      now: "2026-10-18T10:05:00.000Z",
+    }),
+  ).toThrow("option media require owner review");
+
+  // Updating a supervisor-stage question to add option media immediately promotes it to owner.
+  const routedText = mutateQuestions([], ask, {
+    ...context,
+    routing: { audience: "supervisor", reviewerAgentId: "boss-1" },
+  });
+  const promotedByMediaUpdate = mutateQuestions(
+    routedText,
+    { operation: "update", id, input: mediaInput, recommendedOptionIds: ["a"] },
+    { ...context, now: "2026-10-18T10:02:00.000Z" },
+  );
+  expect(promotedByMediaUpdate[0]).toMatchObject({
+    audience: "owner",
+    escalatedToOwnerAt: "2026-10-18T10:02:00.000Z",
+  });
+  expect(promotedByMediaUpdate[0]?.reviewerAgentId).toBeUndefined();
+
+  // Live-only, available supervisor eligibility rejects closed threads and out-of-use providers.
+  expect(isEligibleQuestionSupervisor({ status: "idle" })).toBe(true);
+  expect(isEligibleQuestionSupervisor({ status: "running" })).toBe(true);
+  expect(isEligibleQuestionSupervisor({ status: "closed" })).toBe(false);
+  expect(isEligibleQuestionSupervisor({ status: "error" })).toBe(false);
+  expect(isEligibleQuestionSupervisor({ status: "idle", providerOutOfUse: true })).toBe(false);
+
+  // Deadline caps each hop at 3m and total time from askedAt at 5m.
+  const hop2 = questionEscalationDeadline(
+    {
+      askedAt: "2026-10-18T10:00:00.000Z",
+      reviewerAssignedAt: "2026-10-18T10:03:00.000Z",
+    },
+    3 * 60_000,
+    5 * 60_000,
+  );
+  expect(hop2).toEqual({
+    deadlineMs: Date.parse("2026-10-18T10:05:00.000Z"),
+    totalCapDeadlineMs: Date.parse("2026-10-18T10:05:00.000Z"),
+  });
+
+  // Review message ID helper & hardened supervisor prompt boundary.
+  const msgId = questionReviewMessageId(id, "boss-1");
+  expect(isQuestionReviewMessageId(msgId)).toBe(true);
+  expect(isQuestionReviewMessageId("other-message-id")).toBe(false);
+  const prompt = formatSupervisorQuestionPrompt({
+    agentId: "helper-1",
+    agentTitle: "Helper",
+    workspaceId: "wks-1",
+    question: routedText[0]!,
+  });
+  expect(prompt).toMatch(/NEVER call resolve on product, UX, visual, priority, or authorization/i);
+  expect(prompt).toMatch(/auto-escalate when your turn finishes/i);
+});
+
+test("owner early-answer overrides an in-flight supervisor review cleanly", () => {
+  const routed = mutateQuestions([], ask, {
+    ...context,
+    routing: { audience: "supervisor", reviewerAgentId: "boss-1" },
+  });
+  const answered = answerQuestion(routed, {
+    questionId: id,
+    answer: "Ship tonight",
+    answeredBy: "mobile:owner",
+    now: "2026-10-18T10:05:00.000Z",
+  });
+  expect(answered.answered).toMatchObject({
+    status: "answered",
+    audience: "owner",
+    answeredByRole: "owner",
+    answer: "Ship tonight",
+  });
+  expect(answered.answered.reviewerAgentId).toBeUndefined();
+  expect(snapshotTriageQuestions(answered.questions)).toBeUndefined();
+  expect(snapshotQuestions(answered.questions)).toHaveLength(1);
+});
+
+test("supervisor resolution answers the originator directly and keeps owner inbox quiet", () => {
+  const routed = mutateQuestions([], ask, {
+    ...context,
+    routing: { audience: "supervisor", reviewerAgentId: "boss-1" },
+  });
+  expect(() =>
+    resolveQuestionBySupervisor(routed, {
+      questionId: id,
+      supervisorAgentId: "wrong-boss",
+      answer: "Wait until morning",
+      now: "2026-10-18T10:05:00.000Z",
+    }),
+  ).toThrow(QuestionError);
+
+  const resolved = resolveQuestionBySupervisor(routed, {
+    questionId: id,
+    supervisorAgentId: "boss-1",
+    supervisorTitle: "Coordinator",
+    answer: "Wait until morning",
+    now: "2026-10-18T10:05:00.000Z",
+  });
+  expect(resolved.answered).toMatchObject({
+    status: "answered",
+    answeredBy: "boss-1",
+    answeredByRole: "supervisor",
+    answeredByTitle: "Coordinator",
+    answer: "Wait until morning",
+  });
+  expect(resolved.answered.reviewerAgentId).toBeUndefined();
+  expect(snapshotTriageQuestions(resolved.questions)).toBeUndefined();
+  expect(answerMessage(resolved.answered)).toContain("Your supervisor (Coordinator) answered");
+  expect(answerJournalText(resolved.answered)).toContain("Supervisor (Coordinator) answered");
+
+  // Retrying the identical supervisor answer is idempotent.
+  expect(
+    resolveQuestionBySupervisor(resolved.questions, {
+      questionId: id,
+      supervisorAgentId: "boss-1",
+      answer: "Wait until morning",
+      now: "2026-10-18T10:06:00.000Z",
+    }).questions,
+  ).toBe(resolved.questions);
+});
+
+test("supervisor-routed questions stay out of snapshotQuestions until promoted to owner", () => {
+  const routed = mutateQuestions([], ask, {
+    ...context,
+    askedSeq: 12,
+    askedEpoch: "ep-1",
+    routing: { audience: "supervisor", reviewerAgentId: "task-1", askedByTitle: "Builder" },
+  });
+  expect(routed[0]).toMatchObject({
+    audience: "supervisor",
+    reviewerAgentId: "task-1",
+    reviewerAssignedAt: context.now,
+    escalationTrail: [
+      { agentId: "agent", agentTitle: "Builder", action: "asked", at: context.now },
+    ],
+  });
+  // Old clients reading snapshotQuestions must never see supervisor-stage open questions.
+  expect(snapshotQuestions(routed)).toEqual([]);
+  expect(snapshotTriageQuestions(routed)).toHaveLength(1);
+  // Archive guard still treats supervisor-stage open questions as blocking.
+  expect(pendingQuestionBlockReason(routed)).toBe("open_question");
+
+  // Boss 1 reframes and climbs to Boss 2 (still out of owner inbox).
+  const hop1 = escalateQuestion(routed, {
+    questionId: id,
+    reviewerAgentId: "task-1",
+    reviewerTitle: "Sidebar Task",
+    nextReviewerAgentId: "coord-1",
+    question: "Ship tonight or wait for morning?",
+    why: "Polished context from Sidebar Task.",
+    note: "Needs coordinator call across projects.",
+    now: "2026-10-18T10:02:00.000Z",
+  });
+  expect(hop1.escalated).toMatchObject({
+    audience: "supervisor",
+    reviewerAgentId: "coord-1",
+    askedBy: "agent",
+    askedSeq: 12,
+    askedEpoch: "ep-1",
+    question: "Ship tonight or wait for morning?",
+    why: "Polished context from Sidebar Task.",
+  });
+  expect(snapshotQuestions(hop1.questions)).toEqual([]);
+  expect(snapshotTriageQuestions(hop1.questions)).toHaveLength(1);
+
+  // Wrong reviewer cannot touch a question that already moved up.
+  expect(() =>
+    escalateQuestion(hop1.questions, {
+      questionId: id,
+      reviewerAgentId: "task-1",
+      nextReviewerAgentId: null,
+      now: "2026-10-18T10:03:00.000Z",
+    }),
+  ).toThrow(QuestionError);
+
+  // Boss 2 passes past top boss -> flips into owner inbox, still pinned to originator.
+  const hop2 = escalateQuestion(hop1.questions, {
+    questionId: id,
+    reviewerAgentId: "coord-1",
+    reviewerTitle: "Coordinator",
+    nextReviewerAgentId: null,
+    note: "Owner product call.",
+    now: "2026-10-18T10:04:00.000Z",
+  });
+  expect(hop2.escalated).toMatchObject({
+    audience: "owner",
+    escalatedToOwnerAt: "2026-10-18T10:04:00.000Z",
+    askedBy: "agent",
+    askedSeq: 12,
+  });
+  expect(hop2.escalated.reviewerAgentId).toBeUndefined();
+  expect(hop2.escalated.escalationTrail).toHaveLength(3);
+  expect(snapshotQuestions(hop2.questions)).toHaveLength(1);
+  expect(snapshotTriageQuestions(hop2.questions)).toBeUndefined();
 });

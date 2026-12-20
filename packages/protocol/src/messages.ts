@@ -1363,6 +1363,9 @@ const agentSnapshotPayloadShape = {
   journal: z.array(AgentJournalEntrySchema).optional(),
   // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; older daemons omit it.
   questions: z.array(AgentQuestionSchema).optional(),
+  // COMPAT(agentQuestionEscalation): added December 2026; open questions currently under quiet
+  // supervisor review (kept out of `questions` so older clients never leak them into Global Open Questions).
+  triageQuestions: z.array(AgentQuestionSchema).optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
   goalState: AgentGoalStateSchema.optional(),
   // True when the agent's provider session runs in the durable session host, so its turn survives
@@ -5630,6 +5633,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionMedia: z.boolean().optional(),
         // COMPAT(agentQuestionDismiss): added December 2026; gate owner delete-without-answering RPC.
         agentQuestionDismiss: z.boolean().optional(),
+        // COMPAT(agentQuestionEscalation): added December 2026; daemon routes child questions through supervisor chain before owner inbox.
+        agentQuestionEscalation: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.

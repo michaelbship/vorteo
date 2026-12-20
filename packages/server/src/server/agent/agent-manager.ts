@@ -1,7 +1,7 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { RestartHoldError } from "./restart-hold.js";
+import { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
 import { workerHold, type WorkerFinishFacts } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
@@ -28,10 +28,14 @@ import {
   answerMessage,
   answerMessageId,
   answeredQuestionId,
+  AUTO_EXTRACT_ASKED_BY,
+  DAEMON_ASKED_BY_PREFIX,
   OpenQuestionArchiveBlockedError,
   pendingQuestionBlockReason,
   QuestionError,
+  questionHasOptionMedia,
   snapshotQuestions,
+  type InitialQuestionRouting,
 } from "./questions/model.js";
 import {
   CrossProviderRescueError,
@@ -44,6 +48,23 @@ import {
 import { snapshotRecord, type CeilingAgentRecord } from "./access-ceiling/admit.js";
 import { profileUpdateCeilingRefusal } from "./profile-updates/ceiling.js";
 import { FEATURE_TABLE } from "./access-ceiling/levels.js";
+import {
+  formatSupervisorQuestionPrompt,
+  isEligibleQuestionSupervisor,
+  mergeUpgradedArtifactIntoWhy,
+  questionEscalationDeadline,
+  questionReviewMessageId,
+  resolveQuestionEscalationConfig,
+  type ChildQuestionEntry,
+  type QuestionEscalationConfig,
+  type QuestionEscalationNotifier,
+} from "./questions/escalation.js";
+import {
+  extractCompletedTurnForProseCheck,
+  hasNewTurnTriggerAfterSeq,
+  type ProseQuestionExtractor,
+} from "./questions/prose-extractor.js";
+import type { PreviewVersion, PublishPreviewInput } from "@getpaseo/protocol/previews";
 import type { ArchiveAgentOptions } from "./lifecycle-command.js";
 import { editThreadGoal, type ThreadGoalEdit } from "./agent-goal.js";
 import {
@@ -1038,6 +1059,11 @@ export interface AgentManagerOptions {
   isProviderOutOfUse?: (provider: AgentProvider) => boolean;
   /** Overrides PERMISSION_OWNER_ESCALATION_MS; for tests. */
   permissionOwnerEscalationMs?: number;
+  questionEscalationTimeoutMs?: number;
+  questionEscalationTotalCapMs?: number;
+  /** Bounded backoff delays (ms) for transient question escalation failures; overridable in tests. */
+  questionEscalationRetryDelaysMs?: readonly number[];
+  questionEscalationFallbackRetryMs?: number;
   getSharedProviderConfig?: () => MutableDaemonConfig;
   installationSettingsReader?: InstallationSettingsReader;
   assertWorkspaceArchiveAllowed?: (workspaceId: string) => Promise<void>;
@@ -1083,6 +1109,7 @@ export interface AgentManagerOptions {
    * or undefined. The daemon ends every hold within its lease bound.
    */
   holdProviderStart?: (provider: AgentProvider) => Promise<void> | undefined;
+  proseQuestionExtractor?: ProseQuestionExtractor;
   logger: Logger;
 }
 
@@ -1775,6 +1802,16 @@ export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
   private readonly permissionOwnerEscalationMs: number;
   private readonly escalationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly questionEscalationConfig: QuestionEscalationConfig;
+  private readonly questionEscalationTimers = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; expectedReviewerId: string }
+  >();
+  private readonly dispatchedSupervisorQuestions = new Map<
+    string,
+    { originatorAgentId: string; questionId: string; reviewerId: string }
+  >();
+  private questionEscalationNotifier?: QuestionEscalationNotifier;
   private readonly pendingWorkerCreations = new Map<string, number>();
   private readonly pendingReserveWrites = new Map<string, number>();
   private readonly failedReserveWrites = new Set<string>();
@@ -2351,6 +2388,10 @@ export class AgentManager {
       ...(previous?.optOut ? { optOut: true } : {}),
     };
     this.emitState(agent);
+    void this.safeHandleSupervisorUnavailable(
+      agent.id,
+      "Supervisor hit a usage limit; auto-promoted.",
+    );
   }
 
   /** An owner message or other non-agent prompt takes over from the automatic continuation. */
@@ -2391,6 +2432,12 @@ export class AgentManager {
         if (next) agent.config.usageLimitHold = next;
         else delete agent.config.usageLimitHold;
         this.emitState(agent, { persist: false });
+      }
+      if (next && !next.releasedAt) {
+        void this.safeHandleSupervisorUnavailable(
+          agentId,
+          "Supervisor hit a usage limit; auto-promoted.",
+        );
       }
       return next;
     });
@@ -2558,6 +2605,7 @@ export class AgentManager {
       target.lifecycle = "error";
       target.lastError = previousError;
       this.emitState(target);
+      void this.safeHandleSupervisorUnavailable(agentId, "Supervisor hit an error; auto-promoted.");
     }
   }
 
@@ -2924,6 +2972,17 @@ export class AgentManager {
         lastError: "Quota exhausted. Team paused; choose another preset to continue in a new task.",
       });
     }
+    const pausedIds = new Set<string>([
+      failed.id,
+      ...team.map((agent) => agent.id),
+      ...storedTeam.map((record) => record.id),
+    ]);
+    for (const pausedId of pausedIds) {
+      void this.safeHandleSupervisorUnavailable(
+        pausedId,
+        "Supervisor paused for quota; auto-promoted.",
+      );
+    }
     for (const agent of team) {
       if (this.registry)
         await this.saveSnapshot(this.registry, agent, { internal: agent.internal });
@@ -3186,9 +3245,11 @@ export class AgentManager {
   private readonly workspaceLock?: WorkspaceLifecycleLock;
 
   private readonly isProviderOutOfUseOption?: (provider: AgentProvider) => boolean;
+  private proseQuestionExtractor: ProseQuestionExtractor | null = null;
   constructor(options: AgentManagerOptions) {
     this.permissionOwnerEscalationMs =
       options.permissionOwnerEscalationMs ?? PERMISSION_OWNER_ESCALATION_MS;
+    this.questionEscalationConfig = resolveQuestionEscalationConfig(options);
     this.getSharedProviderConfig = options.getSharedProviderConfig;
     this.isProviderOutOfUseOption = options.isProviderOutOfUse;
     this.installationSettingsReader = options.installationSettingsReader;
@@ -3245,6 +3306,7 @@ export class AgentManager {
   private configurePaseoTools(options: AgentManagerOptions): void {
     this.paseoToolsEnabled = options.paseoToolsEnabled ?? true;
     this.paseoToolCatalogFactory = options.paseoToolCatalogFactory ?? null;
+    this.proseQuestionExtractor = options.proseQuestionExtractor ?? null;
   }
 
   registerClient(provider: AgentProvider, client: AgentClient): void {
@@ -3966,7 +4028,9 @@ export class AgentManager {
     const notify = this.onQuestionAsked;
     // Clients never list internal agents, so the owner could not open their question.
     const isInternal = this.agents.get(agentId)?.internal === true;
-    if (!notify || isInternal || question?.status !== "open") return;
+    // A question under supervisor review is not the owner's yet; it is announced when promoted.
+    if (!notify || isInternal || question?.status !== "open" || question.audience === "supervisor")
+      return;
     void this.requireRegistry()
       .get(agentId)
       .then((record) => {
@@ -3975,6 +4039,14 @@ export class AgentManager {
         return;
       })
       .catch((err) => this.logger.warn({ err, agentId }, "Failed to announce question"));
+  }
+
+  /** A question leaving supervisor review reaches the owner now, so it is announced now. */
+  private announcePromotedQuestion(
+    agentId: string,
+    question: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+  ): void {
+    if (question.audience === "owner") this.announceQuestion(agentId, question);
   }
 
   private assertQueuedSendNowTurn(
@@ -4833,6 +4905,7 @@ export class AgentManager {
 
   prepareForShutdown(): void {
     this.acceptingAgentRegistrations = false;
+    this.clearAllQuestionEscalationTimers();
     if (this.leadLaunchExpiryTimer) clearInterval(this.leadLaunchExpiryTimer);
     this.leadLaunchExpiryTimer = null;
   }
@@ -7407,10 +7480,15 @@ export class AgentManager {
     }
     if (closedExisting) {
       this.emitClosedAgent(closedExisting, { persist: false });
+      void this.safeHandleSupervisorUnavailable(
+        agentId,
+        "Supervisor thread closed; auto-promoted.",
+      );
     } else if (this.agents.get(agentId) === existing) {
       existing.lifecycle = "error";
       existing.lastError = error instanceof Error ? error.message : String(error);
       this.emitState(existing);
+      void this.safeHandleSupervisorUnavailable(agentId, "Supervisor hit an error; auto-promoted.");
     }
   }
 
@@ -8968,7 +9046,18 @@ export class AgentManager {
 
     const close = this.runLifecycleMutation(agentId, async () => {
       // A preceding reload or archive may already have closed the durable agent.
-      if (this.agents.has(agentId)) await this.closeAgentRuntime(agentId, options?.onlyIfIdle);
+      const hadLive = this.agents.has(agentId);
+      if (hadLive) await this.closeAgentRuntime(agentId, options?.onlyIfIdle);
+      if (
+        hadLive &&
+        this.acceptingAgentRegistrations &&
+        this.automaticCloses.get(agentId) !== "archive"
+      ) {
+        await this.safeHandleSupervisorUnavailable(
+          agentId,
+          "Supervisor thread closed; auto-promoted.",
+        );
+      }
     });
     // Automatic refusals must not become the result of an ordinary explicit close.
     if (options?.onlyIfIdle) return close;
@@ -9507,6 +9596,7 @@ export class AgentManager {
     this.discardRetainedAgentState(agentId);
 
     await this.cascadeArchiveChildren(stored);
+    await this.safeHandleSupervisorUnavailable(agentId);
 
     return { archivedAt };
   }
@@ -9607,6 +9697,7 @@ export class AgentManager {
   }
 
   private async fireAgentArchived(agentId: string): Promise<void> {
+    this.clearQuestionEscalationTimersForAgent(agentId);
     const callback = this.onAgentArchived;
     if (!callback) {
       return;
@@ -9662,6 +9753,9 @@ export class AgentManager {
         attention,
         internal: record.internal,
         labels: record.labels,
+        tasks: record.tasks,
+        journal: record.journal,
+        questions: record.questions,
       },
     });
   }
@@ -10536,6 +10630,7 @@ export class AgentManager {
 
     await this.fireAgentArchived(agentId);
     await this.cascadeArchiveChildren(record);
+    await this.safeHandleSupervisorUnavailable(agentId);
 
     return nextRecord;
   }
@@ -11441,17 +11536,830 @@ export class AgentManager {
     return structuredClone(record.questions ?? []);
   }
 
+  /** Supplies the durable inter-agent notifier used to wake supervisors when child questions climb. */
+  setQuestionEscalationNotifier(notifier: QuestionEscalationNotifier | undefined): void {
+    this.questionEscalationNotifier = notifier;
+  }
+
+  private async resolveQuestionParentId(agentId: string): Promise<string | null> {
+    const live = this.agents.get(agentId);
+    if (live) return live.createdByAgentId ?? getParentAgentIdFromLabels(live.labels);
+    const stored = await this.registry?.get(agentId);
+    if (!stored) return null;
+    return stored.createdByAgentId ?? getParentAgentIdFromLabels(stored.labels);
+  }
+
+  private isProviderUnavailableForSupervisor(provider: AgentProvider | undefined): boolean {
+    if (!provider) return false;
+    return (
+      this.isProviderOutOfUse(provider) ||
+      this.providerEnabled.get(provider) === false ||
+      this.isAccountSignedOut(provider)
+    );
+  }
+
+  private async isEligibleSupervisor(candidateId: string): Promise<boolean> {
+    const live = this.agents.get(candidateId);
+    const stored = live
+      ? this.registry?.getLoadedRecord(candidateId)
+      : await this.registry?.get(candidateId);
+    if (!live && !stored) return false;
+    const config = live ? live.config : stored?.config;
+    return isEligibleQuestionSupervisor({
+      archivedAt: stored?.archivedAt,
+      internal: live?.internal ?? stored?.internal,
+      status: live ? live.lifecycle : (stored?.lastStatus ?? "closed"),
+      quotaPausedAt: config?.quotaPausedAt,
+      usageLimitHold: config?.usageLimitHold,
+      providerOutOfUse: this.isProviderUnavailableForSupervisor(live?.provider ?? stored?.provider),
+    });
+  }
+
+  private async findNextQuestionSupervisor(
+    fromAgentId: string,
+    excludedIds?: ReadonlySet<string>,
+  ): Promise<string | null> {
+    if (!this.questionEscalationNotifier) return null;
+    const seen = new Set<string>([fromAgentId, ...(excludedIds ?? [])]);
+    let currentId: string | null = await this.resolveQuestionParentId(fromAgentId);
+    while (currentId) {
+      if (seen.has(currentId)) return null;
+      seen.add(currentId);
+      if (await this.isEligibleSupervisor(currentId)) return currentId;
+      currentId = await this.resolveQuestionParentId(currentId);
+    }
+    return null;
+  }
+
+  private async agentTitleFor(agentId: string): Promise<string | undefined> {
+    const live = this.agents.get(agentId);
+    const title = live?.config.title ?? (await this.registry?.get(agentId))?.title;
+    return title?.trim() || undefined;
+  }
+
+  private async syncQuestionState(
+    agentId: string,
+    questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+  ): Promise<void> {
+    const live = this.agents.get(agentId);
+    if (live) {
+      live.questions = questions;
+      this.emitState(live, { persist: false });
+      return;
+    }
+    const stored = await this.registry?.get(agentId);
+    if (stored) this.dispatchStoredAgentState(stored);
+  }
+
+  private questionTimerKey(agentId: string, questionId: string): string {
+    return `${agentId}:${questionId}`;
+  }
+
+  private clearQuestionEscalationTimer(
+    agentId: string,
+    questionId: string,
+    expectedReviewerId?: string,
+  ): void {
+    const key = this.questionTimerKey(agentId, questionId);
+    const entry = this.questionEscalationTimers.get(key);
+    if (entry && (!expectedReviewerId || entry.expectedReviewerId === expectedReviewerId)) {
+      clearTimeout(entry.timer);
+      this.questionEscalationTimers.delete(key);
+    }
+    const dispatched = this.dispatchedSupervisorQuestions.get(key);
+    if (dispatched && (!expectedReviewerId || dispatched.reviewerId === expectedReviewerId)) {
+      this.dispatchedSupervisorQuestions.delete(key);
+    }
+  }
+
+  private clearQuestionEscalationTimersForAgent(agentId: string): void {
+    const prefix = `${agentId}:`;
+    for (const [key, entry] of this.questionEscalationTimers.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      clearTimeout(entry.timer);
+      this.questionEscalationTimers.delete(key);
+    }
+    for (const [key, entry] of this.dispatchedSupervisorQuestions.entries()) {
+      if (entry.originatorAgentId === agentId || entry.reviewerId === agentId) {
+        this.dispatchedSupervisorQuestions.delete(key);
+      }
+    }
+  }
+
+  private clearAllQuestionEscalationTimers(): void {
+    for (const entry of this.questionEscalationTimers.values()) clearTimeout(entry.timer);
+    this.questionEscalationTimers.clear();
+    this.dispatchedSupervisorQuestions.clear();
+  }
+
+  /** Records that a supervisor notification actually reached the reviewer's running turn. */
+  markSupervisorQuestionDispatched(
+    originatorAgentId: string,
+    questionId: string,
+    reviewerId: string,
+  ): void {
+    if (!this.acceptingAgentRegistrations) return;
+    const key = this.questionTimerKey(originatorAgentId, questionId);
+    this.dispatchedSupervisorQuestions.set(key, { originatorAgentId, questionId, reviewerId });
+  }
+
+  private async handleSupervisorTurnCompleted(reviewerId: string): Promise<void> {
+    if (!this.acceptingAgentRegistrations) return;
+    const pending: Array<{ originatorAgentId: string; questionId: string }> = [];
+    for (const [key, entry] of this.dispatchedSupervisorQuestions.entries()) {
+      if (entry.reviewerId !== reviewerId) continue;
+      this.dispatchedSupervisorQuestions.delete(key);
+      pending.push({ originatorAgentId: entry.originatorAgentId, questionId: entry.questionId });
+    }
+    const note = "Supervisor finished turn without resolving or escalating; auto-promoted.";
+    for (const item of pending) {
+      try {
+        await this.stallEscalateQuestion(item.originatorAgentId, item.questionId, reviewerId, note);
+      } catch (error) {
+        this.logger.warn(
+          {
+            err: error,
+            originatorAgentId: item.originatorAgentId,
+            questionId: item.questionId,
+            reviewerId,
+          },
+          "Question escalation after supervisor turn completion failed; scheduling retry",
+        );
+        this.scheduleQuestionEscalationRetry({
+          originatorAgentId: item.originatorAgentId,
+          questionId: item.questionId,
+          expectedReviewerId: reviewerId,
+          note,
+          attempt: 0,
+        });
+      }
+    }
+  }
+
+  private armQuestionEscalationTimer(
+    originatorAgentId: string,
+    question: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+  ): void {
+    this.clearQuestionEscalationTimer(originatorAgentId, question.id);
+    if (!this.acceptingAgentRegistrations) return;
+    if (question.status !== "open" || question.audience !== "supervisor") return;
+    const reviewerId = question.reviewerAgentId;
+    if (!reviewerId) return;
+    const deadline = questionEscalationDeadline(
+      question,
+      this.questionEscalationConfig.timeoutMs,
+      this.questionEscalationConfig.totalCapMs,
+    );
+    if (!deadline) return;
+    const remaining = deadline.deadlineMs - this.now();
+    const key = this.questionTimerKey(originatorAgentId, question.id);
+    const timer = setTimeout(
+      () => {
+        if (this.questionEscalationTimers.get(key)?.timer === timer) {
+          this.questionEscalationTimers.delete(key);
+        }
+        if (!this.acceptingAgentRegistrations) return;
+        const nowMs = this.now();
+        if (nowMs < deadline.deadlineMs) {
+          this.armQuestionEscalationTimer(originatorAgentId, question);
+          return;
+        }
+        const hitTotalCap = nowMs >= deadline.totalCapDeadlineMs;
+        const note = hitTotalCap
+          ? "Supervisor review exceeded total wait limit; auto-promoted to owner."
+          : "Supervisor review timed out; auto-promoted.";
+        void this.stallEscalateQuestion(originatorAgentId, question.id, reviewerId, note, {
+          forceOwner: hitTotalCap,
+        }).catch((error: unknown) => {
+          this.logger.warn(
+            { err: error, originatorAgentId, reviewerId, questionId: question.id },
+            "Question stall escalation failed; scheduling retry",
+          );
+          this.scheduleQuestionEscalationRetry({
+            originatorAgentId,
+            questionId: question.id,
+            expectedReviewerId: reviewerId,
+            note,
+            attempt: 0,
+            forceOwner: hitTotalCap,
+          });
+        });
+      },
+      Math.max(0, remaining),
+    );
+    timer.unref?.();
+    this.questionEscalationTimers.set(key, { timer, expectedReviewerId: reviewerId });
+  }
+
+  private scheduleQuestionEscalationRetry(input: {
+    originatorAgentId: string;
+    questionId: string;
+    expectedReviewerId: string;
+    note: string;
+    attempt: number;
+    startupRestore?: boolean;
+    forceOwner?: boolean;
+  }): void {
+    const { originatorAgentId, questionId, expectedReviewerId, attempt } = input;
+    const key = this.questionTimerKey(originatorAgentId, questionId);
+    const existing = this.questionEscalationTimers.get(key);
+    if (existing && existing.expectedReviewerId !== expectedReviewerId) return;
+    this.clearQuestionEscalationTimer(originatorAgentId, questionId, expectedReviewerId);
+    if (!this.acceptingAgentRegistrations) return;
+    const fastDelays = this.questionEscalationConfig.retryDelaysMs;
+    const usingFallback = attempt >= fastDelays.length;
+    if (attempt === fastDelays.length) {
+      this.logger.warn(
+        { originatorAgentId, questionId, expectedReviewerId, attempts: attempt },
+        "Fast question escalation retries exhausted; switching to coarse periodic fallback",
+      );
+    }
+    const delayMs = Math.max(
+      0,
+      usingFallback ? this.questionEscalationConfig.fallbackRetryMs : (fastDelays[attempt] ?? 0),
+    );
+    const timer = setTimeout(() => {
+      if (this.questionEscalationTimers.get(key)?.timer === timer) {
+        this.questionEscalationTimers.delete(key);
+      }
+      if (!this.acceptingAgentRegistrations) return;
+      void this.retryQuestionEscalation(input);
+    }, delayMs);
+    timer.unref?.();
+    this.questionEscalationTimers.set(key, { timer, expectedReviewerId });
+  }
+
+  private async retryQuestionEscalation(input: {
+    originatorAgentId: string;
+    questionId: string;
+    expectedReviewerId: string;
+    note: string;
+    attempt: number;
+    startupRestore?: boolean;
+    forceOwner?: boolean;
+  }): Promise<void> {
+    const { originatorAgentId, questionId, expectedReviewerId, note, attempt, startupRestore } =
+      input;
+    if (!this.registry || !this.acceptingAgentRegistrations) return;
+    try {
+      const record = await this.registry.get(originatorAgentId);
+      if (!this.acceptingAgentRegistrations || !record || record.archivedAt) return;
+      const current = (record.questions ?? []).find((item) => item.id === questionId);
+      if (
+        !current ||
+        current.status !== "open" ||
+        current.audience !== "supervisor" ||
+        current.reviewerAgentId !== expectedReviewerId
+      ) {
+        return;
+      }
+      if (startupRestore) {
+        await this.restoreSingleQuestionTimer(originatorAgentId, current, expectedReviewerId);
+      } else {
+        await this.stallEscalateQuestion(originatorAgentId, questionId, expectedReviewerId, note, {
+          forceOwner: input.forceOwner,
+        });
+      }
+    } catch (error) {
+      if (error instanceof QuestionError) return;
+      const nextAttempt = Math.min(attempt + 1, this.questionEscalationConfig.retryDelaysMs.length);
+      this.logger.warn(
+        { err: error, originatorAgentId, questionId, expectedReviewerId, attempt: nextAttempt },
+        "Question escalation retry failed; scheduling next retry",
+      );
+      this.scheduleQuestionEscalationRetry({
+        ...input,
+        attempt: nextAttempt,
+      });
+    }
+  }
+
+  private async notifyQuestionSupervisor(
+    originatorAgentId: string,
+    question: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null> {
+    const notifier = this.questionEscalationNotifier;
+    const reviewerId = question.reviewerAgentId;
+    if (!notifier || !reviewerId || question.audience !== "supervisor") return null;
+    if (!(await this.isEligibleSupervisor(reviewerId))) {
+      return this.stallEscalateQuestion(
+        originatorAgentId,
+        question.id,
+        reviewerId,
+        "Supervisor became unavailable before delivery; auto-promoted.",
+      );
+    }
+    const live = this.agents.get(originatorAgentId);
+    const stored = live ? null : await this.registry?.get(originatorAgentId);
+    const entry: ChildQuestionEntry = {
+      agentId: originatorAgentId,
+      agentTitle: live?.config.title ?? stored?.title ?? null,
+      workspaceId: live?.workspaceId ?? stored?.workspaceId ?? null,
+      question,
+    };
+    try {
+      await notifier({
+        recipientId: reviewerId,
+        questionId: question.id,
+        messageId: questionReviewMessageId(question.id, reviewerId),
+        text: formatSupervisorQuestionPrompt(entry),
+        sourceAgentId: originatorAgentId,
+        sourceAgentTitle: entry.agentTitle,
+      });
+      return null;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, originatorAgentId, reviewerId, questionId: question.id },
+        "Failed to notify supervisor of child question; auto-advancing",
+      );
+      if (!this.acceptingAgentRegistrations || isRestartHoldError(error)) return null;
+      return this.escalateAfterSupervisorNotificationFailure(
+        originatorAgentId,
+        question.id,
+        reviewerId,
+      );
+    }
+  }
+
+  private async escalateAfterSupervisorNotificationFailure(
+    originatorAgentId: string,
+    questionId: string,
+    reviewerId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null> {
+    if (!this.acceptingAgentRegistrations) return null;
+    const fallbackNote = "Supervisor could not be reached; auto-promoted.";
+    try {
+      return await this.stallEscalateQuestion(
+        originatorAgentId,
+        questionId,
+        reviewerId,
+        fallbackNote,
+      );
+    } catch (fallbackError) {
+      if (fallbackError instanceof QuestionError) return null;
+      this.logger.warn(
+        { err: fallbackError, originatorAgentId, reviewerId, questionId },
+        "Fallback escalation after supervisor notification failure failed; scheduling bounded retry",
+      );
+      this.scheduleQuestionEscalationRetry({
+        originatorAgentId,
+        questionId,
+        expectedReviewerId: reviewerId,
+        note: fallbackNote,
+        attempt: 0,
+      });
+      return null;
+    }
+  }
+
+  /** Auto-promotes a child question when an async supervisor delivery fails outside shutdown/hold. */
+  async handleSupervisorNotificationFailure(
+    originatorAgentId: string,
+    questionId: string,
+    reviewerAgentId: string,
+  ): Promise<void> {
+    await this.escalateAfterSupervisorNotificationFailure(
+      originatorAgentId,
+      questionId,
+      reviewerAgentId,
+    );
+  }
+
+  private async stallEscalateQuestion(
+    originatorAgentId: string,
+    questionId: string,
+    reviewerAgentId: string,
+    note: string,
+    options?: { forceOwner?: boolean },
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[] | null> {
+    if (!this.registry || !this.acceptingAgentRegistrations) return null;
+    const record = await this.registry.get(originatorAgentId);
+    const current = record?.questions?.find((item) => item.id === questionId);
+    if (
+      !record ||
+      record.archivedAt ||
+      !current ||
+      current.status !== "open" ||
+      current.audience !== "supervisor" ||
+      current.reviewerAgentId !== reviewerAgentId
+    ) {
+      return null;
+    }
+    const askedAt = Date.parse(current.askedAt);
+    const totalCapReached =
+      options?.forceOwner === true ||
+      (!Number.isNaN(askedAt) && this.now() - askedAt >= this.questionEscalationConfig.totalCapMs);
+    const nextReviewerAgentId = totalCapReached
+      ? null
+      : await this.findNextQuestionSupervisor(reviewerAgentId, new Set([originatorAgentId]));
+    const reviewerTitle = await this.agentTitleFor(reviewerAgentId);
+    let escalated: import("@getpaseo/protocol/agent-questions").AgentQuestion;
+    let questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+    try {
+      const outcome = await this.registry.escalateQuestion(originatorAgentId, {
+        questionId,
+        reviewerAgentId,
+        reviewerTitle,
+        nextReviewerAgentId,
+        note,
+        stall: true,
+      });
+      escalated = outcome.escalated;
+      questions = outcome.questions;
+    } catch (error) {
+      if (error instanceof QuestionError) return null;
+      throw error;
+    }
+    this.clearQuestionEscalationTimer(originatorAgentId, questionId, reviewerAgentId);
+    await this.syncQuestionState(originatorAgentId, questions);
+    this.announcePromotedQuestion(originatorAgentId, escalated);
+    if (escalated.audience === "supervisor" && escalated.reviewerAgentId) {
+      this.armQuestionEscalationTimer(originatorAgentId, escalated);
+      const nextFallback = await this.notifyQuestionSupervisor(originatorAgentId, escalated);
+      if (nextFallback) return nextFallback;
+    }
+    return questions;
+  }
+
+  private async safeHandleSupervisorUnavailable(
+    unavailableAgentId: string,
+    note = "Supervisor thread was archived; auto-promoted.",
+  ): Promise<void> {
+    try {
+      await this.handleSupervisorUnavailable(unavailableAgentId, note);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, unavailableAgentId },
+        "Failed to promote child questions after supervisor became unavailable",
+      );
+    }
+  }
+
+  private async handleSupervisorUnavailable(
+    unavailableAgentId: string,
+    note: string,
+  ): Promise<void> {
+    if (!this.registry || !this.acceptingAgentRegistrations) return;
+    const records = await this.registry.list();
+    for (const record of records) {
+      if (record.archivedAt) continue;
+      const live = this.agents.get(record.id);
+      const questions = live?.questions ?? record.questions ?? [];
+      for (const question of questions) {
+        if (
+          question.status !== "open" ||
+          question.audience !== "supervisor" ||
+          question.reviewerAgentId !== unavailableAgentId
+        ) {
+          continue;
+        }
+        try {
+          await this.stallEscalateQuestion(record.id, question.id, unavailableAgentId, note);
+        } catch (error) {
+          this.logger.warn(
+            { err: error, agentId: record.id, questionId: question.id, unavailableAgentId },
+            "Failed to promote child question after supervisor became unavailable; scheduling retry",
+          );
+          this.scheduleQuestionEscalationRetry({
+            originatorAgentId: record.id,
+            questionId: question.id,
+            expectedReviewerId: unavailableAgentId,
+            note,
+            attempt: 0,
+          });
+        }
+      }
+    }
+  }
+
+  /** Re-arms stall timers and re-notifies live supervisors for open triage questions on startup. */
+  async restoreQuestionEscalationTimers(): Promise<void> {
+    if (!this.registry) return;
+    const records = await this.registry.list();
+    for (const record of records) {
+      if (record.archivedAt) continue;
+      for (const question of record.questions ?? []) {
+        if (question.status !== "open" || question.audience !== "supervisor") continue;
+        const reviewerId = question.reviewerAgentId;
+        if (!reviewerId) continue;
+        try {
+          await this.restoreSingleQuestionTimer(record.id, question, reviewerId);
+        } catch (error) {
+          this.logger.warn(
+            { err: error, agentId: record.id, questionId: question.id, reviewerId },
+            "Failed to restore supervisor question escalation timer; scheduling retry",
+          );
+          this.scheduleQuestionEscalationRetry({
+            originatorAgentId: record.id,
+            questionId: question.id,
+            expectedReviewerId: reviewerId,
+            note: "Supervisor review timed out; auto-promoted.",
+            attempt: 0,
+            startupRestore: true,
+          });
+        }
+      }
+    }
+  }
+
+  private async restoreSingleQuestionTimer(
+    originatorAgentId: string,
+    question: import("@getpaseo/protocol/agent-questions").AgentQuestion,
+    reviewerId: string,
+  ): Promise<void> {
+    if (!(await this.isEligibleSupervisor(reviewerId))) {
+      await this.stallEscalateQuestion(
+        originatorAgentId,
+        question.id,
+        reviewerId,
+        "Supervisor thread unavailable on startup; auto-promoted.",
+      );
+      return;
+    }
+    const deadline = questionEscalationDeadline(
+      question,
+      this.questionEscalationConfig.timeoutMs,
+      this.questionEscalationConfig.totalCapMs,
+    );
+    const nowMs = this.now();
+    if (deadline && nowMs >= deadline.deadlineMs) {
+      const hitTotalCap = nowMs >= deadline.totalCapDeadlineMs;
+      await this.stallEscalateQuestion(
+        originatorAgentId,
+        question.id,
+        reviewerId,
+        hitTotalCap
+          ? "Supervisor review exceeded total wait limit; auto-promoted to owner."
+          : "Supervisor review timed out; auto-promoted.",
+        { forceOwner: hitTotalCap },
+      );
+      return;
+    }
+    this.armQuestionEscalationTimer(originatorAgentId, question);
+    await this.notifyQuestionSupervisor(originatorAgentId, question);
+  }
+
+  /** Lists open child questions currently waiting on this supervisor thread. */
+  async listChildQuestions(reviewerAgentId: string): Promise<ChildQuestionEntry[]> {
+    const records = await this.requireRegistry().list();
+    const entries: ChildQuestionEntry[] = [];
+    for (const record of records) {
+      if (record.archivedAt) continue;
+      const live = this.agents.get(record.id);
+      const questions = live?.questions ?? record.questions ?? [];
+      for (const question of questions) {
+        if (
+          question.status === "open" &&
+          question.audience === "supervisor" &&
+          question.reviewerAgentId === reviewerAgentId
+        ) {
+          entries.push({
+            agentId: record.id,
+            agentTitle: live?.config.title ?? record.title ?? null,
+            workspaceId: live?.workspaceId ?? record.workspaceId ?? null,
+            question: structuredClone(question),
+          });
+        }
+      }
+    }
+    return entries.sort((left, right) =>
+      (left.question.reviewerAssignedAt ?? left.question.askedAt).localeCompare(
+        right.question.reviewerAssignedAt ?? right.question.askedAt,
+      ),
+    );
+  }
+
+  /** Supervisor answers a child thread's open question directly and wakes the child. */
+  async resolveChildQuestion(
+    reviewerAgentId: string,
+    input: {
+      agentId: string;
+      questionId: string;
+      answer: string;
+      optionIds?: string[];
+      note?: string;
+    },
+  ): Promise<{ question: import("@getpaseo/protocol/agent-questions").AgentQuestion }> {
+    if (!this.messageQueueControl?.queueQuestionAnswer) {
+      throw new QuestionError("unavailable", "This daemon cannot deliver answers to the thread.");
+    }
+    const supervisorTitle = await this.agentTitleFor(reviewerAgentId);
+    const { questions, answered } = await this.requireRegistry().resolveQuestionBySupervisor(
+      input.agentId,
+      {
+        questionId: input.questionId,
+        supervisorAgentId: reviewerAgentId,
+        supervisorTitle,
+        answer: input.answer,
+        optionIds: input.optionIds,
+        note: input.note,
+      },
+    );
+    this.clearQuestionEscalationTimer(input.agentId, input.questionId);
+    await this.syncQuestionState(input.agentId, questions);
+    let latest = answered;
+    if (!answered.answerDeliveredAt) {
+      const delivered = await this.deliverAnswer(input.agentId, answered);
+      latest = delivered.find((item) => item.id === input.questionId) ?? answered;
+    }
+    return { question: structuredClone(latest) };
+  }
+
+  private async assertEscalatableChildQuestion(
+    agentId: string,
+    questionId: string,
+    reviewerAgentId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion> {
+    const record = await this.requireRegistry().get(agentId);
+    if (!record) throw new QuestionError("not_found", "Thread not found.");
+    if (record.archivedAt) {
+      throw new QuestionError("not_found", "Only an active thread can escalate questions.");
+    }
+    const existing = (record.questions ?? []).find((item) => item.id === questionId);
+    if (!existing) throw new QuestionError("not_found", `Question ${questionId} does not exist.`);
+    if (existing.status !== "open") {
+      throw new QuestionError(
+        "conflict",
+        `Only open questions can be escalated; this one is ${existing.status}.`,
+      );
+    }
+    if (existing.audience !== "supervisor" || existing.reviewerAgentId !== reviewerAgentId) {
+      throw new QuestionError(
+        "conflict",
+        "This question is not currently assigned to you for supervisor review.",
+      );
+    }
+    return existing;
+  }
+
+  /**
+   * Supervisor passes a child thread's open question up the ladder — optionally polishing the
+   * wording and publishing an upgraded visual artifact directly onto the originator's gallery.
+   */
+  async escalateChildQuestion(
+    reviewerAgentId: string,
+    input: {
+      agentId: string;
+      questionId: string;
+      question?: string;
+      why?: string;
+      recommendedDefault?: string;
+      note?: string;
+      artifact?: PublishPreviewInput;
+    },
+  ): Promise<{
+    question: import("@getpaseo/protocol/agent-questions").AgentQuestion;
+    artifactVersion?: PreviewVersion;
+  }> {
+    const existing = await this.assertEscalatableChildQuestion(
+      input.agentId,
+      input.questionId,
+      reviewerAgentId,
+    );
+
+    let artifactVersion: PreviewVersion | undefined;
+    let nextWhy = input.why;
+    if (input.artifact) {
+      if (!this.previews) {
+        throw new QuestionError("unavailable", "Preview artifacts are not enabled on this daemon.");
+      }
+      // Publish onto the originator thread so the visual stays in the originator's workspace gallery.
+      artifactVersion = await this.previews.publish(input.artifact, input.agentId);
+      nextWhy = mergeUpgradedArtifactIntoWhy(input.why ?? existing.why, artifactVersion);
+    }
+
+    let questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+    let escalated: import("@getpaseo/protocol/agent-questions").AgentQuestion;
+    try {
+      const askedAt = Date.parse(existing.askedAt);
+      const totalCapReached =
+        !Number.isNaN(askedAt) && this.now() - askedAt >= this.questionEscalationConfig.totalCapMs;
+      const nextReviewerAgentId = totalCapReached
+        ? null
+        : await this.findNextQuestionSupervisor(reviewerAgentId, new Set([input.agentId]));
+      const reviewerTitle = await this.agentTitleFor(reviewerAgentId);
+      const outcome = await this.requireRegistry().escalateQuestion(input.agentId, {
+        questionId: input.questionId,
+        reviewerAgentId,
+        reviewerTitle,
+        nextReviewerAgentId,
+        question: input.question,
+        why: nextWhy,
+        recommendedDefault: input.recommendedDefault,
+        note: input.note,
+      });
+      questions = outcome.questions;
+      escalated = outcome.escalated;
+    } catch (error) {
+      if (artifactVersion) {
+        await this.previews
+          ?.removeArtifact({ versionId: artifactVersion.id }, input.agentId)
+          .catch(() => undefined);
+      }
+      throw error;
+    }
+    this.clearQuestionEscalationTimer(input.agentId, input.questionId, reviewerAgentId);
+    await this.syncQuestionState(input.agentId, questions);
+    this.announcePromotedQuestion(input.agentId, escalated);
+    let latest = escalated;
+    if (escalated.audience === "supervisor" && escalated.reviewerAgentId) {
+      this.armQuestionEscalationTimer(input.agentId, escalated);
+      const fallback = await this.notifyQuestionSupervisor(input.agentId, escalated);
+      if (fallback) latest = fallback.find((item) => item.id === input.questionId) ?? escalated;
+    }
+    return {
+      question: structuredClone(latest),
+      ...(artifactVersion ? { artifactVersion } : {}),
+    };
+  }
+
+  private async maybeNotifyNewSupervisorQuestion(
+    agentId: string,
+    questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[],
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const saved = questions.find((item) => item.id === questionId);
+    if (!saved || saved.status !== "open" || saved.audience !== "supervisor") return questions;
+    if (!saved.reviewerAgentId) return questions;
+    this.armQuestionEscalationTimer(agentId, saved);
+    const fallback = await this.notifyQuestionSupervisor(agentId, saved);
+    return fallback ?? questions;
+  }
+
+  setProseQuestionExtractor(extractor: ProseQuestionExtractor | null): void {
+    this.proseQuestionExtractor = extractor;
+  }
+
+  isProseTurnStillLatest(agentId: string, turnEpoch: string, turnEndSeq: number): boolean {
+    const agent = this.agents.get(agentId);
+    if (!agent || !this.timelineStore.has(agentId)) return false;
+    if (this.timelineStore.getEpoch(agentId) !== turnEpoch) return false;
+    if (this.hasInFlightRun(agentId)) return false;
+    if (hasNewTurnTriggerAfterSeq(this.timelineStore.getRows(agentId), turnEndSeq)) return false;
+    return !(agent.questions ?? []).some(
+      (question) =>
+        question.status !== "withdrawn" &&
+        question.askedEpoch === turnEpoch &&
+        question.askedSeq !== undefined &&
+        question.askedSeq > turnEndSeq,
+    );
+  }
+
+  private shouldBypassQuestionSupervisor(
+    agent: ManagedAgent,
+    mutation: Extract<
+      import("@getpaseo/protocol/agent-questions").QuestionMutation,
+      { operation: "ask" }
+    >,
+    options: { askedBy?: string } | undefined,
+  ): boolean {
+    if (agent.internal || agent.lastUserMessageAt !== null) return true;
+    if (options?.askedBy === AUTO_EXTRACT_ASKED_BY) return true;
+    if (options?.askedBy?.startsWith(DAEMON_ASKED_BY_PREFIX)) return true;
+    if (questionHasOptionMedia(mutation.input)) return true;
+    return mutation.audience === "owner";
+  }
+
+  private async resolveInitialQuestionRouting(
+    agent: ManagedAgent,
+    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+    priorQuestion: import("@getpaseo/protocol/agent-questions").AgentQuestion | undefined,
+    options: { askedBy?: string } | undefined,
+  ): Promise<InitialQuestionRouting | undefined> {
+    if (mutation.operation !== "ask" || priorQuestion) return undefined;
+    if (mutation.audience === "owner") return { audience: "owner" };
+    if (this.shouldBypassQuestionSupervisor(agent, mutation, options)) return undefined;
+    const reviewerAgentId = await this.findNextQuestionSupervisor(agent.id);
+    if (!reviewerAgentId) return undefined;
+    return {
+      audience: "supervisor",
+      reviewerAgentId,
+      ...(agent.config.title ? { askedByTitle: agent.config.title } : {}),
+    };
+  }
+
   async mutateQuestions(
     agentId: string,
-    mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+    requested: import("@getpaseo/protocol/agent-questions").QuestionMutation,
+    options?: { askedBy?: string },
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const agent = this.requireAgent(agentId);
+    const mutation =
+      requested.operation === "ask"
+        ? { ...requested, id: requested.id || randomUUID() }
+        : requested;
     // Also read for an ask: a retried ask reuses its ID and must not be announced twice.
     const priorQuestion = (await this.readQuestions(agentId)).find(
       (item) => item.id === mutation.id,
     );
     const newlyFrozenIds: string[] = [];
     let questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+    const routing = await this.resolveInitialQuestionRouting(
+      agent,
+      mutation,
+      priorQuestion,
+      options,
+    );
     try {
       const prepared = await this.prepareQuestionMedia(agentId, mutation, newlyFrozenIds);
       // Where the question was asked, so the owner's client can open the conversation there.
@@ -11464,6 +12372,8 @@ export class AgentManager {
       questions = await this.requireRegistry().mutateQuestions(agentId, prepared, {
         askedSeq,
         askedEpoch,
+        routing,
+        ...(options?.askedBy ? { askedBy: options.askedBy } : {}),
       });
     } catch (error) {
       await Promise.all(
@@ -11473,12 +12383,16 @@ export class AgentManager {
     }
     if (priorQuestion && mutation.operation === "update") {
       const nextQuestion = questions.find((item) => item.id === mutation.id);
+      if (priorQuestion.audience === "supervisor" && nextQuestion?.audience !== "supervisor") {
+        this.clearQuestionEscalationTimer(agentId, mutation.id);
+      }
       const keptIds = new Set(collectQuestionMediaIds(nextQuestion));
       const retiredIds = collectQuestionMediaIds(priorQuestion).filter((id) => !keptIds.has(id));
       await Promise.all(
         retiredIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
       );
     } else if (priorQuestion && mutation.operation === "withdraw") {
+      this.clearQuestionEscalationTimer(agentId, mutation.id);
       const removedIds = collectQuestionMediaIds(priorQuestion);
       await Promise.all(
         removedIds.map((id) => this.previews?.removeQuestionMedia(id).catch(() => undefined)),
@@ -11486,11 +12400,13 @@ export class AgentManager {
     }
     agent.questions = questions;
     this.emitState(agent, { persist: false });
-    if (mutation.operation === "ask" && !priorQuestion)
+    if (mutation.operation === "ask" && !priorQuestion) {
       this.announceQuestion(
         agentId,
         questions.find((item) => item.id === mutation.id),
       );
+      questions = await this.maybeNotifyNewSupervisorQuestion(agentId, questions, mutation.id);
+    }
     return structuredClone(questions);
   }
 
@@ -11586,7 +12502,9 @@ export class AgentManager {
     if (mutation.input.kind !== "choice" && mutation.input.kind !== "multi") return mutation;
     const hasMedia = mutation.input.options.some((option) => (option.media?.length ?? 0) > 0);
     if (!hasMedia) return mutation;
-    const existing = (await this.readQuestions(agentId)).find((item) => item.id === mutation.id);
+    const existing = mutation.id
+      ? (await this.readQuestions(agentId)).find((item) => item.id === mutation.id)
+      : undefined;
     const ownedMediaIds = new Set(collectQuestionMediaIds(existing));
     const existingOptions =
       mutation.operation === "ask" &&
@@ -11651,13 +12569,17 @@ export class AgentManager {
     if (guarded) this.leadLaunchesInFlight.add(guarded);
     try {
       const { questions, answered } = await this.requireRegistry().answerQuestion(agentId, input);
+      this.clearQuestionEscalationTimer(agentId, input.questionId);
       agent.questions = questions;
       this.emitState(agent, { persist: false });
-      if (answered.answerDeliveredAt) return structuredClone(questions);
+      // The owner sees only questions that are theirs; ones under supervisor review stay out.
+      const cloneSnapshot = (list: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) =>
+        structuredClone(snapshotQuestions(list) ?? []);
+      if (answered.answerDeliveredAt) return cloneSnapshot(questions);
       if (launch && (await this.runConfirmedLeadLaunch(agentId, answered)) === "already-claimed")
         // Another answer request owns this launch and delivers its outcome.
-        return structuredClone(questions);
-      return this.deliverAnswer(agentId, answered);
+        return cloneSnapshot(questions);
+      return cloneSnapshot(await this.deliverAnswer(agentId, answered));
     } finally {
       if (guarded) this.leadLaunchesInFlight.delete(guarded);
     }
@@ -12811,6 +13733,12 @@ export class AgentManager {
     agent.lifecycle = agent.lastError ? "error" : "idle";
     this.touchUpdatedAt(agent);
     this.emitState(agent);
+    if (agent.lifecycle === "error") {
+      void this.safeHandleSupervisorUnavailable(
+        agent.id,
+        "Supervisor hit an error; auto-promoted.",
+      );
+    }
   }
 
   private onRunCleared(agentId: string, run: TrackedAgentRun): void {
@@ -15859,8 +16787,47 @@ export class AgentManager {
       );
       void this.accountQuotaGate?.recheckWaitingAgents(agent.provider);
       this.confirmCarriedSession(agent, event.usage);
+      this.scheduleProseQuestionExtraction(agent, eventTurnId);
+      void this.handleSupervisorTurnCompleted(agent.id);
     }
     void this.refreshRuntimeInfo(agent);
+  }
+
+  private scheduleProseQuestionExtraction(
+    agent: ActiveManagedAgent,
+    turnId: string | undefined,
+  ): void {
+    const extractor = this.proseQuestionExtractor;
+    if (!extractor || !this.timelineStore.has(agent.id)) return;
+    const turnEpoch = this.timelineStore.getEpoch(agent.id);
+    const rows = this.timelineStore.getRows(agent.id);
+    const questions = agent.questions ?? [];
+    const turn = extractCompletedTurnForProseCheck(rows, questions, turnEpoch);
+    const hasParent = Boolean(agent.createdByAgentId || agent.labels?.["paseo.parent-agent-id"]);
+    const openQuestions = questions
+      .filter((question) => question.status === "open")
+      .map(({ id, question, recommendedDefault }) => ({ id, question, recommendedDefault }));
+    void extractor
+      .inspectTurn({
+        agentId: agent.id,
+        cwd: agent.config.cwd,
+        turnEpoch,
+        turnKey: `${turnEpoch}:${turnId ?? "turn"}:${turn.turnEndSeq}`,
+        turnEndSeq: turn.turnEndSeq,
+        internal: Boolean(agent.internal || agent.config.internal),
+        isChildWorkerWithoutOwnerMessage: hasParent && agent.lastUserMessageAt === null,
+        triggerUserMessage: turn.triggerUserMessage,
+        triggerUserOrigin: turn.triggerUserOrigin,
+        assistantReply: turn.assistantReply,
+        calledUpdateQuestionsAskInTurn: turn.calledUpdateQuestionsAskInTurn,
+        openQuestions,
+      })
+      .catch((error: unknown) => {
+        this.logger.warn(
+          { err: error, agentId: agent.id, turnId },
+          "Unexpected prose question extraction error",
+        );
+      });
   }
 
   private async onStreamTurnFailed(params: {
@@ -16737,6 +17704,7 @@ export class AgentManager {
    * either install them or close them.
    */
   async flushForShutdown(): Promise<void> {
+    this.clearAllQuestionEscalationTimers();
     await this.flushTasks({ includeAgentRegistrations: true });
   }
 

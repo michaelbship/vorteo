@@ -96,6 +96,34 @@ export type QuestionInput = z.infer<typeof QuestionInputSchema>;
 export const QuestionAnswerSourceSchema = z.enum(["recommended", "edited", "option", "other"]);
 export type QuestionAnswerSource = z.infer<typeof QuestionAnswerSourceSchema>;
 
+// COMPAT(agentQuestionEscalation): added December 2026; absent audience means "owner".
+export const QuestionAudienceSchema = z.enum(["supervisor", "owner"]);
+export type QuestionAudience = z.infer<typeof QuestionAudienceSchema>;
+
+// COMPAT(agentQuestionEscalation): added December 2026; optional ask-time routing hint.
+export const AskQuestionAudienceSchema = z.enum(["auto", "owner"]);
+export type AskQuestionAudience = z.infer<typeof AskQuestionAudienceSchema>;
+
+export const QuestionEscalationActionSchema = z.enum([
+  "asked",
+  "escalated",
+  "stall_escalated",
+  "answered",
+]);
+export type QuestionEscalationAction = z.infer<typeof QuestionEscalationActionSchema>;
+
+export const QuestionEscalationHopSchema = z.object({
+  agentId: z.string(),
+  agentTitle: z.string().max(200).optional(),
+  action: QuestionEscalationActionSchema,
+  at: z.string().datetime(),
+  note: z.string().max(500).optional(),
+});
+export type QuestionEscalationHop = z.infer<typeof QuestionEscalationHopSchema>;
+
+export const QuestionAnswerRoleSchema = z.enum(["owner", "supervisor"]);
+export type QuestionAnswerRole = z.infer<typeof QuestionAnswerRoleSchema>;
+
 /** The buttons a question offers. Confirm questions always use the option IDs `yes` and `no`. */
 export function questionOptions(input: QuestionInput | undefined): QuestionOption[] {
   if (!input || input.kind === "text") return [];
@@ -138,6 +166,15 @@ export const AgentQuestionSchema = z.object({
   answerOptionIds: z.array(z.string()).max(12).optional(),
   answerNote: z.string().optional(),
   answerSource: QuestionAnswerSourceSchema.optional(),
+  // COMPAT(agentQuestionEscalation): added December 2026; optional supervisor-climb metadata.
+  // Absent audience means "owner" (visible in Global Open Questions).
+  audience: QuestionAudienceSchema.optional(),
+  reviewerAgentId: z.string().optional(),
+  reviewerAssignedAt: z.string().datetime().optional(),
+  escalationTrail: z.array(QuestionEscalationHopSchema).max(20).optional(),
+  escalatedToOwnerAt: z.string().datetime().optional(),
+  answeredByRole: QuestionAnswerRoleSchema.optional(),
+  answeredByTitle: z.string().max(200).optional(),
 });
 export type AgentQuestion = z.infer<typeof AgentQuestionSchema>;
 
@@ -193,8 +230,13 @@ export const QuestionMutationSchema = z.discriminatedUnion("operation", [
       id: z
         .string()
         .uuid()
-        .describe("A fresh UUID. Reuse it with identical fields when retrying a lost response."),
+        .optional()
+        .describe("Optional UUID for idempotent retries; generated if omitted."),
       ...QuestionFields,
+      // COMPAT(agentQuestionEscalation): added December 2026; "owner" bypasses supervisor triage.
+      audience: AskQuestionAudienceSchema.optional().describe(
+        'Optional routing hint: "owner" skips supervisor review for direct owner choices; default "auto".',
+      ),
     })
     .strict(),
   z
