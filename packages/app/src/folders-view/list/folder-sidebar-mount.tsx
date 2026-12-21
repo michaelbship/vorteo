@@ -12,6 +12,7 @@ import type {
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
 import { advertisedProjectsRoot } from "@/projects/projects-root";
+import { useSidebarFocusStore } from "@/sidebar-focus/store";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSessionStore } from "@/stores/session-store";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
@@ -260,6 +261,8 @@ function MountedFolderRail({
   const onSelectFolder = useMemo(
     () =>
       function openFolder(folderId: string) {
+        // A focused folder would hide the one asked for, so the rail shows the whole list again.
+        useSidebarFocusStore.getState().setFocus(null);
         onExpand();
         setFolderCollapsed({ folderId, collapsed: false });
       },

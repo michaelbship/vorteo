@@ -604,15 +604,11 @@ test("compact rail's flyout opens a workspace and its Show in sidebar expands th
   await showInSidebar.click();
   await expect(page.getByTestId("compact-project-rail")).toHaveCount(0);
   // The expanded sidebar is the folder sidebar; the Project's thread is listed in its folder.
-  // Focus on the Project is the fixme below.
+  // Focus on the Project is checked in the next test.
   await expect(page.getByTestId("sidebar-workspace-thread-demo-agent-0")).toBeVisible();
 });
 
-// Gap: "Show in sidebar" does not focus the Project in the folder sidebar yet, though today's list
-// shows a focus breadcrumb. Remove this fixme when "Focus on a folder" lands.
-test.fixme("folder sidebar: Show in sidebar focuses the Project (gap, Focus on a folder)", async ({
-  page,
-}) => {
+test("folder sidebar: Show in sidebar focuses the Project", async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
   await page.getByTestId("sidebar-collapse").click();
@@ -635,25 +631,11 @@ test.fixme("folder sidebar: Show in sidebar focuses the Project (gap, Focus on a
     page.locator('[data-testid^="folder-sidebar-folder-"]').filter({ hasText: "Observatory" }),
   ).toHaveCount(0);
 
-  // Keyboard without hover: the breadcrumb's menu reveals while focus is inside the breadcrumb;
-  // the new workspace plus after it is always visible.
-  const actions = page.getByTestId("sidebar-focus-actions");
-  const create = page.getByTestId("sidebar-focus-persistent-actions");
-  await page.mouse.move(1700, 900);
-  await expect(actions).toHaveCSS("opacity", "0");
-  await expect(create).toBeVisible();
-  await expect(create).toHaveCSS("opacity", "1");
-  await page.getByTestId("sidebar-focus-crumb-all").focus();
-  await page.keyboard.press("Tab");
-  await expect
-    .poll(() => actions.evaluate((group) => group.contains(document.activeElement)))
-    .toBe(true);
-  await expect(actions).toHaveCSS("opacity", "1");
-  await page.keyboard.press("Tab");
-  await expect
-    .poll(() => create.evaluate((group) => group.contains(document.activeElement)))
-    .toBe(true);
-  await expect(actions).toHaveCSS("opacity", "1");
+  // The focused folder's own row gives way to the breadcrumb. The Demo draws no folder menus or
+  // New buttons, so the breadcrumb has no trailing actions here.
+  await expect(
+    page.locator('[data-testid^="folder-sidebar-folder-"]').filter({ hasText: /^Atlas/ }),
+  ).toHaveCount(0);
 
   await page.getByTestId("sidebar-focus-crumb-all").click();
   await expect(page.getByTestId("sidebar-focus-breadcrumb")).toHaveCount(0);

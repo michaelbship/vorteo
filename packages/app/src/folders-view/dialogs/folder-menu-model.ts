@@ -3,6 +3,7 @@ import type { TreeFolder, TreeState } from "@/folders-view/model/tree-wire";
 import type { PlaceDirectory } from "./set-place-dialog";
 
 export type FolderMenuItemId =
+  | "focus"
   | "rename"
   | "move"
   | "pin"
@@ -14,10 +15,13 @@ export type FolderMenuItemId =
 interface FolderMenuInput {
   pinned: boolean;
   hasPlace: boolean;
+  /** The folder can be focused: it is not already the focused top of the list. */
+  canFocus: boolean;
 }
 
 export function folderMenuItems(input: FolderMenuInput): FolderMenuItemId[] {
-  const items: FolderMenuItemId[] = ["rename", "move", input.pinned ? "unpin" : "pin", "set-place"];
+  const items: FolderMenuItemId[] = input.canFocus ? ["focus"] : [];
+  items.push("rename", "move", input.pinned ? "unpin" : "pin", "set-place");
   if (input.hasPlace) items.push("clear-place");
   items.push("remove");
   return items;

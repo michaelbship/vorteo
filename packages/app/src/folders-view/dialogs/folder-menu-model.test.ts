@@ -8,13 +8,17 @@ import {
 
 describe("folderMenuItems", () => {
   it.each([
-    [false, false, ["rename", "move", "pin", "set-place", "remove"]],
-    [false, true, ["rename", "move", "pin", "set-place", "clear-place", "remove"]],
-    [true, false, ["rename", "move", "unpin", "set-place", "remove"]],
-    [true, true, ["rename", "move", "unpin", "set-place", "clear-place", "remove"]],
-  ])("orders actions when pinned=%s and hasPlace=%s", (pinned, hasPlace, expected) => {
-    expect(folderMenuItems({ pinned, hasPlace })).toEqual(expected);
-  });
+    [false, false, false, ["rename", "move", "pin", "set-place", "remove"]],
+    [false, true, false, ["rename", "move", "pin", "set-place", "clear-place", "remove"]],
+    [true, false, false, ["rename", "move", "unpin", "set-place", "remove"]],
+    [true, true, false, ["rename", "move", "unpin", "set-place", "clear-place", "remove"]],
+    [false, false, true, ["focus", "rename", "move", "pin", "set-place", "remove"]],
+  ])(
+    "orders actions when pinned=%s, hasPlace=%s and canFocus=%s",
+    (pinned, hasPlace, canFocus, expected) => {
+      expect(folderMenuItems({ pinned, hasPlace, canFocus })).toEqual(expected);
+    },
+  );
 });
 
 describe("removing a folder from its menu", () => {
