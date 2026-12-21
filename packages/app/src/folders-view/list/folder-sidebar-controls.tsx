@@ -261,7 +261,7 @@ function tidyRunPorts(toast: ToastApi): TidyRunPorts {
           const report = tidyReportLines(message.kept, message.namesFailed);
           if (report === null) return;
           if (message.namesFailed) toast.error(report);
-          else toast.show(report);
+          else showAfterPendingArchives(() => toast.show(report));
         }
       }
     },
@@ -295,7 +295,8 @@ function removeAndReport(
     return false;
   }
   void answer.acknowledged.then((answered) => {
-    if (answered && isStoredFolder(folderId)) toast.show(FOLDER_KEPT);
+    if (answered && isStoredFolder(folderId))
+      showAfterPendingArchives(() => toast.show(FOLDER_KEPT));
     return undefined;
   });
   return true;
