@@ -41,6 +41,7 @@ import {
   TIDY_SENT_SETTLING,
   TIDY_SKIPPED,
 } from "./words";
+import { newEditId } from "@/folders-view/state/edit-id";
 
 const ThemedCheckSquare = withUnistyles(CheckSquare);
 const ThemedSquare = withUnistyles(Square);
@@ -67,13 +68,6 @@ const buildPlan: (
   treeState: TreeState,
   choices: TidyChoices & { complete: boolean },
 ) => TidyPlan = planTidy;
-
-/** The tidy's removal is a structural edit and carries its own id. */
-function newEditId(): string {
-  return typeof globalThis.crypto?.randomUUID === "function"
-    ? globalThis.crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
 
 interface TidyDialogProps {
   tree: FolderTree<FolderViewThread>;

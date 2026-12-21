@@ -27,6 +27,7 @@ import { rollUpFolderStatus } from "./folder-status";
 import { toFolderSidebarThreads, type FolderSidebarThread } from "./folder-view-threads";
 import { holdFolderSidebarActions } from "./held-actions";
 import { isFolderSetupInFlight } from "./use-folder-setup";
+import { newEditId } from "./edit-id";
 
 interface FolderSidebarPresentation {
   rows: FolderViewRow<FolderSidebarThread>[];
@@ -168,10 +169,7 @@ export function useFolderSidebar({
           });
         });
       },
-      newId: () =>
-        typeof globalThis.crypto?.randomUUID === "function"
-          ? globalThis.crypto.randomUUID()
-          : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+      newId: newEditId,
       now: () => new Date().toISOString(),
     });
     const tracked: FolderSidebarActions = {

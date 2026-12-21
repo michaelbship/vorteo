@@ -25,6 +25,7 @@ import {
 } from "./setup-directory";
 import { setupInputForDaemon } from "./setup-input";
 import { sidebarSyncedRounds } from "./sidebar-acknowledgement";
+import { newEditId } from "./edit-id";
 
 interface SetupReadiness {
   structure: SidebarStructure;
@@ -78,13 +79,6 @@ export function refusedSetups(
   treeSetup: Readonly<Record<string, { at: string }>>,
 ): string[] {
   return submitted.filter((serverId) => treeSetup[serverId] === undefined);
-}
-
-/** A set-up is a structural edit and carries its own id; a fresh one per attempt is fine. */
-function newEditId(): string {
-  return typeof globalThis.crypto?.randomUUID === "function"
-    ? globalThis.crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
 /**
