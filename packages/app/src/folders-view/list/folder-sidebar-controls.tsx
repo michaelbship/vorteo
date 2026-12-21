@@ -57,6 +57,7 @@ import {
   type TidyRuns,
 } from "./tidy-run";
 import { FOLDER_KEPT, TIDY_NAMES_FAILED } from "./words";
+import { newEditId } from "../state/edit-id";
 
 function readLoaded(state: ReturnType<typeof useSessionStore.getState>) {
   return Object.fromEntries(
@@ -185,12 +186,6 @@ const liveTidyEffects: TidyEffects = {
     await snapshot.client.updateAgent(thread.threadId, { name: title });
   },
 };
-
-function newEditId(): string {
-  return typeof globalThis.crypto?.randomUUID === "function"
-    ? globalThis.crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
 
 function currentTitle(thread: ThreadRef): string | null {
   const agent = useSessionStore.getState().sessions[thread.serverId]?.agents.get(thread.threadId);
