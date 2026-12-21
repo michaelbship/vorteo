@@ -121,3 +121,18 @@ export function mayArchiveEmptyRecord(input: ArchiveEmptyRecordInput): boolean {
   if (record.archivingAt || hasUnarchivedThread || !isIdleUnheldRecord(record)) return false;
   return node.recordIds.indexOf(record.id) > 0;
 }
+
+export type ArchiveOutcome =
+  | { kind: "archived" }
+  | { kind: "changed" }
+  | { kind: "failed"; error: string };
+
+/** A Host refusal because a thread arrived reads as "this directory changed". */
+export function archiveOutcome(result: {
+  error: string | null;
+  errorCode?: string | null;
+}): ArchiveOutcome {
+  if (result.errorCode === "record_not_empty") return { kind: "changed" };
+  if (result.error !== null) return { kind: "failed", error: result.error };
+  return { kind: "archived" };
+}

@@ -4,6 +4,7 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 
 import type { DirectoryNode } from "./by-directory";
 import {
+  archiveOutcome,
   hostMovesThreads,
   mayArchiveEmptyRecord,
   planMerge,
@@ -95,8 +96,16 @@ export async function runDirectoryAction(
       (id) => agents.get(id)?.workspaceId === action.recordId,
     );
     if (!mayArchiveEmptyRecord({ node, record, hasUnarchivedThread })) return words.changed;
-    const archived = await snapshot.client.archiveWorkspace(action.recordId);
-    return archived.error ?? words.archiveSuccess;
+    // COMPAT(threadFolders): only a daemon that files threads in folders checks emptiness itself.
+    const requireEmpty = session.serverInfo?.features?.threadFolders === true;
+    const archived = await snapshot.client.archiveWorkspace(
+      action.recordId,
+      undefined,
+      requireEmpty ? { requireEmpty: true } : undefined,
+    );
+    const outcome = archiveOutcome(archived);
+    if (outcome.kind === "changed") return words.changed;
+    return outcome.kind === "failed" ? outcome.error : words.archiveSuccess;
   }
 
   if (!hostMovesThreads(session.serverInfo?.features)) return words.updateHostToMerge;

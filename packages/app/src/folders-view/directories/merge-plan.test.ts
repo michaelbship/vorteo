@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  archiveOutcome,
   hostMovesThreads,
   mayArchiveEmptyRecord,
   planMerge,
@@ -153,5 +154,21 @@ describe("hostMovesThreads", () => {
     expect(hostMovesThreads({})).toBe(false);
     expect(hostMovesThreads({ agentMove: false })).toBe(false);
     expect(hostMovesThreads({ agentMove: true })).toBe(true);
+  });
+});
+
+describe("archiveOutcome", () => {
+  it("reads the Host's record_not_empty refusal as a changed directory", () => {
+    expect(
+      archiveOutcome({ error: "Workspace still has 1 thread", errorCode: "record_not_empty" }),
+    ).toEqual({ kind: "changed" });
+  });
+
+  it("passes any other error through, and a clean answer as archived", () => {
+    expect(archiveOutcome({ error: "Workspace not found", errorCode: null })).toEqual({
+      kind: "failed",
+      error: "Workspace not found",
+    });
+    expect(archiveOutcome({ error: null })).toEqual({ kind: "archived" });
   });
 });
