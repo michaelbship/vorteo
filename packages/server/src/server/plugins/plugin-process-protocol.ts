@@ -29,6 +29,7 @@ export interface PluginProviderAccountsMetadata extends ProviderAccountMetadata 
 
 export interface PluginProviderMetadata {
   requiresConfiguration?: boolean;
+  hasDeviceLogin?: boolean;
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
   command?: readonly [string, ...string[]];
@@ -223,6 +224,7 @@ const providerMetadataSchema = z
     description: z.string().optional(),
     iconPath: z.string().optional(),
     requiresConfiguration: z.boolean().optional(),
+    hasDeviceLogin: z.boolean().optional(),
     hasCatalogCacheKey: z.boolean().optional(),
     hasStatus: z.boolean().optional(),
     command: z.tuple([z.string().min(1)], z.string()).optional(),

@@ -1,10 +1,13 @@
-import type { UsageInput } from "../shared/input.js";
+import { inputSchema, type UsageInput } from "../shared/input.js";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import {
   toneFromUsedPct,
+  hashAccountKey,
+  isSwitchedOff,
+  type UsageSourceRegistration,
   usedPctOf,
   unavailable,
   type UsageAccount,
@@ -55,7 +58,7 @@ export function extractGrokTokenFromAuth(auth: unknown): string | null {
   const record = auth as Record<string, unknown>;
 
   const topLevel = record["access_token"];
-  if (typeof topLevel === "string" && topLevel.length > 0) {
+  if (typeof topLevel === "string" && topLevel.trim().length > 0) {
     return topLevel;
   }
 
@@ -66,7 +69,7 @@ export function extractGrokTokenFromAuth(auth: unknown): string | null {
   for (const [, value] of candidates) {
     if (value == null || typeof value !== "object" || Array.isArray(value)) continue;
     const nestedKey = (value as Record<string, unknown>)["key"];
-    if (typeof nestedKey === "string" && nestedKey.length > 0) {
+    if (typeof nestedKey === "string" && nestedKey.trim().length > 0) {
       return nestedKey;
     }
   }
@@ -115,8 +118,9 @@ function grokUsageWindow(response: z.infer<typeof GrokUsageResponseSchema>): Usa
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<UsageReport> {
-  const token = await readToken(input);
+  const token = await readToken(input, env);
   if (!token) throw new Error("Grok login store no longer exists");
 
   // The Grok CLI's /usage uses ?format=credits; without it, unified-billing accounts
@@ -147,8 +151,8 @@ export async function fetchUsage(
   };
 }
 
-async function readToken(input: UsageInput): Promise<string | undefined> {
-  if (input.store === "env") return process.env[input.locator];
+async function readToken(input: UsageInput, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (input.store === "env") return env[input.locator]?.trim();
   try {
     return (
       extractGrokTokenFromAuth(JSON.parse(await fs.readFile(input.locator, "utf8"))) ?? undefined
@@ -157,12 +161,81 @@ async function readToken(input: UsageInput): Promise<string | undefined> {
     return undefined;
   }
 }
-export async function discover(): Promise<UsageAccount[]> {
-  const candidates: UsageInput[] = ["GROK_API_KEY", "GROK_TOKEN"].map((locator) => ({
-    store: "env",
-    locator,
-  }));
-  candidates.push({ store: "file", locator: join(homedir(), ".grok", "auth.json") });
-  for (const input of candidates) if (await readToken(input)) return [{ key: "default", input }];
-  return [];
+
+function home(env: NodeJS.ProcessEnv) {
+  return resolve(env.GROK_HOME || join(env.HOME || homedir(), ".grok"));
+}
+
+function accountKey(env: NodeJS.ProcessEnv) {
+  return env.GROK_HOME || home(env) !== resolve(homedir(), ".grok")
+    ? hashAccountKey(home(env))
+    : "default";
+}
+
+export async function discover(env: NodeJS.ProcessEnv = process.env): Promise<UsageAccount[]> {
+  const key = accountKey(env);
+  for (const locator of ["GROK_API_KEY", "GROK_TOKEN"]) {
+    if (env[locator]?.trim()) return [{ key, input: { store: "env", locator } }];
+  }
+  const input = { store: "file", locator: join(home(env), "auth.json") } as const;
+  return (await readToken(input, env)) ? [{ key, input }] : [];
+}
+
+export class GrokUsage {
+  private readonly homes = new Map<string, NodeJS.ProcessEnv>();
+
+  remember({ env }: { env: NodeJS.ProcessEnv }) {
+    const { HOME, GROK_HOME, GROK_API_KEY, GROK_TOKEN } = env;
+    this.homes.set(accountKey(env), { HOME, GROK_HOME, GROK_API_KEY, GROK_TOKEN });
+  }
+
+  private async scoped(env: NodeJS.ProcessEnv) {
+    const accounts = await discover(env);
+    for (const account of accounts) {
+      const input = inputSchema.parse(account.input);
+      // A launch override may not exist in the plugin process. Keep its value out of RPC data.
+      if (input.store === "env")
+        account.input = { ...input, locator: account.key + ":" + input.locator };
+    }
+    return accounts;
+  }
+
+  registration(): UsageSourceRegistration {
+    return {
+      id: "grok",
+      label: "Grok",
+      icon: "icon.svg",
+      input: inputSchema,
+      discover: async (scope) => {
+        if (scope.kind === "session") {
+          if (scope.provider !== "grok") return [];
+          this.remember(scope);
+          return this.scoped(scope.env);
+        }
+        if (isSwitchedOff(scope, "grok")) {
+          // A switched-off Grok keeps no remembered home or key.
+          this.homes.clear();
+          return [];
+        }
+        const accounts = await discover();
+        for (const [key, env] of this.homes) {
+          if (accounts.some((account) => account.key === key)) continue;
+          const found = await this.scoped(env);
+          // Signed out, or its home is gone: forget it until a launch remembers it again.
+          if (found.length === 0) this.homes.delete(key);
+          accounts.push(...found);
+        }
+        return accounts;
+      },
+      fetch: async (raw) => {
+        const input = inputSchema.parse(raw);
+        if (input.store === "file") return fetchUsage(input);
+        const match = /^(?:([\w.-]+):)?(GROK_API_KEY|GROK_TOKEN)$/.exec(input.locator);
+        if (!match) throw new Error("Invalid Grok login locator");
+        const env = match[1] ? this.homes.get(match[1]) : process.env;
+        if (!env) throw new Error("Grok login store no longer exists");
+        return fetchUsage({ store: "env", locator: match[2] }, fetch, env);
+      },
+    };
+  }
 }

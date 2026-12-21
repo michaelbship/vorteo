@@ -48,6 +48,7 @@ import { densityIconBox } from "@/styles/density";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { shouldRenderSyncedStatusLoader } from "@/utils/status-loader";
+import { agentStateWord } from "@/utils/sidebar-agent-state";
 import { StatusMark } from "@/components/status-mark";
 import { resolveSidebarWorkspacePrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
 import { WorkspaceLabelChip } from "@/workspace-labels/chip";
@@ -323,7 +324,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
             />
           ) : (
-            <WorkspaceStatusIndicator
+            <WorkspaceRowStatus
+              usageLimitHeld={workspace.usageLimitHeld === true}
               serverId={workspace.serverId}
               workspaceId={workspace.workspaceId}
               bucket={workspace.statusBucket}
@@ -364,6 +366,29 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     </SidebarRowToneContext.Provider>
   );
 });
+
+/**
+ * An idle workspace whose root thread waits on a usage limit: the held clock, named on hover.
+ * It continues by itself when the account resets, so the row stays calm.
+ */
+function HeldWorkspaceStatus({ surface }: { surface: SidebarSurfaceBackdrop }) {
+  const { t } = useTranslation();
+  return (
+    <StatusHint state="quota_held" label={agentStateWord("quota_held", t)}>
+      <StatusMark state="quota_held" surface={surface} testID="workspace-status-indicator-held" />
+    </StatusHint>
+  );
+}
+
+/** A workspace row's own status: the held clock, or the ordinary indicator. */
+function WorkspaceRowStatus({
+  usageLimitHeld,
+  ...props
+}: Parameters<typeof WorkspaceStatusIndicator>[0] & { usageLimitHeld: boolean }) {
+  if (usageLimitHeld && !props.loading)
+    return <HeldWorkspaceStatus surface={props.surface ?? "surfaceSidebar"} />;
+  return <WorkspaceStatusIndicator {...props} />;
+}
 
 export function WorkspaceStatusIndicator({
   serverId,

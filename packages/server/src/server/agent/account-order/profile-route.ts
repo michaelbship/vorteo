@@ -85,6 +85,8 @@ export interface ProfileModels {
 }
 
 export interface ProfileRouteInput {
+  /** Unattended moves must never use a launch last resort. */
+  readonly eligibleOnly?: boolean;
   /**
    * The owner's account order, used whether or not moves are on. When absent, `accounts` is
    * taken in its given order.
@@ -230,7 +232,7 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
   // Nothing has room, but an account that is only nearly out (the 1% rule), or a metered one whose
   // usage is unknown, would start today.
   const lastResort = LAST_RESORT_ORDER.map((reason) => lastResorts[reason]).find(Boolean);
-  if (lastResort) return lastResort;
+  if (lastResort && !input.eligibleOnly) return lastResort;
   return hold("no-route", passedOver, isoTime(earliestReset));
 }
 

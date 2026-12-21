@@ -1,12 +1,16 @@
 import { useAgentPanelRequests } from "./agent-panel-requests";
-import { AgentLoadRecovery, AgentProviderRecoveryFooter } from "@/profile-switch/load-recovery";
+import {
+  AgentLoadRecovery,
+  AgentProviderRecovery,
+  AgentProviderRecoveryFooter,
+} from "@/profile-switch/load-recovery";
+import { isProviderUnavailableError, loadErrorRecovery } from "@/profile-switch/recovery-state";
 import { useHostFeature } from "@/runtime/host-features";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ComposerDock } from "@/composer/dock";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
 import { SquarePen } from "lucide-react-native";
 import React, {
@@ -98,13 +102,15 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import type { Theme } from "@/styles/theme";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem } from "@/types/stream";
 import type { ViewedTimelineStatus, ViewedTimelineUiBridge } from "@/timeline/viewed-timeline-sync";
 
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
-import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { storeFetchedAgentDetail } from "@/utils/fetched-agent-detail";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
@@ -114,6 +120,7 @@ interface ChatAgentStateShape {
   id: string | null;
   provider?: Agent["provider"];
   providerUnavailable?: boolean;
+  profile?: Agent["profile"];
   status: Agent["status"] | null;
   cwd: string | null;
   workspaceId?: string;
@@ -180,6 +187,7 @@ function selectChatAgentState(
     id: agent.id,
     provider: agent.provider,
     providerUnavailable: agent.providerUnavailable,
+    profile: agent.profile,
     status: agent.status,
     cwd: agent.cwd,
     workspaceId: agent.workspaceId,
@@ -237,21 +245,36 @@ function AgentLoadErrorView({
   agentId?: string;
 }) {
   const canRecover = useHostFeature(serverId, "agentProviderRecovery");
-  const providerUnavailable =
-    /references unavailable provider|provider .* (?:is disabled|is not available)/i.test(message);
+  const providerUnavailable = isProviderUnavailableError(message);
+  const recovery = loadErrorRecovery({ message, canRecover, agentId });
+  const agent = useSessionStore((state) => resolveChatAgentFromSession(state, serverId, agentId));
   const { t } = useTranslation();
   return (
     <View style={styles.container} testID="agent-load-error">
       <View style={styles.errorContainer}>
-        <Text style={styles.errorText}>
-          {providerUnavailable
-            ? t("agentPanel.states.providerUnavailable")
-            : t("agentPanel.states.failedToLoad")}
-        </Text>
-        {providerUnavailable ? null : <Text style={styles.statusText}>{message}</Text>}
-        {canRecover && agentId ? (
-          <AgentLoadRecovery serverId={serverId} agentId={agentId} onRecovered={onRetry} />
-        ) : null}
+        {recovery === "account" && agentId ? (
+          <AgentProviderRecovery
+            serverId={serverId}
+            agentId={agentId}
+            provider={agent?.provider}
+            profile={agent?.profile}
+            model={agent?.runtimeInfo?.model ?? agent?.model}
+            errorMessage={message}
+            onRecovered={onRetry}
+          />
+        ) : (
+          <>
+            <Text style={styles.errorText}>
+              {providerUnavailable
+                ? t("agentPanel.states.providerUnavailable")
+                : t("agentPanel.states.failedToLoad")}
+            </Text>
+            {providerUnavailable ? null : <Text style={styles.statusText}>{message}</Text>}
+            {recovery === "profile" && agentId ? (
+              <AgentLoadRecovery serverId={serverId} agentId={agentId} onRecovered={onRetry} />
+            ) : null}
+          </>
+        )}
         <View style={styles.errorAction}>
           <Button variant="secondary" onPress={onRetry} testID="agent-load-error-retry">
             {t("common.actions.retry")}
@@ -300,57 +323,6 @@ function renderChatAgentNonReadyView(args: {
     );
   }
   return null;
-}
-
-function shouldStoreFetchedAgentInActiveDirectory(agent: Agent): boolean {
-  return !agent.archivedAt && Boolean(agent.projectPlacement);
-}
-
-type FetchAgentResult = Awaited<ReturnType<DaemonClient["fetchAgent"]>>;
-
-function storeFetchedAgentDetail(input: {
-  serverId: string;
-  result: NonNullable<FetchAgentResult>;
-}): Agent {
-  const normalized = normalizeAgentSnapshot(input.result.agent, input.serverId);
-  const hydrated: Agent = applyLegacyDaemonWorkspaceOwnership({
-    serverId: input.serverId,
-    agent: {
-      ...normalized,
-      projectPlacement: input.result.project,
-    },
-  });
-  const store = useSessionStore.getState();
-  const existingDirectoryAgent = store.sessions[input.serverId]?.agents.get(hydrated.id);
-
-  if (shouldStoreFetchedAgentInActiveDirectory(hydrated) || existingDirectoryAgent) {
-    getHostRuntimeStore().acceptAgentSnapshot(input.serverId, {
-      ...hydrated,
-      projectPlacement: hydrated.projectPlacement ?? existingDirectoryAgent?.projectPlacement,
-    });
-  } else {
-    store.setAgentDetails(input.serverId, (previous) => {
-      const next = new Map(previous);
-      next.set(hydrated.id, hydrated);
-      return next;
-    });
-  }
-
-  store.setPendingPermissions(input.serverId, (previous) => {
-    const next = new Map(previous);
-    for (const [key, pending] of next.entries()) {
-      if (pending.agentId === hydrated.id) {
-        next.delete(key);
-      }
-    }
-    for (const request of hydrated.pendingPermissions) {
-      const key = derivePendingPermissionKey(hydrated.id, request);
-      next.set(key, { key, agentId: hydrated.id, request });
-    }
-    return next;
-  });
-
-  return hydrated;
 }
 
 function AgentPanel() {
@@ -646,7 +618,11 @@ function AgentPanelBody({
           return;
         }
 
-        storeFetchedAgentDetail({ serverId, result });
+        storeFetchedAgentDetail({
+          serverId,
+          result,
+          acceptAgent: (hydrated) => getHostRuntimeStore().acceptAgentSnapshot(serverId, hydrated),
+        });
         setLookupState({ tag: "idle" });
         return;
       })
@@ -684,26 +660,7 @@ function AgentPanelBody({
     );
   }
 
-  const agent: AgentScreenAgent | null =
-    agentState.serverId && agentState.id && agentState.status && agentState.cwd
-      ? {
-          serverId: agentState.serverId,
-          id: agentState.id,
-          provider: agentState.provider,
-          providerUnavailable: agentState.providerUnavailable,
-          status: agentState.status,
-          cwd: agentState.cwd,
-          workspaceId: agentState.workspaceId,
-          capabilities: agentState.capabilities,
-          currentModeId: agentState.currentModeId,
-          model: agentState.model,
-          thinkingOptionId: agentState.thinkingOptionId,
-          runtimeInfo: agentState.runtimeInfo,
-          features: agentState.features,
-          lastError: agentState.lastError ?? null,
-          projectPlacement,
-        }
-      : null;
+  const agent = buildChatAgentFromState(agentState, projectPlacement);
 
   if (!agent) {
     return (
@@ -726,6 +683,34 @@ function AgentPanelBody({
       onOpenWorkspaceFile={onOpenWorkspaceFile}
     />
   );
+}
+
+function useRetryWhenAccountEnabled({
+  serverId,
+  agentId,
+  agent,
+  canRetry,
+  retryTimelineSync,
+}: {
+  serverId: string;
+  agentId: string | undefined;
+  agent: AgentScreenAgent | null;
+  canRetry: boolean;
+  retryTimelineSync: () => void;
+}) {
+  const { config } = useDaemonConfig(serverId);
+  const provider = agent?.provider;
+  const enabled = provider ? config?.providers[provider]?.enabled : undefined;
+  const unavailable = agent?.providerUnavailable;
+  const key = agentId && provider ? JSON.stringify([serverId, agentId, provider]) : null;
+  const retried = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (retried.current !== key || enabled !== true) retried.current = null;
+    if (!key || !canRetry || !unavailable || enabled !== true || retried.current === key) return;
+    retried.current = key;
+    retryTimelineSync();
+  }, [canRetry, enabled, key, unavailable, retryTimelineSync]);
 }
 
 function ChatAgentContent({
@@ -959,6 +944,14 @@ function ChatAgentContent({
     viewedTimelineSync.retryVisibleAgentTimeline(agentId);
   }, [agentId, viewedTimelineSync]);
 
+  useRetryWhenAccountEnabled({
+    serverId,
+    agentId,
+    agent,
+    canRetry: Boolean(viewedTimelineSync && isPaneVisible && isConnected),
+    retryTimelineSync,
+  });
+
   useEffect(() => {
     initAttemptTokenRef.current += 1;
     setMissingAgentState({ kind: "idle" });
@@ -1022,7 +1015,12 @@ function ChatAgentContent({
             });
             return;
           }
-          storeFetchedAgentDetail({ serverId, result });
+          storeFetchedAgentDetail({
+            serverId,
+            result,
+            acceptAgent: (hydrated) =>
+              getHostRuntimeStore().acceptAgentSnapshot(serverId, hydrated),
+          });
         }
         if (attemptToken !== initAttemptTokenRef.current) {
           return;
@@ -1091,7 +1089,11 @@ function ChatAgentContent({
           }
           return undefined;
         }
-        storeFetchedAgentDetail({ serverId, result });
+        storeFetchedAgentDetail({
+          serverId,
+          result,
+          acceptAgent: (hydrated) => getHostRuntimeStore().acceptAgentSnapshot(serverId, hydrated),
+        });
         return undefined;
       })
       .catch(() => {
@@ -1131,15 +1133,10 @@ function ChatAgentContent({
   invariant(effectiveAgent, "effectiveAgent is defined when the non-ready view is absent");
   const agentCwd = agentState.cwd;
   invariant(agentCwd, "agent cwd is defined when agent content is ready");
-  const showHistorySyncOverlay =
-    viewState.tag === "ready" &&
-    viewState.sync.status === "catching_up" &&
-    viewState.sync.ui === "overlay";
-  const showHistorySyncError = viewState.tag === "ready" && viewState.sync.status === "sync_error";
-  const isRetryingHistorySync =
-    viewState.tag === "ready" &&
-    viewState.sync.status === "sync_error" &&
-    viewState.sync.isRetrying;
+  const sync = viewState.tag === "ready" ? viewState.sync : null;
+  const showHistorySyncOverlay = sync?.status === "catching_up" && sync.ui === "overlay";
+  const showHistorySyncError = sync?.status === "sync_error";
+  const isRetryingHistorySync = sync?.status === "sync_error" && sync.isRetrying;
 
   return (
     <ChatAgentReadyContent
@@ -1159,7 +1156,7 @@ function ChatAgentContent({
       handleComposerHeightChange={handleComposerHeightChange}
       handleMessageSent={handleMessageSent}
       handleRewindComplete={handleRewindComplete}
-      timelineSync={isPaneVisible && viewState.tag === "ready" ? viewState.sync : null}
+      timelineSync={isPaneVisible ? sync : null}
       showHistorySyncOverlay={showHistorySyncOverlay}
       showHistorySyncError={showHistorySyncError}
       isRetryingHistorySync={isRetryingHistorySync}
@@ -1297,6 +1294,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         <AgentProviderRecoveryFooter
           serverId={serverId}
           agentId={agentId}
+          provider={effectiveAgent.provider}
+          profile={agentState.profile}
+          model={effectiveAgent.runtimeInfo?.model ?? effectiveAgent.model}
+          lastError={effectiveAgent.lastError}
           onRecovered={retryTimelineSync}
         />
       );
@@ -1328,7 +1329,12 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     isPaneFocused,
     isArchivingCurrentAgent,
     agentState.archivedAt,
+    agentState.profile,
+    effectiveAgent.provider,
     effectiveAgent.providerUnavailable,
+    effectiveAgent.runtimeInfo?.model,
+    effectiveAgent.model,
+    effectiveAgent.lastError,
     retryTimelineSync,
     cwd,
     agentInputDraft,
@@ -1907,6 +1913,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   errorContainer: {
     flex: 1,
+    width: "100%",
     alignItems: "center",
     justifyContent: "center",
   },

@@ -297,6 +297,38 @@ export function defaultPaidUsageChoice(_providerType: string): PaidUsageAccountC
   return "pick";
 }
 
+/**
+ * "When a thread runs out of usage" (Settings › Accounts), beyond the next account of the same
+ * provider, which "Move threads in this order" (`accountOrderMoves.enabled`) governs. Both
+ * choices apply only while that switch is on, and only to a thread its provider has refused at
+ * a usage limit.
+ * - `nextModel`: once no account can run the thread's model, the thread continues on the next
+ *   model its profile lists, usually on another provider, in a new session with a summary.
+ * - `gateways`: whether such a move may land on a pay-per-use model gateway. `never`: no thread
+ *   moves onto a gateway by itself. `profile`: only onto a gateway the thread's own profile
+ *   lists. A gateway the profile does not list is never used.
+ */
+export const USAGE_ROLLOVER_GATEWAY_CHOICES = ["never", "profile"] as const;
+export type UsageRolloverGatewayChoice = (typeof USAGE_ROLLOVER_GATEWAY_CHOICES)[number];
+export const UsageRolloverSchema = z.object({
+  nextModel: z.boolean(),
+  gateways: z.enum(USAGE_ROLLOVER_GATEWAY_CHOICES),
+});
+export type UsageRollover = z.infer<typeof UsageRolloverSchema>;
+/**
+ * A change to "When a thread runs out of usage": only the controls the owner touched. The daemon
+ * merges it into its current choice in one write, so two screens each changing one control keep
+ * each other's change, and a screen showing an older value never writes that value back.
+ */
+export const UsageRolloverPatchSchema = z.strictObject({
+  nextModel: z.boolean().optional(),
+  gateways: z.enum(USAGE_ROLLOVER_GATEWAY_CHOICES).optional(),
+});
+export type UsageRolloverPatch = z.infer<typeof UsageRolloverPatchSchema>;
+// Owner decisions (16 December 2026): with nothing saved, a stopped thread continues on its
+// profile's next model, and never moves onto a pay-per-use gateway by itself.
+export const UNSET_USAGE_ROLLOVER: UsageRollover = { nextModel: true, gateways: "never" };
+
 /** A daemon's copy: the same choice, with the per-account choices by its local account ids. */
 export const DaemonPaidUsageSchema = InstallationPaidUsageSchema;
 export type DaemonPaidUsage = InstallationPaidUsage;

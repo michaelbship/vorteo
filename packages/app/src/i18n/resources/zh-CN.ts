@@ -417,6 +417,7 @@ export const zhCN: TranslationResources = {
     states: {
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       notFound: "未找到 Agent",
       failedToLoad: "加载 Agent 失败",
@@ -1609,6 +1610,11 @@ export const zhCN: TranslationResources = {
       working: "运行中",
       done: "空闲",
       waiting: "等待中",
+      usageLimit: "用量限制",
+      usageLimitAt: "用量限制 · {{time}} 重置",
+      usageLimitHeld: "{{account}} 已达到限制。限制重置后自动继续。",
+      usageLimitHeldAt: "{{account}} 已达到限制。将于 {{time}} 自动继续。",
+      usageLimitThisAccount: "此账户",
     },
     threads: {
       show: "显示 {{count}} 个线程",
@@ -2452,6 +2458,7 @@ export const zhCN: TranslationResources = {
     pillLabelOne: "1 个线程",
     pillLabelMany: "{{count}} 个线程",
     pillLabelWorking: "{{count}} 个运行中",
+    pillLabelUsageLimit: "{{count}} 个用量限制",
     pillLabelFailed: "{{count}} 个失败",
     finishedCount: "{{count}} 个已完成",
     pillLabelNeedsInputOne: "1 个需要输入",
@@ -2743,6 +2750,11 @@ export const zhCN: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "此连接不是持有 Host 密码的所有者应用，因此无法登录。请改为在 Host 上运行提供方的登录命令。",
+    hostSignIn: {
+      hint: "使用一次性代码在 Host 上登录 {{name}}。请在浏览器中批准。",
+    },
     codexSignOut: {
       action: "在所有环境中退出登录",
       title: "要在所有环境中退出 Codex 吗？",
@@ -2821,6 +2833,20 @@ export const zhCN: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "线程用量耗尽时",
+      moves: "按此顺序切换线程所用的账号",
+      off: "关闭",
+      on: "按顺序切换",
+      orderHint: "尝试使用同一提供商下支持当前模型的下一个可用账号。",
+      next: "继续使用配置中的下一个模型",
+      nextHint: "如果没有账号能继续，将使用已记录的上下文启动新会话，可能会切换提供商。",
+      disabled: "请先启用账号切换。",
+      gateways: "按量付费网关",
+      never: "从不",
+      listed: "仅限配置中列出的网关",
+      saveFailed: "无法保存此选项：Host 未连接。",
+    },
     title: "设置",
     loading: "正在加载设置...",
     groups: {
@@ -3186,6 +3212,11 @@ export const zhCN: TranslationResources = {
         title: "布局",
         contentWidth: "内容宽度",
         contentWidthHint: "宽屏上聊天和 Markdown 文件的最大宽度",
+        accountsShownBy: "账户显示依据",
+        accountsShownByHint:
+          "应用：Claude、Codex。实验室：Anthropic、OpenAI。更改侧边栏用量预览中每个账户的字母。",
+        accountsShownByApp: "应用",
+        accountsShownByLab: "实验室",
         contentWidthAccessibility: "内容宽度（像素）",
         reset: "重置",
         resetAccessibility: "将内容宽度重置为默认值",
@@ -3595,6 +3626,19 @@ export const zhCN: TranslationResources = {
     providers: {
       title: "Providers",
       addProvider: "添加 Provider",
+      setup: {
+        ready: "主机上已就绪",
+        remaining: "尚未安装",
+        installed: "已安装 · 未连接",
+        notConnected: "未连接",
+        add: "添加",
+        signIn: "登录",
+        remove: "移除",
+        run: "在主机上运行此命令，然后重新检查。",
+        manual: "在主机上登录 {{name}}，然后重新检查。",
+        check: "重新检查",
+        checked: "刚刚已检查",
+      },
       providerDetails: "{{name}} Provider 详情",
       enableProvider: "启用 {{name}}",
       unavailable: "连接到这个 Host 以查看 Providers",

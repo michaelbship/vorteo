@@ -1310,6 +1310,38 @@ test("excluded account bindings are not recreated after local removal or coordin
   expect(restored.snapshot().sources.host.error).toBeNull();
 });
 
+test("bundled providers join shared accounts without enabling external plugins or adding overrides", async () => {
+  const { service, host, container } = fixture();
+  await service.reconcile();
+  const grok = {
+    id: "grok-provider",
+    builtin: true as const,
+    path: "",
+    enabled: true,
+    status: "running" as const,
+    providers: [{ id: "grok", label: "Grok" }],
+  };
+  host.builtinProviders.push(grok);
+  container.builtinProviders.push(grok);
+  expect(host.config.providers.grok).toBeUndefined();
+  const enrolled = await service.reconcile();
+  expect(enrolled.settings?.pluginsEnabled).toBe(false);
+  expect(enrolled.settings?.plugins).toEqual([]);
+  expect(enrolled.settings?.providerDefinitions).toContainEqual({
+    id: "plugin/grok-provider/grok",
+    providerType: "grok",
+    bindings: { host: "grok", container: "grok" },
+    policy: { label: "Grok" },
+  });
+  expect(enrolled.sources.host.error).toBeNull();
+  expect(enrolled.sources.container.error).toBeNull();
+  expect(host.config.providers.grok).toBeUndefined();
+  // Once the daemon supplies its registered default, project the label without changing detection.
+  host.config.providers.grok = {};
+  expect((await service.reconcile()).revision).toBe(enrolled.revision);
+  expect(host.config.providers.grok).toEqual({ label: "Grok" });
+});
+
 test("new plugin providers enroll once with only locally observed bindings and retain shared policy", async () => {
   const { service, host, container, journal } = fixture();
   await service.reconcile();

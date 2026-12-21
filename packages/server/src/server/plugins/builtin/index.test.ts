@@ -1,3 +1,7 @@
+import { createRequire } from "node:module";
+import { createElement, Fragment, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { SettingsSwitchProps } from "@getpaseo/plugin/client/ui";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
@@ -57,6 +61,61 @@ test("listed built-ins resolve to matching manifests and compile", async () => {
     });
     expect(bundles.serverBundle).toBeTruthy();
   }
+});
+
+test("Grok contributes a settings screen that saves the switch against the host revision", async () => {
+  const client = path.join(resolveBuiltinPluginsRoot(), "grok-provider", "index.client.tsx");
+  const { clientBundle } = await compilePlugin({ client, server: null });
+  if (!clientBundle) throw new Error("Missing Grok client bundle");
+  const save = vi.fn(async () => true);
+  const switches: SettingsSwitchProps[] = [];
+  const ui = {
+    SettingsSection: Fragment,
+    SettingsCard: Fragment,
+    SettingsSwitch(props: SettingsSwitchProps) {
+      switches.push(props);
+      return null;
+    },
+    SettingsSelect: () => null,
+    SettingsInput: () => null,
+  };
+  const host = {
+    useSettings({ id }: { id: string }) {
+      expect(id).toBe("x_search");
+      return {
+        status: "ready",
+        revision: "r1",
+        values: { enabled: true, includeWeb: false, timeoutMs: 45000, cacheTtlSeconds: 90 },
+        saving: false,
+        save,
+      };
+    },
+  };
+  const requireModule = createRequire(import.meta.url);
+  const entry = globalThis.eval(clientBundle)((name: string) => {
+    if (name === "@getpaseo/plugin/client/ui") return ui;
+    if (name === "@getpaseo/plugin/client") return host;
+    return requireModule(name);
+  });
+  const screens = new Map<string, ComponentType>();
+  const cleanup = entry.default({
+    addSettingsScreen({ id, Component }: { id: string; Component: ComponentType }) {
+      screens.set(id, Component);
+      return () => screens.delete(id);
+    },
+  });
+  const Screen = screens.get("x-search");
+  if (!Screen) throw new Error("Missing Grok settings screen");
+  renderToStaticMarkup(createElement(Screen));
+  const enabled = switches.find((control) => control.value);
+  expect(enabled?.disabled).toBe(false);
+  enabled?.onValueChange(false);
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ enabled: false, cacheTtlSeconds: 90 }),
+    "r1",
+  );
+  cleanup();
+  expect(screens.size).toBe(0);
 });
 
 test("listed client bundle is published while plugins are disabled; unlisted directory is inert", async () => {

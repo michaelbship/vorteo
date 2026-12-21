@@ -18,6 +18,9 @@ export function statusMarkColor(theme: Theme, tone: StatusMarkTone): string {
       return theme.colors.statusDotDanger;
     case "went_well":
       return theme.colors.statusDotSuccess;
+    // Held at a usage limit: the warning amber until themes carry a held colour of their own.
+    case "held":
+      return theme.colors.statusDotWarning;
     // The muted text grey: as strong as the icon a mark sits on, never louder than a title.
     case "quiet":
       return theme.colors.foregroundMuted;

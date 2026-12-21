@@ -1,3 +1,4 @@
+import { ProviderSettingsRows } from "./plugin-settings-entries";
 import { useMutation } from "@tanstack/react-query";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
@@ -315,6 +316,7 @@ function ProviderRow({
             onMakePrimary={handleMakePrimary}
           />
         </View>
+        <ProviderSettingsRows serverId={serverId} providerId={def.id} />
         {enabled ? (
           <UsageLimitResumeSwitch
             serverId={serverId}

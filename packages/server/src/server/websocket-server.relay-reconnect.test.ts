@@ -98,6 +98,7 @@ const sessionMock = vi.hoisted(() => {
     setAgentGrants = (grants: readonly AgentGrant[] | undefined) => {
       this.args.agentGrants = grants;
     };
+    setSourceClientType = vi.fn();
     readonly sourceCredentials = new Map<object, string | null>();
     setSourceCredential = (source: object, credential: string | null) => {
       this.sourceCredentials.set(source, credential);
@@ -129,6 +130,7 @@ const sessionMock = vi.hoisted(() => {
       source && this.sourceRouted.has(source)
         ? this.sourceRouted.get(source) === true
         : this.routed;
+    canRunHostDeviceLogin = () => false;
     canMutateExecutionNodes = (source: object | undefined) =>
       this.args.principalId === "owner" &&
       this.credentialFor(source) === "password" &&

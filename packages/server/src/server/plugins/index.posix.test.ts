@@ -1173,6 +1173,35 @@ describe("PluginService", () => {
     await service.stopAllPlugins();
   });
 
+  it("reports only loaded built-in providers to enrollment and keeps the editable list separate", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "plugin-enrollment-"));
+    roots.push(home);
+    const providers = [{ id: "grok", label: "Grok" }];
+    const { runtime } = createGatedRuntime();
+    let builtin = true;
+    const service = createService(
+      home,
+      {},
+      {
+        builtinPlugins: new BuiltinPluginLoader(home, ["grok-provider"]),
+        runtime: {
+          ...runtime,
+          startBuiltinPlugin: async () => {},
+          isBuiltinPluginLoaded: () => builtin,
+          getProviderRegistrations: () => providers,
+        },
+      },
+    );
+    await service.start();
+    expect(await service.listPlugins()).toEqual([]);
+    expect(await service.listPlugins({ includeBuiltinProviders: true })).toEqual([
+      { id: "grok-provider", builtin: true, status: "running", enabled: true, path: "", providers },
+    ]);
+    builtin = false;
+    expect(await service.listPlugins({ includeBuiltinProviders: true })).toEqual([]);
+    await service.stopAllPlugins();
+  });
+
   it("keeps a provider ID with the plugin listed first when both start at once", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);

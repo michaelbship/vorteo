@@ -767,9 +767,44 @@ export const en = {
     states: {
       notFound: "Agent not found",
       failedToLoad: "Failed to load agent",
-      providerUnavailable: "This thread's provider is unavailable",
+      providerUnavailable: "This thread's account is unavailable",
       providerRecovery:
-        "Choose a profile to continue this thread. Its saved conversation, tasks and journal stay here.",
+        "Choose a profile to continue this thread. Your conversation history, tasks, and journal stay intact in this thread.",
+      recovery: {
+        account: "this account",
+        loading: {
+          headline: "Checking this thread's account…",
+          body: "Your conversation history, tasks, and journal stay intact in this thread.",
+        },
+        disabled: {
+          status: "Account turned off",
+          headline: "“{{account}}” is turned off",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context — or turn {{account}} back on in Account settings to resume as-is.",
+        },
+        not_ready: {
+          status: "Account isn't ready",
+          headline: "“{{account}}” isn't ready right now",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context, or check {{account}} in Account settings.",
+        },
+        unconfigured: {
+          status: "Account not on this host",
+          headline: "This thread's previous account isn't on this host",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context.",
+        },
+        noAccounts: {
+          status: "No accounts ready",
+          headline: "No accounts are ready on this host",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Turn on or reconnect an account in Account settings to continue.",
+        },
+        previous: "Previously used {{summary}}",
+        checkingAccounts: "Checking available accounts…",
+        loadingProfiles: "Loading profiles…",
+        openSettings: "Open Account settings",
+        quickSwitch: "Continue with {{profile}} on {{account}}",
+        chooseAnotherProfile: "Choose another profile",
+        chooseProfile: "Choose profile",
+        settings: "Account settings",
+      },
       loadingProviders: "Loading available providers...",
       reconnecting: "Reconnecting to host",
       updating: "Updating messages",
@@ -2106,6 +2141,11 @@ export const en = {
       working: "Working",
       done: "Idle",
       waiting: "Waiting",
+      usageLimit: "Usage limit",
+      usageLimitAt: "Usage limit · resets {{time}}",
+      usageLimitHeld: "{{account}} reached its limit. Resumes automatically when the limit resets.",
+      usageLimitHeldAt: "{{account}} reached its limit. Resumes automatically at {{time}}.",
+      usageLimitThisAccount: "This account",
     },
     threads: {
       show: "Show {{count}} threads",
@@ -2984,6 +3024,7 @@ export const en = {
     pillLabelOne: "1 thread",
     pillLabelMany: "{{count}} threads",
     pillLabelWorking: "{{count}} working",
+    pillLabelUsageLimit: "{{count}} usage limit",
     pillLabelFailed: "{{count}} failed",
     finishedCount: "{{count}} finished",
     pillLabelNeedsInputOne: "1 needs input",
@@ -3291,6 +3332,11 @@ export const en = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "Sign-in is off for this connection because it is not the owner's app with the Host password. Run the provider's sign-in command on the Host instead.",
+    hostSignIn: {
+      hint: "Sign in to {{name}} on the Host with a one-time code. You approve it in your browser.",
+    },
     codexSignOut: {
       action: "Sign out on every environment",
       title: "Sign out of Codex on every environment?",
@@ -3370,6 +3416,21 @@ export const en = {
     },
   },
   settings: {
+    rollover: {
+      title: "When a thread runs out of usage",
+      moves: "Move threads in this order",
+      off: "Off",
+      on: "Move in order",
+      orderHint: "Try the next available account with the same provider and model.",
+      next: "Continue on the profile's next model",
+      nextHint:
+        "If no account can continue, start a session with recorded context, possibly with another provider.",
+      disabled: "Turn on account moves first.",
+      gateways: "Pay-per-use gateways",
+      never: "Never",
+      listed: "Only gateways the profile lists",
+      saveFailed: "Could not save the choice: the Host is not connected.",
+    },
     title: "Settings",
     loading: "Loading settings...",
     groups: {
@@ -3888,6 +3949,11 @@ export const en = {
         title: "Layout",
         contentWidth: "Content width",
         contentWidthHint: "Max width of chat and Markdown files on wide screens",
+        accountsShownBy: "Accounts shown by",
+        accountsShownByHint:
+          "App: Claude, Codex. Lab: Anthropic, OpenAI. Changes each account's letter in the sidebar's usage previews.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Lab",
         contentWidthAccessibility: "Content width in pixels",
         reset: "Reset",
         resetAccessibility: "Reset content width to default",
@@ -4307,6 +4373,19 @@ export const en = {
     providers: {
       title: "Providers",
       addProvider: "Add provider",
+      setup: {
+        ready: "Ready on Host",
+        remaining: "Not installed yet",
+        installed: "Installed · Not connected",
+        notConnected: "Not connected",
+        add: "Add",
+        signIn: "Sign in",
+        remove: "Remove",
+        run: "Run this command on the Host, then check again.",
+        manual: "Sign in to {{name}} on the Host, then check again.",
+        check: "Check again",
+        checked: "Checked just now",
+      },
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
       unavailable: "Connect to this host to see providers",

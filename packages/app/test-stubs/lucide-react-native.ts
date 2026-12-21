@@ -251,3 +251,5 @@ export const SquareMinus = StubIcon;
 export const TriangleAlertIcon = StubIcon;
 export const Type = StubIcon;
 export const WrapText = StubIcon;
+export const Coins = StubIcon;
+export const Timer = StubIcon;

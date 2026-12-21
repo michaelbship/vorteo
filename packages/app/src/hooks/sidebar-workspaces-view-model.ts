@@ -44,6 +44,8 @@ export interface SidebarWorkspacePlacement {
 export interface SidebarStatusWorkspacePlacement extends SidebarWorkspacePlacement {
   statusBucket: SidebarStateBucket;
   statusEnteredAt: Date | null;
+  /** An idle workspace whose root thread waits on a usage limit, as the Host reports it. */
+  usageLimitHeld?: boolean;
 }
 
 export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
@@ -158,6 +160,14 @@ function normalizeCurrentBranch(currentBranch: string | null | undefined): strin
   return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
 }
 
+/** COMPAT(workspaceQuotaHold): only an idle workspace shows the held clock the Host reports. */
+function usageLimitHeldField(
+  status: SidebarStateBucket,
+  workspace: WorkspaceDescriptor,
+): { usageLimitHeld?: true } {
+  return status === "done" && workspace.quotaHold ? { usageLimitHeld: true } : {};
+}
+
 export function createSidebarWorkspaceEntry(input: {
   serverId: string;
   workspace: WorkspaceDescriptor;
@@ -205,6 +215,7 @@ export function createSidebarWorkspaceEntry(input: {
     currentBranch: normalizeCurrentBranch(input.workspace.gitRuntime?.currentBranch),
     statusBucket: effectiveStatus.status,
     statusEnteredAt: effectiveStatus.enteredAt,
+    ...usageLimitHeldField(effectiveStatus.status, input.workspace),
     archivingAt: input.workspace.archivingAt,
     diffStat: input.workspace.diffStat,
     prHint: selectPrHintFromStatus(

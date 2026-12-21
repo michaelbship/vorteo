@@ -5,7 +5,8 @@ import { ACP_PROVIDER_CATALOG, type AcpProviderCatalogEntry } from "@/data/acp-p
 export type AcpProviderCatalogItem = AcpProviderCatalogEntry;
 
 export function getAcpProviderCatalog(): AcpProviderCatalogItem[] {
-  return ACP_PROVIDER_CATALOG;
+  // Grok is bundled. Keep its catalog SVG available to existing profiles.
+  return ACP_PROVIDER_CATALOG.filter((entry) => entry.id !== "grok");
 }
 
 export function buildAcpProviderConfigPatch(
@@ -32,7 +33,7 @@ export function buildAcpProviderConfigPatch(
 }
 
 export function useAcpProviderCatalog() {
-  const [entries] = useState<AcpProviderCatalogItem[]>(ACP_PROVIDER_CATALOG);
+  const [entries] = useState<AcpProviderCatalogItem[]>(getAcpProviderCatalog);
 
   const refetch = useCallback(async () => entries, [entries]);
 

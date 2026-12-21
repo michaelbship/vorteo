@@ -88,6 +88,22 @@ export function mergeInstallationProviders(observations: Record<string, Installa
   return { candidates, conflicts: conflicts.sort(), needsReview: conflicts.length > 0 };
 }
 
+function localProvider(providers: ProviderOverrides, id: string) {
+  return Object.hasOwn(providers, id) ? providers[id] : undefined;
+}
+
+// Discovery can precede the daemon's provider defaults. A display label alone needs
+// no local override. Never manufacture a runtime binding or apply account policy.
+function isPluginLabelOnly(definition: InstallationProvider, localId: string) {
+  return (
+    definition.id.startsWith("plugin/") &&
+    definition.providerType === localId &&
+    !definition.accountId &&
+    !definition.accountSetup &&
+    Object.keys(definition.policy).every((key) => key === "label")
+  );
+}
+
 /** Returns a full local replacement, not a merge patch. Omitted portable fields are removed. */
 export function projectInstallationProviders(
   definitions: readonly InstallationProvider[],
@@ -100,16 +116,16 @@ export function projectInstallationProviders(
   for (const definition of definitions) {
     const localId = definition.bindings[serverId];
     if (!localId) continue;
-    const provider = local[localId];
+    const provider = localProvider(local, localId);
     if (seen.has(localId)) throw new Error("Several shared providers use the same local binding");
     seen.add(localId);
     const disabled = definition.removed || excludedIds.includes(definition.id);
-    if (disabled && (!Object.hasOwn(local, localId) || provider?.removed)) {
-      if (Object.hasOwn(projected, localId)) projected[localId]!.enabled = false;
+    if (!provider && isPluginLabelOnly(definition, localId)) continue;
+    if (disabled && (!provider || provider.removed)) {
+      if (provider) projected[localId]!.enabled = false;
       continue;
     }
     if (
-      !Object.hasOwn(local, localId) ||
       !provider ||
       provider.removed ||
       resolveProviderType(localId, local) !== definition.providerType
@@ -326,16 +342,31 @@ interface PluginProviderEnrollment {
 function approvedPluginRegistration(plugin: PluginListItem, input: PluginProviderEnrollment) {
   const approved = input.settings.plugins?.find((entry) => entry.id === plugin.id);
   const excluded = input.settings.resourceExclusions[input.serverId]?.pluginIds ?? [];
-  if (
-    !approved?.enabled ||
-    !plugin.enabled ||
-    plugin.status !== "running" ||
-    excluded.includes(plugin.id)
-  )
-    return false;
+  if (!plugin.enabled || plugin.status !== "running" || excluded.includes(plugin.id)) return false;
+  // Built-ins run independently of the external plugin switch. Reject ambiguous origins.
+  if (plugin.builtin) {
+    return (
+      !approved &&
+      plugin.path === "" &&
+      !plugin.installation &&
+      !plugin.source &&
+      !plugin.resolvedSource &&
+      !plugin.npm
+    );
+  }
+  if (!input.settings.pluginsEnabled || !approved?.enabled) return false;
   return approved.source.kind === "directory"
     ? plugin.installation?.identity.kind === "directory"
     : isDeepStrictEqual(approved.source, plugin.resolvedSource);
+}
+
+function canBindPluginProvider(id: string, plugin: PluginListItem, providers: ProviderOverrides) {
+  const local = localProvider(providers, id);
+  if (!local) return plugin.builtin === true;
+  if (local.removed) return false;
+  if (local.extends || local.installationAccountId || resolveProviderType(id, providers) !== id)
+    throw new Error("Plugin provider has a conflicting local account or runtime binding");
+  return true;
 }
 
 export function enrollInstallationPluginProviders(
@@ -345,14 +376,7 @@ export function enrollInstallationPluginProviders(
   for (const plugin of input.plugins) {
     if (!approvedPluginRegistration(plugin, input)) continue;
     for (const registration of plugin.providers ?? []) {
-      const local = input.providers[registration.id];
-      if (!local || local.removed) continue;
-      if (
-        local.extends ||
-        local.installationAccountId ||
-        resolveProviderType(registration.id, input.providers) !== registration.id
-      )
-        throw new Error("Plugin provider has a conflicting local account or runtime binding");
+      if (!canBindPluginProvider(registration.id, plugin, input.providers)) continue;
       const bound = definitions.find((entry) => entry.bindings[input.serverId] === registration.id);
       if (bound) continue;
       const id = `plugin/${encodeURIComponent(plugin.id)}/${encodeURIComponent(registration.id)}`;

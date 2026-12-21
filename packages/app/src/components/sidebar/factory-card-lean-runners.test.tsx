@@ -18,6 +18,7 @@ vi.mock("react-i18next", () => ({
 vi.mock("lucide-react-native", () => ({
   CircleAlert: () => null,
   CircleX: () => null,
+  Clock: () => null,
   Hourglass: () => null,
 }));
 vi.mock("@/components/ui/press-highlight", () => ({

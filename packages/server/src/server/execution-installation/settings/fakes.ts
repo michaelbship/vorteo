@@ -96,9 +96,12 @@ export class SettingsEnvironmentFake implements SettingsEnvironment {
     }
   }
   plugins: PluginListItem[] = [];
-  async readPlugins() {
+  builtinProviders: PluginListItem[] = [];
+  async readPlugins(options?: { includeBuiltinProviders?: boolean }) {
     if (this.offline) throw new Error("environment offline");
-    return structuredClone(this.plugins);
+    return structuredClone(
+      options?.includeBuiltinProviders ? [...this.plugins, ...this.builtinProviders] : this.plugins,
+    );
   }
   async projectPlugins(definitions: readonly InstallationPlugin[], excludedIds: readonly string[]) {
     if (this.offline || this.rejectPatch) throw new Error("plugin projection failed");

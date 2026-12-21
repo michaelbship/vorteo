@@ -1,6 +1,7 @@
+import { classifyAntigravityQuotaMessage } from "../../../../../../plugins/antigravity-provider/server/provider.js";
 import { describe, expect, it, vi } from "vitest";
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
-import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import { UsageLimitHoldSchema, type UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import {
   AccountQuotaGate,
@@ -206,6 +207,42 @@ describe("AccountQuotaGate", () => {
       allowed: false,
       source: "live_stop",
       resetsAt: futureReset,
+    });
+  });
+
+  it("keeps the reported third-party window and reset when a Google thread changes model", async () => {
+    const report = classifyAntigravityQuotaMessage(
+      "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 159h18m24s.",
+      T0,
+    );
+    const hold = UsageLimitHoldSchema.parse({
+      ...report,
+      stoppedAt: new Date(T0).toISOString(),
+      attempts: 0,
+    });
+    const resetsAt = "2026-12-07T01:18:24.000Z";
+    expect(hold).toMatchObject({ window: "3p-weekly", resetsAt });
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: hold.stoppedAt, providers: [] }),
+      readHeldThreads: async () => [{ model: "gemini-2.5-pro", hold }],
+      resolveProviderType: () => "antigravity",
+      now: () => T0,
+    });
+    expect(await gate.check("antigravity", "claude-4")).toEqual({
+      allowed: false,
+      source: "usage_hold",
+      resetsAt,
+    });
+    gate.recordLiveStop(
+      "antigravity",
+      { usageLimit: { resetsAt, window: hold.window } },
+      "gemini-2.5-pro",
+    );
+    expect(await gate.check("antigravity", "gemini-2.5-pro")).toEqual({ allowed: true });
+    expect(await gate.check("antigravity", "claude-4")).toEqual({
+      allowed: false,
+      source: "live_stop",
+      resetsAt,
     });
   });
 

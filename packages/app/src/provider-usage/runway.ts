@@ -1,5 +1,10 @@
 import { formatAmount } from "./format";
-import type { QuotaAccount, QuotaWindowRow } from "./global-quota";
+import {
+  accountWideWindows,
+  splitWindowRows,
+  type QuotaAccount,
+  type QuotaWindowRow,
+} from "./global-quota";
 import { deriveTone } from "./tone";
 
 export const RUNWAY_HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
@@ -164,10 +169,7 @@ function tidy(value: number): number {
 }
 
 function accountAllowances(account: QuotaAccount, now: number): Allowance[] {
-  const windows = account.windows.filter(
-    (window): window is QuotaWindowRow & { remaining: number } =>
-      !window.separate && window.remaining !== null,
-  );
+  const windows = accountWideWindows(account.windows);
   if (windows.length) return windows.map((window) => windowAllowance(window, now));
   // Accounts that report only a capped balance, such as a monthly plan budget, run on it.
   const capped = account.balances.find(
@@ -502,11 +504,214 @@ export function runwayValue(account: QuotaAccount, runway: Runway): RunwayValue 
   }
 }
 
+/** A model whose own reported limit is below the account's, named beside the account. */
+export interface ModelChip {
+  family: string;
+  /** "Fable 6% · out ~Tue 7 PM", "Fable out · back Sat 4:00 AM" or "Fable out · back not known". */
+  text: string;
+  /**
+   * The word beside the account's number, with the hour: "Fable 6% · out ~Tue 7 PM",
+   * "Fable back Sat 4:00 AM", or "Fable out" when nothing says when.
+   */
+  short: string;
+  /** Out reads red; low or nearly out amber, as the lanes do. */
+  tone: "default" | "warning" | "danger";
+}
+
+/** A stretch of the week when one or more models cannot be used on this account. */
+export interface ModelGap {
+  /** Fractions of the horizon. */
+  start: number;
+  end: number;
+  /** "Fable", or every model whose stretches overlap, in the shared rule's order. */
+  names: string[];
+  /** "no Fable until Sat 4:00 AM", "no Fable from ~Tue 7 PM to Sat 4:00 AM", "no Fable, back not known". */
+  label: string;
+}
+
+/** A model's own limit as a lane from its window alone, drawn as a thin dashed line. */
+export interface ModelLimitLane {
+  family: string;
+  name: string;
+  runway: Runway;
+}
+
+export interface ModelLimits {
+  chips: ModelChip[];
+  gaps: ModelGap[];
+  models: ModelLimitLane[];
+}
+
+const NO_MODEL_LIMITS: ModelLimits = { chips: [], gaps: [], models: [] };
+
+/**
+ * What one model's own lower limit means for an account. The account's lane and number stay
+ * the reading; each model Claude limits on its own, and only while that limit is below the
+ * account's, gets a header word with its number and a thin dashed line inside the account's lane.
+ * Models bounded only by the account are not named.
+ */
+export function modelLimits(
+  account: QuotaAccount,
+  runway: Runway,
+  now: number,
+  timeZone?: string,
+  horizonMs = RUNWAY_HORIZON_MS,
+): ModelLimits {
+  if (account.disconnected) return NO_MODEL_LIMITS;
+  const windows = splitWindowRows(account.windows).modelLimits;
+  if (windows.length === 0) return NO_MODEL_LIMITS;
+  const models = windows.map((window) => {
+    const family = window.modelFamily!;
+    // The model's lane is its window alone: the account's credits are not known to cover it.
+    const own: QuotaAccount = {
+      ...account,
+      windows: [{ ...window, modelFamily: null }],
+      balances: [],
+      credits: null,
+    };
+    const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
+    return {
+      family,
+      name: family.charAt(0).toUpperCase() + family.slice(1),
+      window,
+      runway: accountRunway(own, now, horizonMs),
+      resetsAt: Number.isFinite(resetsAt) ? resetsAt : null,
+    };
+  });
+  const accountOut = outStretches(runway);
+  const stretches = models
+    .flatMap((model) =>
+      outStretches(model.runway).map((stretch) => {
+        const { start, end } = joinStretches(stretch, accountOut);
+        // Past the week, a stated reset still says when the model returns.
+        return { start, end, names: [model.name], resets: [model.resetsAt] };
+      }),
+    )
+    .sort((left, right) => left.start - right.start);
+  const merged: typeof stretches = [];
+  for (const stretch of stretches) {
+    const last = merged[merged.length - 1];
+    if (last && stretch.start <= last.end + STRETCH_EPSILON) {
+      last.end = Math.max(last.end, stretch.end);
+      last.names = [...new Set([...last.names, ...stretch.names])];
+      last.resets = [...last.resets, ...stretch.resets];
+    } else merged.push({ ...stretch, names: [...stretch.names], resets: [...stretch.resets] });
+  }
+  const order = models.map((model) => model.name);
+  const gaps = merged.map((stretch): ModelGap & { back: string | null } => {
+    const names = order.filter((name) => stretch.names.includes(name));
+    const back = stretchReturn(stretch, now, horizonMs, timeZone);
+    return { start: stretch.start, end: stretch.end, names, label: "", back };
+  });
+  for (const gap of gaps) {
+    const who = joinNames(gap.names);
+    if (gap.start <= 0) {
+      gap.label = gap.back ? `no ${who} until ${gap.back}` : `no ${who}, back not known`;
+    } else {
+      const from = formatShortMoment(
+        new Date(now + gap.start * horizonMs).toISOString(),
+        now,
+        timeZone,
+        { approximate: true },
+      );
+      gap.label = gap.back ? `no ${who} from ~${from} to ${gap.back}` : `no ${who} from ~${from}`;
+    }
+  }
+  const chips = models.map((model): ModelChip => {
+    if (model.runway.state === "out") {
+      const gap = gaps.find((entry) => entry.start <= 0 && entry.names.includes(model.name));
+      const back = gap?.back ? `back ${gap.back}` : "back not known";
+      const short = gap?.back ? `${model.name} back ${gap.back}` : `${model.name} out`;
+      return { family: model.family, text: `${model.name} out · ${back}`, short, tone: "danger" };
+    }
+    const left = Math.round(model.window.remaining);
+    const runsOut = model.runway.events.find((event) => event.kind === "runsOut");
+    const when = runsOut
+      ? formatShortMoment(runsOut.time, now, timeZone, { approximate: true })
+      : null;
+    const text = when ? `${model.name} ${left}% · out ~${when}` : `${model.name} ${left}%`;
+    const tone = deriveTone(100 - left) === "default" ? "default" : "warning";
+    return { family: model.family, text, short: text, tone };
+  });
+  return {
+    chips,
+    gaps: gaps.map(({ back: _back, ...gap }) => gap),
+    models: models.map(({ family, name, runway: lane }) => ({ family, name, runway: lane })),
+  };
+}
+
+/** Stretches closer than this, as a fraction of the week, are one. */
+const STRETCH_EPSILON = 1e-9;
+
+interface Stretch {
+  start: number;
+  end: number;
+}
+
+/**
+ * Where a lane is out, as whole stretches. One that the pace reaches starts at the run-out mark,
+ * where its label says it does, not where the level first rounds to nothing just before.
+ */
+function outStretches(runway: Runway): Stretch[] {
+  const stretches: Stretch[] = [];
+  for (const segment of runway.segments) {
+    if (segment.state !== "out") continue;
+    const last = stretches[stretches.length - 1];
+    if (last && segment.start <= last.end + STRETCH_EPSILON) last.end = segment.end;
+    else stretches.push({ start: segment.start, end: segment.end });
+  }
+  for (const event of runway.events) {
+    if (event.kind !== "runsOut" || event.after !== "out") continue;
+    const stretch = stretches.find((entry) => entry.start <= event.at && event.at < entry.end);
+    if (stretch) stretch.start = event.at;
+  }
+  return stretches;
+}
+
+/** A model's stretch grown by every account stretch it overlaps or touches. */
+function joinStretches(stretch: Stretch, accountOut: readonly Stretch[]): Stretch {
+  const joined = { ...stretch };
+  for (const other of accountOut) {
+    if (
+      other.start <= joined.end + STRETCH_EPSILON &&
+      other.end >= joined.start - STRETCH_EPSILON
+    ) {
+      joined.start = Math.min(joined.start, other.start);
+      joined.end = Math.max(joined.end, other.end);
+    }
+  }
+  return joined;
+}
+
+/**
+ * When a stretch ends, in words, or null when nothing says. Inside the week the end is known.
+ * At the week's edge it is known only when every model in it has a stated reset past the week.
+ */
+function stretchReturn(
+  stretch: Stretch & { resets: (number | null)[] },
+  now: number,
+  horizonMs: number,
+  timeZone?: string,
+): string | null {
+  if (stretch.end < 1 - STRETCH_EPSILON) {
+    return formatShortMoment(new Date(now + stretch.end * horizonMs).toISOString(), now, timeZone);
+  }
+  const resets = stretch.resets;
+  if (resets.some((reset) => reset === null || reset <= now + horizonMs)) return null;
+  return formatDay(new Date(Math.max(...(resets as number[]))).toISOString(), timeZone);
+}
+
+/** "Fable", "Opus or Fable", "Opus, Sonnet or Fable". */
+function joinNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
 /** One label under the lane: where it belongs and what it says. */
 export interface LaneLabel {
   /** Fraction of the horizon the label is anchored to. */
   at: number;
-  parts: { text: string; tone?: "warning" | "muted" }[];
+  parts: { text: string; tone?: "warning" | "danger" | "muted" }[];
 }
 
 /**

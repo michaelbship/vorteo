@@ -9,7 +9,7 @@ import { isPrivateAcceptanceWorkspace } from "./agent/private-acceptance-workspa
 import { randomBytes } from "node:crypto";
 import { normalizeGitOptions } from "./worktree-session.js";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
-import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import { hasActiveUsageLimitHold, type UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { SidebarStateStore } from "./sidebar-state/store.js";
 import type { AgentProfileSwitchResult, HeldRestart } from "@getpaseo/protocol/messages";
 import { previewAutomaticPrimary } from "./system-project/launch-selection.js";
@@ -58,6 +58,7 @@ import {
   createClaudeAccount,
   createGatewayAccount,
   createGenericAccount,
+  applyClaudeUpgradeEffects,
   upgradeClaudeAccount,
 } from "../services/provider-login/create-account.js";
 import {
@@ -67,7 +68,10 @@ import {
   type ProviderRuntimeSettings,
 } from "./agent/provider-launch-config.js";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
-import type { ProviderLoginService } from "../services/provider-login/service.js";
+import {
+  runsHostDeviceLogin,
+  type ProviderLoginService,
+} from "../services/provider-login/service.js";
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
 import type { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
@@ -288,11 +292,13 @@ import type { StructuredGenerationDaemonConfig } from "./agent/structured-genera
 import {
   getAgentStreamEventTurnId,
   type AgentPersistenceHandle,
+  type AgentProvider,
   type AgentPermissionResponse,
   type AgentRunOptions,
   type AgentSessionConfig,
 } from "./agent/agent-sdk-types.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
+import type { StoredAgentAvailabilityBatch } from "./agent/stored-agent-availability.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import {
   ImportSessionsRequestError,
@@ -767,7 +773,9 @@ export interface SessionOptions {
     wait: import("./plugins/lifecycle/index.js").PluginLifecycle["wait"];
     before: import("./plugins/lifecycle/index.js").PluginLifecycle["before"];
     emit: import("./plugins/lifecycle/index.js").PluginLifecycle["emit"];
-    listPlugins(): Promise<import("@getpaseo/protocol/messages").PluginListItem[]>;
+    listPlugins(options?: {
+      includeBuiltinProviders?: boolean;
+    }): Promise<import("@getpaseo/protocol/messages").PluginListItem[]>;
     getLogs(pluginId: string): import("@getpaseo/protocol/messages").PluginLogEntry[];
     installDirectory(input: {
       path: string;
@@ -995,6 +1003,23 @@ interface ClientActivity {
   lastActivityAt: Date;
   appVisible: boolean;
   appVisibilityChangedAt: Date;
+}
+
+/** Whether a rollover change turns paid moves (next model and listed gateways) on. */
+function raisesPaidMoves(
+  current: { nextModel: boolean; gateways: string } | undefined,
+  change: { nextModel?: boolean; gateways?: string } | undefined,
+): boolean {
+  if (!change) return false;
+  const after = {
+    nextModel: change.nextModel ?? current?.nextModel ?? true,
+    gateways: change.gateways ?? current?.gateways ?? "never",
+  };
+  return allowsPaidMoves(after) && !allowsPaidMoves(current);
+}
+
+function allowsPaidMoves(value: { nextModel?: boolean; gateways?: string } | undefined): boolean {
+  return value?.nextModel === true && value.gateways === "profile";
 }
 
 export class Session {
@@ -1440,6 +1465,11 @@ export class Session {
     };
     this.providerCatalogSession = new ProviderCatalogSession({
       host: {
+        loginRequester: () => ({
+          connection: this,
+          ownerApp: this.canMutateExecutionNodes(this.delivery.currentSource),
+          ownerAppOnHost: this.canRunHostDeviceLogin(this.delivery.currentSource),
+        }),
         emit: (msg) => this.emit(msg),
         isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
         supportsCustomModeIcons: () => this.supports(CLIENT_CAPS.customModeIcons),
@@ -1599,7 +1629,8 @@ export class Session {
         this.agentDirectory.includes(agent, includeBackground),
       emit: (message) => this.emit(message),
       enrichAgentPayload: (payload) => this.enrichAgentPayload(payload),
-      buildStoredAgentPayload: (record) => this.buildStoredAgentPayload(record),
+      buildStoredAgentPayload: (record, validProviders) =>
+        this.buildStoredAgentPayload(record, validProviders),
       refreshPayloadCounts: (payload) => this.attachBadgeCounts(payload),
       isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
       buildProjectPlacementForWorkspaceId: (workspaceId) =>
@@ -1885,6 +1916,48 @@ export class Session {
       this.clientSources.get(source)?.capabilities.has(capability) ??
       this.clientCapabilities.has(capability)
     );
+  }
+
+  /**
+   * Re-sends stored threads whose provider was turned on or off, so each one's
+   * providerUnavailable and persistence match the batch's turned-on providers. One thread's
+   * failure does not stop the rest; resolves to the providers whose threads failed to send.
+   */
+  async emitStoredAgentAvailability(
+    batch: StoredAgentAvailabilityBatch,
+  ): Promise<ReadonlySet<AgentProvider>> {
+    const failed = new Set<AgentProvider>();
+    if (!this.agentUpdates.hasSubscription()) return failed;
+    for (const listed of batch.records) {
+      if (batch.signal.aborted) break;
+      const delivered = await this.agentUpdates.emitStoredAvailability({
+        agentId: listed.id,
+        validProviders: batch.enabledProviders,
+        signal: batch.signal,
+        current: () => this.currentStoredThreadForAvailability(listed),
+        currentWorkspace: (workspaceId) => this.currentActiveWorkspace(workspaceId),
+      });
+      if (!delivered) failed.add(listed.provider);
+    }
+    return failed;
+  }
+
+  /**
+   * The workspace as loaded now, while it is active. A registry that cannot answer without
+   * yielding gives null, so no thread is sent as active on a workspace that may be archived.
+   */
+  private currentActiveWorkspace(workspaceId: string): PersistedWorkspaceRecord | null {
+    const workspace = this.workspaceRegistry.getLoadedRecord?.(workspaceId) ?? null;
+    return workspace && !workspace.archivedAt ? workspace : null;
+  }
+
+  /** The stored thread as it is now, while it is still a closed, active thread on its provider. */
+  private currentStoredThreadForAvailability(listed: StoredAgentRecord): StoredAgentRecord | null {
+    if (this.agentManager.getAgent(listed.id)) return null;
+    const record = this.agentStorage.getLoadedRecord(listed.id);
+    if (!record || record.internal || record.archivedAt || record.provider !== listed.provider)
+      return null;
+    return record;
   }
 
   emitProjectUpdate(update: ProjectUpdate): Promise<void> {
@@ -2716,7 +2789,7 @@ export class Session {
 
   private buildStoredAgentPayload(
     record: StoredAgentRecord,
-    registeredProviderIds = new Set(
+    registeredProviderIds: ReadonlySet<AgentProvider> = new Set(
       this.providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
     ),
   ): AgentSnapshotPayload {
@@ -2894,7 +2967,7 @@ export class Session {
   }
 
   private isOwnerAccountOrderSend(): boolean {
-    return isOwnerAppClient(this.clientType) && !this.isServicePrincipal();
+    return isOwnerAppClient(this.currentClientType()) && !this.isServicePrincipal();
   }
 
   /**
@@ -2930,6 +3003,32 @@ export class Session {
 
   public setSourceCredential(source: object, credential: SessionCredentialKind | null): void {
     this.sourceCredentials.set(source, credential);
+  }
+
+  /**
+   * The client type the socket that sent a request declared in its own hello. Kept per socket for
+   * the reason credentialFor is: a resume adds a socket to a session that another client type
+   * opened, so the session-wide type would let a command-line socket pass as the owner's app, or
+   * refuse the app on a session a CLI opened. The WebSocket server records it for every socket it
+   * attaches; a source it never saw falls back to the type the session was opened with, and no
+   * source (an internal call) has none.
+   */
+  private readonly sourceClientTypes = new WeakMap<object, SessionOptions["clientType"]>();
+
+  public setSourceClientType(source: object, clientType: SessionOptions["clientType"]): void {
+    this.sourceClientTypes.set(source, clientType);
+  }
+
+  clientTypeFor(source: object | undefined): SessionOptions["clientType"] | undefined {
+    if (!source) return undefined;
+    if (this.sourceClientTypes.has(source)) return this.sourceClientTypes.get(source);
+    return this.clientType;
+  }
+
+  /** The client type the socket handling this request declared; the session's own without one. */
+  private currentClientType(): SessionOptions["clientType"] {
+    const source = this.delivery.currentSource;
+    return source ? this.clientTypeFor(source) : this.clientType;
   }
 
   public setPermissions(permissions: readonly DaemonPermission[]): void {
@@ -3278,7 +3377,7 @@ export class Session {
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchCreationMessage(msg, source) ??
       this.dispatchAgentLifecycleMessage(msg, source) ??
-      this.dispatchAgentConfigMessage(msg) ??
+      this.dispatchAgentConfigMessage(msg, source) ??
       this.dispatchCheckoutMessage(msg) ??
       this.dispatchWorkspaceLifecycleMessage(msg) ??
       this.dispatchWorkspaceFileMessage(msg, source) ??
@@ -3483,7 +3582,10 @@ export class Session {
 
   private dispatchPluginMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     if (msg.type === "plugin.list.request") {
-      return (this.pluginRuntime?.listPlugins() ?? Promise.resolve([])).then((plugins) => {
+      return (
+        this.pluginRuntime?.listPlugins({ includeBuiltinProviders: msg.includeBuiltinProviders }) ??
+        Promise.resolve([])
+      ).then((plugins) => {
         this.emit({
           type: "plugin.list.response",
           payload: { requestId: msg.requestId, plugins },
@@ -3606,12 +3708,12 @@ export class Session {
   ): boolean {
     if (msg.pluginId !== "factory") return false;
     const fields = factoryOwnerOnlyFields(msg.method, msg.input);
-    if (fields.length === 0 || isOwnerAppClient(this.clientType)) return false;
+    if (fields.length === 0 || isOwnerAppClient(this.currentClientType())) return false;
     const request = (msg.input ?? {}) as { projectId?: unknown; role?: unknown };
     this.sessionLogger.warn(
       {
         code: FACTORY_OWNER_ONLY_CODE,
-        writer: `${this.clientType ?? "unknown"}:${this.clientId}`,
+        writer: `${this.currentClientType() ?? "unknown"}:${this.clientId}`,
         method: msg.method,
         fields,
         projectId: typeof request.projectId === "string" ? request.projectId : null,
@@ -4120,22 +4222,35 @@ export class Session {
           store: this.daemonConfigStore,
           creationId: msg.creationId,
           name: msg.name,
-        }).then(({ providerId, name, changed }) => {
-          if (changed) {
-            // Usage and status now read the account's full sign-in instead of its setup token.
-            this.providerUsageService.invalidate(providerId);
-            void this.providerSnapshotManager
-              .refreshSettingsSnapshot({ providers: [providerId] })
-              .catch((error) => {
-                this.sessionLogger.warn(
-                  { error, providerId },
-                  "Could not refresh the provider catalog after a Claude sign-in upgrade",
-                );
-              });
-          }
+        }).then(({ changed, ...account }) => {
+          applyClaudeUpgradeEffects(
+            { providerId: account.providerId, changed },
+            {
+              clearUsage: (providerId) => this.providerUsageService.invalidate(providerId),
+              refreshCatalog: (providerId) => {
+                void this.providerSnapshotManager
+                  .refreshSettingsSnapshot({ providers: [providerId] })
+                  .catch((error) => {
+                    this.sessionLogger.warn(
+                      { error, providerId },
+                      "Could not refresh the provider catalog after a Claude sign-in upgrade",
+                    );
+                  });
+              },
+              catalogFailed: (providerId) =>
+                this.providerSnapshotManager
+                  .getCachedGlobalSnapshot?.()
+                  ?.records.find((record) => record.entry.provider === providerId)?.entry.status ===
+                "error",
+            },
+          );
           return this.emit({
             type: "provider.claude.upgrade_account.response",
-            payload: { requestId: msg.requestId, providerId, name },
+            payload: {
+              requestId: msg.requestId,
+              providerId: account.providerId,
+              name: account.name,
+            },
           });
         });
       case "provider.account.create.request":
@@ -4186,7 +4301,10 @@ export class Session {
     }
   }
 
-  private dispatchAgentConfigMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentConfigMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "set_agent_mode_request":
         return this.agentConfigSession.handleSetAgentModeRequest(msg);
@@ -4220,7 +4338,7 @@ export class Session {
       case "daemon.update.request":
         return this.daemonSession.handleUpdateRequest(msg);
       case "set_daemon_config_request":
-        return this.setDaemonConfig(msg);
+        return this.setDaemonConfig(msg, source);
       case "read_project_config_request":
         return this.projectConfigSession.handleReadProjectConfigRequest(msg);
       case "write_project_config_request":
@@ -4443,7 +4561,6 @@ export class Session {
       const admission = await this.daemonConfigStore.readInstallationSettingsAuthority();
       if (admission) assertInstallationProviderRemoval(msg.providerId, admission);
     }
-    this.assertProviderCanBeRemoved(msg.providerId);
     if (!this.providerSnapshotManager.hasProvider(msg.providerId)) {
       throw new ProviderRemovalError(
         "This provider was already removed. Refresh the provider list.",
@@ -4459,10 +4576,12 @@ export class Session {
       providerId: msg.providerId,
       ...defaultProviderAccountHomes(),
     };
+    const previewPlan = planProviderRemoval(input);
+    this.assertProviderCanBeRemoved(msg.providerId);
     if (msg.type === "provider.connection.preview_remove.request") {
       this.emit({
         type: "provider.connection.preview_remove.response",
-        payload: { requestId: msg.requestId, plan: planProviderRemoval(input) },
+        payload: { requestId: msg.requestId, plan: previewPlan },
       });
     } else {
       // Sign a full sign-in Claude account out first; its grant can outlive the directory.
@@ -4821,7 +4940,7 @@ export class Session {
   canManageWebPush(source: object | undefined): boolean {
     return (
       this.webPush !== undefined &&
-      isOwnerAppClient(this.clientType) &&
+      isOwnerAppClient(this.clientTypeFor(source)) &&
       this.principalId === "owner" &&
       this.credentialFor(source) === "password" &&
       this.hostLinkFor(source) === null &&
@@ -5501,11 +5620,26 @@ export class Session {
    */
   canMutateExecutionNodes(source: object | undefined): boolean {
     return (
-      isOwnerAppClient(this.clientType) &&
+      isOwnerAppClient(this.clientTypeFor(source)) &&
       this.principalId === "owner" &&
       this.credentialFor(source) === "password" &&
       this.hostLinkFor(source) === null &&
       !this.routedFor(source)
+    );
+  }
+
+  /**
+   * Per-socket gate for a plugin CLI's own login, which runs a process on this Host and saves
+   * the sign-in it completes. It is the execution-node owner fence above, so it shares that
+   * fence's limit (#525) and refuses everyone on a passwordless daemon, and it runs only on a
+   * daemon bound as the installation's Host. Refused apps show the sign-in command instead.
+   */
+  canRunHostDeviceLogin(source: object | undefined): boolean {
+    return (
+      this.canMutateExecutionNodes(source) &&
+      runsHostDeviceLogin(
+        this.daemonConfigStore.get().sharedProviderPreferences?.installation?.environment,
+      )
     );
   }
 
@@ -5524,7 +5658,7 @@ export class Session {
     source?: object,
   ): Promise<void> {
     // Only daemon code sets reserved labels; a CLI or other non-app client cannot (#360).
-    if (!isOwnerAppClient(this.clientType)) assertNoReservedLabels(labels);
+    if (!isOwnerAppClient(this.currentClientType())) assertNoReservedLabels(labels);
     const cleanedNodeUpdates = extractDefinedNodeUpdates(nodeUpdates);
     if (cleanedNodeUpdates && !this.canMutateExecutionNodes(source)) {
       this.emit({
@@ -7285,7 +7419,7 @@ export class Session {
         {
           code: "forwarded_governance",
           reason: decision.refused,
-          clientType: this.clientType ?? null,
+          clientType: this.currentClientType() ?? null,
           claimed: msg.forwardedGovernance,
         },
         "Forwarded governance ignored",
@@ -7321,7 +7455,8 @@ export class Session {
     resolved: { config: { profileId?: string }; intent: { parentAgentId: string | null } },
     labels: Record<string, string> | undefined,
   ): Promise<void> {
-    if (callerAgentId || !isOwnerAppClient(this.clientType)) assertNoReservedLabels(labels);
+    if (callerAgentId || !isOwnerAppClient(this.currentClientType()))
+      assertNoReservedLabels(labels);
     return this.sessionPresetFence("session_create_agent", callerAgentId, {
       kind: "launch",
       profileId: resolved.config.profileId ?? null,
@@ -7361,11 +7496,23 @@ export class Session {
    */
   private async setDaemonConfig(
     msg: Extract<SessionInboundMessage, { type: "set_daemon_config_request" }>,
+    source?: object,
   ): Promise<void> {
     const { presetFence, ...rest } = msg.config;
-    if (!isOwnerAppClient(this.clientType)) {
+    // Letting an unattended move land on a pay-per-use gateway spends money, so turning that on
+    // needs the full owner fence: the owner's app with the daemon password on a direct socket.
+    // Paid moves are on when the next model is on and gateways are "profile"; either control can
+    // be what turns them on, so the check is on the result, not on one field. Lowering, or
+    // sending the choice unchanged, needs only the owner's app below.
+    this.refuseUnfencedPaidMoves(rest.usageRollover, source);
+    if (!isOwnerAppClient(this.clientTypeFor(source) ?? this.currentClientType())) {
       if (Object.hasOwn(rest, "accountQuotaPolicy"))
         throw new Error("Only the owner's app can change the account quota policy.");
+      // An agent or a command-line client must never switch model moves or gateway spending on.
+      if (Object.hasOwn(rest, "usageRollover"))
+        throw new Error(
+          "Only the owner's app can change what happens when a thread runs out of usage.",
+        );
       const changesAutomatic = Object.values(rest.providers ?? {}).some((provider) =>
         Object.hasOwn(provider, "automaticPrimary"),
       );
@@ -7377,6 +7524,9 @@ export class Session {
         throw new Error("Only the owner's app can change automatic primary account eligibility.");
     }
     if (Object.hasOwn(msg.config, "presetFence")) await this.savePresetFence(presetFence ?? null);
+    // The stored choice may have changed while the fence was saved; judge it again just before the
+    // write, which does not wait for anything before applying it.
+    this.refuseUnfencedPaidMoves(rest.usageRollover, source);
     const config =
       Object.keys(rest).length > 0
         ? await this.daemonConfigStore.patchFromClient(rest)
@@ -7387,16 +7537,29 @@ export class Session {
     });
   }
 
+  private refuseUnfencedPaidMoves(
+    change: Parameters<typeof raisesPaidMoves>[1],
+    source: object | undefined,
+  ): void {
+    if (
+      raisesPaidMoves(this.daemonConfigStore.get().usageRollover, change) &&
+      !this.canMutateExecutionNodes(source)
+    )
+      throw new Error(
+        "Allowing moves onto pay-per-use gateways needs the owner's app connected to the Host with its password.",
+      );
+  }
+
   private async savePresetFence(requested: PresetFencePolicy | null): Promise<void> {
     const stored = await readPresetFencePolicyFile(this.paseoHome);
     const fields = {
       code: "preset_fence_setting",
-      writer: `${this.clientType ?? "unknown"}:${this.clientId}`,
+      writer: `${this.currentClientType() ?? "unknown"}:${this.clientId}`,
       inForce: effectivePresetFencePolicy() ?? null,
       before: stored.policy ?? null,
       requested,
     };
-    if (!isOwnerAppClient(this.clientType)) {
+    if (!isOwnerAppClient(this.currentClientType())) {
       this.sessionLogger.warn(fields, "Preset fence setting change refused");
       throw new Error("Only the owner's app can change the preset fence setting.");
     }
@@ -7621,7 +7784,7 @@ export class Session {
   private async handleImportAgentRequest(
     msg: Extract<SessionInboundMessage, { type: "import_agent_request" }>,
   ): Promise<void> {
-    if (!isOwnerAppClient(this.clientType)) assertNoReservedLabels(msg.labels);
+    if (!isOwnerAppClient(this.currentClientType())) assertNoReservedLabels(msg.labels);
     const normalized = normalizeImportAgentRequest(msg);
     if ("error" in normalized) {
       this.emit({
@@ -8297,7 +8460,7 @@ export class Session {
   /** Per-request authenticated owner check on the exact socket that sent the message. */
   private isAuthenticatedOwnerRequest(source: object | undefined): boolean {
     return (
-      isOwnerAppClient(this.clientType) &&
+      isOwnerAppClient(this.clientTypeFor(source)) &&
       this.principalId === "owner" &&
       this.credentialFor(source) === "password"
     );
@@ -8381,7 +8544,7 @@ export class Session {
       }
       // Ratings, picks and pairing tickets are the owner's. Agent bridges, tools and hubs
       // share the daemon credential but never speak for the owner.
-      if (!isOwnerAppClient(this.clientType))
+      if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Rate and review previews from the Vorteo app.");
       const ownerAuthorized = this.isAuthenticatedOwnerRequest(source);
       if (msg.scope === "global") {
@@ -8445,7 +8608,7 @@ export class Session {
       const answer = msg.answer.trim();
       if (!answer) throw new Error("Write an answer before sending it.");
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
-      if (this.clientType !== "mobile" && this.clientType !== "browser")
+      if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Answer open questions from the Vorteo app.");
       await ensureUnarchivedAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,
@@ -8456,7 +8619,7 @@ export class Session {
         await this.agentManager.answerQuestion(msg.agentId, {
           questionId: msg.questionId,
           answer,
-          answeredBy: `${this.clientType}:${this.clientId}`,
+          answeredBy: `${this.currentClientType()}:${this.clientId}`,
           ...(msg.optionIds?.length ? { optionIds: msg.optionIds } : {}),
           ...(msg.note?.trim() ? { note: msg.note } : {}),
           ...(msg.source ? { source: msg.source } : {}),
@@ -8478,7 +8641,7 @@ export class Session {
       });
     try {
       // Agent bridges, tools and hubs share the daemon credential but never speak for the owner.
-      if (this.clientType !== "mobile" && this.clientType !== "browser")
+      if (!isOwnerAppClient(this.currentClientType()))
         throw new Error("Delete open questions from the Vorteo app.");
       await ensureUnarchivedAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,
@@ -9263,6 +9426,10 @@ export class Session {
             pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
             requiresAttention: agent.requiresAttention,
             attentionReason: agent.attentionReason ?? null,
+            usageLimitHeld: hasActiveUsageLimitHold({
+              usageLimitHold: agent.usageLimitHold,
+              quotaPausedAt: agent.quotaPausedAt,
+            }),
           });
         case "created_at":
           return Date.parse(agent.createdAt);

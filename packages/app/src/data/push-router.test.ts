@@ -2,7 +2,11 @@ import type { OwnedSubscription, SubscriptionObserver } from "@getpaseo/client";
 import { QueryClient, QueryObserver, skipToken } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
-import type { MutableDaemonConfig, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import {
+  AgentSnapshotPayloadSchema,
+  type MutableDaemonConfig,
+  type SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
 import { checkoutDiffQueryKey } from "@/git/query-keys";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
@@ -410,6 +414,142 @@ describe("server data push router", () => {
         generatedAt: "2026-01-01T00:00:00.000Z",
         requestId: "providers_snapshot_update",
       });
+  });
+
+  it.each([
+    { startup: "no cached config", loadConfig: false },
+    { startup: "config loaded after mount", loadConfig: true },
+  ])("refreshes eligible threads after a toggle with $startup", async ({ loadConfig }) => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const config = (enabled: boolean) => ({
+      ...daemonConfig,
+      providers: { codex: { enabled }, claude: { enabled: true } },
+    });
+    const stored = new Map([
+      [
+        "codex-thread",
+        {
+          id: "codex-thread",
+          provider: "codex",
+          status: "closed" as const,
+          providerUnavailable: undefined as boolean | undefined,
+        },
+      ],
+      [
+        "codex-background",
+        {
+          id: "codex-background",
+          provider: "codex",
+          status: "closed" as const,
+          providerUnavailable: undefined,
+        },
+      ],
+      [
+        "claude-thread",
+        {
+          id: "claude-thread",
+          provider: "claude",
+          status: "closed" as const,
+          providerUnavailable: undefined,
+        },
+      ],
+    ]);
+    const detailOnly = new Map([
+      [
+        "codex-detail",
+        {
+          id: "codex-detail",
+          provider: "codex",
+          status: "closed" as const,
+          providerUnavailable: true as boolean | undefined,
+        },
+      ],
+    ]);
+    const detailAgent = stored.get("codex-thread");
+    if (detailAgent) detailOnly.set(detailAgent.id, detailAgent);
+    const snapshot = AgentSnapshotPayloadSchema.parse({
+      id: "codex-thread",
+      provider: "codex",
+      status: "closed",
+      cwd: "/project",
+      model: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      lastUserMessageAt: null,
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: true,
+      },
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: null,
+    });
+    const reads: string[] = [];
+    let enabled = false;
+    const unmount = mountServerDataPushRouter({
+      client: fake.client,
+      queryClient,
+      serverId,
+      storedAgentRefresh: {
+        getSession: () => ({ agents: stored, agentDetails: detailOnly }),
+        isOpen: (id) => id === "codex-thread",
+        fetchAgent: async (id) => {
+          reads.push(id);
+          return {
+            agent: { ...snapshot, id, providerUnavailable: enabled ? undefined : true },
+            project: null,
+          };
+        },
+        accept: ({ agent }) => {
+          const existing = stored.get(agent.id) ?? detailOnly.get(agent.id);
+          if (existing) existing.providerUnavailable = agent.providerUnavailable;
+        },
+      },
+    });
+    function toggle(next: boolean, appendSystemPrompt = "") {
+      enabled = next;
+      fake.emit({
+        type: "status",
+        payload: {
+          status: "daemon_config_changed",
+          config: { ...config(enabled), appendSystemPrompt },
+        },
+      });
+    }
+
+    try {
+      const configKey = daemonConfigQueryKey(serverId);
+      if (loadConfig) {
+        queryClient.setQueryData(configKey, config(false));
+      } else {
+        toggle(false);
+        expect(reads).toEqual([]);
+      }
+
+      toggle(true);
+      await expect.poll(() => detailOnly.get("codex-detail")?.providerUnavailable).toBeUndefined();
+      expect(reads).toEqual(["codex-thread", "codex-detail"]);
+
+      queryClient.removeQueries({ queryKey: configKey });
+      toggle(true, "An unrelated config change");
+      expect(reads).toEqual(["codex-thread", "codex-detail"]);
+
+      queryClient.removeQueries({ queryKey: configKey });
+      toggle(false);
+      await expect.poll(() => stored.get("codex-thread")?.providerUnavailable).toBe(true);
+      expect(reads).toEqual(["codex-thread", "codex-detail", "codex-thread"]);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
   });
 
   it("refetches usage on the first config and when a switch goes from unset to on", () => {

@@ -1,12 +1,14 @@
 import { EnvironmentPresetMenu } from "./environment-preset-menu";
 import { AccountDisconnectedIcon } from "@/provider-usage/reconnect-control";
-import { RemainingRing } from "@/provider-usage/remaining-ring";
+import { RemainingRing, useRingDetail } from "@/provider-usage/remaining-ring";
+import type { RingReading } from "@/provider-usage/ring-reading";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { AgentProfileSeed } from "./internal/profile-form-model";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { FadeText } from "@/components/ui/fade-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { Combobox, type ComboboxDesktopPlacement } from "@/components/ui/combobox";
@@ -55,18 +57,15 @@ function resolveSelectedProfileIcon(input: {
 }
 
 function PresetProviderGlyph({
-  profileIcon,
   providerId,
   serverId,
   size,
 }: {
-  profileIcon?: string | null;
   providerId?: string;
   serverId: string | null;
   size: number;
 }) {
   const ProviderIcon = useProviderIcon(providerId ?? "", serverId);
-  if (profileIcon) return <AgentProfileGlyph icon={profileIcon} color="none" size={size} />;
   if (!providerId) return null;
   return <ProviderIcon size={size} color={styles.providerIcon.color} />;
 }
@@ -75,8 +74,10 @@ function PresetStatusIcon({
   waiting,
   showWarning,
   showRing,
-  remaining,
+  ring,
   stale,
+  status,
+  detail,
   profileIcon,
   providerId,
   serverId,
@@ -84,33 +85,55 @@ function PresetStatusIcon({
   waiting: boolean;
   showWarning: boolean;
   showRing: boolean;
-  remaining: number | null;
+  ring: RingReading;
   stale: boolean;
+  status: string | null;
+  detail: ReturnType<typeof useRingDetail>;
   profileIcon?: string | null;
   providerId?: string;
   serverId: string | null;
 }) {
-  if (waiting) return <PendingSpinner size="small" style={styles.pendingRing} />;
-  if (showWarning) return <AccountDisconnectedIcon />;
+  const profileGlyph = profileIcon ? (
+    <AgentProfileGlyph icon={profileIcon} color="none" size={14} />
+  ) : null;
+  if (waiting) {
+    return (
+      <>
+        <PendingSpinner size="small" style={styles.pendingRing} />
+        {profileGlyph}
+      </>
+    );
+  }
+  if (showWarning) {
+    return (
+      <>
+        <AccountDisconnectedIcon />
+        {profileGlyph}
+      </>
+    );
+  }
   if (showRing) {
     return (
-      <RemainingRing remaining={remaining} stale={stale}>
-        <PresetProviderGlyph
-          profileIcon={profileIcon}
-          providerId={providerId}
-          serverId={serverId}
-          size={11}
-        />
-      </RemainingRing>
+      <>
+        <View style={styles.usageCapsule} testID="composer-usage-capsule">
+          <RemainingRing
+            ring={ring}
+            stale={stale}
+            status={status}
+            detailOpen={detail.open}
+            onDetailOpenChange={detail.setOpen}
+          />
+          <PresetProviderGlyph providerId={providerId} serverId={serverId} size={13} />
+        </View>
+        {profileGlyph}
+      </>
     );
   }
   return (
-    <PresetProviderGlyph
-      profileIcon={profileIcon}
-      providerId={providerId}
-      serverId={serverId}
-      size={16}
-    />
+    <>
+      <PresetProviderGlyph providerId={providerId} serverId={serverId} size={14} />
+      {profileGlyph}
+    </>
   );
 }
 
@@ -324,7 +347,7 @@ export function PresetControls({
     currentThinkingOptionId,
     threadSettings,
   });
-  const { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel } =
+  const { triggerLabel, showWarning, showRing, ring, statusLabel, accessibilityLabel } =
     selectedPresetPresentation({
       compactName,
       selectedProfileId,
@@ -341,6 +364,12 @@ export function PresetControls({
       ...presentation,
       currentModel,
     });
+  const ringDetail = useRingDetail({
+    showRing,
+    waiting: Boolean(profiles.isApplying),
+    showWarning,
+    touch,
+  });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;
   const select = useCallback(
@@ -389,6 +418,8 @@ export function PresetControls({
           accessibilityRole="button"
           accessibilityState={triggerAccessibilityState}
           onPress={show}
+          // A held press shows the ring's detail instead of opening the menu; a tap still opens it.
+          onLongPress={ringDetail.hold}
           disabled={selectionDisabled}
           accessibilityLabel={accessibilityLabel}
           testID="agent-preset-selector"
@@ -397,15 +428,15 @@ export function PresetControls({
             waiting={Boolean(profiles.isApplying)}
             showWarning={showWarning}
             showRing={showRing}
-            remaining={remaining}
+            ring={ring}
             stale={Boolean(statusLabel)}
+            status={statusLabel}
+            detail={ringDetail}
             profileIcon={selectedProfileIcon}
             providerId={selectedProviderId}
             serverId={serverId}
           />
-          <Text style={styles.toolbarText} numberOfLines={1}>
-            {triggerLabel}
-          </Text>
+          <FadeText style={styles.toolbarText}>{triggerLabel}</FadeText>
         </ComboboxTrigger>
       </View>
       <Combobox
@@ -479,12 +510,23 @@ const styles = StyleSheet.create((theme) => ({
   },
   toolbarTrigger: {
     gap: theme.spacing[1.5],
-    height: 28,
-    minHeight: 28,
+    height: 30,
+    minHeight: 30,
     justifyContent: "center",
     paddingHorizontal: 0,
     borderWidth: 0,
     borderRadius: theme.borderRadius["2xl"],
+  },
+  usageCapsule: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    height: 28,
+    paddingLeft: 1,
+    paddingRight: 7,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface0,
+    flexShrink: 0,
   },
   pendingRing: { width: 22, height: 22 },
   providerIcon: { color: theme.colors.foregroundMuted },

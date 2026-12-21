@@ -13,8 +13,10 @@ import {
   sectionDividerBleedStyle,
   useSectionDividerBleed,
 } from "@/components/sidebar/global-card-shell";
+import { FadeText } from "@/components/ui/fade-text";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePanelStore } from "@/stores/panel-store";
@@ -27,23 +29,26 @@ import { AccountOrderBox } from "./account-order-box";
 import { accountOrderLine, topOfQuotaList } from "./account-order-line";
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
 import { useAccountOrderStatus } from "./use-account-order";
+import { deriveAccountMultiLimit } from "./multi-limit";
+import { MultiLimitBadges, NextAccountBadge } from "./multi-limit-badges";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
 import type { QuotaAccount, QuotaBalanceRow, QuotaWindowRow } from "./global-quota";
 import { QuotaCaret } from "./quota-footer";
 import { LIMIT_OBSERVATION_DETAIL_ID } from "./quota-reading";
+import { quotaCellSeries } from "./quota-timeline";
 import { ProviderReconnectControl } from "./reconnect-control";
 import { ProviderResetControl } from "./reset-control";
 import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-time";
 import {
   accountPast,
   dayTicks,
+  modelLimits,
   LANE_NOW,
   RUNWAY_HORIZON_MS,
   runwayDescription,
   runwayNext,
   runwaySummary,
-  runwayValue,
   type DayTick,
 } from "./runway";
 import { DayAxis, LANE_ROW_HEIGHT, RunwayLane } from "./runway-lane";
@@ -134,6 +139,14 @@ export function QuotaAccountList({
     [ranked],
   );
   const ticks = useMemo(() => dayTicks(now, RUNWAY_HORIZON_MS, LANE_NOW), [now]);
+  const { providerMark } = useAppSettings().settings;
+  const shortLabels = useMemo(
+    () =>
+      new Map(
+        quotaCellSeries(accounts, now, providerMark).map((entry) => [entry.key, entry.label]),
+      ),
+    [accounts, now, providerMark],
+  );
   // While moves are on, the order's line takes Best now's place; never both, nothing while off.
   const { status: order } = useAccountOrderStatus(serverId);
   const line = useMemo(() => accountOrderLine(order, accounts), [order, accounts]);
@@ -146,7 +159,7 @@ export function QuotaAccountList({
   return (
     <View style={styles.list} onLayout={measure}>
       {top === "order" && line ? <AccountOrderBox line={line} now={now} /> : null}
-      {top === "best" && choice ? <BestNow choice={choice} columns={columns} /> : null}
+      {top === "best" && choice ? <BestNow choice={choice} columns={columns} now={now} /> : null}
       <View style={[columns.axis, top === null && styles.axisTop]}>
         <DayAxis ticks={ticks} now={LANE_NOW} />
       </View>
@@ -154,6 +167,7 @@ export function QuotaAccountList({
         <AccountRow
           key={row.account.providerId}
           row={row}
+          shortLabel={shortLabels.get(row.account.providerId) ?? null}
           only={rows.length === 1}
           serverId={serverId}
           view={view}
@@ -166,8 +180,20 @@ export function QuotaAccountList({
   );
 }
 
-function BestNow({ choice, columns }: { choice: BestChoice; columns: RowColumns }) {
+function BestNow({
+  choice,
+  columns,
+  now,
+}: {
+  choice: BestChoice;
+  columns: RowColumns;
+  now: number;
+}) {
   const { best, next, waiting } = choice;
+  const multiLimit = useMemo(
+    () => deriveAccountMultiLimit(best.account, best.runway, now),
+    [best.account, best.runway, now],
+  );
   const bleed = useSectionDividerBleed();
   return (
     <View
@@ -182,21 +208,33 @@ function BestNow({ choice, columns }: { choice: BestChoice; columns: RowColumns 
         <Text style={styles.bestLabel}>{waiting ? "Next available" : "Best now"}</Text>
       </View>
       <View style={styles.bestBody}>
-        <Text style={styles.bestName} numberOfLines={1}>
-          {best.account.name}
-          {best.account.plan ? (
-            <Text style={styles.bestPlan}>{` · ${best.account.plan}`}</Text>
+        <View style={styles.bestRow}>
+          <FadeText style={styles.bestName}>
+            {best.account.name}
+            {best.account.plan ? (
+              <Text style={styles.bestPlan}>{` · ${best.account.plan}`}</Text>
+            ) : null}
+          </FadeText>
+          {multiLimit.kind === "dual" || multiLimit.modelCap ? (
+            <MultiLimitBadges
+              reading={multiLimit}
+              showAccountLimit={multiLimit.kind === "dual"}
+              testIDPrefix="global-quota-best"
+            />
           ) : null}
-        </Text>
-        <Text style={styles.bestReason} numberOfLines={2}>
-          {best.reason}
-        </Text>
-        {next ? (
-          <Text style={styles.bestThen} numberOfLines={1} testID="global-quota-best-then">
-            Then <Text style={styles.bestThenName}>{next.account.name}</Text>
-            {`, ${next.reason.charAt(0).toLowerCase()}${next.reason.slice(1)}`}
+        </View>
+        <View style={styles.bestMetaRow}>
+          <Text style={styles.bestReason} numberOfLines={2}>
+            {best.reason}
           </Text>
-        ) : null}
+          {next ? (
+            <NextAccountBadge
+              name={next.account.name}
+              detail={next.reason}
+              testID="global-quota-best-then"
+            />
+          ) : null}
+        </View>
       </View>
     </View>
   );
@@ -220,6 +258,7 @@ function useConnection(account: QuotaAccount, serverId: string | null, view: Pro
 
 function AccountRow({
   row,
+  shortLabel,
   only,
   serverId,
   view,
@@ -228,6 +267,7 @@ function AccountRow({
   columns,
 }: {
   row: RankedAccount;
+  shortLabel: string | null;
   only: boolean;
   serverId: string | null;
   view: ProviderUsageView;
@@ -250,11 +290,19 @@ function AccountRow({
   );
   const { action, usage } = useConnection(account, serverId, view);
 
-  const value = runwayValue(account, runway);
+  const limits = useMemo(() => modelLimits(account, runway, now), [account, runway, now]);
+  const multiLimit = useMemo(
+    () => deriveAccountMultiLimit(account, runway, now),
+    [account, runway, now],
+  );
   const next = runwayNext(account, runway, now);
   const past = useMemo(() => accountPast(account, runway, now), [account, runway, now]);
   const summary = runwaySummary(account, runway, now);
-  const description = `${account.name}, 7-day runway centered on now: ${runwayDescription(runway, now)}`;
+  const description = [
+    `${account.name}, 7-day runway centered on now: ${runwayDescription(runway, now)}`,
+    ...limits.gaps.map((gap) => gap.label),
+    ...limits.chips.map((chip) => chip.text),
+  ].join(". ");
   // A button cannot sit inside the row's own button, so Reconnect takes the trailing column
   // beside it, or a line of its own where that column only fits a reading.
   const reconnect: ReactNode = action ? (
@@ -295,6 +343,15 @@ function AccountRow({
             <Text style={styles.name} numberOfLines={1}>
               {account.name}
             </Text>
+            {shortLabel ? (
+              <Text
+                style={styles.shortTag}
+                numberOfLines={1}
+                testID={`global-quota-tag-${account.providerId}`}
+              >
+                {shortLabel}
+              </Text>
+            ) : null}
             <QuotaCaret expanded={expanded} />
           </View>
           <View style={styles.laneCell}>
@@ -304,6 +361,8 @@ function AccountRow({
               origin={LANE_NOW}
               ticks={ticks}
               label={description}
+              models={limits.models}
+              burstNotch={multiLimit.burstNotch}
               testID={`global-quota-lane-${account.providerId}`}
             />
           </View>
@@ -322,20 +381,11 @@ function AccountRow({
                   {next.text}
                 </Text>
               ) : null}
-              {value ? (
-                <Text
-                  style={[
-                    styles.value,
-                    value.tone === "default" && styles.valueReading,
-                    value.tone === "warning" && styles.warning,
-                    value.tone === "danger" && styles.danger,
-                  ]}
-                  numberOfLines={1}
-                  testID={`global-quota-value-${account.providerId}`}
-                >
-                  {value.strong}
-                </Text>
-              ) : null}
+              <MultiLimitBadges
+                reading={multiLimit}
+                compact={!columns.roomy}
+                testIDPrefix={`global-quota-${account.providerId}`}
+              />
             </View>
           )}
         </Pressable>
@@ -644,23 +694,35 @@ const styles = StyleSheet.create((theme) => ({
     textTransform: "uppercase",
   },
   bestName: {
+    flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
+  bestRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    minWidth: 0,
+  },
+  bestMetaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    minWidth: 0,
+  },
   bestPlan: { color: theme.colors.foregroundMuted, fontWeight: theme.fontWeight.normal },
   bestReason: {
+    flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm - 1,
     fontVariant: ["tabular-nums"],
   },
-  bestThen: {
-    marginTop: theme.spacing[1],
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm - 1,
-    fontVariant: ["tabular-nums"],
-  },
-  bestThenName: { color: theme.colors.foregroundMuted },
   // Rows have no space between them, so each one's now line meets the next.
   row: { flexDirection: "row", alignItems: "center", gap: COLUMN_GAP, minHeight: LANE_ROW_HEIGHT },
   rowToggle: {
@@ -673,6 +735,14 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: -ROW_HOVER_BLEED,
     paddingLeft: ROW_HOVER_BLEED,
     borderRadius: theme.borderRadius.md,
+  },
+  shortTag: {
+    flexShrink: 2,
+    minWidth: 0,
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.sm - 2,
+    fontWeight: theme.fontWeight.medium,
+    fontVariant: ["tabular-nums"],
   },
   rowToggleFullBleed: {
     marginRight: -ROW_HOVER_BLEED,
@@ -704,14 +774,6 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ["tabular-nums"],
   },
   nextMuted: { color: theme.colors.foregroundExtraMuted },
-  value: {
-    flexShrink: 0,
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm - 1,
-    fontWeight: theme.fontWeight.semibold,
-    fontVariant: ["tabular-nums"],
-  },
-  valueReading: { color: theme.colors.foreground },
   reconnectBelow: { flexDirection: "row", justifyContent: "flex-end", paddingBottom: 4 },
   detail: { gap: theme.spacing[3], paddingTop: theme.spacing[1], paddingBottom: theme.spacing[3] },
   status: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm - 1 },

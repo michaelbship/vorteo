@@ -390,6 +390,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
 const closedFeatureGates = {
   canMutateExecutionNodes: () => false,
   canManageWebPush: () => false,
+  canRunHostDeviceLogin: () => false,
 };
 
 // Clients draw the daemon's pace forecast only when the daemon says it sends one.

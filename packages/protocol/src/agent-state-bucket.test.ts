@@ -60,6 +60,48 @@ describe("deriveAgentStateBucket", () => {
       }),
     ).toBe("done");
   });
+
+  it("does not classify active usage-limit holds as failed while keeping real failures failed", () => {
+    expect(
+      deriveAgentStateBucket({
+        status: "error",
+        pendingPermissionCount: 0,
+        requiresAttention: true,
+        attentionReason: "error",
+        usageLimitHeld: true,
+      }),
+    ).toBe("done");
+
+    expect(
+      deriveAgentStateBucket({
+        status: "error",
+        pendingPermissionCount: 1,
+        requiresAttention: true,
+        attentionReason: "error",
+        usageLimitHeld: true,
+      }),
+    ).toBe("needs_input");
+
+    expect(
+      deriveAgentStateBucket({
+        status: "running",
+        pendingPermissionCount: 0,
+        requiresAttention: false,
+        attentionReason: null,
+        usageLimitHeld: true,
+      }),
+    ).toBe("running");
+
+    expect(
+      deriveAgentStateBucket({
+        status: "error",
+        pendingPermissionCount: 0,
+        requiresAttention: true,
+        attentionReason: "error",
+        usageLimitHeld: false,
+      }),
+    ).toBe("failed");
+  });
 });
 
 describe("getWorkspaceStateBucketPriority", () => {

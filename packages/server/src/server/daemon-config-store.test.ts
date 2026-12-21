@@ -1,5 +1,5 @@
 import { editPersistedConfig, readPersistedConfig } from "./persisted-config.js";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 
@@ -1890,6 +1890,58 @@ describe("DaemonConfigStore", () => {
     store.patch({ terminalProfiles: [{ ...terminal, cwd: "/after" }] });
     expect(store.get().terminalProfiles).toEqual([{ ...terminal, cwd: "/after" }]);
     expect(store.get().appendSystemPrompt).toBe("");
+  });
+
+  test("usage rollover is private to the daemon and fails closed on a damaged file", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "usage-rollover-"));
+    tempDirs.push(home);
+    const store = new DaemonConfigStore(home, reloadableConfig({}));
+    expect(store.get().usageRollover).toEqual({ nextModel: true, gateways: "never" });
+    const { readUsageRolloverFile, USAGE_ROLLOVER_FILE } =
+      await import("./agent/account-order/usage-rollover-file.js");
+    const choice = { nextModel: false, gateways: "profile" as const };
+    await store.patchFromClient({ usageRollover: choice });
+    expect(store.get().usageRollover).toEqual(choice);
+    expect(readFileSync(path.join(home, "config.json"), "utf8")).not.toContain("usageRollover");
+    const restart = new DaemonConfigStore(home, {
+      ...reloadableConfig({}),
+      usageRollover: await readUsageRolloverFile(home),
+    });
+    expect(restart.get().usageRollover).toEqual(choice);
+    const file = path.join(home, USAGE_ROLLOVER_FILE);
+    writeFileSync(file, "{");
+    const warnings: string[] = [];
+    expect(await readUsageRolloverFile(home, (message) => warnings.push(message))).toEqual({
+      nextModel: false,
+      gateways: "never",
+    });
+    expect(warnings).toHaveLength(1);
+    rmSync(file);
+    mkdirSync(file);
+    const before = readFileSync(path.join(home, "config.json"), "utf8");
+    await expect(
+      store.patchFromClient({
+        usageRollover: { nextModel: true, gateways: "never" },
+        autoArchiveAfterMerge: true,
+      }),
+    ).rejects.toThrow();
+    expect(store.get().usageRollover).toEqual(choice);
+    expect(readFileSync(path.join(home, "config.json"), "utf8")).toEqual(before);
+  });
+
+  // Two owner screens each change one
+  // control; neither change undoes the other, and a stale screen never turns paid moves back on.
+  test("each rollover control is saved on its own, so two screens never overwrite each other", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "usage-rollover-fields-"));
+    tempDirs.push(home);
+    const store = new DaemonConfigStore(home, reloadableConfig({}));
+    await store.patchFromClient({ usageRollover: { nextModel: true, gateways: "never" } });
+    await store.patchFromClient({ usageRollover: { nextModel: false } });
+    await store.patchFromClient({ usageRollover: { gateways: "profile" } });
+    expect(store.get().usageRollover).toEqual({ nextModel: false, gateways: "profile" });
+    await store.patchFromClient({ usageRollover: { gateways: "never" } });
+    await store.patchFromClient({ usageRollover: { nextModel: true } });
+    expect(store.get().usageRollover).toEqual({ nextModel: true, gateways: "never" });
   });
 
   test("account quota policy survives patches that omit it and null clears it", () => {

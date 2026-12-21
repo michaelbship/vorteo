@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
 import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
 import type {
+  ProviderError,
   ProviderInstallationLaunch,
   ProviderLaunch,
   ProviderRegistration,
@@ -48,6 +49,36 @@ const ANTIGRAVITY_COMPLETED_REFUSAL_START =
 const ANTIGRAVITY_RESET_DURATION_PATTERN =
   /\bresets\s+in\s+(?:(?<days>\d+)d\s*)?(?:(?<hours>\d+)h\s*)?(?:(?<minutes>\d+)m\s*)?(?:(?<seconds>\d+)s)?/i;
 
+// A completed reply can quote a warning. Only accept the complete provider message,
+// including the reset countdown, before treating an apparent success as a stop.
+function standaloneQuotaKind(text: string): "individual" | "3p-5h" | "3p-weekly" | undefined {
+  if (text.length > ANTIGRAVITY_QUOTA_MAX_REFUSAL_CHARS || /[\r\n\u2028\u2029]/.test(text)) return;
+  const reset = ANTIGRAVITY_RESET_DURATION_PATTERN.exec(text);
+  if (!reset || !/^\.?$/.test(text.slice(reset.index + reset[0].length))) return;
+  const warning = text
+    .slice(0, reset.index)
+    .trimEnd()
+    .replace(/^⚠️?\s*/, "");
+  if (
+    /^Individual quota reached\.(?: Please upgrade your subscription to increase your limits\.)?$/i.test(
+      warning,
+    )
+  )
+    return "individual";
+  if (
+    /^5-hour third-party usage limit reached\. Switch to Gemini models or wait for your limit to reset\.$/i.test(
+      warning,
+    )
+  )
+    return "3p-5h";
+  if (
+    /^Third-party quota reached\. Please switch to Gemini models or upgrade your subscription to increase your limits\.$/i.test(
+      warning,
+    )
+  )
+    return "3p-weekly";
+}
+
 /** Parses Antigravity relative reset durations like `Resets in 104h56m6s.` into milliseconds. */
 export function parseAntigravityResetDurationMs(text: string): number | null {
   const match = ANTIGRAVITY_RESET_DURATION_PATTERN.exec(text);
@@ -66,24 +97,64 @@ export function parseAntigravityResetDurationMs(text: string): number | null {
 export function classifyAntigravityQuotaMessage(
   text: string,
   nowMs: number,
-): { message: string; resetsAt?: string } | null {
+  requireStandalone = false,
+): { message: string; resetsAt?: string; window?: string } | null {
   const trimmed = text.trim();
   if (!trimmed || !ANTIGRAVITY_QUOTA_PATTERNS.some((pattern) => pattern.test(trimmed))) {
     return null;
   }
   const durationMs = parseAntigravityResetDurationMs(trimmed);
+  const reset = durationMs !== null ? new Date(nowMs + durationMs) : null;
+  const resetsAt = reset && Number.isFinite(reset.getTime()) ? reset.toISOString() : undefined;
+  const kind = resetsAt ? standaloneQuotaKind(trimmed) : undefined;
+  if (
+    requireStandalone &&
+    (!kind || !trimmed.startsWith("⚠") || (kind === "individual" && !trimmed.endsWith(".")))
+  )
+    return null;
+  // Only third-party holds have a separate allowance in the account pool.
+  const window = kind === "individual" ? undefined : kind;
   return {
     message: trimmed,
-    ...(durationMs !== null ? { resetsAt: new Date(nowMs + durationMs).toISOString() } : {}),
+    ...(window ? { window } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
   };
 }
 
 function isSingleParagraphQuotaRefusal(trimmed: string): boolean {
   if (trimmed.length === 0 || trimmed.length > ANTIGRAVITY_QUOTA_MAX_REFUSAL_CHARS) return false;
   if (trimmed.includes("```")) return false;
+  if (/^(?:⚠️?\s*)?Individual quota reached\b/i.test(trimmed) && /\bresets\s+in\b/i.test(trimmed))
+    return Boolean(standaloneQuotaKind(trimmed) && parseAntigravityResetDurationMs(trimmed));
   if (!ANTIGRAVITY_COMPLETED_REFUSAL_START.test(trimmed)) return false;
   const withoutWarning = trimmed.replace(/^(?:⚠️|⚠)\s*/, "");
   return !withoutWarning.includes("\n\n");
+}
+
+function classifyFailedPrompt(
+  error: ProviderError,
+  trimmedAssistant: string,
+  toolCallCount: number,
+  nowMs: number,
+): ProviderError | null {
+  if (ANTIGRAVITY_CAPACITY_REFUSAL.test(error.message.trim())) {
+    return { ...error, code: "provider_unavailable" };
+  }
+  const classified = classifyAntigravityQuotaMessage(error.message, nowMs);
+  if (!classified) return null;
+  const { message, ...limit } = classified;
+  return {
+    ...error,
+    code: "quota_exhausted",
+    usageLimit: {
+      ...limit,
+      unproductive:
+        toolCallCount === 0 &&
+        (trimmedAssistant.length === 0 ||
+          isSingleParagraphQuotaRefusal(trimmedAssistant) ||
+          (!!limit.window && trimmedAssistant === message)),
+    },
+  };
 }
 
 const antigravity: AcpTransformer = {
@@ -147,53 +218,34 @@ const antigravity: AcpTransformer = {
     assistantText,
     toolCallCount,
     lastPromptAssistantText,
+    lastAssistantMessage,
     lastPromptToolCallCount,
     error,
     now,
   }) {
-    const trimmedAssistant = assistantText.trim();
     if (state === "failed" && error?.message) {
-      if (ANTIGRAVITY_CAPACITY_REFUSAL.test(error.message.trim())) {
-        return { state: "failed", error: { ...error, code: "provider_unavailable" } };
-      }
-      const classified = classifyAntigravityQuotaMessage(error.message, now());
-      if (!classified) return null;
-      return {
-        state: "failed",
-        error: {
-          ...error,
-          code: "quota_exhausted",
-          usageLimit: {
-            ...(classified.resetsAt ? { resetsAt: classified.resetsAt } : {}),
-            unproductive:
-              toolCallCount === 0 &&
-              (trimmedAssistant.length === 0 || isSingleParagraphQuotaRefusal(trimmedAssistant)),
-          },
-        },
-      };
+      const failure = classifyFailedPrompt(error, assistantText.trim(), toolCallCount, now());
+      return failure ? { state: "failed", error: failure } : null;
     }
+    if (state !== "completed") return null;
     const responseText = (lastPromptAssistantText ?? assistantText).trim();
-    const responseToolCallCount = lastPromptToolCallCount ?? toolCallCount;
-    if (state === "completed" && responseToolCallCount === 0) {
-      if (ANTIGRAVITY_CAPACITY_REFUSAL.test(responseText)) {
-        return { state: "failed", error: { message: responseText, code: "provider_unavailable" } };
-      }
-      if (!isSingleParagraphQuotaRefusal(responseText)) return null;
-      const classified = classifyAntigravityQuotaMessage(responseText, now());
-      if (!classified) return null;
-      return {
-        state: "failed",
-        error: {
-          message: classified.message,
-          code: "quota_exhausted",
-          usageLimit: {
-            ...(classified.resetsAt ? { resetsAt: classified.resetsAt } : {}),
-            unproductive: toolCallCount === 0,
-          },
-        },
-      };
+    const noTools = (lastPromptToolCallCount ?? toolCallCount) === 0;
+    if (noTools && ANTIGRAVITY_CAPACITY_REFUSAL.test(responseText)) {
+      return { state: "failed", error: { message: responseText, code: "provider_unavailable" } };
     }
-    return null;
+    const promptRefusal = noTools && isSingleParagraphQuotaRefusal(responseText);
+    const text = promptRefusal ? responseText : (lastAssistantMessage ?? responseText).trim();
+    const classified = classifyAntigravityQuotaMessage(text, now(), !promptRefusal);
+    if (!classified) return null;
+    const { message, ...limit } = classified;
+    return {
+      state: "failed",
+      error: {
+        message,
+        code: "quota_exhausted",
+        usageLimit: { ...limit, unproductive: toolCallCount === 0 && responseText === message },
+      },
+    };
   },
 };
 

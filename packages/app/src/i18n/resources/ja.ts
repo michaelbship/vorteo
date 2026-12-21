@@ -326,6 +326,7 @@ export const ja: TranslationResources = {
     states: {
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       notFound: "エージェントが見つかりません",
       failedToLoad: "エージェントの読み込みに失敗しました",
@@ -1548,6 +1549,11 @@ export const ja: TranslationResources = {
       working: "実行中",
       done: "アイドル",
       waiting: "待機中",
+      usageLimit: "利用上限",
+      usageLimitAt: "利用上限 · {{time}} にリセット",
+      usageLimitHeld: "{{account}} が上限に達しました。上限がリセットされると自動で再開します。",
+      usageLimitHeldAt: "{{account}} が上限に達しました。{{time}} に自動で再開します。",
+      usageLimitThisAccount: "このアカウント",
     },
     threads: {
       show: "{{count}} 件のスレッドを表示",
@@ -2417,6 +2423,7 @@ export const ja: TranslationResources = {
     pillLabelOne: "スレッド 1 件",
     pillLabelMany: "スレッド {{count}} 件",
     pillLabelWorking: "{{count}} 件実行中",
+    pillLabelUsageLimit: "{{count}} 件利用上限",
     pillLabelFailed: "{{count}} 件失敗",
     finishedCount: "{{count}} 件完了",
     pillLabelNeedsInputOne: "1 件が入力待ち",
@@ -2714,6 +2721,11 @@ export const ja: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "この接続は Host のパスワードを持つオーナーのアプリではないため、サインインできません。代わりに Host でプロバイダーのサインインコマンドを実行してください。",
+    hostSignIn: {
+      hint: "ワンタイムコードで Host 上の {{name}} にサインインします。ブラウザで承認してください。",
+    },
     codexSignOut: {
       action: "すべての環境でサインアウト",
       title: "すべての環境で Codex からサインアウトしますか？",
@@ -2793,6 +2805,21 @@ export const ja: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "スレッドが利用上限に達したとき",
+      moves: "この順序でスレッドを移動",
+      off: "オフ",
+      on: "順番に移動",
+      orderHint: "同じプロバイダーで同じモデルを使える次のアカウントを試します。",
+      next: "プロファイルの次のモデルで続行",
+      nextHint:
+        "利用可能なアカウントがなければ、記録済みのコンテキストで新しいセッションを開始します。別のプロバイダーに移る場合があります。",
+      disabled: "まずアカウントの移動を有効にしてください。",
+      gateways: "従量課金ゲートウェイ",
+      never: "使用しない",
+      listed: "プロファイルに記載されたもののみ",
+      saveFailed: "選択を保存できませんでした。ホストが接続されていません。",
+    },
     title: "設定",
     loading: "設定を読み込み中...",
     groups: {
@@ -3164,6 +3191,11 @@ export const ja: TranslationResources = {
         title: "レイアウト",
         contentWidth: "コンテンツ幅",
         contentWidthHint: "ワイド画面でのチャットと Markdown ファイルの最大幅",
+        accountsShownBy: "アカウントの表示基準",
+        accountsShownByHint:
+          "アプリ: Claude、Codex。ラボ: Anthropic、OpenAI。サイドバーの使用量プレビューで各アカウントの文字が変わります。",
+        accountsShownByApp: "アプリ",
+        accountsShownByLab: "ラボ",
         contentWidthAccessibility: "コンテンツ幅 (ピクセル)",
         reset: "リセット",
         resetAccessibility: "コンテンツ幅をデフォルトに戻す",
@@ -3588,6 +3620,19 @@ export const ja: TranslationResources = {
     providers: {
       title: "プロバイダー",
       addProvider: "プロバイダーを追加",
+      setup: {
+        ready: "ホストにインストール済み",
+        remaining: "未インストール",
+        installed: "インストール済み · 未接続",
+        notConnected: "未接続",
+        add: "追加",
+        signIn: "サインイン",
+        remove: "削除",
+        run: "ホストでこのコマンドを実行し、もう一度確認してください。",
+        manual: "ホストで {{name}} にサインインし、もう一度確認してください。",
+        check: "再確認",
+        checked: "確認しました",
+      },
       providerDetails: "{{name}}プロバイダーの詳細",
       enableProvider: "{{name}}を有効にする",
       unavailable: "プロバイダーを見るにはこのホストに接続してください",

@@ -45,14 +45,17 @@ vi.mock("@/components/ui/switch", () => ({
     value,
     onValueChange,
     accessibilityLabel,
+    disabled,
   }: {
     value: boolean;
     onValueChange?: (value: boolean) => void;
     accessibilityLabel?: string;
+    disabled?: boolean;
   }) => (
     <input
       type="checkbox"
       checked={value}
+      disabled={disabled}
       aria-label={accessibilityLabel}
       onChange={(event) => onValueChange?.(event.target.checked)}
     />
@@ -74,6 +77,10 @@ const fixture = vi.hoisted(() => ({
   usage: [] as unknown[],
   /** Set to make the host's status read fail. */
   failRead: false,
+  rollover: { nextModel: true, gateways: "never" } as
+    | { nextModel: boolean; gateways: string }
+    | undefined,
+  patch: vi.fn(),
 }));
 vi.mock("@/hooks/use-action-error", () => ({
   useReportActionError: () => () => undefined,
@@ -140,7 +147,15 @@ vi.mock("@/hooks/use-providers-snapshot", () => ({
   selectorOpenRefetchDecision: () => "refetch-stale",
 }));
 vi.mock("@/hooks/use-daemon-config", () => ({
-  useDaemonConfig: () => ({ config: null, isLoading: false, patchConfig: vi.fn() }),
+  useDaemonConfig: () => ({
+    config: { usageRollover: fixture.rollover },
+    isLoading: false,
+    patchConfig: async (patch: { usageRollover: typeof fixture.rollover }) => {
+      fixture.patch(patch);
+      fixture.rollover = patch.usageRollover;
+      return patch;
+    },
+  }),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeIsConnected: (serverId: string) => serverId === "demo-host",
@@ -492,6 +507,8 @@ test("the owner orders accounts in Settings; the picker follows it and the panel
         </QueryClientProvider>,
       ),
     );
+    const nextModel = page.getByTestId("usage-rollover-next").getByRole("checkbox");
+    await expect.element(nextModel).toBeDisabled();
     // 1. Moves off: the usage panel shows Best now and the bars, nothing about the order.
     await page.getByTestId("provider-family-open-claude").click();
     await expect.element(page.getByTestId("settings-account-order-claude")).toBeVisible();
@@ -510,6 +527,15 @@ test("the owner orders accounts in Settings; the picker follows it and the panel
     await page.getByTestId("settings-account-order-moves-on").click();
     await expect.poll(() => writes.length).toBe(3);
     expect(settings.accountOrderMoves).toEqual({ enabled: true, afterLast: "wait" });
+    await expect.element(nextModel).toBeEnabled();
+    await page.getByTestId("usage-rollover-gateways").getByRole("button").click();
+    await page.getByText("Only gateways the profile lists").click();
+    await expect.poll(() => fixture.rollover?.gateways).toBe("profile");
+    await nextModel.click();
+    await expect
+      .poll(() => fixture.patch.mock.lastCall?.[0])
+      // Only the changed choice is sent, so another window's gateway choice is not overwritten.
+      .toEqual({ usageRollover: { nextModel: false } });
     expect(page.getByTestId("settings-account-order-after-last").query()).toBeNull();
     expect(
       orderedAccounts()
@@ -545,9 +571,11 @@ test("the owner orders accounts in Settings; the picker follows it and the panel
     await page.screenshot({ path: `${pictures}-3-read-failed.png` });
     fixture.failRead = false;
 
+    fixture.rollover = undefined;
     // 6. The account picker lists its accounts in the same order: read from the picker's own
     // account rows, not from the page, after the host reloads its account list.
     await page.getByTestId("refresh-host").click();
+    await expect.element(page.getByTestId("usage-rollover-next")).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Open account picker" }).click();
     await page.getByTestId("combined-model-selector").click();
     await expect.element(page.getByTestId("model-provider-claude-personal")).toBeVisible();

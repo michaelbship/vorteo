@@ -10,11 +10,9 @@ import {
 } from "@/components/sidebar/global-card-shell";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { buildProviderSettingsRoute } from "@/utils/host-routes";
+import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { accountOrderSentences, type AccountOrderLine } from "./account-order-line";
 
-/** The family whose accounts move; its Settings card holds the order and the switch. */
-const MOVING_FAMILY = "claude";
 const Chevron = withUnistyles(ChevronRight);
 
 /**
@@ -27,7 +25,7 @@ const Chevron = withUnistyles(ChevronRight);
 export function AccountOrderBox({ line, now }: { line: AccountOrderLine; now: number }) {
   const { sentence, skipped } = accountOrderSentences(line, now);
   const bleed = useSectionDividerBleed();
-  const open = useCallback(() => router.push(buildProviderSettingsRoute(MOVING_FAMILY)), []);
+  const open = useCallback(() => router.push(buildSettingsSectionRoute("accounts")), []);
   const stopped = line.kind === "all-out";
   return (
     <PressHighlight

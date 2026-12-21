@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { discover, fetchUsage } from "./usage.js";
+import { discover, fetchUsage, GrokUsage } from "./usage.js";
 import type { UsageReport } from "@getpaseo/plugin/server/usage";
 
 function writeGrokAuth(home: string, auth: Record<string, unknown>): void {
@@ -45,6 +45,7 @@ describe("grok usage source", () => {
       "ZAI_API_KEY",
       "GLM_API_KEY",
       "GROK_API_KEY",
+      "GROK_HOME",
       "GROK_TOKEN",
       "KIMI_TOKEN",
       "KIMI_API_KEY",
@@ -367,5 +368,80 @@ it("does not call credits monthly when no monthly limit was reported", async () 
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("discovers isolated homes once globally and keeps session overrides private", async () => {
+  const root = mkdtempSync(join(tmpdir(), "usage-grok-"));
+  try {
+    const env = { GROK_HOME: root };
+    const locator = join(root, "auth.json");
+    writeFileSync(locator, JSON.stringify({ access_token: "fixture" }));
+    vi.stubEnv("GROK_HOME", root);
+    vi.stubEnv("GROK_TOKEN", undefined);
+    vi.stubEnv("GROK_API_KEY", undefined);
+    const usage = new GrokUsage();
+    const source = usage.registration();
+    const scope = { kind: "session", provider: "grok", env } as const;
+    const accounts = await source.discover(scope);
+    expect(accounts).toEqual([
+      { key: expect.stringMatching(/^[a-f0-9]{64}$/), input: { store: "file", locator } },
+    ]);
+    expect(await source.discover({ kind: "global" })).toEqual(accounts);
+    expect(await source.discover({ kind: "global", switchedOff: ["grok"] })).toEqual([]);
+    expect(await source.discover({ ...scope, provider: "other" })).toEqual([]);
+    // Switching Grok off forgot the home; the next launch remembers it again.
+    await source.discover(scope);
+    vi.stubEnv("GROK_HOME", join(root, "other"));
+    expect(await source.discover({ kind: "global" })).toEqual(accounts);
+    const [account] = await source.discover({
+      ...scope,
+      env: { ...env, GROK_TOKEN: "fixture-override" },
+    });
+    expect(JSON.stringify(account)).not.toContain("fixture-override");
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer fixture-override");
+      return Response.json({});
+    });
+    await source.fetch(account.input);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("forgets a remembered home once it is signed out, and every home once Grok is switched off", async () => {
+  const root = mkdtempSync(join(tmpdir(), "usage-grok-"));
+  try {
+    const custom = join(root, "custom");
+    mkdirSync(custom, { recursive: true });
+    const locator = join(custom, "auth.json");
+    writeFileSync(locator, JSON.stringify({ access_token: "fixture" }));
+    // The Host's own home is signed out; only the launched home is signed in.
+    vi.stubEnv("GROK_HOME", join(root, "default"));
+    vi.stubEnv("GROK_TOKEN", undefined);
+    vi.stubEnv("GROK_API_KEY", undefined);
+    const source = new GrokUsage().registration();
+    await source.discover({ kind: "session", provider: "grok", env: { GROK_HOME: custom } });
+    expect(await source.discover({ kind: "global" })).toHaveLength(1);
+
+    rmSync(locator);
+    expect(await source.discover({ kind: "global" })).toEqual([]);
+    // Signing the same home in again is not read until a launch remembers it.
+    writeFileSync(locator, JSON.stringify({ access_token: "fixture" }));
+    expect(await source.discover({ kind: "global" })).toEqual([]);
+
+    // A key from a launch is forgotten when Grok is switched off.
+    const [keyed] = await source.discover({
+      kind: "session",
+      provider: "grok",
+      env: { GROK_HOME: join(root, "keyed"), GROK_API_KEY: "fixture-key" },
+    });
+    expect(await source.discover({ kind: "global", switchedOff: ["grok"] })).toEqual([]);
+    await expect(source.fetch(keyed.input)).rejects.toThrow("no longer exists");
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -359,6 +359,25 @@ describe("quota-picked worker account", () => {
     },
   );
 
+  it("applies both saved expiries to a Google alias according to its launch model", async () => {
+    const pick = (launchModel?: string) =>
+      pickWorkerAccount({
+        settings: { providers: { alias: { extends: "antigravity" } } },
+        ready: [{ provider: "antigravity", enabled: true, status: "ready" }],
+        providerType: "antigravity",
+        defaultProvider: "antigravity",
+        launchModel,
+        priority: "normal",
+        usage: { fetchedAt: now, providers: [] },
+        nowMs: Date.parse(now),
+        installationDefinitionByProvider: { antigravity: "shared", alias: "shared" },
+        usageLimitedUntilByProvider: { alias: { account: soon, thirdParty: later } },
+      });
+    expect((await pick("gemini-4-neon")).earliestResetAt).toBe(soon);
+    expect((await pick("claude-opus-5-5")).earliestResetAt).toBe(later);
+    expect((await pick()).earliestResetAt).toBe(later);
+  });
+
   it.each([
     ["gemini-4-neon", ["gemini-5h"]],
     ["claude-opus-5-5", ["3p-5h"]],

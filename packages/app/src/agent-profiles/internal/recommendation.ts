@@ -1,3 +1,4 @@
+import { modelAwareLimits, poolApplies } from "@/provider-usage/quota-reading";
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
 
 /** A suggestion is advisory. Unknown, stale, and exhausted quotas never rank as spare capacity. */
@@ -15,14 +16,18 @@ export function suggestPreset<T extends { id: string; provider: string }>(
     if (account?.status !== "available" || !account.fetchedAt) continue;
     const age = now - Date.parse(account.fetchedAt);
     if (!Number.isFinite(age) || age < 0 || age > 5 * 60_000) continue;
-    const windows = account.windows.map((window) => window.remainingPct);
+    const windows = account.windows
+      .filter((window) => !window.antigravityModelGroup || poolApplies(window))
+      .map((window) => window.remainingPct);
     if (
       !windows.length ||
       windows.some((value) => typeof value !== "number" || !Number.isFinite(value))
     )
       continue;
     const knownWindows = windows.filter((value): value is number => typeof value === "number");
-    const remaining = Math.min(...knownWindows);
+    const remaining = account.windows.some((window) => window.claudeModelFamily)
+      ? (modelAwareLimits(account).window?.remainingPct ?? 0)
+      : Math.min(...knownWindows);
     if (remaining > bestRemaining) {
       best = preset;
       bestRemaining = remaining;

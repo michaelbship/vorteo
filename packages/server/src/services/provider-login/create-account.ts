@@ -45,7 +45,31 @@ export function createCodexAccount(input: AccountCreationInput) {
 }
 
 export function createClaudeAccount(input: ClaudeAccountCreationInput) {
-  return createAccount(input, "claude", "CLAUDE_CONFIG_DIR", input.signIn ?? "setup-token");
+  return oneAtATime(input, () =>
+    createAccount(input, "claude", "CLAUDE_CONFIG_DIR", input.signIn ?? "setup-token"),
+  );
+}
+
+/**
+ * Creating and upgrading one Claude binding run one at a time, so each sees what the one before
+ * it did and only the request that really writes the binding reports a change.
+ */
+const bindingWrites = new Map<string, Promise<unknown>>();
+
+async function oneAtATime<T>(
+  input: Pick<AccountCreationInput, "paseoHome" | "creationId">,
+  write: () => Promise<T>,
+): Promise<T> {
+  const key = `${input.paseoHome}\u0000${input.creationId}`;
+  const earlier = bindingWrites.get(key);
+  // A failed write does not hold up the next one.
+  const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve()).then(write);
+  bindingWrites.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (bindingWrites.get(key) === run) bindingWrites.delete(key);
+  }
 }
 
 /** Additional subscription accounts must not use credentials inherited from the daemon. */
@@ -78,29 +102,30 @@ export interface ClaudeAccountUpgradeResult {
  * CLAUDE_CONFIG_DIR and history, other env entries kept. It runs only after the installation
  * definition records `signIn: "full"`, which the coordinator writes after a verified sign-in, so
  * no client can drop a working setup token without one. A missing binding is created as full.
+ *
+ * `changed` is false when the binding already uses full sign-in. The installation repeats this
+ * request on every reconcile pass, so callers act only on a real switch.
  */
 export async function upgradeClaudeAccount(
   input: ClaudeAccountUpgradeInput,
 ): Promise<ClaudeAccountUpgradeResult> {
   const creationId = z.string().uuid().parse(input.creationId);
+  return oneAtATime(input, () => upgradeBinding(input, creationId));
+}
+
+async function upgradeBinding(
+  input: ClaudeAccountUpgradeInput,
+  creationId: string,
+): Promise<ClaudeAccountUpgradeResult> {
   const providerId = `claude-account-${creationId}`;
   const home = path.join(input.paseoHome, "claude-accounts", providerId);
-  const existing = input.store.get().providers[providerId];
-  if (!existing) {
-    const created = await createClaudeAccount({ ...input, signIn: "full" });
+  if (!input.store.get().providers[providerId]) {
+    const created = await createAccount(input, "claude", "CLAUDE_CONFIG_DIR", "full");
     return { ...created, changed: true };
   }
-  if (existing.removed)
-    throw new AccountCreationError(
-      "This local connection was removed. Restore it in Settings before signing in.",
-    );
-  const env = AccountEnvironmentSchema.safeParse(existing.env);
-  if (existing.extends !== "claude" || !env.success || env.data.CLAUDE_CONFIG_DIR !== home)
-    throw new AccountCreationError("This account identifier is already in use.");
-  if (typeof existing.label !== "string")
-    throw new AccountCreationError("The account configuration has no name.");
-  const result = { providerId, name: existing.label };
-  if (claudeSignInMode(env.data) === "full") return { ...result, changed: false };
+  const settled = readClaudeBinding(input, providerId, home);
+  if (claudeSignInMode(settled.env) === "full")
+    return { providerId, name: settled.label, changed: false };
   const admission = await input.store.readInstallationSettingsAuthority();
   const definition = admission?.settings.providerDefinitions?.find(
     (item) => item.bindings[admission.serverId] === providerId,
@@ -113,14 +138,95 @@ export async function upgradeClaudeAccount(
     throw new AccountCreationError(
       "Upgrade this account through the installation's Claude sign-in controls.",
     );
+  // Another writer may have changed the binding while the authority was read (a delivered or
+  // withdrawn key, or the switch itself). From here to the write nothing waits, so the decision
+  // and the env that is written both come from the binding as it is now.
+  const current = readClaudeBinding(input, providerId, home);
+  const result = { providerId, name: current.label };
+  if (claudeSignInMode(current.env) === "full") return { ...result, changed: false };
   // Written first so a retry after a failed env write still reaches running sessions, which move
   // from the setup token to the full sign-in on their next turn.
   markClaudeAccountFullSignIn(home);
   input.store.replaceProviderEnv(providerId, {
-    ...env.data,
+    ...current.env,
     ...claudeAccountEnvironment(home, "full"),
   });
   return { ...result, changed: true };
+}
+
+/** The binding as stored now, or the reason it cannot be upgraded. */
+function readClaudeBinding(
+  input: ClaudeAccountUpgradeInput,
+  providerId: string,
+  home: string,
+): { label: string; env: Record<string, string> } {
+  const existing = input.store.get().providers[providerId];
+  if (!existing || existing.removed)
+    throw new AccountCreationError(
+      "This local connection was removed. Restore it in Settings before signing in.",
+    );
+  const env = AccountEnvironmentSchema.safeParse(existing.env);
+  if (existing.extends !== "claude" || !env.success || env.data.CLAUDE_CONFIG_DIR !== home)
+    throw new AccountCreationError("This account identifier is already in use.");
+  if (typeof existing.label !== "string")
+    throw new AccountCreationError("The account configuration has no name.");
+  return { label: existing.label, env: env.data };
+}
+
+/** How soon a catalogue that failed after the switch is tried again from a repeated request. */
+const CATALOG_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
+/** The installation repeats the request every few seconds; an account it stops asking about is forgotten. */
+const CATALOG_RETRY_IDLE_MS = 2 * 60_000;
+const failedCatalogRetries = new Map<
+  string,
+  { attempts: number; retryAt: number; seenAt: number }
+>();
+
+export interface ClaudeUpgradeEffects {
+  clearUsage(providerId: string): void;
+  refreshCatalog(providerId: string): void;
+  /** Whether the account's catalogue last settled as a failure. */
+  catalogFailed(providerId: string): boolean;
+  now?: () => number;
+}
+
+/**
+ * What a daemon does once an upgrade request has succeeded. A real switch clears the usage list
+ * and refreshes the account's catalogue, which then read the full sign-in. A repeat does neither:
+ * clearing on each one would leave the usage list empty for every account. The one exception is
+ * a catalogue that failed, which nothing else would check again; the repeats retry it after 1,
+ * 5, then every 15 minutes.
+ */
+export function applyClaudeUpgradeEffects(
+  account: { providerId: string; changed: boolean },
+  effects: ClaudeUpgradeEffects,
+): void {
+  const { providerId } = account;
+  if (account.changed) {
+    failedCatalogRetries.delete(providerId);
+    effects.clearUsage(providerId);
+    effects.refreshCatalog(providerId);
+    return;
+  }
+  if (!effects.catalogFailed(providerId)) {
+    failedCatalogRetries.delete(providerId);
+    return;
+  }
+  const now = effects.now?.() ?? Date.now();
+  // Accounts that were removed or excluded get no more repeats, so their entries only go here.
+  for (const [id, entry] of failedCatalogRetries) {
+    if (now - entry.seenAt > CATALOG_RETRY_IDLE_MS) failedCatalogRetries.delete(id);
+  }
+  const known = failedCatalogRetries.get(providerId);
+  if (known && now < known.retryAt) {
+    known.seenAt = now;
+    return;
+  }
+  const attempts = known ? known.attempts + 1 : 0;
+  const delay = CATALOG_RETRY_MS[Math.min(attempts, CATALOG_RETRY_MS.length - 1)] ?? 15 * 60_000;
+  failedCatalogRetries.set(providerId, { attempts, retryAt: now + delay, seenAt: now });
+  // The first repeat only starts the clock: the refresh that just failed is not repeated at once.
+  if (known) effects.refreshCatalog(providerId);
 }
 
 /** A retry uses the same provider ID and home, including after a lost response or restart. */

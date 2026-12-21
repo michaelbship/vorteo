@@ -44,7 +44,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 <img width="400" alt="Server authoritative goal direction for the Codex integration" src="https://github.com/user-attachments/assets/ed51f89f-077f-43c3-90b6-768ad8a4538d" />
 
-- **Automatic recovery after usage limits.** When a Claude or Codex account reaches its limit, waiting threads resume in order after the reset and verify completed work. One card above the composer names the account, shows the reset window, and offers instant recovery actions. See [quota behavior](docs/agent-presets.md#quota-stops-and-explicit-successors).
+- **Automatic recovery after usage limits.** With account moves enabled, a stopped thread can continue on another account or the next available model in its profile. Otherwise, waiting threads resume in order after the reset and verify completed work. One card above the composer names the account, shows the reset window, and offers instant recovery actions. See [quota behavior](docs/agent-presets.md#quota-stops-and-explicit-successors).
 
 - **Track builds across threads.** Each thread maintains a persistent checklist beside or below the conversation, and the workspace flower combines progress across active threads. Blocked tasks explain their prerequisite and wake automatically when monitored conditions clear, alongside a live **Build queue** card. See [checklists and workspace progress](docs/vorteo-customizations.md#goals-queues-and-supervised-workers).
 

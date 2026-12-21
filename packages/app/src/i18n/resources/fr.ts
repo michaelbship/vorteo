@@ -332,6 +332,7 @@ export const fr: TranslationResources = {
       updating: "Mise à jour des messages…",
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       timelineSyncFailed: "Impossible d’actualiser l’historique de l’agent.",
       timelineSyncRetrying: "Nouvelle tentative…",
@@ -1571,6 +1572,12 @@ export const fr: TranslationResources = {
       working: "En cours",
       done: "Inactif",
       waiting: "En attente",
+      usageLimit: "Limite d'utilisation",
+      usageLimitAt: "Limite d'utilisation · réinitialisée à {{time}}",
+      usageLimitHeld:
+        "{{account}} a atteint sa limite. Reprend automatiquement à la réinitialisation de la limite.",
+      usageLimitHeldAt: "{{account}} a atteint sa limite. Reprend automatiquement à {{time}}.",
+      usageLimitThisAccount: "Ce compte",
     },
     threads: {
       show: "Afficher {{count}} fils",
@@ -2455,6 +2462,7 @@ export const fr: TranslationResources = {
     pillLabelOne: "1 fil",
     pillLabelMany: "{{count}} fils",
     pillLabelWorking: "{{count}} en cours",
+    pillLabelUsageLimit: "{{count}} limite d'utilisation",
     pillLabelFailed: "{{count}} en échec",
     finishedCount: "{{count}} terminés",
     pillLabelNeedsInputOne: "1 attend une réponse",
@@ -2752,6 +2760,11 @@ export const fr: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "La connexion est désactivée ici, car ce n’est pas l’app du propriétaire avec le mot de passe du Host. Exécutez plutôt la commande de connexion du fournisseur sur le Host.",
+    hostSignIn: {
+      hint: "Connectez-vous à {{name}} sur le Host avec un code à usage unique. Vous l’approuvez dans votre navigateur.",
+    },
     codexSignOut: {
       action: "Se déconnecter sur tous les environnements",
       title: "Se déconnecter de Codex sur tous les environnements ?",
@@ -2831,6 +2844,21 @@ export const fr: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "Quand un fil épuise son quota",
+      moves: "Déplacer les fils dans cet ordre",
+      off: "Non",
+      on: "Dans l’ordre",
+      orderHint: "Essayer le compte disponible suivant pour le même fournisseur et le même modèle.",
+      next: "Continuer avec le modèle suivant du profil",
+      nextHint:
+        "Si aucun compte ne convient, une session reprend le contexte enregistré, éventuellement chez un autre fournisseur.",
+      disabled: "Activez d’abord le changement de compte.",
+      gateways: "Passerelles facturées à l’usage",
+      never: "Jamais",
+      listed: "Uniquement celles du profil",
+      saveFailed: "Impossible d’enregistrer ce choix : l’hôte n’est pas connecté.",
+    },
     title: "Paramètres",
     loading: "Chargement des paramètres…",
     groups: {
@@ -3212,6 +3240,11 @@ export const fr: TranslationResources = {
         contentWidth: "Largeur du contenu",
         contentWidthHint:
           "Largeur maximale de la discussion et des fichiers Markdown sur les grands écrans",
+        accountsShownBy: "Comptes affichés par",
+        accountsShownByHint:
+          "App : Claude, Codex. Labo : Anthropic, OpenAI. Change la lettre de chaque compte dans les aperçus d'utilisation de la barre latérale.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Labo",
         contentWidthAccessibility: "Largeur du contenu en pixels",
         reset: "Réinitialiser",
         resetAccessibility: "Réinitialiser la largeur du contenu",
@@ -3639,6 +3672,19 @@ export const fr: TranslationResources = {
     providers: {
       title: "Fournisseurs",
       addProvider: "Ajouter un fournisseur",
+      setup: {
+        ready: "Prêts sur l’hôte",
+        remaining: "Pas encore installés",
+        installed: "Installé · Non connecté",
+        notConnected: "Non connecté",
+        add: "Ajouter",
+        signIn: "Se connecter",
+        remove: "Retirer",
+        run: "Exécutez cette commande sur l’hôte, puis vérifiez à nouveau.",
+        manual: "Connectez-vous à {{name}} sur l’hôte, puis vérifiez à nouveau.",
+        check: "Vérifier à nouveau",
+        checked: "Vérification à l’instant",
+      },
       providerDetails: "Détails du fournisseur {{name}}",
       enableProvider: "Activer {{name}}",
       unavailable: "Connectez-vous à cet hôte pour voir les fournisseurs",

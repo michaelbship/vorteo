@@ -630,14 +630,14 @@ export function createInstallationSettings(
         await client.close();
       }
     },
-    async readPlugins() {
+    async readPlugins(options?: { includeBuiltinProviders?: boolean }) {
       assertReady(environment.kind === "host" ? "host" : "container-daemon");
       const client = await connect(environment.kind);
       try {
         const assertCurrent = () =>
           assertReady(environment.kind === "host" ? "host" : "container-daemon");
         assertCurrent();
-        return await client.listPlugins();
+        return await client.listPlugins(options);
       } finally {
         await client.close();
       }

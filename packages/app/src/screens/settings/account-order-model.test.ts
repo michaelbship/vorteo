@@ -7,7 +7,7 @@ import {
   moveAccount,
   rankedOrder,
 } from "./account-order-model";
-import { groupInstallationProviders } from "./shared-providers-model";
+import { groupInstallationProviders, type ProviderDetectionSource } from "./shared-providers-model";
 
 function definition(
   id: string,
@@ -93,5 +93,46 @@ describe("one sequence when stored ranks disagree with the list", () => {
       ?.accounts.find((entry) => entry.name === "Home");
     const moved = moveAccount(reversed, "claude", home!.id, -1)!;
     expect(familyAccountOrder(moved, "claude")).toEqual(["Home", "Studio"]);
+  });
+
+  it("ignores a hidden signed-out Host default when reordering visible accounts", () => {
+    const untouchedHostDefault: InstallationProvider = {
+      id: "environment/host/claude",
+      providerType: "claude",
+      bindings: { host: "claude" },
+      policy: {},
+    };
+    const shop: InstallationProvider = {
+      id: "account/shop",
+      providerType: "claude",
+      accountId: "shop",
+      bindings: { host: "claude-shop" },
+      policy: { label: "Shop", enabled: true },
+    };
+    const jobsite: InstallationProvider = {
+      id: "account/jobsite",
+      providerType: "claude",
+      accountId: "jobsite",
+      bindings: { host: "claude-jobsite" },
+      policy: { label: "Jobsite", enabled: true },
+    };
+    const sources: ProviderDetectionSource[] = [
+      {
+        serverId: "host",
+        kind: "host",
+        entries: [
+          { provider: "claude", status: "unavailable", detected: "signed-out" },
+          { provider: "claude-shop", status: "ready" },
+          { provider: "claude-jobsite", status: "ready" },
+        ],
+      },
+    ];
+    // Hidden default sits between Shop and Jobsite; moving Shop down must still swap Shop and Jobsite.
+    const mixed = [shop, untouchedHostDefault, jobsite];
+    expect(familyAccountOrder(mixed, "claude", sources)).toEqual(["Shop", "Jobsite"]);
+    const moved = moveAccount(mixed, "claude", "account/shop", 1, sources)!;
+    expect(familyAccountOrder(moved, "claude", sources)).toEqual(["Jobsite", "Shop"]);
+    expect(moved.find((entry) => entry.id === untouchedHostDefault.id)?.policy).toEqual({});
+    expect(accountPlaces(moved, sources).has(untouchedHostDefault.id)).toBe(false);
   });
 });

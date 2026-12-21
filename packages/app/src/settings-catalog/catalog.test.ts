@@ -19,6 +19,7 @@ const SRC = path.resolve(__dirname, "..");
  * these files, so a new row without a catalog entry fails here.
  */
 const PANE_SOURCES: Record<string, readonly string[]> = {
+  "accounts.providers": ["screens/settings/account-order-settings.tsx"],
   "general.installation": [
     "screens/settings/general/installation-name-section.tsx",
     "screens/settings/general/installation-type-section.tsx",

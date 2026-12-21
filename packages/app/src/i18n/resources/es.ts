@@ -437,6 +437,7 @@ export const es: TranslationResources = {
     states: {
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       notFound: "Agentno encontrado",
       failedToLoad: "No se pudo cargar el agente",
@@ -1684,6 +1685,12 @@ export const es: TranslationResources = {
       working: "En ejecución",
       done: "Inactivo",
       waiting: "En espera",
+      usageLimit: "Límite de uso",
+      usageLimitAt: "Límite de uso · se restablece a las {{time}}",
+      usageLimitHeld:
+        "{{account}} alcanzó su límite. Se reanuda automáticamente cuando se restablezca el límite.",
+      usageLimitHeldAt: "{{account}} alcanzó su límite. Se reanuda automáticamente a las {{time}}.",
+      usageLimitThisAccount: "Esta cuenta",
     },
     threads: {
       show: "Mostrar {{count}} hilos",
@@ -2561,6 +2568,7 @@ export const es: TranslationResources = {
     pillLabelOne: "1 hilo",
     pillLabelMany: "{{count}} hilos",
     pillLabelWorking: "{{count}} en ejecución",
+    pillLabelUsageLimit: "{{count}} en límite de uso",
     pillLabelFailed: "{{count}} con error",
     finishedCount: "{{count}} finalizados",
     pillLabelNeedsInputOne: "1 necesita datos",
@@ -2856,6 +2864,11 @@ export const es: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "El inicio de sesión está desactivado en esta conexión porque no es la app del propietario con la contraseña del Host. Ejecuta el comando de inicio de sesión del proveedor en el Host.",
+    hostSignIn: {
+      hint: "Inicia sesión en {{name}} en el Host con un código de un solo uso. Lo apruebas en tu navegador.",
+    },
     codexSignOut: {
       action: "Cerrar sesión en todos los entornos",
       title: "¿Cerrar la sesión de Codex en todos los entornos?",
@@ -2935,6 +2948,21 @@ export const es: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "Cuando un hilo agota su cuota",
+      moves: "Mover los hilos en este orden",
+      off: "No",
+      on: "En orden",
+      orderHint: "Probar la siguiente cuenta disponible con el mismo proveedor y modelo.",
+      next: "Continuar con el siguiente modelo del perfil",
+      nextHint:
+        "Si ninguna cuenta puede continuar, se inicia una sesión con el contexto guardado, quizá con otro proveedor.",
+      disabled: "Activa primero el cambio de cuenta.",
+      gateways: "Pasarelas de pago por uso",
+      never: "Nunca",
+      listed: "Solo las que figuran en el perfil",
+      saveFailed: "No se pudo guardar la opción: el Host no está conectado.",
+    },
     title: "Ajustes",
     loading: "Cargando configuración...",
     groups: {
@@ -3315,6 +3343,11 @@ export const es: TranslationResources = {
         title: "Diseño",
         contentWidth: "Ancho del contenido",
         contentWidthHint: "Ancho máximo del chat y de los archivos Markdown en pantallas anchas",
+        accountsShownBy: "Cuentas mostradas por",
+        accountsShownByHint:
+          "App: Claude, Codex. Laboratorio: Anthropic, OpenAI. Cambia la letra de cada cuenta en las vistas previas de uso de la barra lateral.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Laboratorio",
         contentWidthAccessibility: "Ancho del contenido en píxeles",
         reset: "Restablecer",
         resetAccessibility: "Restablecer el ancho del contenido",
@@ -3737,6 +3770,19 @@ export const es: TranslationResources = {
     providers: {
       title: "Proveedores",
       addProvider: "Agregar proveedor",
+      setup: {
+        ready: "Listos en el host",
+        remaining: "Sin instalar",
+        installed: "Instalado · Sin conexión",
+        notConnected: "Sin conexión",
+        add: "Añadir",
+        signIn: "Iniciar sesión",
+        remove: "Quitar",
+        run: "Ejecuta este comando en el host y vuelve a comprobarlo.",
+        manual: "Inicia sesión en {{name}} en el host y vuelve a comprobarlo.",
+        check: "Volver a comprobar",
+        checked: "Se acaba de comprobar",
+      },
       providerDetails: "Detalles del proveedor{{name}}",
       enableProvider: "Habilitar{{name}}",
       unavailable: "Conéctese a este host para ver proveedores",
