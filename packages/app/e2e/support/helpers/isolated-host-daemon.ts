@@ -123,7 +123,7 @@ function withMutableRelay(
  * Writes `daemon.threadFolders: false` to the home's config unless a spec already set the line,
  * so the folder sidebar stays off and `config.daemon.threadFolders: true` turns it on.
  */
-async function defaultThreadFoldersOff(paseoHome: string): Promise<void> {
+export async function defaultThreadFoldersOff(paseoHome: string): Promise<void> {
   const configPath = path.join(paseoHome, "config.json");
   const existing: NonNullable<IsolatedHostDaemonOptions["config"]> = existsSync(configPath)
     ? JSON.parse(await readFile(configPath, "utf8"))
