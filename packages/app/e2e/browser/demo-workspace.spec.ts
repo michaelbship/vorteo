@@ -213,6 +213,23 @@ for (const theme of ["starship-dark"]) {
   });
 }
 
+// Gap: the Demo's folder rows carry no menu, so a Project's folder offers no "Open project settings"
+// as today's project row does. "Project settings from a folder" is not built yet.
+test.fixme("folder sidebar: a Project's folder offers its project settings (gap)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 1000 });
+  await page.goto("/?demo=1");
+  const project = page
+    .locator('[data-testid^="folder-sidebar-folder-"]')
+    .filter({ hasText: "Atlas" })
+    .first();
+  await project.hover();
+  await project.locator('[data-testid^="folder-sidebar-menu-"]').first().focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Open project settings" })).toBeVisible();
+});
+
 test("card cleanup icons explain their effects", async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
@@ -544,7 +561,9 @@ test("sidebar drags into a compact rail with persistent controls and interactive
     .toBe(before);
 });
 
-test("compact rail focuses projects from its flyout", async ({ page }) => {
+test("compact rail's flyout opens a workspace and its Show in sidebar expands the folder sidebar", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
   const sidebar = page.getByTestId("floating-sidebar");
@@ -584,9 +603,60 @@ test("compact rail focuses projects from its flyout", async ({ page }) => {
   await showInSidebar.hover();
   await showInSidebar.click();
   await expect(page.getByTestId("compact-project-rail")).toHaveCount(0);
-  // The expanded sidebar is the folder sidebar, which draws no project focus breadcrumb yet;
-  // the Project's thread is listed in its folder.
+  // The expanded sidebar is the folder sidebar; the Project's thread is listed in its folder.
+  // Focus on the Project is the fixme below.
   await expect(page.getByTestId("sidebar-workspace-thread-demo-agent-0")).toBeVisible();
+});
+
+// Gap: "Show in sidebar" does not focus the Project in the folder sidebar yet, though today's list
+// shows a focus breadcrumb. Remove this fixme when "Focus on a folder" lands.
+test.fixme("folder sidebar: Show in sidebar focuses the Project (gap, Focus on a folder)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 1000 });
+  await page.goto("/?demo=1");
+  await page.getByTestId("sidebar-collapse").click();
+  const railProject = page
+    .getByTestId("compact-project-rail")
+    .getByRole("button", { name: /^Atlas,/ });
+  await railProject.hover();
+  const preview = page.getByTestId("project-rail-preview");
+  await expect(preview).toBeVisible();
+  await preview.locator('[data-testid^="sidebar-project-row-"]').first().hover();
+  const showInSidebar = preview.getByTestId("project-rail-show-in-sidebar");
+  await showInSidebar.hover();
+  await showInSidebar.click();
+  await expect(page.getByTestId("compact-project-rail")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-focus-breadcrumb")).toBeVisible();
+  await expect(page.getByTestId("sidebar-focus-current")).toHaveText("Atlas");
+  // Only the focused Project's threads are listed.
+  await expect(page.getByTestId("sidebar-workspace-thread-demo-agent-0")).toBeVisible();
+  await expect(
+    page.locator('[data-testid^="folder-sidebar-folder-"]').filter({ hasText: "Observatory" }),
+  ).toHaveCount(0);
+
+  // Keyboard without hover: the breadcrumb's menu reveals while focus is inside the breadcrumb;
+  // the new workspace plus after it is always visible.
+  const actions = page.getByTestId("sidebar-focus-actions");
+  const create = page.getByTestId("sidebar-focus-persistent-actions");
+  await page.mouse.move(1700, 900);
+  await expect(actions).toHaveCSS("opacity", "0");
+  await expect(create).toBeVisible();
+  await expect(create).toHaveCSS("opacity", "1");
+  await page.getByTestId("sidebar-focus-crumb-all").focus();
+  await page.keyboard.press("Tab");
+  await expect
+    .poll(() => actions.evaluate((group) => group.contains(document.activeElement)))
+    .toBe(true);
+  await expect(actions).toHaveCSS("opacity", "1");
+  await page.keyboard.press("Tab");
+  await expect
+    .poll(() => create.evaluate((group) => group.contains(document.activeElement)))
+    .toBe(true);
+  await expect(actions).toHaveCSS("opacity", "1");
+
+  await page.getByTestId("sidebar-focus-crumb-all").click();
+  await expect(page.getByTestId("sidebar-focus-breadcrumb")).toHaveCount(0);
 });
 
 test.describe("touch project rail", () => {
