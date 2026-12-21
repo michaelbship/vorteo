@@ -7,6 +7,7 @@ import {
   isTidyReady,
   newFolderParentGone,
   placeDirectories,
+  railFolderChoice,
   threadIsDrawn,
   tidyBlock,
   type PlaceSource,
@@ -100,4 +101,19 @@ it("H2: Settings' tidy is offered only while a folder dialog host is drawn, and 
   expect(isFolderDialogHostDrawn()).toBe(true);
   second();
   expect(isFolderDialogHostDrawn()).toBe(false);
+});
+
+it("M2: a rail folder opens only where the sidebar can expand, and leaves By directory first", () => {
+  expect(railFolderChoice({ canExpand: false, viewMode: "directory" })).toEqual({
+    open: false,
+    showFolders: false,
+  });
+  expect(railFolderChoice({ canExpand: true, viewMode: "directory" })).toEqual({
+    open: true,
+    showFolders: true,
+  });
+  expect(railFolderChoice({ canExpand: true, viewMode: "folders" })).toEqual({
+    open: true,
+    showFolders: false,
+  });
 });
