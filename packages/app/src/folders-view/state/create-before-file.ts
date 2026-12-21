@@ -1,4 +1,5 @@
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
+import { isSyncedTransition } from "./sidebar-acknowledgement";
 
 /**
  * A folder made on this device reaches the sidebar's Host through the sidebar queue, while a
@@ -17,42 +18,62 @@ export class FolderFilingRefusedError extends Error {
   }
 }
 
+/** What the sidebar queue says about folders made here: all sent, or unable to send for now. */
+export type QueueEvent = "synced" | "stalled";
+
 export interface FolderCreations {
   /** Records a folder made on this device whose creation is still in the sidebar queue. */
   noteCreated: (folderId: string) => void;
   /**
    * Writes a thread's folder label now, or once the queue is sent when the folder was made here
-   * and not sent yet. Null when the write is refused at once.
+   * and not sent yet. Null when the write is refused at once, as it is while the queue cannot
+   * send. A wait the queue cannot finish rejects with `FolderFilingRefusedError`.
    */
   fileThread: (folderId: string | null, write: () => Promise<void> | null) => Promise<void> | null;
 }
 
-/** `onSynced` calls its listener each time the sidebar queue reports everything sent. */
+interface Waiter {
+  folderId: string;
+  resume: () => void;
+  refuse: (error: FolderFilingRefusedError) => void;
+}
+
+/**
+ * `watch` calls its listener when the queue moves into "synced" or stops being able to send;
+ * `canSend` says whether it can send now. A thread waiting on a folder made here never waits past
+ * a stall: it is refused, and the dialog says so, instead of filing later from an old snapshot.
+ */
 export function createFolderCreations(
-  onSynced: (listener: () => void) => () => void,
+  watch: (listener: (event: QueueEvent) => void) => () => void,
+  canSend: () => boolean,
 ): FolderCreations {
   const unsent = new Set<string>();
-  let waiting: (() => void)[] = [];
+  let waiting: Waiter[] = [];
   let stopListening: (() => void) | null = null;
 
-  function settle(): void {
-    unsent.clear();
+  function onQueue(event: QueueEvent): void {
     const ready = waiting;
     waiting = [];
-    stopListening?.();
-    stopListening = null;
-    for (const resume of ready) resume();
+    if (event === "synced") {
+      unsent.clear();
+      stopListening?.();
+      stopListening = null;
+      for (const waiter of ready) waiter.resume();
+      return;
+    }
+    for (const waiter of ready) waiter.refuse(new FolderFilingRefusedError(waiter.folderId));
   }
 
   return {
     noteCreated(folderId) {
       unsent.add(folderId);
-      stopListening ??= onSynced(settle);
+      stopListening ??= watch(onQueue);
     },
     fileThread(folderId, write) {
       if (folderId === null || !unsent.has(folderId)) return write();
-      const sent = new Promise<void>((resolve) => {
-        waiting.push(resolve);
+      if (!canSend()) return null;
+      const sent = new Promise<void>((resolve, reject) => {
+        waiting.push({ folderId, resume: resolve, refuse: reject });
       });
       return sent.then(() => {
         const written = write();
@@ -63,10 +84,23 @@ export function createFolderCreations(
   };
 }
 
-function onSidebarSynced(listener: () => void): () => void {
-  return useSidebarSyncStatus.subscribe((state) => {
-    if (state.status === "synced") listener();
+type SyncStatusState = ReturnType<typeof useSidebarSyncStatus.getState>;
+
+function queueCanSend(state: SyncStatusState): boolean {
+  return state.status === "syncing" || state.status === "synced";
+}
+
+function watchSidebarQueue(listener: (event: QueueEvent) => void): () => void {
+  return useSidebarSyncStatus.subscribe((state, previous) => {
+    if (isSyncedTransition(state, previous)) listener("synced");
+    else if (
+      state.serverId !== previous.serverId ||
+      (queueCanSend(previous) && !queueCanSend(state))
+    )
+      listener("stalled");
   });
 }
 
-export const folderCreations = createFolderCreations(onSidebarSynced);
+export const folderCreations = createFolderCreations(watchSidebarQueue, () =>
+  queueCanSend(useSidebarSyncStatus.getState()),
+);
