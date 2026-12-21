@@ -1,4 +1,14 @@
-import type { FolderViewThread } from "@/folders-view/model/rows";
+import {
+  folderViewThreadKey,
+  type FolderViewThread,
+  type FolderViewThreadKey,
+} from "@/folders-view/model/rows";
+import {
+  readThreadPinnedAtLabel,
+  resolveEffectiveThreadPinnedAt,
+  THREAD_PINNED_AT_LABEL,
+  type PinnedThreadOptimisticEntry,
+} from "@/hooks/use-sidebar-thread-pins";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { Agent } from "@/stores/session-store";
 import {
@@ -52,4 +62,34 @@ export function toFolderSidebarThreads({
     }
   }
   return threads;
+}
+
+/**
+ * The threads the owner pinned, by the sidebar's own pin (the thread's pinned-at label, with a pin
+ * or unpin still in flight shown as it will be). The folder sidebar draws them first within the
+ * folder each shows in; the Pinned section stays as it is.
+ */
+export function folderPinnedThreads(
+  threads: readonly FolderViewThread[],
+  overrides: Readonly<Record<string, PinnedThreadOptimisticEntry>>,
+): ReadonlySet<FolderViewThreadKey> {
+  const pinned = new Set<FolderViewThreadKey>();
+  for (const thread of threads) {
+    const pinnedAt = resolveEffectiveThreadPinnedAt({
+      serverId: thread.serverId,
+      agentId: thread.id,
+      serverPinnedAt: pinnedAtLabel(thread.labels),
+      overrides,
+    });
+    if (pinnedAt !== null) pinned.add(folderViewThreadKey(thread));
+  }
+  return pinned;
+}
+
+/** The sidebar's pin label, read from a thread's labels, whose values are not all text. */
+function pinnedAtLabel(labels: FolderViewThread["labels"]): string | null {
+  const raw = labels?.[THREAD_PINNED_AT_LABEL];
+  return typeof raw === "string"
+    ? readThreadPinnedAtLabel({ [THREAD_PINNED_AT_LABEL]: raw })
+    : null;
 }

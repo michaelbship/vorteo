@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { Agent } from "@/stores/session-store";
-import { toFolderSidebarThreads } from "./folder-view-threads";
+import { THREAD_PINNED_AT_LABEL } from "@/hooks/use-sidebar-thread-pins";
+import { folderPinnedThreads, toFolderSidebarThreads } from "./folder-view-threads";
 
 function space(
   serverId: string,
@@ -121,4 +122,33 @@ it("files a thread in a managed Space under the visible Space", () => {
     managedWorkspaceIdsByKey: new Map([[entry.workspaceKey, ["managed-space"]]]),
   });
   expect(threads).toMatchObject([{ id: agent.id, spaceId: entry.workspaceId }]);
+});
+
+it("draws the sidebar's pinned threads pinned, with a pin or unpin in flight shown as it will be", () => {
+  function pinThread(id: string, labels: Record<string, string>) {
+    return {
+      serverId: "host",
+      id,
+      title: id,
+      labels,
+      spaceId: "space",
+      projectKey: "project",
+      directoryKey: "project",
+      worktree: false,
+      starterId: null,
+      archived: false,
+    };
+  }
+  const pinned = folderPinnedThreads(
+    [
+      pinThread("cabinets", { [THREAD_PINNED_AT_LABEL]: "2026-12-19T00:00:00.000Z" }),
+      pinThread("grout", {}),
+      pinThread("permit", { [THREAD_PINNED_AT_LABEL]: "2026-12-19T00:00:00.000Z" }),
+    ],
+    {
+      "host:grout": { pinnedAt: "2026-12-20T00:00:00.000Z", settled: false },
+      "host:permit": { pinnedAt: null, settled: false },
+    },
+  );
+  expect([...pinned].sort()).toEqual(["thread:host:cabinets", "thread:host:grout"]);
 });
