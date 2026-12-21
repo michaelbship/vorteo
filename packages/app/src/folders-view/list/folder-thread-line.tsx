@@ -1,15 +1,9 @@
-import { useCallback, useMemo, type ReactNode } from "react";
-import { Text } from "react-native";
+import type { ReactNode } from "react";
+import { View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
-import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
-import { sidebarIndentStyle } from "@/components/sidebar/indent";
-import { StatusHint } from "@/components/sidebar/status-key";
-import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
-import { StatusMark } from "@/components/status-mark";
-import { PressHighlight } from "@/components/ui/press-highlight";
-import { navigateToAgent } from "@/utils/navigate-to-agent";
-import { agentStateWord } from "@/utils/sidebar-agent-state";
+import { WorkspaceThreadLine } from "@/components/sidebar/workspace-thread-rows";
 import type { WorkspaceThreadRow } from "@/utils/workspace-agent-activity";
 import { FolderPlaceIcon } from "./folder-row";
 
@@ -24,6 +18,10 @@ interface FolderThreadLineProps {
   renderMenu?: (title: string) => ReactNode;
 }
 
+/**
+ * A thread in the folder sidebar: the existing sidebar's thread line, with its place and menu
+ * beside it. They sit outside the line's button, so pressing a control never opens the thread.
+ */
 export function FolderThreadLine({
   serverId,
   row,
@@ -35,35 +33,25 @@ export function FolderThreadLine({
 }: FolderThreadLineProps) {
   const { t } = useTranslation();
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
-  const density = useSidebarRowDensity();
-  const style = useMemo(
-    () => [sidebarContainerRowStyles.row, density, sidebarIndentStyle(indentLevel)],
-    [density, indentLevel],
-  );
-  const stateWord = agentStateWord(row.state, t);
-  const onPress = useCallback(() => {
-    onBeforeNavigate?.();
-    navigateToAgent({ serverId, agentId: row.agentId });
-  }, [onBeforeNavigate, row.agentId, serverId]);
-
   return (
-    <PressHighlight
-      accessibilityRole="button"
-      accessibilityLabel={`${title}, ${stateWord}`}
-      testID={`folder-sidebar-thread-${row.agentId}`}
-      style={style}
-      onPress={onPress}
-    >
-      <StatusHint state={row.state} label={stateWord}>
-        <StatusMark state={row.state} />
-      </StatusHint>
-      <Text style={sidebarContainerRowStyles.title} numberOfLines={1}>
-        {title}
-      </Text>
+    <View style={styles.row}>
+      <View style={styles.line}>
+        <WorkspaceThreadLine
+          serverId={serverId}
+          row={row}
+          indentLevel={indentLevel}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      </View>
       {placeKey === null ? null : (
         <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={12} />
       )}
       {renderMenu?.(title) ?? null}
-    </PressHighlight>
+    </View>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  row: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  line: { flex: 1, minWidth: 0 },
+}));
