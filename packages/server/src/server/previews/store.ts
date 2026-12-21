@@ -16,7 +16,11 @@ import {
   type PublishPreviewInput,
 } from "@getpaseo/protocol/previews";
 import { mediaIdentity } from "../file-download/media.js";
-import { clipMime, QuestionMediaIdSchema } from "@getpaseo/protocol/agent-questions";
+import {
+  clipMime,
+  isAllowedQuestionAnswerImageMime,
+  QuestionMediaIdSchema,
+} from "@getpaseo/protocol/agent-questions";
 import { z } from "zod";
 
 /** A snapshot larger than this is refused rather than silently truncated. */
@@ -144,6 +148,65 @@ export function selectPrunable(index: Pick<Index, "versions" | "variantSets">): 
   return prunable;
 }
 
+const ANSWER_IMAGE_EXT_BY_MIME: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/avif": ".avif",
+};
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
+
+function isAvifSignature(bytes: Buffer): boolean {
+  if (bytes.length < 12 || bytes.subarray(4, 8).toString("ascii") !== "ftyp") return false;
+  const boxSize = Math.min(bytes.readUInt32BE(0) || bytes.length, bytes.length, 64);
+  const major = bytes.subarray(8, 12).toString("ascii");
+  if (major === "avif" || major === "avis") return true;
+  for (let offset = 16; offset + 4 <= boxSize; offset += 4) {
+    const brand = bytes.subarray(offset, offset + 4).toString("ascii");
+    if (brand === "avif" || brand === "avis") return true;
+  }
+  return false;
+}
+
+/** Sniffs magic bytes for raster image types allowed in owner question answers (never SVG). */
+export function detectRasterImageMime(bytes: Buffer): string | null {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return "image/png";
+  if (bytes.length >= 3 && bytes.subarray(0, 3).equals(JPEG_SIGNATURE)) return "image/jpeg";
+  if (bytes.length >= 6) {
+    const header = bytes.subarray(0, 6).toString("ascii");
+    if (header === "GIF87a" || header === "GIF89a") return "image/gif";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return isAvifSignature(bytes) ? "image/avif" : null;
+}
+
+function safeAnswerImageEntry(fileName: string, mimeType: string): string {
+  const ext = ANSWER_IMAGE_EXT_BY_MIME[mimeType] ?? ".png";
+  const rawStem = path.basename(fileName, path.extname(fileName));
+  const cleaned = rawStem
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[.-]+|[.-]+$/g, "")
+    .slice(0, 80);
+  return `${cleaned || "image"}${ext}`;
+}
+
+/** A photo frozen into private question media for an owner's answer. */
+export interface FrozenAnswerImage {
+  id: string;
+  mimeType: string;
+  sha256: string;
+  size: number;
+}
+
 export class PreviewStore {
   private index: Index | null = null;
   private tail: Promise<unknown> = Promise.resolve();
@@ -226,6 +289,54 @@ export class PreviewStore {
         { mode: 0o600 },
       );
       return { id, mimeType, sha256 };
+    } catch (error) {
+      await fs.rm(mediaDir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  /**
+   * Freeze verified raster image bytes uploaded by the owner for a question answer.
+   * Rejects SVG and spoofed/mismatched MIME headers by checking magic bytes against the
+   * raster allowlist before writing into private question-media storage; a failed write
+   * removes the partial directory.
+   */
+  async freezeQuestionAnswerImage(
+    bytes: Buffer,
+    declaredMimeType: string,
+    fileName: string,
+  ): Promise<FrozenAnswerImage> {
+    if (bytes.length === 0) throw new PreviewError("invalid", "Attached image file is empty.");
+    if (bytes.length > QUESTION_MEDIA_MAX_BYTES)
+      throw new PreviewError("too_large", "Question answer images must be 25 MB or smaller.");
+    const normalizedDeclared = declaredMimeType.trim().toLowerCase();
+    if (!isAllowedQuestionAnswerImageMime(normalizedDeclared)) {
+      throw new PreviewError(
+        "invalid",
+        "Only PNG, JPEG, GIF, WebP, and AVIF images can be attached to question answers.",
+      );
+    }
+    const detectedMime = detectRasterImageMime(bytes);
+    if (!detectedMime || detectedMime !== normalizedDeclared) {
+      throw new PreviewError(
+        "invalid",
+        "Attached image contents do not match an allowed raster image format.",
+      );
+    }
+    const id = newVersionId();
+    const mediaDir = this.questionMediaDir(id);
+    const destination = path.join(mediaDir, "files");
+    const entry = safeAnswerImageEntry(fileName, detectedMime);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    await fs.mkdir(destination, { recursive: true, mode: 0o700 });
+    try {
+      await fs.writeFile(path.join(destination, entry), bytes, { mode: 0o600 });
+      await fs.writeFile(
+        path.join(mediaDir, "meta.json"),
+        JSON.stringify({ entry, mimeType: detectedMime, sha256 }),
+        { mode: 0o600 },
+      );
+      return { id, mimeType: detectedMime, sha256, size: bytes.length };
     } catch (error) {
       await fs.rm(mediaDir, { recursive: true, force: true });
       throw error;

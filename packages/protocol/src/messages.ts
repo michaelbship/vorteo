@@ -492,6 +492,9 @@ export const MutableDaemonConfigSchema = z
     catalogRefreshTimeoutMs: z.number().int().positive().optional(),
     // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
     usage: z.object({ enabled: z.boolean() }).optional(),
+    // COMPAT(questionExtraction): added December 2026; absent means off (opt-in). True enables the
+    // model call that looks for questions asked in plain text at the end of a turn.
+    questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
@@ -1346,6 +1349,9 @@ const agentSnapshotPayloadShape = {
   journal: z.array(AgentJournalEntrySchema).optional(),
   // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; older daemons omit it.
   questions: z.array(AgentQuestionSchema).optional(),
+  // COMPAT(agentQuestionEscalation): added December 2026; open questions currently under quiet
+  // supervisor review (kept out of `questions` so older clients never leak them into Global Open Questions).
+  triageQuestions: z.array(AgentQuestionSchema).optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
   goalState: AgentGoalStateSchema.optional(),
   // True when the agent's provider session runs in the durable session host, so its turn survives
@@ -4643,6 +4649,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "hub.execution.agent.stream",
   "sidebar.state.changed",
   "schedule.changed",
+  // COMPAT(previewsChangedEvents): added December 2026; request only when the host advertises it.
+  "previews.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -5552,8 +5560,12 @@ export const ServerInfoStatusPayloadSchema = z
         agentQuestionInputs: z.boolean().optional(),
         // COMPAT(agentQuestionMedia): added December 2026; option media thumbnails and gallery routes.
         agentQuestionMedia: z.boolean().optional(),
+        // COMPAT(agentQuestionAnswerMedia): added December 2026; gate photo/image attachments in Open Question answers.
+        agentQuestionAnswerMedia: z.boolean().optional(),
         // COMPAT(agentQuestionDismiss): added December 2026; gate owner delete-without-answering RPC.
         agentQuestionDismiss: z.boolean().optional(),
+        // COMPAT(agentQuestionEscalation): added December 2026; daemon routes child questions through supervisor chain before owner inbox.
+        agentQuestionEscalation: z.boolean().optional(),
         // COMPAT(agentCreatedBy): added November 2026; agent snapshots carry createdByAgentId.
         agentCreatedBy: z.boolean().optional(),
         // COMPAT(agentBackgroundWork): added December 2026; agent snapshots carry backgroundWork.
@@ -5565,6 +5577,8 @@ export const ServerInfoStatusPayloadSchema = z
         previews: z.boolean().optional(),
         // COMPAT(artifactsV2): added December 2026; gates removeLineage, bulk clear, and globalLiveUrls requests.
         artifactsV2: z.boolean().optional(),
+        // COMPAT(previewsChangedEvents): added December 2026; gates the previews.changed event subscription.
+        previewsChangedEvents: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),

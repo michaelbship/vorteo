@@ -6,6 +6,7 @@ import type { WorkspaceTabEnvironment, WorkspaceTabTarget } from "@/workspace-ta
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
 import type { PaneHost } from "@/panels/panel-manifest";
+import { ArtifactLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
 
 export interface PaneContextValue {
   serverId: string;
@@ -42,10 +43,15 @@ const noopFocusPane = () => {};
 export function PanePortal({ hostName, children }: { hostName: string; children: ReactNode }) {
   const pane = useContext(PaneContext);
   const focus = useContext(PaneFocusContext);
+  const openArtifactLink = useArtifactLinkOpener();
   return (
     <Portal hostName={hostName}>
       <PaneContext.Provider value={pane}>
-        <PaneFocusContext.Provider value={focus}>{children}</PaneFocusContext.Provider>
+        <PaneFocusContext.Provider value={focus}>
+          <ArtifactLinkContext.Provider value={openArtifactLink}>
+            {children}
+          </ArtifactLinkContext.Provider>
+        </PaneFocusContext.Provider>
       </PaneContext.Provider>
     </Portal>
   );

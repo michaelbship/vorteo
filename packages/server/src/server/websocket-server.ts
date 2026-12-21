@@ -61,6 +61,7 @@ import type {
 } from "./agent/agent-manager.js";
 import { isQuotaAdmissionRefusal } from "./agent/agent-manager.js";
 import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "./agent/import-hold.js";
+import { assertQuestionReviewDelivered } from "./agent/questions/escalation.js";
 import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 import { createTranscriptFileResolver } from "./agent/transcript-search/transcript-file-resolver.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -978,6 +979,7 @@ export class VoiceAssistantWebSocketServer {
             throw new AgentArchivedError(batch.recipientId);
           }
         }
+        assertQuestionReviewDelivered(batch, skipped);
         if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
@@ -3195,14 +3197,20 @@ export class VoiceAssistantWebSocketServer {
         agentQuestionInputs: true,
         // COMPAT(agentQuestionMedia): added December 2026; retain until the client floor includes it.
         agentQuestionMedia: true,
+        // COMPAT(agentQuestionAnswerMedia): added December 2026; retain until the client floor includes it.
+        agentQuestionAnswerMedia: this.agentManager.previews !== null,
         // COMPAT(agentQuestionDismiss): added December 2026; retain until the client floor includes it.
         agentQuestionDismiss: true,
+        // COMPAT(agentQuestionEscalation): added December 2026; retain until the client floor includes it.
+        agentQuestionEscalation: true,
         // COMPAT(agentCreatedBy): added November 2026; retain until the client floor includes it.
         agentCreatedBy: true,
         // COMPAT(previews): added November 2026; retain until the client floor includes it.
         previews: this.agentManager.previews !== null,
         // COMPAT(artifactsV2): added December 2026; retain until the client floor includes it.
         artifactsV2: this.agentManager.previews !== null,
+        // COMPAT(previewsChangedEvents): added December 2026; retain until the client floor includes it.
+        previewsChangedEvents: this.agentManager.previews !== null,
         // COMPAT(previewsGlobalDelete): added December 2026; requires password-authenticated owner authority.
         previewsGlobalDelete: this.agentManager.previews !== null && Boolean(this.passwordHash),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.

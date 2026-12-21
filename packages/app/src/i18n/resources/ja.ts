@@ -2851,6 +2851,10 @@ export const ja: TranslationResources = {
     reload: "再読み込み",
   },
   buildQueue: {
+    emptyTitle: "実行中のビルドはありません",
+    emptyDetail: "スレッドがビルドやテストを始めると、実行中や順番待ちの間ここに表示されます。",
+    goBack: "戻る",
+    fullPage: "ビルドキューを全画面で開く",
     counts: "実行中 {{running}} · 待機中 {{waiting}}",
     holdsUp: "{{n}} スレッドを待たせています",
     holdsUpOne: "1 スレッドを待たせています",

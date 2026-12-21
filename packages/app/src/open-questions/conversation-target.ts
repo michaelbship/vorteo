@@ -32,6 +32,8 @@ interface ConversationTargetState {
   /** Consumes the jump: called once it scrolled, was reported missing, or was cancelled. */
   clear: (requestId: number) => void;
   clearHighlight: (requestId: number) => void;
+  /** Clears stale question highlights (and pending jumps) once a question is answered/dismissed. */
+  clearQuestionHighlight: (serverId: string, agentId: string, questionId?: string) => void;
 }
 
 // How long the thread may take to mount and load before it reports the place missing.
@@ -58,6 +60,23 @@ export const useConversationTargetStore = create<ConversationTargetState>((set) 
     set((state) => (state.target?.requestId === requestId ? { target: null } : state)),
   clearHighlight: (requestId) =>
     set((state) => (state.highlight?.requestId === requestId ? { highlight: null } : state)),
+  clearQuestionHighlight: (serverId, agentId, questionId) =>
+    set((state) => {
+      const matches = (
+        item: Pick<ConversationTarget, "kind" | "serverId" | "agentId" | "id"> | null,
+      ) =>
+        item?.kind === "question" &&
+        item.serverId === serverId &&
+        item.agentId === agentId &&
+        (questionId === undefined || item.id === questionId);
+      const clearTarget = matches(state.target);
+      const clearHighlight = matches(state.highlight);
+      if (!clearTarget && !clearHighlight) return state;
+      return {
+        ...(clearTarget ? { target: null } : {}),
+        ...(clearHighlight ? { highlight: null } : {}),
+      };
+    }),
 }));
 
 /** Opens a thread at a question or approval, through `navigate` (navigateToAgent in the app). */

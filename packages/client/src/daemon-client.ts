@@ -5517,6 +5517,22 @@ export class DaemonClient {
     };
   }
 
+  /**
+   * Holds demand for artifact change notices; read them with `on("previews.changed")`. Null when
+   * the host has no such subscription: hosts without owned subscriptions broadcast the notice to
+   * every socket, and owned-subscription hosts without the capability would reject the event name
+   * together with the rest of the request.
+   */
+  observePreviewChanges(options?: {
+    signal?: AbortSignal;
+  }): OwnedSubscription<
+    CorrelatedResponsePayload<"session.events.set_subscription.response">
+  > | null {
+    // COMPAT(previewsChangedEvents): added December 2026; drop the null result after 2027-06-14 once the daemon floor advertises it.
+    if (this.lastServerInfoMessage?.features?.previewsChangedEvents !== true) return null;
+    return this.observeEvents(["previews.changed"], options);
+  }
+
   /** Rate, remove, clear, or mint a one-time browser pairing ticket. */
   async previewsAction(
     action: import("@getpaseo/protocol/previews").PreviewsAction,
@@ -5548,6 +5564,38 @@ export class DaemonClient {
     return { gallery: result.gallery, ...(result.ticket ? { ticket: result.ticket } : {}) };
   }
 
+  private buildAnswerQuestionMessage({
+    agentId,
+    questionId,
+    answer,
+    typed,
+    attachments,
+    shownFingerprint,
+  }: {
+    agentId: string;
+    questionId: string;
+    answer: string;
+    typed: {
+      optionIds?: string[];
+      note?: string;
+      source?: import("@getpaseo/protocol/agent-questions").QuestionAnswerSource;
+    };
+    attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+    shownFingerprint?: string;
+  }) {
+    return {
+      type: "agent.questions.answer.request" as const,
+      agentId,
+      questionId,
+      answer,
+      ...(typed.optionIds?.length ? { optionIds: typed.optionIds } : {}),
+      ...(typed.note?.trim() ? { note: typed.note } : {}),
+      ...(typed.source ? { source: typed.source } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+      ...(shownFingerprint ? { shownFingerprint } : {}),
+    };
+  }
+
   async answerAgentQuestion(
     agentId: string,
     questionId: string,
@@ -5556,24 +5604,29 @@ export class DaemonClient {
       optionIds?: string[];
       note?: string;
       source?: import("@getpaseo/protocol/agent-questions").QuestionAnswerSource;
+      attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+      /** The version of the question the owner answered; see questionFingerprint. */
+      shownFingerprint?: string;
     },
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const features = this.lastServerInfoMessage?.features;
     if (features?.agentQuestions !== true)
       throw new Error("Update the daemon before answering open questions.");
+    // COMPAT(agentQuestionAnswerMedia): refuse sending attachments to older daemons that would strip them.
+    if (details?.attachments?.length && features.agentQuestionAnswerMedia !== true)
+      throw new Error("Update the daemon before attaching images to open question answers.");
     // COMPAT(agentQuestionInputs): older daemons receive only the answer text.
     const typed = features.agentQuestionInputs === true ? (details ?? {}) : {};
     const result =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.answer.response">({
-        message: {
-          type: "agent.questions.answer.request",
+        message: this.buildAnswerQuestionMessage({
           agentId,
           questionId,
           answer,
-          ...(typed.optionIds?.length ? { optionIds: typed.optionIds } : {}),
-          ...(typed.note?.trim() ? { note: typed.note } : {}),
-          ...(typed.source ? { source: typed.source } : {}),
-        },
+          typed,
+          attachments: details?.attachments,
+          shownFingerprint: details?.shownFingerprint,
+        }),
       });
     if (result.error || !result.questions) throw new Error(result.error ?? "Answer unconfirmed");
     return result.questions;
@@ -8137,6 +8190,14 @@ export class DaemonClient {
       this.lastServerInfoMessage?.features?.scheduleEvents !== true
     ) {
       throw new Error("Update the host to observe schedule changes.");
+    }
+    // COMPAT(previewsChangedEvents): added December 2026; remove gate after 2027-06-14 once the
+    // supported daemon floor advertises previewsChangedEvents.
+    if (
+      events.includes("previews.changed") &&
+      this.lastServerInfoMessage?.features?.previewsChangedEvents !== true
+    ) {
+      throw new Error("Update the host to observe artifact changes.");
     }
   }
 

@@ -1440,14 +1440,16 @@ function wrapAgentCommandProvider({
   children: ReactNode;
 }) {
   return (
-    <AgentCommandsProvider
-      serverId={serverId}
-      agentId={agentId}
-      editingSession={editingSession}
-      enabled={enabled}
-    >
-      {children}
-    </AgentCommandsProvider>
+    <ArtifactLinkProvider serverId={serverId} agentId={agentId}>
+      <AgentCommandsProvider
+        serverId={serverId}
+        agentId={agentId}
+        editingSession={editingSession}
+        enabled={enabled}
+      >
+        {children}
+      </AgentCommandsProvider>
+    </ArtifactLinkProvider>
   );
 }
 
@@ -1544,28 +1546,25 @@ const AgentStreamSection = memo(function AgentStreamSection({
   }, [pendingPermissionList]);
 
   return (
-    // Artifact links in this thread's messages open the artifact they name.
-    <ArtifactLinkProvider serverId={serverId} agentId={agent.id}>
-      <AgentStreamView
-        showTaskCards
-        readOnly={agent.providerUnavailable}
-        composer={composer}
-        ref={streamViewRef}
-        agentId={agent.id}
-        serverId={serverId}
-        context={agent}
-        streamItems={streamItems}
-        pendingPermissions={pendingPermissions}
-        routeBottomAnchorRequest={routeBottomAnchorRequest}
-        isAuthoritativeHistoryReady={hasAppliedAuthoritativeHistory}
-        bottomOverlayTailClearance={bottomOverlayTailClearance}
-        bottomOverlayControlClearance={bottomOverlayControlClearance}
-        toast={toast}
-        pendingMessageSubmissions={pendingMessageSubmissions}
-        turnPresentation={turnPresentation}
-        onOpenWorkspaceFile={onOpenWorkspaceFile}
-      />
-    </ArtifactLinkProvider>
+    <AgentStreamView
+      showTaskCards
+      readOnly={agent.providerUnavailable}
+      composer={composer}
+      ref={streamViewRef}
+      agentId={agent.id}
+      serverId={serverId}
+      context={agent}
+      streamItems={streamItems}
+      pendingPermissions={pendingPermissions}
+      routeBottomAnchorRequest={routeBottomAnchorRequest}
+      isAuthoritativeHistoryReady={hasAppliedAuthoritativeHistory}
+      bottomOverlayTailClearance={bottomOverlayTailClearance}
+      bottomOverlayControlClearance={bottomOverlayControlClearance}
+      toast={toast}
+      pendingMessageSubmissions={pendingMessageSubmissions}
+      turnPresentation={turnPresentation}
+      onOpenWorkspaceFile={onOpenWorkspaceFile}
+    />
   );
 });
 

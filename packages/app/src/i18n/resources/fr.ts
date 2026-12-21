@@ -2898,6 +2898,11 @@ export const fr: TranslationResources = {
     reload: "Recharger",
   },
   buildQueue: {
+    emptyTitle: "Aucune compilation en cours",
+    emptyDetail:
+      "Quand un fil lance une compilation ou des tests, ils apparaissent ici pendant leur exécution ou leur attente.",
+    goBack: "Retour",
+    fullPage: "Ouvrir la file de compilation en pleine page",
     counts: "{{running}} en cours · {{waiting}} en attente",
     holdsUp: "bloque {{n}} fils",
     holdsUpOne: "bloque 1 fil",

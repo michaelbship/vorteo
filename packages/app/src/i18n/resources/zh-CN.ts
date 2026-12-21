@@ -2849,6 +2849,10 @@ export const zhCN: TranslationResources = {
     reload: "重新加载",
   },
   buildQueue: {
+    emptyTitle: "当前没有构建",
+    emptyDetail: "线程启动构建或测试后，会在运行或排队期间显示在这里。",
+    goBack: "返回",
+    fullPage: "以整页打开构建队列",
     counts: "{{running}} 个运行中 · {{waiting}} 个等待中",
     holdsUp: "阻塞 {{n}} 个线程",
     holdsUpOne: "阻塞 1 个线程",

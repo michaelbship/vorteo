@@ -2831,6 +2831,11 @@ export const ko: TranslationResources = {
     reload: "새로고침",
   },
   buildQueue: {
+    emptyTitle: "진행 중인 빌드가 없습니다",
+    emptyDetail:
+      "스레드가 빌드나 테스트를 시작하면 실행 중이거나 차례를 기다리는 동안 여기에 표시됩니다.",
+    goBack: "돌아가기",
+    fullPage: "빌드 대기열을 전체 페이지로 열기",
     counts: "실행 중 {{running}} · 대기 중 {{waiting}}",
     holdsUp: "스레드 {{n}}개 대기 중",
     holdsUpOne: "스레드 1개 대기 중",

@@ -26,8 +26,10 @@ export interface WorkerFinishFacts {
   lastError?: string | null;
   /** Provider permission prompts and retained async questions waiting for an answer. */
   pendingPermissionCount: number;
-  /** The question box: open questions need the owner; answered ones wait to be delivered. */
-  questions?: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt">[] | null;
+  /** The question box: open owner questions need the owner; answered ones wait to be delivered. */
+  questions?: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt" | "audience">[] | null;
+  /** Open questions under quiet supervisor review; the supervisor's reply or promotion will wake the thread. */
+  triageQuestions?: readonly Pick<AgentQuestion, "status">[] | null;
   /** Checklist items: a blocked or review item waits on something that will wake the thread. */
   tasks?: readonly WaitTask[] | null;
   usageLimitHold?: Pick<UsageLimitHold, "releasedAt" | "optOut" | "gaveUp"> | null;
@@ -36,9 +38,11 @@ export interface WorkerFinishFacts {
 }
 
 export function countOpenQuestions(
-  questions: readonly Pick<AgentQuestion, "status">[] | null | undefined,
+  questions: readonly Pick<AgentQuestion, "status" | "audience">[] | null | undefined,
 ): number {
-  return (questions ?? []).filter((question) => question.status === "open").length;
+  return (questions ?? []).filter(
+    (question) => question.status === "open" && question.audience !== "supervisor",
+  ).length;
 }
 
 /** Something on the thread's record that will wake it. */
@@ -49,10 +53,19 @@ export function hasRecordedWait(facts: WorkerFinishFacts): boolean {
   const undeliveredAnswer = (facts.questions ?? []).some(
     (question) => question.status === "answered" && !question.answerDeliveredAt,
   );
+  const supervisorQuestion =
+    (facts.questions ?? []).some(
+      (question) => question.status === "open" && question.audience === "supervisor",
+    ) || (facts.triageQuestions ?? []).some((question) => question.status === "open");
   const usageHeld = hasActiveUsageLimitHold(facts);
   const goal = facts.goalState?.goal?.status;
   return (
-    waitingTask || undeliveredAnswer || usageHeld || goal === "active" || goal === "usageLimited"
+    waitingTask ||
+    undeliveredAnswer ||
+    supervisorQuestion ||
+    usageHeld ||
+    goal === "active" ||
+    goal === "usageLimited"
   );
 }
 

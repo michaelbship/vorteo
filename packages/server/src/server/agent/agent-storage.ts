@@ -18,11 +18,17 @@ import {
 } from "@getpaseo/protocol/agent-questions";
 import {
   answerQuestion,
+  escalateQuestion,
   markAnswerDelivered,
   mutateQuestions,
   QuestionError,
+  resolveQuestionBySupervisor,
   type AnsweredQuestions,
+  type EscalateQuestionInput,
+  type EscalatedQuestions,
+  type InitialQuestionRouting,
   type OwnerAnswerInput,
+  type SupervisorAnswerInput,
 } from "./questions/model.js";
 import { ChecklistWakeConditionSchema } from "@getpaseo/protocol/task-checklist";
 import {
@@ -786,7 +792,14 @@ export class AgentStorage {
   async mutateQuestions(
     agentId: string,
     mutation: QuestionMutation,
-    position: { askedSeq?: number; askedEpoch?: string } = {},
+    position: {
+      askedSeq?: number;
+      askedEpoch?: string;
+      routing?: InitialQuestionRouting;
+      askedBy?: string;
+      /** Checked inside the record write: true refuses a question that is not saved yet. */
+      refuseNewAsk?: () => boolean;
+    } = {},
   ): Promise<AgentQuestion[]> {
     await this.load();
     let committed: AgentQuestion[] | null = null;
@@ -801,11 +814,22 @@ export class AgentStorage {
           ),
         );
         const questions = record.questions ?? [];
+        const { askedBy, refuseNewAsk, ...timelinePosition } = position;
+        if (
+          mutation.operation === "ask" &&
+          refuseNewAsk?.() &&
+          !questions.some((question) => question.id === mutation.id)
+        ) {
+          throw new QuestionError(
+            "conflict",
+            "This thread is being archived, so the question was not saved.",
+          );
+        }
         committed = mutateQuestions(questions, mutation, {
-          askedBy: agentId,
+          askedBy: askedBy ?? agentId,
           now: new Date().toISOString(),
           taskIds,
-          ...position,
+          ...timelinePosition,
         });
         if (committed === questions) return null;
         // Withdrawing a confirmation question cancels its launch in the same write.
@@ -823,6 +847,60 @@ export class AgentStorage {
     );
     if (committed === null)
       throw new QuestionError("not_found", "The thread was deleted before the question was saved.");
+    return structuredClone(committed);
+  }
+
+  async resolveQuestionBySupervisor(
+    agentId: string,
+    input: SupervisorAnswerInput,
+  ): Promise<AnsweredQuestions> {
+    await this.load();
+    let committed: AnsweredQuestions | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt)
+          throw new QuestionError("not_found", "Only an active thread can receive answers.");
+        const questions = record.questions ?? [];
+        committed = resolveQuestionBySupervisor(questions, {
+          ...input,
+          now: new Date().toISOString(),
+        });
+        return committed.questions === questions
+          ? null
+          : { ...record, questions: committed.questions };
+      },
+      { questionsWrite: true },
+    );
+    if (committed === null)
+      throw new QuestionError("not_found", "The thread was deleted before the answer was saved.");
+    return structuredClone(committed);
+  }
+
+  async escalateQuestion(
+    agentId: string,
+    input: EscalateQuestionInput,
+  ): Promise<EscalatedQuestions> {
+    await this.load();
+    let committed: EscalatedQuestions | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt)
+          throw new QuestionError("not_found", "Only an active thread can escalate questions.");
+        const questions = record.questions ?? [];
+        committed = escalateQuestion(questions, { ...input, now: new Date().toISOString() });
+        return committed.questions === questions
+          ? null
+          : { ...record, questions: committed.questions };
+      },
+      { questionsWrite: true },
+    );
+    if (committed === null)
+      throw new QuestionError(
+        "not_found",
+        "The thread was deleted before the escalation was saved.",
+      );
     return structuredClone(committed);
   }
 

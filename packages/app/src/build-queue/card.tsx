@@ -1,9 +1,16 @@
+import { router } from "expo-router";
+import { Maximize2 } from "lucide-react-native";
 import { useCallback, useMemo, useState } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
-import { TaskCard, TaskCardHeader } from "@/agent-stream/task-card";
+import {
+  TaskCard,
+  TaskCardAction,
+  TaskCardActions,
+  TaskCardHeader,
+} from "@/agent-stream/task-card";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TaskCardRow, TaskCardRowIcon } from "@/agent-stream/task-card-row";
 import { TASK_CARD_BODY_INSET, taskCardStyles } from "@/agent-stream/task-card-styles";
@@ -79,6 +86,7 @@ function BuildQueueCardContent({
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
+  const openFullPage = useCallback(() => router.navigate("/build-queue"), []);
   const countsText = t("buildQueue.counts", {
     running: view.runningCount,
     waiting: view.waitingCount,
@@ -114,19 +122,38 @@ function BuildQueueCardContent({
           count={badge}
           testID="build-queue-toggle"
         />
+        <TaskCardActions>
+          <TaskCardAction
+            iconOnly
+            leftIcon={Maximize2}
+            onPress={openFullPage}
+            accessibilityLabel={t("buildQueue.fullPage")}
+            tooltipDescription={t("buildQueue.fullPage")}
+            testID="build-queue-full-page"
+          />
+        </TaskCardActions>
       </TaskCardHeader>
-      {expanded ? (
-        <View style={styles.body}>
-          {/* Every other card here belongs to the open thread; this one is the whole computer's. */}
-          <Text style={[taskCardStyles.rowText, styles.inset]} testID="build-queue-scope">
-            {view.environments.length > 1 ? t("buildQueue.scopeMany") : t("buildQueue.scope")}
-          </Text>
-          {view.environments.map((environment) => (
-            <EnvironmentSection key={environment.serverId} environment={environment} />
-          ))}
-        </View>
-      ) : null}
+      {expanded ? <BuildQueueEnvironmentList view={view} /> : null}
     </TaskCard>
+  );
+}
+
+/**
+ * Every environment's running and waiting jobs as timelines, with the scope line above them.
+ * Shared by the thread card's body and the full-page `/build-queue` view.
+ */
+export function BuildQueueEnvironmentList({ view }: { view: BuildQueueView }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.body}>
+      {/* Every other card here belongs to the open thread; this one is the whole computer's. */}
+      <Text style={[taskCardStyles.rowText, styles.inset]} testID="build-queue-scope">
+        {view.environments.length > 1 ? t("buildQueue.scopeMany") : t("buildQueue.scope")}
+      </Text>
+      {view.environments.map((environment) => (
+        <EnvironmentSection key={environment.serverId} environment={environment} />
+      ))}
+    </View>
   );
 }
 

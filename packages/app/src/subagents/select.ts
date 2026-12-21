@@ -138,6 +138,7 @@ function ownWorkerFacts(agent: Agent): ManagedWorkerFacts {
       // A summary leaves answered questions out and the merge keeps an older copy, so an
       // answer's delivery is read only from a full snapshot. The daemon checks it on archive.
       questions: agent.isSummary ? undefined : agent.questions,
+      triageQuestions: agent.triageQuestions,
       tasks: agent.tasks,
       usageLimitHold: agent.usageLimitHold,
       quotaPausedAt: agent.quotaPausedAt,

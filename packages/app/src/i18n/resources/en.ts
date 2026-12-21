@@ -3458,6 +3458,11 @@ export const en = {
     reload: "Reload",
   },
   buildQueue: {
+    emptyTitle: "Nothing is building",
+    emptyDetail:
+      "When a thread starts a build or test run, it shows here while it runs or waits its turn.",
+    goBack: "Go back",
+    fullPage: "Open the Build queue as a full page",
     counts: "{{running}} running · {{waiting}} waiting",
     holdsUp: "holds up {{n}} threads",
     holdsUpOne: "holds up 1 thread",

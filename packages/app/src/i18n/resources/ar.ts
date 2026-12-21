@@ -2845,6 +2845,10 @@ export const ar: TranslationResources = {
     reload: "إعادة التحميل",
   },
   buildQueue: {
+    emptyTitle: "لا يوجد بناء الآن",
+    emptyDetail: "عندما تبدأ محادثة عملية بناء أو اختبار، تظهر هنا أثناء تشغيلها أو انتظار دورها.",
+    goBack: "رجوع",
+    fullPage: "فتح قائمة البناء كصفحة كاملة",
     counts: "قيد التشغيل: {{running}} · بانتظار الدور: {{waiting}}",
     holdsUp: "يؤخر محادثات: {{n}}",
     holdsUpOne: "يؤخر محادثة واحدة",

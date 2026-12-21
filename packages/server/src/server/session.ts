@@ -8959,6 +8959,10 @@ export class Session {
           ...(msg.optionIds?.length ? { optionIds: msg.optionIds } : {}),
           ...(msg.note?.trim() ? { note: msg.note } : {}),
           ...(msg.source ? { source: msg.source } : {}),
+          ...(msg.attachments?.length
+            ? { attachments: msg.attachments, uploadsHome: this.paseoHome }
+            : {}),
+          ...(msg.shownFingerprint ? { shownFingerprint: msg.shownFingerprint } : {}),
         }),
         null,
       );
@@ -14209,6 +14213,7 @@ const DIRECT_SESSION_EVENT_CATEGORIES = new Set<SessionEventSubscription>([
   "hub.execution.agent.stream",
   "sidebar.state.changed",
   "schedule.changed",
+  "previews.changed",
 ]);
 
 const STATUS_SESSION_EVENT_CATEGORIES: Readonly<Record<string, SessionEventSubscription>> = {

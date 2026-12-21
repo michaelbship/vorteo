@@ -12,7 +12,8 @@ import { collectDashboardSources } from "./dashboard-sources.js";
 import { createNewsletterAudienceCollector } from "./dashboard-newsletter-audience.js";
 import { createDashboardIntervalUsage } from "./dashboard-usage.js";
 import { loadPersistedConfig } from "./persisted-config.js";
-import { RestartHoldError } from "./agent/restart-hold.js";
+import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
+import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
@@ -1549,6 +1550,16 @@ export async function createPaseoDaemon(
     holdProviderStart: (provider) => accountSessionHooks.holdProviderStart(provider),
     logger,
   });
+  agentManager.setProseQuestionExtractor(
+    createProseQuestionExtractor({
+      // Off by default (opt-in) unless the daemon config sets `questionExtraction.enabled` to true.
+      isEnabled: () => daemonConfigStore.get().questionExtraction?.enabled === true,
+      agentManager,
+      providerSnapshotManager,
+      readDaemonConfig: () => daemonConfigStore.get(),
+      logger,
+    }),
+  );
   const syncPluginProviders = () => {
     agentManager.updateProviderRegistry(
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
@@ -3348,6 +3359,61 @@ export async function createPaseoDaemon(
             providerSnapshotManager.settlePluginProviders();
             restartRecovery.resumePending();
             await finishSubscriptions.start();
+            agentManager.setQuestionEscalationNotifier((notification) => {
+              if (!wsServer) return;
+              const receipt = wsServer.agentMessages.enqueue({
+                recipientId: notification.recipientId,
+                messageId: notification.messageId,
+                source: {
+                  kind: "agent-notification",
+                  agentId: notification.sourceAgentId,
+                  event: "permission-required",
+                  ...(notification.sourceAgentTitle
+                    ? { title: notification.sourceAgentTitle }
+                    : {}),
+                },
+                prompt: notification.text,
+                activeTurnBehavior: "steer",
+                unarchive: false,
+                replayedAfterRestart: true,
+                onDispatch: () => {
+                  agentManager.markSupervisorQuestionDispatched(
+                    notification.sourceAgentId,
+                    notification.questionId,
+                    notification.recipientId,
+                  );
+                },
+              });
+              receipt.dispatched.catch((error) => {
+                logger.warn(
+                  {
+                    err: error,
+                    recipientId: notification.recipientId,
+                    messageId: notification.messageId,
+                  },
+                  "Supervisor question notification dispatch failed",
+                );
+                if (!isRestartHoldError(error)) {
+                  void agentManager
+                    .handleSupervisorNotificationFailure(
+                      notification.sourceAgentId,
+                      notification.questionId,
+                      notification.recipientId,
+                    )
+                    .catch((escalationError) => {
+                      logger.warn(
+                        {
+                          err: escalationError,
+                          recipientId: notification.recipientId,
+                          questionId: notification.questionId,
+                        },
+                        "Auto-promotion after supervisor notification failure failed",
+                      );
+                    });
+                }
+              });
+            });
+            await agentManager.restoreQuestionEscalationTimers();
             startingLeanOwnerBridge = openLeanOwnerBridge();
             await startingLeanOwnerBridge;
             leanFactory?.activate();

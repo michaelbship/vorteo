@@ -16,6 +16,8 @@ import { createArchiveFinishedSubagents } from "./archive-finished";
 import { isClearableSubagent, subagentRowGroup } from "./row-group";
 import { useProviderSubagentStore } from "./provider-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { collectThreadQuestions } from "@/open-questions/global-model";
+import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
 
 const SERVER_ID = "server-1";
 const AGENT_TIMESTAMP = new Date("2026-03-08T10:00:00.000Z");
@@ -1221,5 +1223,53 @@ describe("countActiveProviderSubagentsForParent", () => {
     }));
     expect(countAll(true, true)[1]).toBe(0);
     expect(countAll(true, false)).toEqual(countAllFromRows(true, false));
+  });
+
+  it("keeps a worker whose question is under supervisor review out of Clear finished and out of the owner's inbox", () => {
+    const triageQuestion = {
+      id: "q-triage-1",
+      question: "Should I apply this patch?",
+      why: "Needs a supervisor check first.",
+      recommendedDefault: "Yes",
+      status: "open" as const,
+      askedBy: "agent",
+      askedAt: "2026-09-04T10:00:00.000Z",
+      audience: "supervisor" as const,
+      reviewerAgentId: "parent",
+    };
+    const projected = projectAgentSnapshot(
+      makeAgent({
+        id: "worker-triage",
+        parentAgentId: "parent",
+        status: "idle",
+        questions: [],
+        triageQuestions: [triageQuestion],
+      }),
+    );
+    // A summary snapshot keeps the field, so the worker keeps its recorded wait.
+    const child = normalizeAgentSnapshot(projected, SERVER_ID, { summary: true });
+    expect(child.triageQuestions).toEqual([triageQuestion]);
+    setAgents([makeAgent({ id: "parent" }), child]);
+
+    const [row] = selectSubagentsForParent(
+      useSessionStore.getState(),
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    if (row?.kind !== "paseo") throw new Error("expected a paseo row");
+    expect(row.recordedWait).toBe(true);
+    expect(row.openQuestionCount).toBe(0);
+    expect(isClearableSubagent(row)).toBe(false);
+    expect(
+      collectThreadQuestions([
+        {
+          serverId: SERVER_ID,
+          hostLabel: "Host",
+          agents: [child],
+          workspaces: new Map(),
+          pendingArchive: new Set(),
+        },
+      ]),
+    ).toEqual([]);
   });
 });

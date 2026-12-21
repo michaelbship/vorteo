@@ -23,11 +23,15 @@ On a direct web or desktop connection, clicking a saved web page or slide deck o
 
 Links to a running private service always open in your browser, from the conversation and from Live previews. A managed preview is a whole application with its own sign-in, storage and full-screen layout, and the in-app viewer's sandbox restricts all three. Only saved pages, slide decks and images open inside Vorteo.
 
+`vorteo-artifact:` links also open from an Open question, a checklist task's details and a journal entry. These surfaces load the thread's gallery only when a link is first opened.
+
 Opening the browser viewer needs a direct connection to the daemon. Over a relay the tile says so, and Enlarge and links show what that connection can: the title, kind and versions. An app without this support treats the link as one it cannot open and ignores the click.
 
 ## Previews belong to a workspace
 
 A preview is visible only in the workspace it was published in. The Previews card opens on **This thread**, the previews this thread published; **This workspace** shows every thread's previews in the same workspace. The daemon applies this, not only the card: it sends a card nothing from another workspace, the owner's actions from one workspace cannot reach another's preview, and `get_preview_feedback` returns only the calling agent's workspace. A thread with no workspace sees only its own previews. The same lineage key in two workspaces is two separate entries with their own version numbers. After a daemon restart, saved thread records supply the workspace before the thread has loaded.
+
+An open card updates when any thread in its workspace publishes, rates, or removes a preview. The daemon sends a `previews.changed` notice; an app that uses owned subscriptions receives it after subscribing to that session event while a gallery or live preview list is mounted, only on daemons advertising `previewsChangedEvents`. Older daemons broadcast the notice to clients without owned subscriptions.
 
 ## New versions wait for review
 

@@ -22,8 +22,49 @@ export function clipMime(path: string): string | undefined {
   return clipMimeTypes[path.match(/\.[a-z0-9]+$/i)?.[0].toLowerCase() ?? ""];
 }
 
-/** Unguessable token for media attached to a question option. */
+/** Unguessable token for media attached to a question option or answer. */
 export const QuestionMediaIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
+
+export const QUESTION_ANSWER_MAX_ATTACHMENTS = 12;
+export const QUESTION_ANSWER_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const QUESTION_ANSWER_IMAGE_MIME_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+] as const;
+
+const ALLOWED_ANSWER_IMAGE_MIMES = new Set<string>(QUESTION_ANSWER_IMAGE_MIME_TYPES);
+
+/** Raster image MIME allowlist for owner-uploaded question answer photos (excludes SVG). */
+export function isAllowedQuestionAnswerImageMime(mimeType: string): boolean {
+  return ALLOWED_ANSWER_IMAGE_MIMES.has(mimeType.trim().toLowerCase());
+}
+
+/** Reference to a file uploaded via `file.upload.request` and attached to a question answer. */
+export const QuestionAnswerUploadIdSchema = z
+  .string()
+  .max(200)
+  .regex(/^upload_[a-zA-Z0-9_-]+$/);
+
+export const QuestionAnswerUploadSchema = z.object({
+  id: QuestionAnswerUploadIdSchema,
+  fileName: z.string().min(1).max(500),
+  mimeType: z.string().min(1).max(200),
+  size: z.number().int().nonnegative().max(QUESTION_ANSWER_MAX_ATTACHMENT_BYTES),
+});
+export type QuestionAnswerUpload = z.infer<typeof QuestionAnswerUploadSchema>;
+
+/** Frozen image metadata persisted on an answered question (never contains raw host paths). */
+export const QuestionAnswerMediaSchema = z.object({
+  id: QuestionMediaIdSchema,
+  attachmentId: z.string().min(1).max(200).optional(),
+  fileName: z.string().min(1).max(500),
+  mimeType: z.string().min(1).max(100),
+  size: z.number().int().nonnegative().max(QUESTION_ANSWER_MAX_ATTACHMENT_BYTES),
+});
+export type QuestionAnswerMedia = z.infer<typeof QuestionAnswerMediaSchema>;
 
 export const QuestionMediaItemSchema = z.object({
   /** Frozen media token served from `/api/previews/question-media/:id`. Present on saved questions. */
@@ -96,6 +137,34 @@ export type QuestionInput = z.infer<typeof QuestionInputSchema>;
 export const QuestionAnswerSourceSchema = z.enum(["recommended", "edited", "option", "other"]);
 export type QuestionAnswerSource = z.infer<typeof QuestionAnswerSourceSchema>;
 
+// COMPAT(agentQuestionEscalation): added December 2026; absent audience means "owner".
+export const QuestionAudienceSchema = z.enum(["supervisor", "owner"]);
+export type QuestionAudience = z.infer<typeof QuestionAudienceSchema>;
+
+// COMPAT(agentQuestionEscalation): added December 2026; optional ask-time routing hint.
+export const AskQuestionAudienceSchema = z.enum(["auto", "owner"]);
+export type AskQuestionAudience = z.infer<typeof AskQuestionAudienceSchema>;
+
+export const QuestionEscalationActionSchema = z.enum([
+  "asked",
+  "escalated",
+  "stall_escalated",
+  "answered",
+]);
+export type QuestionEscalationAction = z.infer<typeof QuestionEscalationActionSchema>;
+
+export const QuestionEscalationHopSchema = z.object({
+  agentId: z.string(),
+  agentTitle: z.string().max(200).optional(),
+  action: QuestionEscalationActionSchema,
+  at: z.string().datetime(),
+  note: z.string().max(500).optional(),
+});
+export type QuestionEscalationHop = z.infer<typeof QuestionEscalationHopSchema>;
+
+export const QuestionAnswerRoleSchema = z.enum(["owner", "supervisor"]);
+export type QuestionAnswerRole = z.infer<typeof QuestionAnswerRoleSchema>;
+
 /** The buttons a question offers. Confirm questions always use the option IDs `yes` and `no`. */
 export function questionOptions(input: QuestionInput | undefined): QuestionOption[] {
   if (!input || input.kind === "text") return [];
@@ -138,8 +207,62 @@ export const AgentQuestionSchema = z.object({
   answerOptionIds: z.array(z.string()).max(12).optional(),
   answerNote: z.string().optional(),
   answerSource: QuestionAnswerSourceSchema.optional(),
+  // COMPAT(agentQuestionEscalation): added December 2026; optional supervisor-climb metadata.
+  // Absent audience means "owner" (visible in Global Open Questions).
+  audience: QuestionAudienceSchema.optional(),
+  reviewerAgentId: z.string().optional(),
+  reviewerAssignedAt: z.string().datetime().optional(),
+  escalationTrail: z.array(QuestionEscalationHopSchema).max(20).optional(),
+  escalatedToOwnerAt: z.string().datetime().optional(),
+  answeredByRole: QuestionAnswerRoleSchema.optional(),
+  answeredByTitle: z.string().max(200).optional(),
+  // COMPAT(agentQuestionAnswerMedia): added December 2026; older clients ignore answerMedia.
+  answerMedia: z.array(QuestionAnswerMediaSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
 });
 export type AgentQuestion = z.infer<typeof AgentQuestionSchema>;
+
+function compareKeys(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+/** JSON with object keys sorted, so equal values serialise alike whatever order built them. */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => compareKeys(left, right));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+/**
+ * Identifies the version of a question the owner was shown: its wording, reason, recommendation
+ * and options. An answer carrying a different fingerprint was given to an earlier version.
+ */
+export function questionFingerprint(
+  question: Pick<
+    AgentQuestion,
+    "question" | "why" | "recommendedDefault" | "input" | "recommendedOptionIds"
+  >,
+): string {
+  const text = stableJson([
+    question.question,
+    question.why,
+    question.recommendedDefault,
+    question.input ?? null,
+    question.recommendedOptionIds ?? [],
+  ]);
+  // FNV-1a, 32 bits: stable across daemon and app without a crypto dependency.
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `q1-${hash.toString(16).padStart(8, "0")}-${text.length}`;
+}
 
 const QuestionFields = {
   question: z
@@ -193,8 +316,13 @@ export const QuestionMutationSchema = z.discriminatedUnion("operation", [
       id: z
         .string()
         .uuid()
-        .describe("A fresh UUID. Reuse it with identical fields when retrying a lost response."),
+        .optional()
+        .describe("Optional UUID for idempotent retries; generated if omitted."),
       ...QuestionFields,
+      // COMPAT(agentQuestionEscalation): added December 2026; "owner" bypasses supervisor triage.
+      audience: AskQuestionAudienceSchema.optional().describe(
+        'Optional routing hint: "owner" skips supervisor review for direct owner choices; default "auto".',
+      ),
     })
     .strict(),
   z
@@ -229,6 +357,11 @@ export const QuestionAnswerRequestSchema = z.object({
   optionIds: z.array(z.string().min(1)).max(12).optional(),
   note: z.string().max(2000).optional(),
   source: QuestionAnswerSourceSchema.optional(),
+  // COMPAT(agentQuestionAnswerMedia): added December 2026; sent only when daemon advertises agentQuestionAnswerMedia.
+  attachments: z.array(QuestionAnswerUploadSchema).max(QUESTION_ANSWER_MAX_ATTACHMENTS).optional(),
+  // COMPAT(agentQuestionAnswerFingerprint): added December 2026; older daemons ignore it and
+  // accept the answer as before, older clients omit it and are not checked.
+  shownFingerprint: z.string().max(64).optional(),
 });
 export const QuestionAnswerResponseSchema = z.object({
   type: z.literal("agent.questions.answer.response"),

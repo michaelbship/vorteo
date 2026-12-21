@@ -2344,22 +2344,20 @@ function createToolCatalog(
         { listActiveWorkspaces: options.listActiveWorkspaces },
         workspaceId,
       );
-      const assertEmpty = async () => {
-        const contents = await listWorkspaceContents(
+      const readContents = () =>
+        listWorkspaceContents(
           { agentManager, agentStorage, terminalManager: terminalManager ?? null },
           workspace.workspaceId,
         );
+      const assertEmpty = (contents: Awaited<ReturnType<typeof readContents>>) => {
         if (contents.agentIds.length > 0 || contents.terminalIds.length > 0)
           throw new PaseoToolInputError(
             `Workspace ${workspaceId} is not empty, so nothing was archived. Threads still in it: ${contents.agentIds.join(", ") || "none"}. Terminals still in it: ${contents.terminalIds.length}.`,
           );
       };
-      if (onlyIfEmpty) await assertEmpty();
+      const contents = await readContents();
+      if (onlyIfEmpty) assertEmpty(contents);
       // No tool archives a held thread, also not through its workspace.
-      const contents = await listWorkspaceContents(
-        { agentManager, agentStorage, terminalManager: terminalManager ?? null },
-        workspace.workspaceId,
-      );
       for (const agentId of contents.agentIds) {
         if (await importHoldOf(agentId)) {
           throw new ImportHoldError(
@@ -2367,18 +2365,20 @@ function createToolCatalog(
           );
         }
       }
-      const result = await archiveByScope(
-        archiveWorktreeDependencies(options, {
-          agentManager,
-          agentStorage,
-          terminalManager: terminalManager ?? null,
-          logger: childLogger,
-        }),
-        {
-          requestId: "mcp:archive_workspace",
-          scope: { kind: "workspace", workspaceId: workspace.workspaceId },
-          ...(onlyIfEmpty ? { assertEmpty } : {}),
-        },
+      const result = await agentManager.guardQuestionArchive(contents.agentIds, () =>
+        archiveByScope(
+          archiveWorktreeDependencies(options, {
+            agentManager,
+            agentStorage,
+            terminalManager: terminalManager ?? null,
+            logger: childLogger,
+          }),
+          {
+            requestId: "mcp:archive_workspace",
+            scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+            ...(onlyIfEmpty ? { assertEmpty: async () => assertEmpty(await readContents()) } : {}),
+          },
+        ),
       );
       return {
         content: [],
@@ -3569,6 +3569,7 @@ function createToolCatalog(
           logger: childLogger,
         },
         agentId,
+        { guardOpenQuestions: true },
       );
       return {
         content: [],

@@ -18,6 +18,7 @@ import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { openConversationTarget } from "./conversation-target";
+import { onGoToThreadFromGlobal } from "./single-slot";
 import { MAX_ACCEPT_LINES, visibleText, type ThreadApproval } from "./global-model";
 
 /** The command a tool approval would run, in full, or its input when it is not a shell command. */
@@ -96,6 +97,7 @@ export function ApprovalItem({
     [mutate],
   );
   const openThread = useCallback(() => {
+    onGoToThreadFromGlobal();
     onBeforeNavigate?.();
     const askedSeq = request.metadata?.askedSeq;
     const askedEpoch = request.metadata?.askedEpoch;

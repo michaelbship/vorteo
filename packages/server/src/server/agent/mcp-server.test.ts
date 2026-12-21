@@ -731,6 +731,9 @@ function buildAgentManagerSpies() {
     getPendingPermissions: vi.fn(),
     getRegisteredProviderIds: vi.fn().mockReturnValue(["claude"]),
     listDraftFeatures: vi.fn(),
+    guardQuestionArchive: vi.fn(async (_agentIds: readonly string[], run: () => Promise<unknown>) =>
+      run(),
+    ),
   };
 }
 
@@ -3629,6 +3632,38 @@ describe("create_agent MCP tool", () => {
     } finally {
       await removeTempDir(tempDir);
     }
+  });
+
+  it("refuses an agent's workspace archive while a thread in it has an open question", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentStorage.listByWorkspace.mockResolvedValue([
+      { id: "asking-thread", workspaceId: "ws-question" },
+    ]);
+    const refusal = new Error("Archive blocked: thread asking-thread has an open question");
+    spies.agentManager.guardQuestionArchive.mockRejectedValue(refusal);
+    const archiveWorkspaceRecord = vi.fn(async () => undefined);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      listActiveWorkspaces: async () => [
+        { workspaceId: "ws-question", cwd: "/tmp/ws-question", kind: "directory" },
+      ],
+      archiveWorkspaceRecord,
+      emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => undefined),
+      markWorkspaceArchiving: vi.fn(),
+      clearWorkspaceArchiving: vi.fn(),
+      logger,
+    });
+
+    await expect(
+      registeredTool(server, "archive_workspace").handler({ workspaceId: "ws-question" }),
+    ).rejects.toBe(refusal);
+    expect(spies.agentManager.guardQuestionArchive).toHaveBeenCalledWith(
+      ["asking-thread"],
+      expect.any(Function),
+    );
+    expect(archiveWorkspaceRecord).not.toHaveBeenCalled();
   });
 
   it("rejects archiving a missing workspace", async () => {

@@ -1,5 +1,15 @@
+import { router } from "expo-router";
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
-import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
@@ -14,11 +24,15 @@ import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-si
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { useHosts } from "@/runtime/host-runtime";
 import { useShallow } from "zustand/shallow";
+import { usePanelStore } from "@/stores/panel-store";
+import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
+import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -29,18 +43,70 @@ import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expand
 import { clearQuestionFocusRequest, useQuestionFocusRequest } from "./focus-request";
 import { ApprovalItem } from "./approval-item";
 import {
+  collectGlobalOpenQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
   globalOpenQuestionCount,
+  selectNextGlobalQuestionTarget,
+  type NextGlobalQuestionTarget,
   type QuestionHostInput,
   type ThreadApproval,
   type ThreadQuestions,
 } from "./global-model";
 import { InstallationUpdateItem, useInstallationUpdate } from "./installation-update";
+import { onGlobalQuestionsExpanded, onGoToThreadFromGlobal } from "./single-slot";
 
 const HEADING_ICON = <TaskCardIcon kind="question" size={14} />;
 const ThemedMaximize = withUnistyles(Maximize2);
+const ThemedArrowUpRight = withUnistyles(ArrowUpRight);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+/**
+ * 1-click quick pill rendered as a DOM sibling (never nested inside another button).
+ * Jumps directly to the oldest-waiting FIFO question thread and opens its thread question card.
+ */
+function SidebarNextQuestionPill({
+  target,
+  onPress,
+}: {
+  target: NextGlobalQuestionTarget;
+  onPress: () => void;
+}) {
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation?.();
+      onPress();
+    },
+    [onPress],
+  );
+  const label = target.kind === "question" ? "Open next question" : "Open next approval";
+  const pillStyle = useMemo(() => [styles.nextQuestionPill, styles.nextQuestionPillHoverable], []);
+  return (
+    <Tooltip enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <PressHighlight
+          onPress={handlePress}
+          style={pillStyle}
+          accessibilityRole="button"
+          accessibilityLabel={`${label}: ${target.threadTitle}`}
+          testID="global-open-questions-next"
+        >
+          <Text style={styles.nextQuestionPillText} numberOfLines={1}>
+            Next
+          </Text>
+          {isWeb ? (
+            <ArrowUpRight size={11} color="currentColor" />
+          ) : (
+            <ThemedArrowUpRight size={11} uniProps={mutedIcon} />
+          )}
+        </PressHighlight>
+      </TooltipTrigger>
+      <TooltipContent side="top" offset={6}>
+        <TooltipText label={label} description={`${target.threadTitle} — ${target.summary}`} />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 /** Compact sidebar-row icon action matching the New Workspace / Focus buttons above. */
 function SidebarExpandQuestionsButton({ onPress }: { onPress: () => void }) {
@@ -100,7 +166,7 @@ function selectQuestionSources(state: SessionState): HostQuestionSources {
 }
 
 /** Every thread's waiting questions on every connected host, answerable without opening it. */
-function useThreadQuestions(): ThreadQuestions[] {
+export function useThreadQuestions(): ThreadQuestions[] {
   const sources = useSessionStore(useShallow(selectQuestionSources));
   const hosts = useHosts();
   const pending = usePendingArchiveState();
@@ -132,7 +198,7 @@ function selectApprovalSources(state: SessionState): HostQuestionSources {
 }
 
 /** Tool approvals no supervising thread can answer, on every connected host (#659). */
-function useThreadApprovals(): ThreadApproval[] {
+export function useThreadApprovals(): ThreadApproval[] {
   const sources = useSessionStore(useShallow(selectApprovalSources));
   const hosts = useHosts();
   const pending = usePendingArchiveState();
@@ -167,6 +233,7 @@ function ModalQuestionContext({
 }) {
   const openInThread = useCallback(
     (target: AgentQuestion) => {
+      onGoToThreadFromGlobal();
       onBeforeNavigate();
       openConversationTarget(
         {
@@ -192,6 +259,96 @@ function ModalQuestionContext({
   );
 }
 
+/**
+ * Every waiting question, oldest first across threads, and the waiting approvals, as the
+ * All open questions modal and the full-page view show them.
+ */
+export function useGlobalOpenQuestionsFeed(onBeforeNavigate?: () => void): {
+  entries: ExpandedQuestionEntry[];
+  approvals: ThreadApproval[];
+  approvalsContent: ReactNode;
+} {
+  const threads = useThreadQuestions();
+  const approvals = useThreadApprovals();
+  const beforeNavigate = useCallback(() => onBeforeNavigate?.(), [onBeforeNavigate]);
+  return useOpenQuestionEntries(threads, approvals, beforeNavigate);
+}
+
+function useOpenQuestionEntries(
+  threads: readonly ThreadQuestions[],
+  approvals: ThreadApproval[],
+  beforeNavigate: () => void,
+): { entries: ExpandedQuestionEntry[]; approvals: ThreadApproval[]; approvalsContent: ReactNode } {
+  const entries = useMemo<ExpandedQuestionEntry[]>(
+    () =>
+      collectGlobalOpenQuestions(threads).map(({ key, thread, question }) => {
+        const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
+        return {
+          key,
+          serverId: thread.serverId,
+          agentId: thread.agentId,
+          question,
+          tasks: thread.tasks,
+          readOnly: false,
+          forgeContext: thread.forgeContext,
+          onShowTasks: () => {
+            beforeNavigate();
+            navigateToAgent({ serverId: thread.serverId, agentId: thread.agentId });
+          },
+          context: (
+            <ModalQuestionContext
+              thread={thread}
+              question={question}
+              origin={origin}
+              onBeforeNavigate={beforeNavigate}
+            />
+          ),
+          searchContext: `${thread.threadTitle} ${origin}`,
+          railSubtitle: [thread.threadTitle, thread.projectLabel].filter(Boolean).join(" · "),
+        };
+      }),
+    [beforeNavigate, threads],
+  );
+  const approvalsContent = useMemo(
+    () =>
+      approvals.length > 0 ? (
+        <View style={styles.modalApprovals}>
+          {approvals.map((approval, index) => (
+            <ArtifactLinkProvider
+              key={approval.key}
+              serverId={approval.serverId}
+              agentId={approval.agentId}
+              lazy
+            >
+              <ApprovalItem
+                approval={approval}
+                first={index === 0}
+                onBeforeNavigate={beforeNavigate}
+              />
+            </ArtifactLinkProvider>
+          ))}
+        </View>
+      ) : null,
+    [approvals, beforeNavigate],
+  );
+  return { entries, approvals, approvalsContent };
+}
+
+/** Opens the full-page Open questions view from the modal header. */
+function FullPageQuestionsButton({ onPress }: { onPress: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onPress={onPress}
+      accessibilityLabel="Open all open questions as a full page"
+      testID="global-open-questions-full-page"
+    >
+      Full page
+    </Button>
+  );
+}
+
 /** The All open questions modal over the global list, optionally opened on one question. */
 function GlobalOpenQuestionsModal({
   threads,
@@ -202,7 +359,7 @@ function GlobalOpenQuestionsModal({
   initialFocusedKey,
 }: {
   threads: readonly ThreadQuestions[];
-  approvals: readonly ThreadApproval[];
+  approvals: ThreadApproval[];
   visible: boolean;
   onClose: () => void;
   onBeforeNavigate?: () => void;
@@ -212,65 +369,29 @@ function GlobalOpenQuestionsModal({
     onClose();
     onBeforeNavigate?.();
   }, [onBeforeNavigate, onClose]);
-  const modalEntries = useMemo<ExpandedQuestionEntry[]>(() => {
-    const items: ExpandedQuestionEntry[] = [];
-    for (const thread of threads) {
-      const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
-      const railSubtitle = [thread.threadTitle, thread.projectLabel].filter(Boolean).join(" · ");
-      const showTasks = () => {
-        beforeModalNavigate();
-        navigateToAgent({ serverId: thread.serverId, agentId: thread.agentId });
-      };
-      for (const question of thread.questions) {
-        items.push({
-          key: `${thread.key}:${question.id}`,
-          serverId: thread.serverId,
-          agentId: thread.agentId,
-          question,
-          tasks: thread.tasks,
-          readOnly: false,
-          forgeContext: thread.forgeContext,
-          onShowTasks: showTasks,
-          context: (
-            <ModalQuestionContext
-              thread={thread}
-              question={question}
-              origin={origin}
-              onBeforeNavigate={beforeModalNavigate}
-            />
-          ),
-          searchContext: `${thread.threadTitle} ${origin}`,
-          railSubtitle,
-        });
-      }
-    }
-    return items;
-  }, [beforeModalNavigate, threads]);
-  const modalApprovals = useMemo(
-    () =>
-      approvals.length > 0 ? (
-        <View style={styles.modalApprovals}>
-          {approvals.map((approval, index) => (
-            <ApprovalItem
-              key={approval.key}
-              approval={approval}
-              first={index === 0}
-              onBeforeNavigate={beforeModalNavigate}
-            />
-          ))}
-        </View>
-      ) : null,
-    [approvals, beforeModalNavigate],
+  const { entries, approvalsContent } = useOpenQuestionEntries(
+    threads,
+    approvals,
+    beforeModalNavigate,
+  );
+  const openFullPage = useCallback(() => {
+    beforeModalNavigate();
+    router.navigate("/questions");
+  }, [beforeModalNavigate]);
+  const headerActions = useMemo(
+    () => <FullPageQuestionsButton onPress={openFullPage} />,
+    [openFullPage],
   );
   return (
     <ExpandedOpenQuestionsModal
       visible={visible}
       onClose={onClose}
       title="All open questions"
-      entries={modalEntries}
-      leadingContent={modalApprovals}
+      entries={entries}
+      leadingContent={approvalsContent}
       leadingCount={approvals.length}
       initialFocusedKey={initialFocusedKey}
+      headerActions={headerActions}
       testID="global-open-questions-modal"
     />
   );
@@ -315,12 +436,54 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     return () => setTrailingContentShown(false);
   }, [hasUpdate, setTrailingContentShown]);
   const count = globalOpenQuestionCount(threads, approvals);
+  const isCompact = useIsCompactFormFactor();
+  const globalExpanded = usePanelStore(
+    (state) =>
+      state.supportingCardExpanded.globalQuestions ?? SUPPORTING_CARD_DEFAULTS.globalQuestions,
+  );
+  const prevGlobalExpandedRef = useRef<boolean | null>(null);
+  // Desktop: opening this card closes the thread's question card, so only one stays open.
+  useEffect(() => {
+    const previous = prevGlobalExpandedRef.current;
+    prevGlobalExpandedRef.current = globalExpanded;
+    if (previous === false && globalExpanded) {
+      onGlobalQuestionsExpanded({ isCompact });
+    }
+  }, [globalExpanded, isCompact]);
   const [modalOpen, setModalOpen] = useState(false);
   const openModal = useCallback(() => setModalOpen(true), []);
   const closeModal = useCallback(() => setModalOpen(false), []);
+  // The oldest waiting question across threads, or else the first waiting approval.
+  const nextTarget = useMemo(
+    () => selectNextGlobalQuestionTarget(collectGlobalOpenQuestions(threads), approvals),
+    [threads, approvals],
+  );
+  const openNextQuestion = useCallback(() => {
+    if (!nextTarget) return;
+    onGoToThreadFromGlobal();
+    onBeforeNavigate?.();
+    openConversationTarget(
+      {
+        serverId: nextTarget.serverId,
+        agentId: nextTarget.agentId,
+        kind: nextTarget.kind,
+        id: nextTarget.id,
+        seq: nextTarget.seq,
+        epoch: nextTarget.epoch,
+      },
+      navigateToAgent,
+    );
+  }, [nextTarget, onBeforeNavigate]);
   const headerActions = useMemo(
-    () => <SidebarExpandQuestionsButton onPress={openModal} />,
-    [openModal],
+    () => (
+      <>
+        {nextTarget ? (
+          <SidebarNextQuestionPill target={nextTarget} onPress={openNextQuestion} />
+        ) : null}
+        <SidebarExpandQuestionsButton onPress={openModal} />
+      </>
+    ),
+    [nextTarget, openNextQuestion, openModal],
   );
   if (count === 0 && !update) return null;
   return (
@@ -341,12 +504,18 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
             testID="global-open-questions-card"
           >
             {approvals.map((approval, index) => (
-              <ApprovalItem
+              <ArtifactLinkProvider
                 key={approval.key}
-                approval={approval}
-                first={index === 0}
-                onBeforeNavigate={onBeforeNavigate}
-              />
+                serverId={approval.serverId}
+                agentId={approval.agentId}
+                lazy
+              >
+                <ApprovalItem
+                  approval={approval}
+                  first={index === 0}
+                  onBeforeNavigate={onBeforeNavigate}
+                />
+              </ArtifactLinkProvider>
             ))}
             {threads.map((thread, index) => (
               <ThreadQuestionGroup
@@ -422,31 +591,33 @@ function ThreadQuestionGroup({
   );
   const origin = [thread.projectLabel, thread.hostLabel].filter(Boolean).join(" · ");
   return (
-    <View
-      style={!first && [taskCardStyles.separator, sectionDividerBleedStyle(bleed)]}
-      testID={`global-open-questions-thread-${thread.agentId}`}
-    >
-      {thread.questions.map((question, index) => (
-        <GlobalQuestion
-          key={question.id}
-          serverId={thread.serverId}
-          question={question}
-          tasks={thread.tasks}
-          first={index === 0}
-          canAnswer={canAnswer}
-          pending={pendingId === question.id}
-          onAnswer={answer}
-          canDismiss={canDismiss}
-          dismissing={dismissingId === question.id}
-          onDismiss={dismissSupported ? dismiss : undefined}
-          onShowTasks={showTasks}
-          forgeContext={thread.forgeContext}
-          threadTitle={thread.threadTitle}
-          origin={index === 0 ? origin : ""}
-          onOpen={openQuestion}
-        />
-      ))}
-    </View>
+    <ArtifactLinkProvider serverId={thread.serverId} agentId={thread.agentId} lazy>
+      <View
+        style={!first && [taskCardStyles.separator, sectionDividerBleedStyle(bleed)]}
+        testID={`global-open-questions-thread-${thread.agentId}`}
+      >
+        {thread.questions.map((question, index) => (
+          <GlobalQuestion
+            key={question.id}
+            serverId={thread.serverId}
+            question={question}
+            tasks={thread.tasks}
+            first={index === 0}
+            canAnswer={canAnswer}
+            pending={pendingId === question.id}
+            onAnswer={answer}
+            canDismiss={canDismiss}
+            dismissing={dismissingId === question.id}
+            onDismiss={dismissSupported ? dismiss : undefined}
+            onShowTasks={showTasks}
+            forgeContext={thread.forgeContext}
+            threadTitle={thread.threadTitle}
+            origin={index === 0 ? origin : ""}
+            onOpen={openQuestion}
+          />
+        ))}
+      </View>
+    </ArtifactLinkProvider>
   );
 }
 
@@ -515,6 +686,27 @@ function QuestionContext({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  nextQuestionPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    height: 22,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.full,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface2,
+    flexShrink: 0,
+  },
+  nextQuestionPillHoverable: hoverStyle({
+    borderColor: theme.colors.borderAccent,
+    backgroundColor: theme.colors.surface3,
+  }),
+  nextQuestionPillText: {
+    color: theme.colors.foreground,
+    fontSize: 11,
+    fontWeight: theme.fontWeight.medium,
+  },
   trailingUpdate: { flexShrink: 0 },
   origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   originText: { flex: 1, minWidth: 0 },

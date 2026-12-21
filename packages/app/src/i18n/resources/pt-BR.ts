@@ -2903,6 +2903,11 @@ export const ptBR: TranslationResources = {
     reload: "Recarregar",
   },
   buildQueue: {
+    emptyTitle: "Nada está sendo compilado",
+    emptyDetail:
+      "Quando uma conversa inicia um build ou teste, ele aparece aqui enquanto roda ou espera a vez.",
+    goBack: "Voltar",
+    fullPage: "Abrir a fila de build em página inteira",
     counts: "{{running}} em execução · {{waiting}} aguardando",
     holdsUp: "segura {{n}} conversas",
     holdsUpOne: "segura 1 conversa",
