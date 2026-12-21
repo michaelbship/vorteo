@@ -16,7 +16,7 @@ const AGENT_HISTORY_PAGE_LIMIT = 200;
 const AGENT_HISTORY_SORT: NonNullable<FetchAgentHistoryOptions["sort"]> = [
   { key: "updated_at", direction: "desc" },
 ];
-const AGENT_HISTORY_ALL_HOSTS_FAILED_MESSAGE = "No connected hosts could load agent history";
+const AGENT_HISTORY_ALL_HOSTS_FAILED_MESSAGE = "No connected hosts could load thread history";
 
 export interface AgentHistoryResult {
   agents: AggregatedAgent[];

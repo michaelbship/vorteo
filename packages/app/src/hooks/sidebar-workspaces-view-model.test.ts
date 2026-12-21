@@ -1009,6 +1009,11 @@ describe("deriveProjectStatusBucket", () => {
             workspaces: [projectWorkspace("ws-1", "done")],
             agents: [
               agent({
+                id: "a1",
+                workspaceId: "ws-1",
+                status: "idle",
+              }),
+              agent({
                 id: "archived",
                 workspaceId: "ws-1",
                 status: "running",
@@ -1025,6 +1030,52 @@ describe("deriveProjectStatusBucket", () => {
         },
       }),
     ).toBe("done");
+  });
+
+  it("treats a running child whose parent is missing or archived as a root agent", () => {
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "done")],
+            agents: [
+              agent({
+                id: "archived-parent",
+                workspaceId: "ws-1",
+                status: "idle",
+                archivedAt: new Date(2_000),
+              }),
+              agent({
+                id: "orphan-subagent",
+                workspaceId: "ws-1",
+                status: "running",
+                parentAgentId: "archived-parent",
+              }),
+            ],
+          }),
+        },
+      }),
+    ).toBe("running");
+
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "done")],
+            agents: [
+              agent({
+                id: "missing-parent-subagent",
+                workspaceId: "ws-1",
+                status: "running",
+                parentAgentId: "missing-parent",
+              }),
+            ],
+          }),
+        },
+      }),
+    ).toBe("running");
   });
 
   it("ignores agents belonging to workspaces outside the project", () => {

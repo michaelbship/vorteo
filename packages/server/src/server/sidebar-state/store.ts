@@ -9,9 +9,369 @@ import {
   type SidebarStateChange,
   type SidebarStateSnapshot,
 } from "@getpaseo/protocol/sidebar-state";
+import { normalizeSidebarFolders } from "@getpaseo/protocol/sidebar-folders";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 import { toLogicalProjectKey, type ProjectsFolderConfig } from "../projects-folder.js";
+import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../workspace-registry.js";
 import { rewriteSidebarStateProjectKeys } from "./projects-folder-keys.js";
+
+const GROUP_PREFIXES = ["standing:", "factory:"] as const;
+const PROJECT_CONTAINER_PREFIX = "project:";
+
+export interface SidebarStateReconcileInput {
+  serverId: string;
+  projects: readonly PersistedProjectRecord[];
+  workspaces: readonly PersistedWorkspaceRecord[];
+}
+
+function parseLegacyPlacementTuple(key: string): [string, string] | null {
+  if (!key.startsWith("[") || !key.endsWith("]")) return null;
+  try {
+    const parsed: unknown = JSON.parse(key);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "string"
+    ) {
+      return [parsed[0], parsed[1]];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function parseLocalWorkspaceId(key: string, serverId: string): string | null {
+  const prefix = `${serverId}:`;
+  return key.startsWith(prefix) ? key.slice(prefix.length) : null;
+}
+
+function compactTrueFlags(flags: Record<string, boolean>): Record<string, boolean> {
+  const compact: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(flags)) {
+    if (value) compact[key] = true;
+  }
+  return compact;
+}
+
+function stripGroupPrefix(key: string): string | null {
+  for (const prefix of GROUP_PREFIXES) {
+    if (key.startsWith(prefix)) return key.slice(prefix.length);
+  }
+  return null;
+}
+
+interface RegistryHygieneIndex {
+  serverId: string;
+  activeProjectKeys: Set<string>;
+  activeProjectKeyById: Map<string, string>;
+  activeWorkspaceIds: Set<string>;
+  pinnedWorkspaceIds: Set<string>;
+}
+
+function buildRegistryHygieneIndex(input: SidebarStateReconcileInput): RegistryHygieneIndex {
+  const { serverId, projects, workspaces } = input;
+  const activeProjectKeys = new Set<string>();
+  const activeProjectKeyById = new Map<string, string>();
+
+  for (const project of projects) {
+    if (project.archivedAt) continue;
+    if (project.projectKey) {
+      activeProjectKeys.add(project.projectKey);
+      activeProjectKeyById.set(project.projectId, project.projectKey);
+    }
+    if (project.systemProject) {
+      activeProjectKeys.add(`system:${serverId}`);
+    }
+  }
+
+  const activeWorkspaceIds = new Set<string>();
+  const pinnedWorkspaceIds = new Set<string>();
+  for (const workspace of workspaces) {
+    if (workspace.archivedAt) continue;
+    activeWorkspaceIds.add(workspace.workspaceId);
+    if (workspace.pinnedAt) pinnedWorkspaceIds.add(workspace.workspaceId);
+  }
+
+  return {
+    serverId,
+    activeProjectKeys,
+    activeProjectKeyById,
+    activeWorkspaceIds,
+    pinnedWorkspaceIds,
+  };
+}
+
+function isRemoteWorkspaceEntry(entry: string, serverId: string): boolean {
+  return !entry.startsWith("folder:") && parseLocalWorkspaceId(entry, serverId) === null;
+}
+
+function projectFoldersHaveRemoteWorkspace(
+  state: SidebarState,
+  serverId: string,
+  projectKey: string,
+): boolean {
+  if (!state.sidebarFolders) return false;
+  const folderIds = new Set<string>();
+  for (const [folderId, folder] of Object.entries(state.sidebarFolders)) {
+    if (folder.scope.kind === "project" && folder.scope.projectKey === projectKey) {
+      folderIds.add(folderId);
+    }
+  }
+  if (folderIds.size === 0) return false;
+  for (const folderId of folderIds) {
+    const entries = state.childOrder?.[`folder:${folderId}`];
+    if (entries?.some((entry) => isRemoteWorkspaceEntry(entry, serverId))) return true;
+  }
+  if (!state.itemFolder) return false;
+  for (const [itemKey, folderId] of Object.entries(state.itemFolder)) {
+    if (folderIds.has(folderId) && isRemoteWorkspaceEntry(itemKey, serverId)) return true;
+  }
+  return false;
+}
+
+function hasRemoteWorkspaceEntries(
+  state: SidebarState,
+  serverId: string,
+  projectKey: string,
+): boolean {
+  if (
+    state.workspaceOrderByProject[projectKey]?.some((entry) =>
+      isRemoteWorkspaceEntry(entry, serverId),
+    )
+  ) {
+    return true;
+  }
+  if (
+    state.childOrder?.[`${PROJECT_CONTAINER_PREFIX}${projectKey}`]?.some((entry) =>
+      isRemoteWorkspaceEntry(entry, serverId),
+    )
+  ) {
+    return true;
+  }
+  return projectFoldersHaveRemoteWorkspace(state, serverId, projectKey);
+}
+
+function mergeUniqueStrings(primary: readonly string[], secondary: readonly string[]): string[] {
+  const seen = new Set(primary);
+  const merged = [...primary];
+  for (const entry of secondary) {
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    merged.push(entry);
+  }
+  return merged;
+}
+
+function mergeMappedListRecord(
+  original: Record<string, string[]>,
+  rewritten: Record<string, string[]>,
+  mapKey: (key: string) => string,
+): Record<string, string[]> {
+  const merged: Record<string, string[]> = { ...rewritten };
+  for (const [key, entries] of Object.entries(original)) {
+    const mapped = mapKey(key);
+    if (mapped === key) continue;
+    const existing = merged[mapped];
+    merged[mapped] = existing ? mergeUniqueStrings(existing, entries) : [...entries];
+  }
+  return merged;
+}
+
+interface SidebarHygienePredicates {
+  isStaleLocalProjectKey: (key: string) => boolean;
+  isStaleLocalWorkspaceKey: (key: string) => boolean;
+  isKeptPinnedWorkspaceKey: (key: string) => boolean;
+}
+
+function createSidebarHygienePredicates(
+  state: SidebarState,
+  index: RegistryHygieneIndex,
+): SidebarHygienePredicates {
+  const localHostPrefix = `host:${index.serverId}:`;
+  const localSystemKey = `system:${index.serverId}`;
+
+  const isStaleLocalProjectKey = (key: string): boolean => {
+    const tuple = parseLegacyPlacementTuple(key);
+    if (tuple) {
+      return (
+        tuple[0] === index.serverId &&
+        !index.activeProjectKeyById.has(tuple[1]) &&
+        !hasRemoteWorkspaceEntries(state, index.serverId, key)
+      );
+    }
+    if (key.startsWith(localHostPrefix)) {
+      return (
+        !index.activeProjectKeys.has(key) && !hasRemoteWorkspaceEntries(state, index.serverId, key)
+      );
+    }
+    if (key === localSystemKey) {
+      return !index.activeProjectKeys.has(key);
+    }
+    // Never prune remote:* or foreign host:* project-level keys from one host's local projects.json:
+    // the same repo may still be active on Dev or another paired host.
+    return false;
+  };
+
+  const isStaleLocalWorkspaceKey = (key: string): boolean => {
+    const workspaceId = parseLocalWorkspaceId(key, index.serverId);
+    return workspaceId !== null && !index.activeWorkspaceIds.has(workspaceId);
+  };
+
+  const isKeptPinnedWorkspaceKey = (key: string): boolean => {
+    const workspaceId = parseLocalWorkspaceId(key, index.serverId);
+    return workspaceId === null || index.pinnedWorkspaceIds.has(workspaceId);
+  };
+
+  return { isStaleLocalProjectKey, isStaleLocalWorkspaceKey, isKeptPinnedWorkspaceKey };
+}
+
+function pruneFolderFields(
+  migrated: SidebarState,
+  predicates: SidebarHygienePredicates,
+): Pick<SidebarState, "sidebarFolders" | "itemFolder" | "childOrder" | "collapsedFolders"> {
+  const result: Pick<
+    SidebarState,
+    "sidebarFolders" | "itemFolder" | "childOrder" | "collapsedFolders"
+  > = {};
+
+  if (migrated.sidebarFolders) {
+    const keptFolders: NonNullable<SidebarState["sidebarFolders"]> = {};
+    for (const [folderId, folder] of Object.entries(migrated.sidebarFolders)) {
+      const isStaleProjectFolder =
+        folder.scope.kind === "project" &&
+        predicates.isStaleLocalProjectKey(folder.scope.projectKey);
+      if (!isStaleProjectFolder) keptFolders[folderId] = folder;
+    }
+    result.sidebarFolders = keptFolders;
+  }
+
+  if (migrated.itemFolder) {
+    const keptItemFolder: NonNullable<SidebarState["itemFolder"]> = {};
+    for (const [itemKey, folderId] of Object.entries(migrated.itemFolder)) {
+      if (
+        predicates.isStaleLocalProjectKey(itemKey) ||
+        predicates.isStaleLocalWorkspaceKey(itemKey)
+      ) {
+        continue;
+      }
+      if (result.sidebarFolders && !(folderId in result.sidebarFolders)) continue;
+      keptItemFolder[itemKey] = folderId;
+    }
+    result.itemFolder = keptItemFolder;
+  }
+
+  if (migrated.childOrder) {
+    const keptChildOrder: NonNullable<SidebarState["childOrder"]> = {};
+    for (const [containerKey, entries] of Object.entries(migrated.childOrder)) {
+      if (containerKey.startsWith(PROJECT_CONTAINER_PREFIX)) {
+        const projectKey = containerKey.slice(PROJECT_CONTAINER_PREFIX.length);
+        if (predicates.isStaleLocalProjectKey(projectKey)) continue;
+        keptChildOrder[containerKey] = entries.filter(
+          (entry) => !predicates.isStaleLocalWorkspaceKey(entry),
+        );
+        continue;
+      }
+      keptChildOrder[containerKey] = entries.filter(
+        (entry) =>
+          !predicates.isStaleLocalProjectKey(entry) && !predicates.isStaleLocalWorkspaceKey(entry),
+      );
+    }
+    result.childOrder = keptChildOrder;
+  }
+
+  if (migrated.collapsedFolders) {
+    result.collapsedFolders = compactTrueFlags(migrated.collapsedFolders);
+  }
+
+  return result;
+}
+
+function pruneCollapsedMaps(
+  migrated: SidebarState,
+  predicates: SidebarHygienePredicates,
+): Pick<SidebarState, "collapsedProjects" | "collapsedWorkspaceGroups"> {
+  const collapsedProjects: Record<string, boolean> = {};
+  for (const [projectKey, collapsed] of Object.entries(migrated.collapsedProjects)) {
+    if (collapsed && !predicates.isStaleLocalProjectKey(projectKey)) {
+      collapsedProjects[projectKey] = true;
+    }
+  }
+
+  const collapsedWorkspaceGroups: Record<string, boolean> = {};
+  for (const [groupKey, collapsed] of Object.entries(migrated.collapsedWorkspaceGroups)) {
+    if (!collapsed) continue;
+    const innerProjectKey = stripGroupPrefix(groupKey);
+    if (!innerProjectKey || !predicates.isStaleLocalProjectKey(innerProjectKey)) {
+      collapsedWorkspaceGroups[groupKey] = true;
+    }
+  }
+
+  return { collapsedProjects, collapsedWorkspaceGroups };
+}
+
+function reconcileSidebarStateWithRegistries(
+  state: SidebarState,
+  input: SidebarStateReconcileInput,
+): SidebarState {
+  const index = buildRegistryHygieneIndex(input);
+
+  // Rewrite legacy ["serverId","projectId"] placement tuples for active local projects,
+  // preserving unique workspace entries when both canonical and tuple keys already exist.
+  const mapLegacyTuple = (key: string): string => {
+    const tuple = parseLegacyPlacementTuple(key);
+    if (!tuple || tuple[0] !== index.serverId) return key;
+    return index.activeProjectKeyById.get(tuple[1]) ?? key;
+  };
+  const rewritten = rewriteSidebarStateProjectKeys(state, mapLegacyTuple) ?? state;
+  const migrated: SidebarState = {
+    ...rewritten,
+    workspaceOrderByProject: mergeMappedListRecord(
+      state.workspaceOrderByProject,
+      rewritten.workspaceOrderByProject,
+      mapLegacyTuple,
+    ),
+    ...(state.childOrder && rewritten.childOrder
+      ? {
+          childOrder: mergeMappedListRecord(state.childOrder, rewritten.childOrder, (key) =>
+            key.startsWith(PROJECT_CONTAINER_PREFIX)
+              ? `${PROJECT_CONTAINER_PREFIX}${mapLegacyTuple(key.slice(PROJECT_CONTAINER_PREFIX.length))}`
+              : key,
+          ),
+        }
+      : {}),
+  };
+
+  const predicates = createSidebarHygienePredicates(migrated, index);
+  const workspaceOrderByProject: Record<string, string[]> = {};
+  for (const [projectKey, entries] of Object.entries(migrated.workspaceOrderByProject)) {
+    if (predicates.isStaleLocalProjectKey(projectKey)) continue;
+    workspaceOrderByProject[projectKey] = entries.filter(
+      (entry) => !predicates.isStaleLocalWorkspaceKey(entry),
+    );
+  }
+
+  const next: SidebarState = {
+    ...migrated,
+    projectOrder: migrated.projectOrder.filter((key) => !predicates.isStaleLocalProjectKey(key)),
+    pinnedWorkspaceOrder: migrated.pinnedWorkspaceOrder.filter(predicates.isKeptPinnedWorkspaceKey),
+    workspaceOrderByProject,
+    ...pruneCollapsedMaps(migrated, predicates),
+    projectFilters: migrated.projectFilters.filter(
+      (key) => !predicates.isStaleLocalProjectKey(key),
+    ),
+    ...pruneFolderFields(migrated, predicates),
+  };
+
+  const parsed = SidebarStateSchema.parse(next);
+  const hasFolderFields = Boolean(
+    parsed.sidebarFolders || parsed.itemFolder || parsed.childOrder || parsed.collapsedFolders,
+  );
+  return hasFolderFields
+    ? normalizeSidebarFolders({ previous: migrated, patch: {}, next: parsed })
+    : parsed;
+}
 
 export interface SidebarStateChangedSnapshot {
   revision: number;
@@ -126,6 +486,37 @@ export class SidebarStateStore {
     const next = { revision: previous.revision + 1, state };
     await writeJsonFileAtomic(this.file, next);
     this.notifyChanged(next);
+    return next;
+  }
+
+  /**
+   * Migrates legacy placement-tuple project keys, prunes deleted projects and archived or
+   * unpinned local workspaces, and strips explicit false entries from collapsed flag maps.
+   * Writes a timestamped backup and increments revision only when state changes.
+   */
+  reconcileWithRegistries(input: SidebarStateReconcileInput): Promise<SidebarStateSnapshot> {
+    const operation = this.pending.then(() => this.commitReconcileWithRegistries(input));
+    this.pending = operation.catch(() => undefined);
+    return operation;
+  }
+
+  private async commitReconcileWithRegistries(
+    input: SidebarStateReconcileInput,
+  ): Promise<SidebarStateSnapshot> {
+    const previous = await this.load();
+    if (!previous.state) return previous;
+    const cleaned = reconcileSidebarStateWithRegistries(previous.state, input);
+    if (JSON.stringify(cleaned) === JSON.stringify(previous.state)) return previous;
+    const stamp = (this.options.now?.() ?? new Date()).toISOString().replace(/[:.]/gu, "-");
+    const backup = `${this.file}.before-hygiene-${stamp}`;
+    await copyFile(this.file, backup);
+    const next = { revision: previous.revision + 1, state: cleaned };
+    await writeJsonFileAtomic(this.file, next);
+    this.notifyChanged(next);
+    this.options.logger?.info(
+      { backup, revision: next.revision },
+      "Reconciled sidebar state against active project and workspace registries",
+    );
     return next;
   }
 

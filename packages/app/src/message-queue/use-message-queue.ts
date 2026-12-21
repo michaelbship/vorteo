@@ -100,7 +100,7 @@ export function useMessageQueue(serverId: string, agentId: string) {
   const mutation = useMutation({
     mutationFn: async (action: QueueAction) => {
       if (!enabled || archived)
-        throw new Error("Connect to the host and restore the task to change its queue.");
+        throw new Error("Connect to the host and restore the thread to change its queue.");
       const immediate = action.kind === "send_now";
       if (immediate && (sendingNow.current || !immediateAllowed))
         throw new Error("Wait for the current queue operation before sending another message now.");

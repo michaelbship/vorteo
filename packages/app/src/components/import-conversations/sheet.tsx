@@ -22,6 +22,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { FoundStep, OtherComputer } from "@/components/import-conversations/found-step";
 import { filterImportableConversationHosts } from "@/components/import-conversations/host-filter";
+import { FolderImportSheet } from "@/components/import-conversations/folder-sheet";
 import { ChooseStep } from "@/components/import-conversations/choose-step";
 import { CheckStep, WhatToKnow } from "@/components/import-conversations/check-step";
 import { RunStep } from "@/components/import-conversations/done-step";
@@ -97,6 +98,8 @@ export interface ImportConversationsSheetProps {
   onClose: () => void;
   /** Opens a thread the import created, in its own project; resolves false if it could not. */
   onOpenThread: (thread: { id: string; cwd: string }) => Promise<boolean>;
+  /** The full client, for bringing in a folder named on the host where it supports that. */
+  folderClient?: DaemonClient | null;
 }
 
 function FlowFooter({
@@ -651,7 +654,9 @@ export function ImportConversationsSheet({
   serverId,
   onClose,
   onOpenThread,
+  folderClient,
 }: ImportConversationsSheetProps) {
+  const [folderOpen, setFolderOpen] = useState(false);
   const isCompact = useIsCompactFormFactor();
   const queryClient = useQueryClient();
   const connected = useHostRuntimeIsConnected(serverId ?? "");
@@ -800,10 +805,12 @@ export function ImportConversationsSheet({
     () => dispatch({ type: "sideSheet", sheet: "what-to-know" }),
     [],
   );
-  const handleOpenOtherComputer = useCallback(
-    () => dispatch({ type: "sideSheet", sheet: "other-computer" }),
-    [],
-  );
+  // A host that reads a named folder offers that; otherwise the note that this is not built yet.
+  const handleOpenOtherComputer = useCallback(() => {
+    if (folderClient?.supportsHostConversationSources()) setFolderOpen(true);
+    else dispatch({ type: "sideSheet", sheet: "other-computer" });
+  }, [folderClient]);
+  const handleCloseFolder = useCallback(() => setFolderOpen(false), []);
   const handleCloseSideSheet = useCallback(() => dispatch({ type: "sideSheet", sheet: null }), []);
   const refetchFound = found.found.refetch;
   const handleRetryFind = useCallback(() => void refetchFound(), [refetchFound]);
@@ -942,6 +949,11 @@ export function ImportConversationsSheet({
         ) : null}
       </AdaptiveModalSheet>
       <SideSheet visible={visible} sheet={state.sideSheet} onClose={handleCloseSideSheet} />
+      <FolderImportSheet
+        visible={visible && folderOpen}
+        client={folderClient}
+        onClose={handleCloseFolder}
+      />
     </>
   );
 }

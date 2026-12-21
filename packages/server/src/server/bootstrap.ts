@@ -12,7 +12,8 @@ import { collectDashboardSources } from "./dashboard-sources.js";
 import { createNewsletterAudienceCollector } from "./dashboard-newsletter-audience.js";
 import { createDashboardIntervalUsage } from "./dashboard-usage.js";
 import { loadPersistedConfig } from "./persisted-config.js";
-import { RestartHoldError } from "./agent/restart-hold.js";
+import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
+import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
@@ -49,6 +50,7 @@ import {
   assertWorkspaceArchiveAllowed,
 } from "./workspace-lifecycle/policy.js";
 import { assertWorkspaceUnprotected } from "./workspace-lifecycle/policy.js";
+import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
 import {
@@ -307,6 +309,8 @@ import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
   archiveByScope,
   archivePersistedWorkspaceRecord,
+  archiveWorkspaceContents,
+  cleanupArchivedWorkspacePreviews,
   killTerminalsForWorkspace,
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
@@ -1392,6 +1396,7 @@ export async function createPaseoDaemon(
     { assertArchiveAllowed },
   );
   workspaceRegistry = archiveWorkspaceRegistry;
+  const workspaceLock = createWorkspaceLifecycleLock();
   const workspaceLabelService = createWorkspaceLabelService({
     paseoHome: config.paseoHome,
     workspaceRegistry,
@@ -1465,6 +1470,7 @@ export async function createPaseoDaemon(
     workspaceRegistry,
     workspaceGitService,
     isDirectory: async (target) => (await stat(target).catch(() => null))?.isDirectory() ?? false,
+    workspaceLock,
     logger,
   });
   const { connector: sessionHostConnector, routing: sessionHostRouting } =
@@ -1516,6 +1522,8 @@ export async function createPaseoDaemon(
     getSharedProviderConfig: () => daemonConfigStore.get(),
     isProviderOutOfUse: (provider) => providersOutOfUse().includes(provider),
     assertWorkspaceArchiveAllowed: assertArchiveAllowed,
+    workspaceLookup: (workspaceId) => workspaceRegistry.get(workspaceId),
+    workspaceLock,
     assertThreadArchiveAllowed: async ({ workspaceId, agentId, running }) => {
       const workspace = await archiveWorkspaceRegistry.get(workspaceId);
       // Only a Vorteo System workspace narrows to per-thread rules; every other
@@ -1542,6 +1550,16 @@ export async function createPaseoDaemon(
     holdProviderStart: (provider) => accountSessionHooks.holdProviderStart(provider),
     logger,
   });
+  agentManager.setProseQuestionExtractor(
+    createProseQuestionExtractor({
+      // Off by default (opt-in) unless the daemon config sets `questionExtraction.enabled` to true.
+      isEnabled: () => daemonConfigStore.get().questionExtraction?.enabled === true,
+      agentManager,
+      providerSnapshotManager,
+      readDaemonConfig: () => daemonConfigStore.get(),
+      logger,
+    }),
+  );
   const syncPluginProviders = () => {
     agentManager.updateProviderRegistry(
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
@@ -1702,7 +1720,6 @@ export async function createPaseoDaemon(
     },
     report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
   });
-  await restartRecovery.prepareStartup();
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapWorkspaceRegistries({
     serverId,
@@ -1714,6 +1731,9 @@ export async function createPaseoDaemon(
     workspaceGitService,
     logger,
   });
+  // Run startup recovery preparation AFTER workspace registries are initialized and orphaned
+  // workspace agents have been reconciled so running/open-question orphans are inspected intact.
+  await restartRecovery.prepareStartup();
   // Settles with the environment once the System project exists; never, when it is off.
   let resolveSystemSeeded: (environment: SystemEnvironment) => void = () => {};
   const systemSeeded = new Promise<SystemEnvironment>((resolve) => {
@@ -1785,8 +1805,32 @@ export async function createPaseoDaemon(
     workspaceRegistry,
     logger,
     workspaceGitService,
+    workspaceLock,
     onProjectUpdate: (update) => wsServer?.publishProjectUpdate(update),
-    onWorkspaceArchived: teardownArchivedWorkspaceRuntime,
+    beforeWorkspaceArchived: async (workspaceId) => {
+      await assertArchiveAllowed(workspaceId);
+      await archiveWorkspaceContents(
+        {
+          agentManager,
+          agentStorage,
+          killTerminalsForWorkspace: (id) =>
+            killTerminalsForWorkspace({ terminalManager, sessionLogger: logger }, id),
+          sessionLogger: logger,
+        },
+        workspaceId,
+      );
+    },
+    onWorkspaceArchived: async (workspaceId) => {
+      teardownArchivedWorkspaceRuntime(workspaceId);
+      await cleanupArchivedWorkspacePreviews(
+        {
+          agentManager,
+          sessionLogger: logger,
+        },
+        [workspaceId],
+        `reconcile-${workspaceId}`,
+      );
+    },
     onWorkspacesChanged: async (workspaceIds) => {
       await fanOutReconciledWorkspaceUpdates({
         sessions: wsServer?.listSessions() ?? [],
@@ -1933,6 +1977,7 @@ export async function createPaseoDaemon(
     markWorkspaceArchiving: markWorkspaceArchivingExternal,
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
+    workspaceLock,
   });
 
   const createPaseoWorktreeForTools = async (
@@ -2026,6 +2071,7 @@ export async function createPaseoDaemon(
     providerSnapshotManager,
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
+    getWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
   };
   const accountOrderTurns: AccountOrderTurnOptions = {
     store: accountOrderStore,
@@ -2158,6 +2204,7 @@ export async function createPaseoDaemon(
         stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
         assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
           assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
+        workspaceLock,
         sessionLogger: logger,
       },
       { scope: { kind: "workspace", workspaceId }, requestId },
@@ -2183,6 +2230,7 @@ export async function createPaseoDaemon(
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     killTerminalsForWorkspace: (workspaceId) =>
       killTerminalsForWorkspace({ terminalManager, sessionLogger: logger }, workspaceId),
+    workspaceLock,
     logger,
   });
   const hubRelationships = new HubRelationshipController({
@@ -2287,6 +2335,7 @@ export async function createPaseoDaemon(
         stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
         assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
           assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
+        workspaceLock,
         sessionLogger: logger,
       },
       {
@@ -2857,6 +2906,18 @@ export async function createPaseoDaemon(
         agentManager.getAgent(agentId)?.config.quotaPausedAt ??
         (await agentStorage.get(agentId))?.config?.quotaPausedAt,
       ),
+    refuseReportToHeldCaller: async (agentId, worker) => {
+      const held =
+        agentManager.getAgent(agentId)?.config.importHold ??
+        (await agentStorage.get(agentId))?.config?.importHold;
+      if (!held) return false;
+      await agentManager
+        .noteHeldRefusal(agentId, { kind: "worker", id: worker.id, from: worker.title })
+        .catch((error: unknown) => {
+          logger.warn({ err: error, agentId }, "A held thread's refusal was not counted");
+        });
+      return true;
+    },
     ...createFinishObservation({
       agentManager,
       agentStorage,
@@ -2925,6 +2986,7 @@ export async function createPaseoDaemon(
     listActiveWorkspaces: listActiveWorkspacesExternal,
     listRetainedFactoryWorkspaces: listRetainedFactoryWorkspacesExternal,
     archiveWorkspaceRecord: archiveWorkspaceRecordExternal,
+    workspaceLock,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,
     projectRegistry,
@@ -3215,6 +3277,7 @@ export async function createPaseoDaemon(
               {
                 coordinatorBootstrap,
                 ownerCommandLedger,
+                workspaceLock,
                 maintenanceRestart: config.maintenanceRestart,
                 getAllowedOrigins: () => allowedOrigins,
                 getHostnames: () => configuredHostnames,
@@ -3296,11 +3359,69 @@ export async function createPaseoDaemon(
             providerSnapshotManager.settlePluginProviders();
             restartRecovery.resumePending();
             await finishSubscriptions.start();
+            agentManager.setQuestionEscalationNotifier((notification) => {
+              if (!wsServer) return;
+              const receipt = wsServer.agentMessages.enqueue({
+                recipientId: notification.recipientId,
+                messageId: notification.messageId,
+                source: {
+                  kind: "agent-notification",
+                  agentId: notification.sourceAgentId,
+                  event: "permission-required",
+                  ...(notification.sourceAgentTitle
+                    ? { title: notification.sourceAgentTitle }
+                    : {}),
+                },
+                prompt: notification.text,
+                activeTurnBehavior: "steer",
+                unarchive: false,
+                replayedAfterRestart: true,
+                onDispatch: () => {
+                  agentManager.markSupervisorQuestionDispatched(
+                    notification.sourceAgentId,
+                    notification.questionId,
+                    notification.recipientId,
+                  );
+                },
+              });
+              receipt.dispatched.catch((error) => {
+                logger.warn(
+                  {
+                    err: error,
+                    recipientId: notification.recipientId,
+                    messageId: notification.messageId,
+                  },
+                  "Supervisor question notification dispatch failed",
+                );
+                if (!isRestartHoldError(error)) {
+                  void agentManager
+                    .handleSupervisorNotificationFailure(
+                      notification.sourceAgentId,
+                      notification.questionId,
+                      notification.recipientId,
+                    )
+                    .catch((escalationError) => {
+                      logger.warn(
+                        {
+                          err: escalationError,
+                          recipientId: notification.recipientId,
+                          questionId: notification.questionId,
+                        },
+                        "Auto-promotion after supervisor notification failure failed",
+                      );
+                    });
+                }
+              });
+            });
+            await agentManager.restoreQuestionEscalationTimers();
             startingLeanOwnerBridge = openLeanOwnerBridge();
             await startingLeanOwnerBridge;
             leanFactory?.activate();
             checklistMonitoring = true;
             checklistWakes.start();
+            await wsServer.reconcileSidebarState().catch((error: unknown) => {
+              logger.warn({ err: error }, "Sidebar state startup reconciliation failed");
+            });
             wsServer.beginAcceptingConnections();
             void projectFactoryService
               ?.start()

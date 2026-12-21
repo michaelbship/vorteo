@@ -353,6 +353,32 @@ describe("workspace registries", () => {
     });
   });
 
+  test("archiving a pinned workspace clears pinnedAt to null", async () => {
+    const pinnedRecord = createPersistedWorkspaceRecord({
+      workspaceId: "wks_pinned_archive",
+      projectId: "project",
+      cwd: tmpDir,
+      kind: "directory",
+      displayName: "Pinned workspace",
+      createdAt: "2026-10-06T00:00:00.000Z",
+      updatedAt: "2026-10-06T00:00:00.000Z",
+    });
+    await workspaceRegistry.upsert({
+      ...pinnedRecord,
+      pinnedAt: "2026-10-07T00:00:00.000Z",
+    });
+
+    const archived = await workspaceRegistry.archive(
+      pinnedRecord.workspaceId,
+      "2026-10-08T00:00:00.000Z",
+    );
+    expect(archived).toBe(true);
+    expect(await workspaceRegistry.get(pinnedRecord.workspaceId)).toMatchObject({
+      archivedAt: "2026-10-08T00:00:00.000Z",
+      pinnedAt: null,
+    });
+  });
+
   test("creates, updates, archives, deletes, and lists project records", async () => {
     await projectRegistry.initialize();
     await projectRegistry.upsert(

@@ -36,21 +36,31 @@ export function readLocalSidebar(): SidebarState {
   };
 }
 
+function compactTrueFlags(flags: Record<string, boolean>): Record<string, boolean> {
+  const compact: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(flags)) {
+    if (value) compact[key] = true;
+  }
+  return compact;
+}
+
 /** Hosts without folder support, and states written before folders existed, omit these fields. */
 function withFolderDefaults(state: SidebarState): SidebarState {
   return {
     ...state,
+    collapsedProjects: compactTrueFlags(state.collapsedProjects),
+    collapsedWorkspaceGroups: compactTrueFlags(state.collapsedWorkspaceGroups),
     sidebarFolders: state.sidebarFolders ?? {},
     itemFolder: state.itemFolder ?? {},
     childOrder: state.childOrder ?? {},
-    collapsedFolders: state.collapsedFolders ?? {},
+    collapsedFolders: compactTrueFlags(state.collapsedFolders ?? {}),
   };
 }
 
 export function applyLocalSidebar(remote: SidebarState): void {
   const state = withFolderDefaults(remote);
   // Avoid waking the retained sidebar on every unchanged poll.
-  if (JSON.stringify(readLocalSidebar()) === JSON.stringify(state)) return;
+  if (JSON.stringify(withFolderDefaults(readLocalSidebar())) === JSON.stringify(state)) return;
   useSidebarOrderStore.setState({
     projectOrder: state.projectOrder,
     pinnedWorkspaceOrder: state.pinnedWorkspaceOrder,

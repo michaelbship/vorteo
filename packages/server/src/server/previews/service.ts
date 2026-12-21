@@ -9,7 +9,13 @@ import type {
   PublishPreviewInput,
   RemoveArtifactInput,
 } from "@getpaseo/protocol/previews";
-import { PreviewError, previewScope, type PreviewStore, type PreviewsMoved } from "./store.js";
+import {
+  PreviewError,
+  previewScope,
+  type FrozenAnswerImage,
+  type PreviewStore,
+  type PreviewsMoved,
+} from "./store.js";
 
 type DescribeAgent = (agentId: string) => { title?: string | null; workspaceId?: string } | null;
 
@@ -169,6 +175,14 @@ export class PreviewsService {
     sourcePath: string,
   ): Promise<{ id: string; mimeType: string; sha256: string }> {
     return this.options.store.freezeQuestionMedia(sourcePath);
+  }
+
+  freezeQuestionAnswerImage(
+    bytes: Buffer,
+    declaredMimeType: string,
+    fileName: string,
+  ): Promise<FrozenAnswerImage> {
+    return this.options.store.freezeQuestionAnswerImage(bytes, declaredMimeType, fileName);
   }
 
   resolveQuestionMedia(

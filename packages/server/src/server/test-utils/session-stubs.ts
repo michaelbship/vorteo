@@ -71,8 +71,12 @@ export function asPushNotifications(
   return createStub<SessionOptions["pushNotifications"]>(stub);
 }
 
-export function asScheduleService(): SessionOptions["scheduleService"] {
-  return createStub<SessionOptions["scheduleService"]>({});
+export function asScheduleService(
+  stub: {
+    [K in keyof SessionOptions["scheduleService"]]?: unknown;
+  } = {},
+): SessionOptions["scheduleService"] {
+  return createStub<SessionOptions["scheduleService"]>(stub);
 }
 
 export function asCheckoutDiffManager(stub: {

@@ -5,9 +5,11 @@ import { expect, test } from "vitest";
 import {
   MAX_ACCEPT_LINES,
   visibleText,
+  collectGlobalOpenQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
   globalOpenQuestionCount,
+  selectNextGlobalQuestionTarget,
   type QuestionHostInput,
 } from "./global-model";
 
@@ -92,33 +94,54 @@ test("lists only open questions from active threads, labeled by project", () => 
   expect(globalOpenQuestionCount(threads)).toBe(2);
 });
 
-test("puts threads blocking the most tasks first, then the longest waiting", () => {
+test("orders threads and global open questions strictly FIFO (oldest asked first, never jumping for blocks)", () => {
   const threads = collectThreadQuestions([
     host("host", [
       {
         id: "recent",
-        title: "Recent",
+        title: "Oak St Kitchen Remodel",
         workspaceId: "w1",
         archivedAt: null,
-        questions: [question("r", { askedAt: "2026-10-19T10:00:00.000Z" })],
+        questions: [
+          question("r", {
+            question: "Tile grout colors",
+            askedAt: "2026-10-19T10:00:00.000Z",
+          }),
+        ],
       },
       {
         id: "blocking",
-        title: "Blocking",
-        workspaceId: "w1",
+        title: "Redwood Homes",
+        workspaceId: "w2",
         archivedAt: null,
-        questions: [question("b", { blocks: ["t1", "t2"], askedAt: "2026-10-20T10:00:00.000Z" })],
+        questions: [
+          question("b", {
+            question: "Countertop edge profile",
+            blocks: ["t1", "t2"],
+            askedAt: "2026-10-20T10:00:00.000Z",
+          }),
+        ],
       },
       {
         id: "waiting",
-        title: "Waiting",
+        title: "Cabinet measurements",
         workspaceId: "w1",
         archivedAt: null,
-        questions: [question("w", { askedAt: "2026-10-17T10:00:00.000Z" })],
+        questions: [
+          question("w", {
+            question: "Confirm island overhang clearance",
+            askedAt: "2026-10-17T10:00:00.000Z",
+          }),
+        ],
       },
     ]),
   ]);
-  expect(threads.map((thread) => thread.agentId)).toEqual(["blocking", "waiting", "recent"]);
+  expect(threads.map((thread) => thread.agentId)).toEqual(["waiting", "recent", "blocking"]);
+  expect(collectGlobalOpenQuestions(threads).map((entry) => entry.question.id)).toEqual([
+    "w",
+    "r",
+    "b",
+  ]);
 });
 
 test("names hosts only when questions come from more than one", () => {
@@ -337,4 +360,169 @@ test.each([
 ])("%s shows as visible escapes", (_label, command, shown) => {
   expect(visibleText(command)).toBe(shown);
   expect(MAX_ACCEPT_LINES).toBe(200);
+});
+
+test("clearQuestionHighlight clears answered question highlights without disturbing permissions or other threads", async () => {
+  const { openConversationTarget, useConversationTargetStore } =
+    await import("./conversation-target");
+  const navigate = () => undefined;
+
+  openConversationTarget(
+    { serverId: "host", agentId: "lead", kind: "question", id: "q-2", seq: 72, epoch: "e1" },
+    navigate,
+  );
+  // Different question id or different thread leaves the highlight intact.
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "lead", "q-1");
+  expect(useConversationTargetStore.getState().highlight?.id).toBe("q-2");
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "other-agent", "q-2");
+  expect(useConversationTargetStore.getState().highlight?.id).toBe("q-2");
+
+  // Matching question id clears both highlight and target.
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "lead", "q-2");
+  expect(useConversationTargetStore.getState().highlight).toBeNull();
+  expect(useConversationTargetStore.getState().target).toBeNull();
+
+  // Thread-wide clear clears question highlights on that thread, never permission highlights.
+  openConversationTarget(
+    { serverId: "host", agentId: "lead", kind: "permission", id: "perm-1", seq: null, epoch: null },
+    navigate,
+  );
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "lead");
+  expect(useConversationTargetStore.getState().highlight?.id).toBe("perm-1");
+
+  openConversationTarget(
+    { serverId: "host", agentId: "lead", kind: "question", id: "q-3", seq: 80, epoch: "e1" },
+    navigate,
+  );
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "lead");
+  expect(useConversationTargetStore.getState().highlight).toBeNull();
+  expect(useConversationTargetStore.getState().target).toBeNull();
+});
+
+// A thread may have several pending approvals, including ones without recorded positions.
+
+test("collectGlobalOpenQuestions interleaves multi-question threads strictly FIFO so newer questions never jump older ones", () => {
+  const threads = collectThreadQuestions([
+    host("host", [
+      {
+        id: "oak-kitchen",
+        title: "Oak St Kitchen Remodel",
+        workspaceId: "w1",
+        archivedAt: null,
+        // Intentionally provided newest-first with blocks on the newer question.
+        questions: [
+          question("q-new-blocking", {
+            question: "Countertop edge profile",
+            blocks: ["t-1", "t-2"],
+            askedAt: "2026-12-15T10:30:00.000Z",
+          }),
+          question("q-oldest", {
+            question: "Cabinet measurements",
+            askedAt: "2026-12-15T10:00:00.000Z",
+          }),
+        ],
+      },
+      {
+        id: "redwood-tile",
+        title: "Redwood Homes",
+        workspaceId: "w2",
+        archivedAt: null,
+        questions: [
+          question("q-middle", {
+            question: "Tile grout colors",
+            askedAt: "2026-12-15T10:05:00.000Z",
+          }),
+        ],
+      },
+    ]),
+  ]);
+
+  // Inside the thread, questions are sorted FIFO oldest-first.
+  expect(threads[0]?.questions.map((item) => item.id)).toEqual(["q-oldest", "q-new-blocking"]);
+
+  // Globally, q-new-blocking (10:30) stays queued behind q-middle (10:05).
+  expect(collectGlobalOpenQuestions(threads).map((entry) => entry.question.id)).toEqual([
+    "q-oldest",
+    "q-middle",
+    "q-new-blocking",
+  ]);
+});
+
+test("selectNextGlobalQuestionTarget picks the oldest FIFO open question first, or falls back to waiting approval", () => {
+  expect(selectNextGlobalQuestionTarget([], [])).toBeNull();
+
+  const threads = collectThreadQuestions([
+    host("host", [
+      {
+        id: "oak-kitchen",
+        title: "Oak St Kitchen Remodel",
+        workspaceId: "w1",
+        archivedAt: null,
+        questions: [
+          question("q-later", {
+            question: "Countertop edge profile",
+            askedAt: "2026-12-15T10:30:00.000Z",
+            askedSeq: 45,
+            askedEpoch: "ep-1",
+          }),
+        ],
+      },
+      {
+        id: "redwood-tile",
+        title: "Redwood Homes",
+        workspaceId: "w2",
+        archivedAt: null,
+        questions: [
+          question("q-first", {
+            question: "Tile grout colors",
+            askedAt: "2026-12-15T10:00:00.000Z",
+            askedSeq: 12,
+            askedEpoch: "ep-2",
+          }),
+        ],
+      },
+    ]),
+  ]);
+  const fifo = collectGlobalOpenQuestions(threads);
+  const approval = {
+    key: "host:oak-kitchen:perm-1",
+    serverId: "host",
+    agentId: "oak-kitchen",
+    threadTitle: "Oak St Kitchen Remodel",
+    projectLabel: "Vorteo · main",
+    modeLabel: "Bypass",
+    cwd: "/work",
+    request: {
+      id: "perm-1",
+      provider: "claude" as const,
+      kind: "tool" as const,
+      name: "Bash",
+      description: "Safety check stopped this command.",
+      metadata: { askedSeq: 88, askedEpoch: "ep-9" },
+    },
+  };
+
+  // Prefers the oldest-waiting FIFO open question when both questions and approvals exist.
+  expect(selectNextGlobalQuestionTarget(fifo, [approval])).toEqual({
+    kind: "question",
+    serverId: "host",
+    agentId: "redwood-tile",
+    id: "q-first",
+    seq: 12,
+    epoch: "ep-2",
+    threadTitle: "Redwood Homes",
+    summary: "Tile grout colors",
+  });
+
+  // Falls back to the first waiting thread approval when no open questions exist.
+  expect(selectNextGlobalQuestionTarget([], [approval])).toEqual({
+    kind: "permission",
+    serverId: "host",
+    agentId: "oak-kitchen",
+    id: "perm-1",
+    seq: 88,
+    epoch: "ep-9",
+    threadTitle: "Oak St Kitchen Remodel",
+    summary: "Safety check stopped this command.",
+  });
 });

@@ -810,6 +810,7 @@ export class FileBackedWorkspaceRegistry
       return [
         {
           ...existing,
+          pinnedAt: null,
           updatedAt: archivedAt,
           archivedAt,
           ...(context?.autoArchivedChangeRequestUrl

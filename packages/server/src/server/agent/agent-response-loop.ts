@@ -63,6 +63,17 @@ export class StructuredAgentFallbackError extends Error {
   }
 }
 
+/** A deadline-bound call must stop rather than fall back while its provider is still owned. */
+export class StructuredAgentCloseError extends Error {
+  constructor(
+    readonly agentId: string,
+    cause: unknown,
+  ) {
+    super("Structured generation stopped because provider cleanup failed.", { cause });
+    this.name = "StructuredAgentCloseError";
+  }
+}
+
 export interface StructuredAgentResponseOptions<T> {
   caller: AgentCaller;
   prompt: string;
@@ -80,6 +91,8 @@ export interface StructuredAgentGenerationOptions<T> {
   schema: z.ZodType<T> | JsonSchema;
   maxRetries?: number;
   schemaName?: string;
+  /** Cancels the run on abort and requires confirmed closure of the temporary agent. */
+  signal?: AbortSignal;
 }
 
 export interface StructuredAgentGenerationWithFallbackOptions<T> {
@@ -92,12 +105,19 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
     "provider" | "cwd" | "model" | "thinkingOptionId"
   >;
   persistSession?: boolean;
-  /** Run internal metadata calls without tools and with a minimal system prompt when supported. */
-  lean?: boolean;
   maxRetries?: number;
   schemaName?: string;
   logger?: StructuredGenerationLogger;
   runner?: <TResult>(options: StructuredAgentGenerationOptions<TResult>) => Promise<TResult>;
+  /**
+   * Runs an internal call on a Claude account without tools, project instructions or Claude
+   * Code's system prompt. Only for calls whose prompt carries all their source material.
+   */
+  lean?: boolean;
+  /** Aborting cancels the current provider run and tries no further providers. */
+  signal?: AbortSignal;
+  /** Told which candidate wrote the response, so callers can say who wrote it. */
+  onSucceeded?: (candidate: StructuredGenerationProvider) => void;
 }
 
 // Re-export from the legacy module path so existing server consumers keep working.
@@ -124,7 +144,8 @@ function leanMetadataConfig(
   if (options.lean !== true || overrides?.internal !== true) return {};
   if (!manager.supportsToolLessLaunch(provider)) return {};
   return {
-    toolAccess: "none",
+    ...(strictRepositoryIsolation() ? { toolAccess: "none" as const } : {}),
+    leanMetadata: true,
     ...(overrides.systemPrompt ? {} : { systemPrompt: METADATA_SYSTEM_PROMPT }),
   };
 }
@@ -428,11 +449,37 @@ export async function getStructuredAgentResponse<T>(
   });
 }
 
+// Interrupt is best effort. Even if it stalls or is refused, unwind to the
+// caller's finally block so closeAgent can stop the temporary session.
+async function interruptibleRun<T>(
+  run: Promise<T>,
+  signal: AbortSignal,
+  manager: AgentManager,
+  agentId: string,
+): Promise<T> {
+  let abort!: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    abort = () => {
+      reject(signal.reason);
+      void manager.cancelAgentRun(agentId).catch(() => undefined);
+    };
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([run, interrupted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export async function generateStructuredAgentResponse<T>(
   options: StructuredAgentGenerationOptions<T>,
 ): Promise<T> {
   const { manager, agentConfig, agentId, persistSession, prompt, schema, maxRetries, schemaName } =
     options;
+  const { signal } = options;
+  signal?.throwIfAborted();
   const agent = await manager.createAgent(
     { ...agentConfig, cwd: await getProviderProbeCwd() },
     agentId,
@@ -443,7 +490,10 @@ export async function generateStructuredAgentResponse<T>(
   );
   try {
     const caller: AgentCaller = async (nextPrompt) => {
-      const result = await manager.runAgent(agent.id, nextPrompt);
+      signal?.throwIfAborted();
+      const run = manager.runAgent(agent.id, nextPrompt);
+      const result = signal ? await interruptibleRun(run, signal, manager, agent.id) : await run;
+      signal?.throwIfAborted();
       if (typeof result.finalText === "string" && result.finalText.length > 0) {
         return result.finalText;
       }
@@ -459,14 +509,24 @@ export async function generateStructuredAgentResponse<T>(
       schemaName,
     });
   } finally {
-    try {
-      await manager.closeAgent(agent.id);
-    } catch {
-      // ignore cleanup errors
-    } finally {
-      await manager.deleteAgentState(agent.id).catch(() => undefined);
-    }
+    await closeStructuredAgent(manager, agent.id, signal !== undefined);
   }
+}
+
+async function closeStructuredAgent(
+  manager: AgentManager,
+  agentId: string,
+  requireConfirmedClose: boolean,
+): Promise<void> {
+  try {
+    await manager.closeAgent(agentId);
+  } catch (error) {
+    // A close can report a persistence error after the runtime stopped. If the
+    // manager still owns the agent, keep its state and propagate the close failure.
+    if (requireConfirmedClose && manager.getAgent(agentId))
+      throw new StructuredAgentCloseError(agentId, error);
+  }
+  await manager.deleteAgentState(agentId).catch(() => undefined);
 }
 
 function errorMessage(error: unknown): string {
@@ -486,23 +546,20 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     providers,
     agentConfigOverrides,
     persistSession,
-    lean,
     maxRetries,
     schemaName,
     logger,
     runner,
+    lean,
+    signal,
+    onSucceeded,
   } = options;
 
-  if (providers.length === 0) {
-    throw new StructuredAgentFallbackError([]);
-  }
-
-  const runStructured =
-    runner ??
-    ((input: StructuredAgentGenerationOptions<T>) => generateStructuredAgentResponse<T>(input));
+  const runStructured = runner ?? generateStructuredAgentResponse;
   const attempts: StructuredGenerationAttempt[] = [];
 
   for (const candidate of providers) {
+    signal?.throwIfAborted();
     const skipped = await skippedCandidate(manager, candidate, { lean, agentConfigOverrides });
     if (skipped) {
       attempts.push(skipped);
@@ -518,6 +575,8 @@ export async function generateStructuredAgentResponseWithFallback<T>(
       continue;
     }
 
+    signal?.throwIfAborted();
+
     try {
       const result = await runStructured({
         manager,
@@ -526,6 +585,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
         maxRetries,
         schemaName,
         persistSession,
+        signal,
         agentConfig: {
           ...agentConfigOverrides,
           ...leanMetadataConfig(manager, candidate.provider, { lean, agentConfigOverrides }),
@@ -546,8 +606,11 @@ export async function generateStructuredAgentResponseWithFallback<T>(
           "Structured generation: succeeded after fallback",
         );
       }
+      onSucceeded?.(candidate);
       return result;
     } catch (error) {
+      // An abort or unconfirmed close must stop fallback.
+      if (signal?.aborted || error instanceof StructuredAgentCloseError) throw error;
       attempts.push({
         provider: candidate.provider,
         model: candidate.model ?? null,

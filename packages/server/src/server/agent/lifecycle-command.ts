@@ -20,6 +20,11 @@ export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycl
   >;
 };
 
+export interface ArchiveAgentOptions {
+  /** Refuse when the thread or a cascaded child has an open question or undelivered answer. */
+  guardOpenQuestions?: boolean;
+}
+
 export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
@@ -28,9 +33,13 @@ export interface LifecycleAgentManager {
     options?: { reason: "manual" },
   ): Promise<AgentRunCancellationResult>;
   clearAgentAttention(agentId: string): Promise<void>;
-  assertAgentArchiveAllowed(agentId: string): Promise<void>;
-  archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
-  archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord>;
+  assertAgentArchiveAllowed(agentId: string, options?: ArchiveAgentOptions): Promise<void>;
+  archiveAgent(agentId: string, options?: ArchiveAgentOptions): Promise<{ archivedAt: string }>;
+  archiveSnapshot(
+    agentId: string,
+    archivedAt: string,
+    options?: ArchiveAgentOptions,
+  ): Promise<StoredAgentRecord>;
   closeAgent(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
@@ -146,21 +155,22 @@ export interface ArchiveAgentResult {
 export async function archiveAgentCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
+  options?: ArchiveAgentOptions,
 ): Promise<ArchiveAgentResult> {
   // Refuse before cancellation so a protected caller can receive the guardian response.
-  await dependencies.agentManager.assertAgentArchiveAllowed(agentId);
+  await dependencies.agentManager.assertAgentArchiveAllowed(agentId, options);
   const liveAgent = dependencies.agentManager.getAgent(agentId);
   let record: StoredAgentRecord | null;
   if (liveAgent) {
     await requestAgentRunCancellation(dependencies, agentId);
     await dependencies.agentManager.clearAgentAttention(agentId).catch(() => undefined);
-    const archived = await dependencies.agentManager.archiveAgent(agentId);
+    const archived = await dependencies.agentManager.archiveAgent(agentId, options);
     if (liveAgent.internal) {
       return { agentId, archivedAt: archived.archivedAt, record: null };
     }
     record = await dependencies.agentStorage.get(agentId);
   } else {
-    record = await archiveStoredAgent(dependencies, agentId);
+    record = await archiveStoredAgent(dependencies, agentId, options);
   }
 
   if (!record) {
@@ -608,6 +618,7 @@ export async function setAgentModeCommand(
 async function archiveStoredAgent(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
   agentId: string,
+  options?: ArchiveAgentOptions,
 ): Promise<StoredAgentRecord> {
   const existing = await dependencies.agentStorage.get(agentId);
   if (!existing) {
@@ -619,5 +630,5 @@ async function archiveStoredAgent(
   }
 
   const archivedAt = new Date().toISOString();
-  return dependencies.agentManager.archiveSnapshot(agentId, archivedAt);
+  return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, options);
 }

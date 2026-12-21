@@ -1,7 +1,8 @@
 import { isPrivateAcceptanceWorkspace } from "../private-acceptance-workspace.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspace-registry.js";
 import { activeFactoryMembership } from "../../workspace-lifecycle/policy.js";
-import type { AgentManager, AgentMoveResult } from "../agent-manager.js";
+import { withWorkspaceLocks, type WorkspaceLifecycleLock } from "../../workspace-lifecycle/lock.js";
+import type { AgentManager, AgentMove, AgentMoveResult } from "../agent-manager.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { PreviewsService } from "../../previews/service.js";
 import type { PreviewsMoved } from "../../previews/store.js";
@@ -11,6 +12,7 @@ export interface AgentMoveDependencies {
   agentManager: Pick<AgentManager, "getAgent" | "withAgentMove">;
   agentStorage: Pick<AgentStorage, "get">;
   workspaceRegistry: Pick<WorkspaceRegistry, "get">;
+  workspaceLock?: WorkspaceLifecycleLock;
   /** Re-homes the artifacts a thread published. Absent on a daemon that keeps no artifacts. */
   artifacts: Pick<PreviewsService, "moveThread"> | null;
   now?: () => Date;
@@ -42,11 +44,21 @@ export async function moveAgentCommand(
   dependencies: AgentMoveDependencies,
   request: AgentMoveRequest,
 ): Promise<AgentMoveOutcome> {
-  const { agentManager, workspaceRegistry } = dependencies;
-  return agentManager.withAgentMove(request.agentId, async (moveAgent) => {
-    const source = await findThread(dependencies, request.agentId);
-    if (!source || source.internal)
-      throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
+  const { agentManager, workspaceRegistry, workspaceLock } = dependencies;
+  const initial = await requirePublicThread(dependencies, request.agentId);
+  const originId = initial.workspaceId;
+  const workspaceIds = [request.workspaceId];
+  if (originId) workspaceIds.push(originId);
+
+  async function performMove(
+    moveAgent: (move: AgentMove) => Promise<AgentMoveResult>,
+  ): Promise<AgentMoveOutcome> {
+    const source = await requirePublicThread(dependencies, request.agentId);
+    if (source.workspaceId !== originId)
+      throw new AgentMoveRefusal(
+        "changed",
+        "This thread was moved by another request. Nothing was changed.",
+      );
 
     const destination = await workspaceRegistry.get(request.workspaceId);
     if (!destination || destination.archivedAt)
@@ -55,7 +67,9 @@ export async function moveAgentCommand(
         "That workspace is archived or no longer exists. Choose another one.",
       );
     assertThreadsMayMove(destination, "That workspace");
-    const origin = source.workspaceId ? await workspaceRegistry.get(source.workspaceId) : null;
+    const origin = originId ? await workspaceRegistry.get(originId) : null;
+    if (origin?.archivedAt)
+      throw new AgentMoveRefusal("archived", "Restore this thread's workspace before moving it.");
     if (origin) assertThreadsMayMove(origin, "This thread's workspace");
     assertUnprotected([origin, destination]);
     if (request.requester.kind === "agent")
@@ -81,7 +95,16 @@ export async function moveAgentCommand(
       ...moved,
       artifacts: await moveArtifacts(dependencies, request.agentId, destination.workspaceId),
     };
-  });
+  }
+
+  function moveWithAgentLock(): Promise<AgentMoveOutcome> {
+    return agentManager.withAgentMove(request.agentId, performMove);
+  }
+
+  // Archive takes workspace locks before it takes a thread lock.
+  return workspaceLock
+    ? withWorkspaceLocks(workspaceLock, workspaceIds, moveWithAgentLock)
+    : moveWithAgentLock();
 }
 
 async function moveArtifacts(
@@ -120,6 +143,13 @@ async function findThread(dependencies: AgentMoveDependencies, agentId: string) 
   return (
     dependencies.agentManager.getAgent(agentId) ?? (await dependencies.agentStorage.get(agentId))
   );
+}
+
+async function requirePublicThread(dependencies: AgentMoveDependencies, agentId: string) {
+  const thread = await findThread(dependencies, agentId);
+  if (!thread || thread.internal)
+    throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
+  return thread;
 }
 
 /** Vorteo System, Factory and private Acceptance bind their threads to their workspaces. */

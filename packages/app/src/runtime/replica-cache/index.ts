@@ -258,6 +258,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   tasks: z.array(AgentTaskItemSchema).optional(),
   journal: z.array(AgentJournalEntrySchema).optional(),
   questions: z.array(AgentQuestionSchema).optional(),
+  triageQuestions: z.array(AgentQuestionSchema).optional(),
   goalState: AgentGoalStateSchema.optional(),
   id: z.string(),
   provider: AgentProviderSchema,
@@ -748,6 +749,18 @@ function serializeAgentNodeFields(
   };
 }
 
+function serializeActiveTurnField(turn: Agent["turn"]): {
+  activeTurn?: { turnId: string; startedAt: string | null };
+} {
+  if (turn.phase !== "open" || !turn.turnId) return {};
+  return {
+    activeTurn: {
+      turnId: turn.turnId,
+      startedAt: turn.startedAt?.toISOString() ?? null,
+    },
+  };
+}
+
 function serializeAgent(agent: Agent): StoredAgent {
   const snapshot = {
     id: agent.id,
@@ -761,14 +774,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
-    ...(agent.turn.phase === "open" && agent.turn.turnId
-      ? {
-          activeTurn: {
-            turnId: agent.turn.turnId,
-            startedAt: agent.turn.startedAt?.toISOString() ?? null,
-          },
-        }
-      : {}),
+    ...serializeActiveTurnField(agent.turn),
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: [],
@@ -777,12 +783,14 @@ function serializeAgent(agent: Agent): StoredAgent {
     tasks: agent.tasks,
     journal: agent.journal,
     questions: agent.questions,
+    ...(agent.triageQuestions?.length ? { triageQuestions: agent.triageQuestions } : {}),
     persistence: null,
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     profile: agent.profile,
     quotaPausedAt: agent.quotaPausedAt,
     usageLimitHold: agent.usageLimitHold,
     ...serializeAgentNodeFields(agent),
+    importHold: agent.importHold,
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,

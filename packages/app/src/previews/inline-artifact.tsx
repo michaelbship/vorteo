@@ -92,15 +92,26 @@ function lineageOf(gallery: PreviewGallery, target: ZoomTarget): PreviewLineage 
 export function ArtifactLinkProvider({
   serverId,
   agentId,
+  lazy = false,
   children,
 }: {
   serverId: string | null | undefined;
   agentId: string;
+  /**
+   * For surfaces that list many threads, such as Open questions: no gallery query, review read
+   * or change subscription until the first link is opened.
+   */
+  lazy?: boolean;
   children: ReactNode;
 }) {
   if (!serverId) return children;
   return (
-    <ThreadArtifactsProvider key={`${serverId}:${agentId}`} serverId={serverId} agentId={agentId}>
+    <ThreadArtifactsProvider
+      key={`${serverId}:${agentId}`}
+      serverId={serverId}
+      agentId={agentId}
+      lazy={lazy}
+    >
       {children}
     </ThreadArtifactsProvider>
   );
@@ -109,14 +120,17 @@ export function ArtifactLinkProvider({
 function ThreadArtifactsProvider({
   serverId,
   agentId,
+  lazy,
   children,
 }: {
   serverId: string;
   agentId: string;
+  lazy: boolean;
   children: ReactNode;
 }) {
   const supported = usePreviewsSupported(serverId);
-  const { data: gallery, refetch } = usePreviewsGallery(serverId, agentId, supported);
+  const [activated, setActivated] = useState(!lazy);
+  const { data: gallery, refetch } = usePreviewsGallery(serverId, agentId, supported && activated);
   const agentWorkspaceId = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
@@ -175,6 +189,7 @@ function ThreadArtifactsProvider({
     return true;
   });
   const openLink = useStableEvent(async (versionId: string) => {
+    setActivated(true);
     const cached = gallery?.versions.find((version) => version.id === versionId);
     // Live service links are never embedded: they open in the browser like any other link.
     const embedded = cached && (cached.kind === "image" || isPage(cached));

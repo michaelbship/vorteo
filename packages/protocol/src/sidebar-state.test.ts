@@ -179,4 +179,20 @@ describe("sidebar folder state", () => {
     const replaced = mergeSidebarStatePatch(fromDevice, { projectOrder: ["a", "b"] });
     expect(applySidebarStatePatch(state, replaced).projectOrder).toEqual(["a", "b"]);
   });
+
+  test("omits explicit false flags from collapsed maps after applying a patch while keeping false in merged patches", () => {
+    const mergedPatch = mergeSidebarStatePatch(
+      { collapsedProjects: { a: true, b: true } },
+      { collapsedProjects: { a: false }, collapsedWorkspaceGroups: { g: false } },
+    );
+    expect(mergedPatch.collapsedProjects).toEqual({ a: false, b: true });
+
+    const initial = applySidebarStatePatch(emptySidebarState(), {
+      collapsedProjects: { a: true, b: true },
+      collapsedWorkspaceGroups: { g: true },
+    });
+    const expanded = applySidebarStatePatch(initial, mergedPatch);
+    expect(expanded.collapsedProjects).toEqual({ b: true });
+    expect(expanded.collapsedWorkspaceGroups).toEqual({});
+  });
 });

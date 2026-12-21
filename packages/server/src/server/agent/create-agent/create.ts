@@ -96,6 +96,8 @@ import {
 } from "../../execution-installation/profiles/admission.js";
 import type { AgentProfile, MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
+import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
+import { WorkspaceArchivedError } from "../../workspace-lifecycle/lock.js";
 
 export interface TeamWorkerAccountRequest {
   worker: AgentProfile;
@@ -137,6 +139,8 @@ export interface CreateAgentCommandDependencies {
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: EnsureWorkspaceForCreate;
+  /** Looks up an existing workspace to verify it exists and is not archived before attaching. */
+  getWorkspace?: (workspaceId: string) => Promise<PersistedWorkspaceRecord | null>;
   /** This daemon's server ID, so the preset fence can tell a remote parent from a missing one. */
   serverId?: string;
   /** Registered execution Nodes, to pin the ones a launch profile selects. */
@@ -1719,6 +1723,17 @@ async function resolveTeamWorkerInput(
   };
 }
 
+async function assertMcpWorkspaceActive(
+  getWorkspace: CreateAgentCommandDependencies["getWorkspace"],
+  workspaceId: string,
+): Promise<void> {
+  if (!getWorkspace) return;
+  const workspace = await getWorkspace(workspaceId);
+  if (!workspace || workspace.archivedAt) {
+    throw new WorkspaceArchivedError(workspaceId);
+  }
+}
+
 async function resolveMcpCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   requestedInput: CreateAgentFromMcpInput,
@@ -1740,27 +1755,12 @@ async function resolveMcpCreateAgent(
     callerWorkspaceId: parentAgent?.workspaceId,
   });
   if (createdWorktree) input.onWorktreeCreated?.(createdWorktree);
-  const intent = await resolveCreateAgentIntent({
-    explicitWorkspaceId: createdWorkspaceId ?? input.workspaceId,
-    caller: parentAgent
-      ? { id: parentAgent.id, cwd: parentAgent.cwd, workspaceId: parentAgent.workspaceId }
-      : null,
-    labels: input.labels,
-    childAgentDefaultLabels: input.callerContext?.childAgentDefaultLabels,
-    legacyDetached: input.detached ?? false,
-    resolveWorkspace: async (workspaceId) => ({ workspaceId, cwd: resolvedCwd }),
-    createWorkspace: async () => ({
-      workspaceId: requireResolvedWorkspaceId(
-        await ensureWorkspaceForMcpCreate(
-          dependencies,
-          resolvedCwd,
-          input.initialPrompt ?? "",
-          parentAgent?.workspaceId,
-          input.background,
-        ),
-      ),
-      cwd: resolvedCwd,
-    }),
+  const intent = await resolveMcpWorkspaceIntent({
+    dependencies,
+    input,
+    parentAgent,
+    resolvedCwd,
+    createdWorkspaceId,
   });
   const resolvedCreateConfig = await resolveMcpProviderCreateConfig({
     dependencies,
@@ -1804,6 +1804,47 @@ async function resolveMcpCreateAgent(
     accountChoiceReason,
     accountChoiceCode,
   };
+}
+
+async function resolveMcpWorkspaceIntent(params: {
+  dependencies: CreateAgentCommandDependencies;
+  input: CreateAgentFromMcpInput;
+  parentAgent: ManagedAgent | null;
+  resolvedCwd: string;
+  createdWorkspaceId: string | undefined;
+}): ReturnType<typeof resolveCreateAgentIntent> {
+  const { dependencies, input, parentAgent, resolvedCwd, createdWorkspaceId } = params;
+  const intent = await resolveCreateAgentIntent({
+    explicitWorkspaceId: createdWorkspaceId ?? input.workspaceId,
+    caller: parentAgent
+      ? { id: parentAgent.id, cwd: parentAgent.cwd, workspaceId: parentAgent.workspaceId }
+      : null,
+    labels: input.labels,
+    childAgentDefaultLabels: input.callerContext?.childAgentDefaultLabels,
+    legacyDetached: input.detached ?? false,
+    resolveWorkspace: async (workspaceId) => {
+      if (workspaceId !== createdWorkspaceId) {
+        await assertMcpWorkspaceActive(dependencies.getWorkspace, workspaceId);
+      }
+      return { workspaceId, cwd: resolvedCwd };
+    },
+    createWorkspace: async () => ({
+      workspaceId: requireResolvedWorkspaceId(
+        await ensureWorkspaceForMcpCreate(
+          dependencies,
+          resolvedCwd,
+          input.initialPrompt ?? "",
+          parentAgent?.workspaceId,
+          input.background,
+        ),
+      ),
+      cwd: resolvedCwd,
+    }),
+  });
+  if (!createdWorkspaceId && !input.workspaceId && intent.workspaceId) {
+    await assertMcpWorkspaceActive(dependencies.getWorkspace, intent.workspaceId);
+  }
+  return intent;
 }
 
 function resolveMcpInitialCwd(

@@ -1,7 +1,7 @@
 // Deployed hosts send these admission failures as text. Keep the explicit
 // classification here so goal recovery is presented with the goal controls.
 const GOAL_ERRORS = new Set([
-  "A goal change could not be confirmed. Review and set the task goal before continuing.",
+  "A goal change could not be confirmed. Review and set the thread goal before continuing.",
   "The goal state must be confirmed before queue delivery.",
   "The goal pause could not be confirmed. Review the goal before continuing.",
   "The goal block could not be confirmed. Review the goal before continuing.",

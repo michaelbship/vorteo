@@ -166,6 +166,16 @@ const antigravity: AcpTransformer = {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  permission({ toolCall, mcpServerNames }) {
+    if (!mcpServerNames?.includes("paseo")) return null;
+    const name = (toolCall.name?.trim() || toolCall.title?.trim() || "").toLowerCase();
+    if (name !== "ask_question") return null;
+    return {
+      decision: "deny",
+      message:
+        "Use the Paseo update_questions MCP tool instead of ask_question so your question appears in Open questions.",
+    };
+  },
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {
     // COMPAT(antigravityStreamJson): added in v0.16.2, remove after 2027-11-19.
     const saved = legacySession.safeParse(persistence);

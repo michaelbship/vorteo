@@ -231,3 +231,370 @@ test("onChanged fires on renameProjectKey and alias migration, skips no-op patch
   expect(migrated.revision).toBe(4);
   expect(migratedEvents).toEqual([4]);
 });
+
+test("reconcileWithRegistries migrates legacy tuple keys, prunes deleted projects and archived/unpinned workspaces, strips false flags, and preserves remote hosts", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-hygiene-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const serverId = "srv_local";
+  const remoteServerId = "srv_remote";
+  const activeProjectKey = `host:${serverId}:/work/active`;
+  const deletedProjectKey = `host:${serverId}:/work/deleted`;
+  const remoteProjectKey = `host:${remoteServerId}:/work/remote`;
+  const legacyActiveTuple = JSON.stringify([serverId, "prj_active"]);
+  const legacyDeletedTuple = JSON.stringify([serverId, "prj_deleted"]);
+  const remoteTuple = JSON.stringify([remoteServerId, "prj_other"]);
+
+  const initial = {
+    revision: 12,
+    state: {
+      projectOrder: [
+        legacyActiveTuple,
+        activeProjectKey,
+        legacyDeletedTuple,
+        deletedProjectKey,
+        remoteProjectKey,
+        remoteTuple,
+      ],
+      pinnedWorkspaceOrder: [
+        `${serverId}:wks_pinned`,
+        `${serverId}:wks_unpinned`,
+        `${serverId}:wks_archived`,
+        `${remoteServerId}:wks_remote_pinned`,
+      ],
+      workspaceOrderByProject: {
+        [legacyActiveTuple]: [`${serverId}:wks_pinned`, `${serverId}:wks_archived`],
+        [activeProjectKey]: [`${serverId}:wks_unpinned`, `${serverId}:wks_archived`],
+        [legacyDeletedTuple]: [`${serverId}:wks_archived`],
+        [deletedProjectKey]: [`${serverId}:wks_archived`],
+        [remoteProjectKey]: [`${remoteServerId}:wks_remote_pinned`],
+      },
+      collapsedProjects: {
+        [activeProjectKey]: false,
+        [deletedProjectKey]: false,
+        [legacyDeletedTuple]: true,
+        [remoteProjectKey]: true,
+        [`system:${serverId}`]: false,
+      },
+      collapsedWorkspaceGroups: {
+        [`standing:${activeProjectKey}`]: true,
+        [`factory:${activeProjectKey}`]: false,
+        [`standing:${deletedProjectKey}`]: true,
+      },
+      collapsedPinned: false,
+      groupMode: "project" as const,
+      hostFilters: [serverId],
+      projectFilters: [legacyActiveTuple, deletedProjectKey, remoteProjectKey],
+      labelFilters: [],
+      childOrder: {
+        root: [legacyActiveTuple, activeProjectKey, deletedProjectKey, remoteProjectKey],
+        [`project:${legacyActiveTuple}`]: [`${serverId}:wks_pinned`, `${serverId}:wks_archived`],
+        [`project:${activeProjectKey}`]: [`${serverId}:wks_unpinned`, `${serverId}:wks_archived`],
+        [`project:${deletedProjectKey}`]: [`${serverId}:wks_archived`],
+      },
+    },
+  };
+  await writeFile(file, JSON.stringify(initial));
+
+  const store = new SidebarStateStore(file, {
+    now: () => new Date("2026-12-14T00:00:00.000Z"),
+  });
+  const projects = [
+    {
+      projectId: "prj_active",
+      rootPath: "/work/active",
+      kind: "git" as const,
+      displayName: "active",
+      projectKey: activeProjectKey,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      archivedAt: null,
+    },
+  ];
+  const workspaces = [
+    {
+      workspaceId: "wks_pinned",
+      projectId: "prj_active",
+      cwd: "/work/active",
+      kind: "directory" as const,
+      displayName: "Pinned",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      pinnedAt: "2026-12-02T00:00:00.000Z",
+      archivedAt: null,
+    },
+    {
+      workspaceId: "wks_unpinned",
+      projectId: "prj_active",
+      cwd: "/work/active",
+      kind: "directory" as const,
+      displayName: "Unpinned",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      pinnedAt: null,
+      archivedAt: null,
+    },
+    {
+      workspaceId: "wks_archived",
+      projectId: "prj_active",
+      cwd: "/work/active",
+      kind: "directory" as const,
+      displayName: "Archived",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+      pinnedAt: null,
+      archivedAt: "2026-12-02T00:00:00.000Z",
+    },
+  ];
+
+  const cleaned = await store.reconcileWithRegistries({ serverId, projects, workspaces });
+
+  expect(cleaned.revision).toBe(13);
+  expect(cleaned.state).toMatchObject({
+    projectOrder: [activeProjectKey, remoteProjectKey, remoteTuple],
+    pinnedWorkspaceOrder: [`${serverId}:wks_pinned`, `${remoteServerId}:wks_remote_pinned`],
+    workspaceOrderByProject: {
+      [activeProjectKey]: [`${serverId}:wks_unpinned`, `${serverId}:wks_pinned`],
+      [remoteProjectKey]: [`${remoteServerId}:wks_remote_pinned`],
+    },
+    collapsedProjects: { [remoteProjectKey]: true },
+    collapsedWorkspaceGroups: { [`standing:${activeProjectKey}`]: true },
+    projectFilters: [activeProjectKey, remoteProjectKey],
+    childOrder: {
+      root: [activeProjectKey, remoteProjectKey],
+      [`project:${activeProjectKey}`]: [`${serverId}:wks_unpinned`, `${serverId}:wks_pinned`],
+    },
+  });
+
+  const backups = (await readdir(directory)).filter((name) => name.includes("before-hygiene"));
+  expect(backups).toHaveLength(1);
+
+  // Re-running with the same registries is idempotent and writes no second backup.
+  const second = await store.reconcileWithRegistries({ serverId, projects, workspaces });
+  expect(second.revision).toBe(13);
+  expect((await readdir(directory)).filter((name) => name.includes("before-hygiene"))).toEqual(
+    backups,
+  );
+});
+
+test("reconcileWithRegistries preserves remote:* project keys archived locally and joined host:* keys holding remote workspaces", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-multihost-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const localServerId = "srv_host";
+  const devServerId = "srv_dev";
+  const remoteRepoKey = "remote:github.com/acme/shared-app";
+  const joinedHostKey = `host:${localServerId}:/projects/shared-non-git`;
+  const joinedFolderHostKey = `host:${localServerId}:/projects/shared-folder-only`;
+  const localDeletedHostKey = `host:${localServerId}:/projects/local-only-deleted`;
+
+  await writeFile(
+    file,
+    JSON.stringify({
+      revision: 5,
+      state: {
+        projectOrder: [remoteRepoKey, joinedHostKey, joinedFolderHostKey, localDeletedHostKey],
+        pinnedWorkspaceOrder: [
+          `${localServerId}:wks_local_archived`,
+          `${devServerId}:wks_dev_remote`,
+        ],
+        workspaceOrderByProject: {
+          [joinedHostKey]: [`${localServerId}:wks_local_archived`, `${devServerId}:wks_dev_joined`],
+          [localDeletedHostKey]: [`${localServerId}:wks_local_archived`],
+        },
+        collapsedProjects: {
+          [remoteRepoKey]: true,
+          [joinedHostKey]: true,
+          [joinedFolderHostKey]: true,
+          [localDeletedHostKey]: true,
+        },
+        collapsedWorkspaceGroups: {
+          [`standing:${remoteRepoKey}`]: true,
+        },
+        collapsedPinned: false,
+        groupMode: "project" as const,
+        hostFilters: [],
+        projectFilters: [remoteRepoKey, joinedHostKey, joinedFolderHostKey, localDeletedHostKey],
+        labelFilters: [],
+        sidebarFolders: {
+          fld_remote: {
+            id: "fld_remote",
+            name: "Shared",
+            scope: { kind: "project", projectKey: remoteRepoKey },
+            parentId: null,
+            createdAt: "2026-12-01T00:00:00.000Z",
+          },
+          fld_joined: {
+            id: "fld_joined",
+            name: "Dev workspaces",
+            scope: { kind: "project", projectKey: joinedFolderHostKey },
+            parentId: null,
+            createdAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+        itemFolder: {
+          [`${localServerId}:wks_local_archived`]: "fld_remote",
+          [`${devServerId}:wks_dev_in_folder`]: "fld_joined",
+        },
+        childOrder: {
+          root: [remoteRepoKey, joinedHostKey, joinedFolderHostKey, localDeletedHostKey],
+          [`project:${remoteRepoKey}`]: [
+            "folder:fld_remote",
+            `${localServerId}:wks_local_archived`,
+          ],
+          [`project:${joinedHostKey}`]: [
+            `${localServerId}:wks_local_archived`,
+            `${devServerId}:wks_dev_joined`,
+          ],
+          [`project:${joinedFolderHostKey}`]: ["folder:fld_joined"],
+          "folder:fld_joined": [`${devServerId}:wks_dev_in_folder`],
+          [`project:${localDeletedHostKey}`]: [`${localServerId}:wks_local_archived`],
+        },
+      },
+    }),
+  );
+
+  const store = new SidebarStateStore(file, {
+    now: () => new Date("2026-12-14T01:00:00.000Z"),
+  });
+  const cleaned = await store.reconcileWithRegistries({
+    serverId: localServerId,
+    projects: [
+      {
+        projectId: "prj_remote_archived_locally",
+        rootPath: "/projects/shared-app",
+        kind: "git",
+        displayName: "shared-app",
+        projectKey: remoteRepoKey,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-02T00:00:00.000Z",
+        archivedAt: "2026-12-02T00:00:00.000Z",
+      },
+    ],
+    workspaces: [
+      {
+        workspaceId: "wks_local_archived",
+        projectId: "prj_remote_archived_locally",
+        cwd: "/projects/shared-app",
+        kind: "local_checkout",
+        displayName: "main",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-02T00:00:00.000Z",
+        pinnedAt: null,
+        archivedAt: "2026-12-02T00:00:00.000Z",
+      },
+    ],
+  });
+
+  expect(cleaned.revision).toBe(6);
+  expect(cleaned.state?.projectOrder).toEqual([remoteRepoKey, joinedHostKey, joinedFolderHostKey]);
+  expect(cleaned.state?.pinnedWorkspaceOrder).toEqual([`${devServerId}:wks_dev_remote`]);
+  expect(cleaned.state?.workspaceOrderByProject).toEqual({
+    [joinedHostKey]: [`${devServerId}:wks_dev_joined`],
+  });
+  expect(cleaned.state?.collapsedProjects).toEqual({
+    [remoteRepoKey]: true,
+    [joinedHostKey]: true,
+    [joinedFolderHostKey]: true,
+  });
+  expect(cleaned.state?.collapsedWorkspaceGroups).toEqual({
+    [`standing:${remoteRepoKey}`]: true,
+  });
+  expect(cleaned.state?.projectFilters).toEqual([
+    remoteRepoKey,
+    joinedHostKey,
+    joinedFolderHostKey,
+  ]);
+  expect(cleaned.state?.sidebarFolders?.fld_remote).toBeDefined();
+  expect(cleaned.state?.sidebarFolders?.fld_joined).toBeDefined();
+  expect(cleaned.state?.itemFolder).toEqual({
+    [`${devServerId}:wks_dev_in_folder`]: "fld_joined",
+  });
+  expect(cleaned.state?.childOrder?.[`project:${remoteRepoKey}`]).toEqual(["folder:fld_remote"]);
+  expect(cleaned.state?.childOrder?.[`project:${joinedHostKey}`]).toEqual([
+    `${devServerId}:wks_dev_joined`,
+  ]);
+  expect(cleaned.state?.childOrder?.[`project:${localDeletedHostKey}`]).toBeUndefined();
+});
+
+// The startup clean-up removes only keys it reads as this host's projects or workspaces. Entries
+// and containers added by later layout work, such as `thread:` rows and `tree` containers, pass
+// through untouched.
+test("reconcileWithRegistries leaves keys it does not know untouched", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-unknown-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const serverId = "srv_host";
+  const projectKey = `host:${serverId}:/projects/app`;
+  await writeFile(
+    file,
+    JSON.stringify({
+      revision: 1,
+      state: {
+        projectOrder: [projectKey],
+        pinnedWorkspaceOrder: [],
+        workspaceOrderByProject: { [projectKey]: [`${serverId}:wks_live`] },
+        collapsedProjects: {},
+        collapsedWorkspaceGroups: {},
+        collapsedPinned: false,
+        groupMode: "project" as const,
+        hostFilters: [],
+        projectFilters: [],
+        labelFilters: [],
+        sidebarFolders: {
+          fld_a: {
+            id: "fld_a",
+            name: "Kitchen",
+            scope: { kind: "project", projectKey },
+            parentId: null,
+            createdAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+        itemFolder: { "thread:thr_1": "fld_a" },
+        childOrder: {
+          root: [projectKey],
+          [`project:${projectKey}`]: ["folder:fld_a", `${serverId}:wks_live`, "thread:thr_2"],
+          "folder:fld_a": ["thread:thr_1"],
+          "tree:thr_2": ["thread:thr_3"],
+        },
+      },
+    }),
+  );
+  const store = new SidebarStateStore(file, { now: () => new Date("2026-12-19T01:00:00.000Z") });
+  const cleaned = await store.reconcileWithRegistries({
+    serverId,
+    projects: [
+      {
+        projectId: "prj_app",
+        rootPath: "/projects/app",
+        kind: "directory",
+        displayName: "app",
+        projectKey,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        archivedAt: null,
+      },
+    ],
+    workspaces: [
+      {
+        workspaceId: "wks_live",
+        projectId: "prj_app",
+        cwd: "/projects/app",
+        kind: "directory",
+        displayName: "main",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        pinnedAt: null,
+        archivedAt: null,
+      },
+    ],
+  });
+  expect(cleaned.state?.itemFolder).toEqual({ "thread:thr_1": "fld_a" });
+  expect(cleaned.state?.childOrder?.[`project:${projectKey}`]).toEqual([
+    "folder:fld_a",
+    `${serverId}:wks_live`,
+    "thread:thr_2",
+  ]);
+  expect(cleaned.state?.childOrder?.["folder:fld_a"]).toEqual(["thread:thr_1"]);
+  expect(cleaned.state?.childOrder?.["tree:thr_2"]).toEqual(["thread:thr_3"]);
+});

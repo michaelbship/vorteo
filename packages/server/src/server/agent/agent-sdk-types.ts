@@ -699,6 +699,47 @@ export interface ImportableProviderSession {
   lastActivityAt: Date;
 }
 
+/** Where a thread brought in from a folder came from, kept for good (move day needs it). */
+export interface ImportOrigin {
+  /** The named folder's own name, such as "personal-mac". */
+  source: string;
+  /** SHA-256 of the source transcript as it was read, before anything was left out. */
+  sha256: string;
+  /** The import run that brought it in. */
+  runId: string;
+}
+
+export interface ImportHold {
+  /** When the thread was brought in. */
+  since: string;
+  origin?: ImportOrigin;
+  /** The asking mode it keeps while held, such as Claude's "default" (Always Ask). */
+  modeId: string;
+  /** Senders whose messages were refused while held: who and how many, never the text. */
+  refused?: ImportHoldRefusal[];
+  /** Refusals from senders beyond the listed ones. */
+  refusedOthers?: number;
+}
+
+/** One sender whose messages a held thread refused, counted by its id. */
+export interface ImportHoldRefusal {
+  kind: "thread" | "schedule" | "worker";
+  /** The sending thread's or schedule's id; the count is kept per id. */
+  id: string;
+  /** Its title or name as of the latest refusal. */
+  from: string;
+  count: number;
+}
+
+/** What stays on the thread for good once the owner lifts its hold. */
+export interface ImportHoldLifted {
+  /** When the thread was brought in, which its marker shows. */
+  since: string;
+  /** When the owner lifted the hold. */
+  at: string;
+  origin?: ImportOrigin;
+}
+
 export interface ImportProviderSessionInput {
   providerHandleId: string;
   cwd: string;
@@ -789,6 +830,8 @@ export interface AgentSessionConfig {
    * creation, and preserved by every later launch and reconfiguration.
    */
   toolAccess?: AgentToolAccessSetting;
+  /** Optional reduced launch for internal metadata. Never overrides toolAccess. */
+  leanMetadata?: boolean;
   /** Daemon-only admission policy for a Factory checkout Reviewer. */
   factoryReviewHead?: string;
   /** Internal macOS Factory policy. No wire input may set it. */
@@ -805,6 +848,13 @@ export interface AgentSessionConfig {
   primaryNodeId?: string;
   /** Advisory preference: prefer remote nodes for workloads (Host tools remain available). */
   hostExcluded?: boolean;
+  /**
+   * Set on a thread brought in from a folder outside Vorteo's accounts: it stays
+   * in `modeId` and takes permission answers only from the owner until he lifts the hold.
+   */
+  importHold?: ImportHold;
+  /** Recorded before the hold is cleared, and kept: files are never rewound in such a thread. */
+  importHoldLifted?: ImportHoldLifted;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
    * They are used for ephemeral system tasks like commit/PR generation.
@@ -1035,6 +1085,11 @@ export interface AgentSession {
   setModel?(modelId: string | null): Promise<void>;
   setThinkingOption?(thinkingOptionId: string | null): Promise<void | AgentProviderNotice>;
   setFeature?(featureId: string, value: unknown): Promise<void>;
+  /**
+   * Called once the owner's lift of an import hold is saved, for a session that checks the hold
+   * itself. The thread stays one brought in from a folder, so files are still never rewound.
+   */
+  liftImportHold?(lifted: ImportHoldLifted): void;
   revertConversation?(input: { messageId: string }): Promise<void>;
   revertFiles?(input: { messageId: string }): Promise<void>;
   revertBoth?(input: { messageId: string }): Promise<void>;

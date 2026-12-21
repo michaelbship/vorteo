@@ -18,11 +18,17 @@ import {
 } from "@getpaseo/protocol/agent-questions";
 import {
   answerQuestion,
+  escalateQuestion,
   markAnswerDelivered,
   mutateQuestions,
   QuestionError,
+  resolveQuestionBySupervisor,
   type AnsweredQuestions,
+  type EscalateQuestionInput,
+  type EscalatedQuestions,
+  type InitialQuestionRouting,
   type OwnerAnswerInput,
+  type SupervisorAnswerInput,
 } from "./questions/model.js";
 import { ChecklistWakeConditionSchema } from "@getpaseo/protocol/task-checklist";
 import {
@@ -64,7 +70,8 @@ import { writeFileAtomic, writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentFeatureSchema, AgentStatusSchema } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
-import type { AgentSessionConfig } from "./agent-sdk-types.js";
+import type { AgentSessionConfig, ImportHoldLifted, ImportHoldRefusal } from "./agent-sdk-types.js";
+import { withHeldRefusal } from "./import-hold.js";
 import { AgentProfileLaunchSchema } from "@getpaseo/protocol/messages";
 import {
   QuotaReserveConfigSchema,
@@ -73,6 +80,13 @@ import {
 } from "@getpaseo/protocol/quota-reserve";
 import { UsageLimitHoldSchema } from "@getpaseo/protocol/usage-limit";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
+
+/** Where a thread brought in from a folder came from (folder import). */
+const IMPORT_ORIGIN_SCHEMA = z.object({
+  source: z.string().max(255),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  runId: z.string().max(64),
+});
 
 const SERIALIZABLE_CONFIG_SCHEMA = z
   .object({
@@ -102,6 +116,29 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     mcpServers: z.record(z.string(), z.any()).nullable().optional(),
     toolAccess: z.literal("none").optional(),
     factoryCodexBoundary: z.enum(["checkout-write", "no-tool-effects"]).optional(),
+    importHold: z
+      .object({
+        since: z.string(),
+        modeId: z.string(),
+        origin: IMPORT_ORIGIN_SCHEMA.optional(),
+        // The refusal counts must survive a restart. No length limit here: the writer caps the
+        // list, and a record that failed to parse would lose the whole thread, not just a line.
+        refused: z
+          .array(
+            z.object({
+              kind: z.enum(["thread", "schedule", "worker"]),
+              id: z.string(),
+              from: z.string(),
+              count: z.number().int().positive(),
+            }),
+          )
+          .optional(),
+        refusedOthers: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+    importHoldLifted: z
+      .object({ since: z.string(), at: z.string(), origin: IMPORT_ORIGIN_SCHEMA.optional() })
+      .optional(),
     factoryReviewHead: z
       .string()
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
@@ -255,6 +292,8 @@ export type SerializableAgentConfig = Pick<
   | "attachedNodeFingerprints"
   | "primaryNodeId"
   | "hostExcluded"
+  | "importHold"
+  | "importHoldLifted"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;
@@ -563,6 +602,39 @@ export class AgentStorage {
     return structuredClone(committed);
   }
 
+  /** Counts one refused message on a saved thread that is held; true when it was held. */
+  async recordHeldRefusal(
+    agentId: string,
+    sender: Omit<ImportHoldRefusal, "count">,
+  ): Promise<boolean> {
+    await this.load();
+    let held = false;
+    await this.queueRecordMutation(agentId, (record) => {
+      const hold = record?.config?.importHold;
+      if (!record?.config || !hold) return null;
+      held = true;
+      return { ...record, config: { ...record.config, importHold: withHeldRefusal(hold, sender) } };
+    });
+    return held;
+  }
+
+  /** Clears an active import hold on a saved thread without loading its provider session. */
+  async liftImportHold(
+    agentId: string,
+    lifted: ImportHoldLifted,
+  ): Promise<StoredAgentRecord | null> {
+    await this.load();
+    let committed: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(agentId, (record) => {
+      if (!record?.config?.importHold) return null;
+      const config = { ...record.config, importHoldLifted: lifted };
+      delete config.importHold;
+      committed = { ...record, config, updatedAt: new Date().toISOString() };
+      return committed;
+    });
+    return committed ? structuredClone(committed) : null;
+  }
+
   async updateQueueGoalHold(
     agentId: string,
     queueGoalHold: QueueGoalHold | undefined,
@@ -720,7 +792,14 @@ export class AgentStorage {
   async mutateQuestions(
     agentId: string,
     mutation: QuestionMutation,
-    position: { askedSeq?: number; askedEpoch?: string } = {},
+    position: {
+      askedSeq?: number;
+      askedEpoch?: string;
+      routing?: InitialQuestionRouting;
+      askedBy?: string;
+      /** Checked inside the record write: true refuses a question that is not saved yet. */
+      refuseNewAsk?: () => boolean;
+    } = {},
   ): Promise<AgentQuestion[]> {
     await this.load();
     let committed: AgentQuestion[] | null = null;
@@ -735,11 +814,22 @@ export class AgentStorage {
           ),
         );
         const questions = record.questions ?? [];
+        const { askedBy, refuseNewAsk, ...timelinePosition } = position;
+        if (
+          mutation.operation === "ask" &&
+          refuseNewAsk?.() &&
+          !questions.some((question) => question.id === mutation.id)
+        ) {
+          throw new QuestionError(
+            "conflict",
+            "This thread is being archived, so the question was not saved.",
+          );
+        }
         committed = mutateQuestions(questions, mutation, {
-          askedBy: agentId,
+          askedBy: askedBy ?? agentId,
           now: new Date().toISOString(),
           taskIds,
-          ...position,
+          ...timelinePosition,
         });
         if (committed === questions) return null;
         // Withdrawing a confirmation question cancels its launch in the same write.
@@ -757,6 +847,60 @@ export class AgentStorage {
     );
     if (committed === null)
       throw new QuestionError("not_found", "The thread was deleted before the question was saved.");
+    return structuredClone(committed);
+  }
+
+  async resolveQuestionBySupervisor(
+    agentId: string,
+    input: SupervisorAnswerInput,
+  ): Promise<AnsweredQuestions> {
+    await this.load();
+    let committed: AnsweredQuestions | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt)
+          throw new QuestionError("not_found", "Only an active thread can receive answers.");
+        const questions = record.questions ?? [];
+        committed = resolveQuestionBySupervisor(questions, {
+          ...input,
+          now: new Date().toISOString(),
+        });
+        return committed.questions === questions
+          ? null
+          : { ...record, questions: committed.questions };
+      },
+      { questionsWrite: true },
+    );
+    if (committed === null)
+      throw new QuestionError("not_found", "The thread was deleted before the answer was saved.");
+    return structuredClone(committed);
+  }
+
+  async escalateQuestion(
+    agentId: string,
+    input: EscalateQuestionInput,
+  ): Promise<EscalatedQuestions> {
+    await this.load();
+    let committed: EscalatedQuestions | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt)
+          throw new QuestionError("not_found", "Only an active thread can escalate questions.");
+        const questions = record.questions ?? [];
+        committed = escalateQuestion(questions, { ...input, now: new Date().toISOString() });
+        return committed.questions === questions
+          ? null
+          : { ...record, questions: committed.questions };
+      },
+      { questionsWrite: true },
+    );
+    if (committed === null)
+      throw new QuestionError(
+        "not_found",
+        "The thread was deleted before the escalation was saved.",
+      );
     return structuredClone(committed);
   }
 
@@ -1696,6 +1840,19 @@ function preserveManagedChecklist(
   record.tasks = mergeProviderChecklist(record.tasks ?? [], existing.tasks ?? []);
 }
 
+function preserveSavedImportLift(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+): void {
+  // A snapshot queued while the lift was saving can project the still-held live config.
+  const savedLift = existing?.config?.importHoldLifted;
+  const projectsLiftedHold = savedLift && record.config?.importHold?.since === savedLift.since;
+  if (projectsLiftedHold) {
+    record.config = { ...record.config, importHoldLifted: savedLift };
+    delete record.config.importHold;
+  }
+}
+
 /** The record a snapshot save of the agent writes over the existing one, before owned fields. */
 function snapshotRecord(
   agent: ManagedAgent,
@@ -1718,6 +1875,7 @@ function snapshotRecord(
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;
   }
+  preserveSavedImportLift(record, existing);
   record.resumeOnStartup =
     existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
   return record;

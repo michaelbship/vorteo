@@ -1,7 +1,7 @@
 import { resolveHistoryLookupAccess } from "./history/access.js";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import { projectQueueGoalState } from "../message-queue/goal-hold.js";
-import { snapshotQuestions } from "./questions/model.js";
+import { snapshotQuestions, snapshotTriageQuestions } from "./questions/model.js";
 import { isSameOrDescendantPath } from "../path-utils.js";
 import type {
   AgentListItemPayload,
@@ -21,6 +21,7 @@ import type {
   AgentRuntimeInfo,
   AgentUsage,
   ImportableProviderSession,
+  ImportHoldRefusal,
 } from "./agent-sdk-types.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { JsonValue } from "../json-utils.js";
@@ -174,6 +175,10 @@ function hostedFlag(agent: ManagedAgent): Pick<AgentSnapshotPayload, "hosted"> {
   return agent.session?.isDurablyHosted?.() === true ? { hosted: true } : {};
 }
 
+function projectRewind(agent: ManagedAgent) {
+  return { rewind: agent.rewind ?? null, rewindNotice: agent.rewindNotice ?? null };
+}
+
 function projectActiveTurn(agent: ManagedAgent): AgentSnapshotPayload["activeTurn"] {
   return agent.activeTurnId
     ? { turnId: agent.activeTurnId, startedAt: agent.activeTurnStartedAt?.toISOString() ?? null }
@@ -216,6 +221,19 @@ function projectHistoryLookup(
   };
 }
 
+function projectQuestionsPayload(
+  questions: ManagedAgent["questions"],
+  includeUndefined: boolean,
+): Pick<AgentSnapshotPayload, "questions" | "triageQuestions"> {
+  const triageQuestions = snapshotTriageQuestions(questions);
+  return {
+    ...(questions === undefined && !includeUndefined
+      ? {}
+      : { questions: snapshotQuestions(questions) }),
+    ...(triageQuestions ? { triageQuestions } : {}),
+  };
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -231,7 +249,7 @@ export function toAgentPayload(
     ...(agent.tasks === undefined ? {} : { tasks: agent.tasks }),
     ...(agent.backgroundWork === undefined ? {} : { backgroundWork: agent.backgroundWork }),
     ...(agent.journal === undefined ? {} : { journal: agent.journal }),
-    ...(agent.questions === undefined ? {} : { questions: snapshotQuestions(agent.questions) }),
+    ...projectQuestionsPayload(agent.questions, false),
     id: agent.id,
     ...projectLaunchMetadata(agent.config),
     ...projectFailedCarry(agent.profileSwitches),
@@ -241,6 +259,7 @@ export function toAgentPayload(
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.config.model ?? null,
     ...defaultModelField(agent.config),
+    ...importHoldField(agent.config),
     thinkingOptionId,
     effectiveThinkingOptionId,
     ...(runtimeInfo ? { runtimeInfo } : {}),
@@ -249,6 +268,7 @@ export function toAgentPayload(
     lastUserMessageAt: agent.lastUserMessageAt ? agent.lastUserMessageAt.toISOString() : null,
     status: agent.lifecycle,
     activeTurn: projectActiveTurn(agent),
+    ...projectRewind(agent),
     capabilities: cloneCapabilities(agent.capabilities),
     ...(agent.goalState
       ? { goalState: projectQueueGoalState(agent.goalState, agent.queueGoalHold) }
@@ -357,7 +377,7 @@ export function buildStoredAgentPayload(
   return {
     ...(record.tasks === undefined ? {} : { tasks: record.tasks }),
     ...(record.journal === undefined ? {} : { journal: record.journal }),
-    questions: snapshotQuestions(record.questions),
+    ...projectQuestionsPayload(record.questions, true),
     id: record.id,
     ...projectLaunchMetadata(record.config),
     ...projectFailedCarry(record.profileSwitches),
@@ -367,6 +387,7 @@ export function buildStoredAgentPayload(
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
     model: record.config?.model ?? null,
     ...defaultModelField(record.config),
+    ...importHoldField(record.config),
     thinkingOptionId: record.config?.thinkingOptionId ?? null,
     effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
       runtimeInfo,
@@ -582,6 +603,8 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
     serializable.systemPrompt = config.systemPrompt;
   }
   copyLaunchState(config, serializable);
+  if (config.importHold) serializable.importHold = { ...config.importHold };
+  if (config.importHoldLifted) serializable.importHoldLifted = { ...config.importHoldLifted };
   if (config.mcpServers) {
     serializable.mcpServers = config.mcpServers;
   }
@@ -591,6 +614,43 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
 /** The default an imported thread was given, sent only when there is one. */
 function defaultModelField(config: { defaultModelId?: string } | null | undefined) {
   return config?.defaultModelId ? { defaultModelId: config.defaultModelId } : {};
+}
+
+/** One line per sender, then one for any senders beyond the listed ones. */
+function refusalLines(
+  refused: ImportHoldRefusal[] | undefined,
+  others: number | undefined,
+): Array<{ kind: string; from: string; count: number }> {
+  const lines = (refused ?? []).map(({ kind, from, count }) => ({ kind, from, count }));
+  return others ? [...lines, { kind: "others", from: "", count: others }] : lines;
+}
+
+/**
+ * Sent for a thread brought in from a folder: when, for its marker, and once the owner lifts the
+ * hold, when he did. Held while `liftedAt` is absent.
+ */
+function importHoldField(
+  config: Pick<AgentSessionConfig, "importHold" | "importHoldLifted"> | null | undefined,
+) {
+  const source = (origin: { source: string } | undefined) =>
+    origin ? { source: origin.source } : {};
+  if (config?.importHold) {
+    const { since, origin, refused, refusedOthers } = config.importHold;
+    return {
+      importHold: {
+        since,
+        ...source(origin),
+        // Who and how many, never the text; the sender's id stays on the daemon.
+        ...(refused?.length || refusedOthers
+          ? { refused: refusalLines(refused, refusedOthers) }
+          : {}),
+      },
+    };
+  }
+  const lifted = config?.importHoldLifted;
+  return lifted
+    ? { importHold: { since: lifted.since, liftedAt: lifted.at, ...source(lifted.origin) } }
+    : {};
 }
 
 /** Launch and quota state set by the daemon rather than by the agent's provider settings. */

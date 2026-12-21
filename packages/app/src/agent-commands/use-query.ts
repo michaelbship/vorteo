@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useFetchQuery } from "@/data/query";
 import { useTranslation } from "react-i18next";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -7,7 +9,10 @@ import { useShallow } from "zustand/shallow";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
   agentCommandsQueryKey,
+  resolveSessionCommandStaleTime,
+  sessionAgentCommandsQueryKey,
   sessionCommandQueryPolicy,
+  shouldRefreshSessionCommandsOnWake,
   type AgentCommandsDraftConfig,
 } from "./cache";
 
@@ -78,17 +83,44 @@ export function useAgentCommandsQuery({
   const queryEnabled = enabled && retainedPanelActive;
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const { provider, cwd } = useSessionStore(
+  const queryClient = useQueryClient();
+  const { provider, cwd, status } = useSessionStore(
     useShallow((state) => {
       const agent =
         state.sessions[serverId]?.agents?.get(agentId) ??
         state.sessions[serverId]?.agentDetails?.get(agentId);
-      return { provider: agent?.provider, cwd: agent?.cwd };
+      return { provider: agent?.provider, cwd: agent?.cwd, status: agent?.status };
     }),
   );
 
+  const previousStatusRef = useRef<{
+    serverId: string;
+    agentId: string;
+    status: string | undefined;
+  }>({ serverId, agentId, status });
+  useEffect(() => {
+    const previous = previousStatusRef.current;
+    previousStatusRef.current = { serverId, agentId, status };
+    if (
+      !draftConfig &&
+      agentId &&
+      previous.serverId === serverId &&
+      previous.agentId === agentId &&
+      shouldRefreshSessionCommandsOnWake(previous.status, status)
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: sessionAgentCommandsQueryKey({ serverId, agentId }),
+      });
+    }
+  }, [agentId, draftConfig, queryClient, serverId, status]);
+
+  const queryKey = agentCommandsQueryKey({ serverId, agentId, draftConfig });
+  const cachedSessionCommands = draftConfig
+    ? undefined
+    : queryClient.getQueryData<AgentSlashCommand[]>(queryKey);
+
   const query = useFetchQuery({
-    queryKey: agentCommandsQueryKey({ serverId, agentId, draftConfig }),
+    queryKey,
     queryFn: async () => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
@@ -103,7 +135,13 @@ export function useAgentCommandsQuery({
     },
     ...(draftConfig
       ? { immutableWhen: () => true as const }
-      : { ...sessionCommandQueryPolicy, staleTimeMs: sessionCommandQueryPolicy.staleTime }),
+      : {
+          ...sessionCommandQueryPolicy,
+          staleTimeMs: resolveSessionCommandStaleTime({
+            status,
+            cachedCount: cachedSessionCommands?.length,
+          }),
+        }),
     subscribed: queryEnabled,
     retry: 3,
     retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 5000),

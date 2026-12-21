@@ -133,8 +133,8 @@ export const ja: TranslationResources = {
       actions: "アクション",
       files: "ファイル",
       workspaces: "ワークスペース",
-      agents: "エージェント",
-      newAgent: "新しいエージェント",
+      agents: "スレッド",
+      newAgent: "新しいスレッド",
       open: "{{name}}を開く",
       openInSidePane: "{{name}}をサイドパネルで開く",
       openInFocusedPane: "{{name}}をフォーカス中のペインで開く",
@@ -245,7 +245,7 @@ export const ja: TranslationResources = {
       failedToSend: "メッセージの送信に失敗しました",
       connectionLostWhileSending:
         "送信中に接続が切れました。再送する前にメッセージが届いたか確認してください。",
-      failedToCreateAgent: "エージェントの作成に失敗しました",
+      failedToCreateAgent: "スレッドの作成に失敗しました",
       noHostSelected: "ホストが選択されていません",
       initialPromptRequired: "初期プロンプトが必要です",
       alreadyLoading: "すでに読み込み中です",
@@ -256,8 +256,8 @@ export const ja: TranslationResources = {
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
     },
     clientCommands: {
-      archiveAgent: "現在のエージェントをアーカイブ",
-      freshDraft: "このエージェントをアーカイブして新しい下書きを開始",
+      archiveAgent: "現在のスレッドをアーカイブ",
+      freshDraft: "このスレッドをアーカイブして新しい下書きを開始",
     },
     github: {
       searching: "検索中...",
@@ -303,7 +303,7 @@ export const ja: TranslationResources = {
   agentStream: {
     empty: "このエージェントとチャットを始めましょう...",
     scrollToBottom: "下にスクロール",
-    historyLoadFailed: "エージェントの履歴を読み込めませんでした",
+    historyLoadFailed: "スレッドの履歴を読み込めませんでした",
     messageCapped: "このメッセージは上限で切り詰められました（{{bytes}}バイト）。",
     permission: {
       rejectedPlan: "却下されたプラン",
@@ -328,38 +328,37 @@ export const ja: TranslationResources = {
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      notFound: "エージェントが見つかりません",
-      failedToLoad: "エージェントの読み込みに失敗しました",
+      notFound: "スレッドが見つかりません",
+      failedToLoad: "スレッドの読み込みに失敗しました",
       reconnecting: "ホストに再接続中",
       updating: "メッセージを更新中",
-      timelineSyncFailed: "エージェントの履歴を更新できませんでした。",
+      timelineSyncFailed: "スレッドの履歴を更新できませんでした。",
       timelineSyncRetrying: "再試行しています…",
-      archivingTitle: "エージェントをアーカイブ中...",
-      archivingSubtitle: "このエージェントをアーカイブするまでお待ちください。",
+      archivingTitle: "スレッドをアーカイブ中...",
+      archivingSubtitle: "このスレッドをアーカイブするまでお待ちください。",
     },
     unavailable: {
       selectedHost: "選択中のホスト",
       unknownHost:
-        "{{serverLabel}}がこのデバイスで設定されていないため、このエージェントを開けません。",
+        "{{serverLabel}}がこのデバイスで設定されていないため、このスレッドを開けません。",
       addHost:
-        "続行するには設定でホストを追加するか、設定済みのサーバーでエージェントを開いてください。",
+        "続行するには設定でホストを追加するか、設定済みのサーバーでスレッドを開いてください。",
       preparingSession: "{{serverLabel}}セッションを準備中...",
       connecting: "{{serverLabel}}に接続中...",
-      showSoon: "このエージェントはすぐに表示されます。",
-      showWhenOnline: "ホストがオンラインになったらこのエージェントを表示します。",
+      showSoon: "このスレッドはすぐに表示されます。",
+      showWhenOnline: "ホストがオンラインになったらこのスレッドを表示します。",
       reconnectingTo: "{{serverLabel}}に再接続中...",
-      showAgainWhenReachable:
-        "ホストに到達できるようになり次第、このエージェントを再び表示します。",
+      showAgainWhenReachable: "ホストに到達できるようになり次第、このスレッドを再び表示します。",
     },
     archived: {
-      callout: "このエージェントはアーカイブされています",
+      callout: "このスレッドはアーカイブされています",
       unarchive: "アーカイブ解除",
     },
   },
   sessions: {
     title: "履歴",
-    empty: "セッションがまだありません",
-    noMatches: "一致するセッションはありません",
+    empty: "スレッドがまだありません",
+    noMatches: "一致するスレッドはありません",
     tooManyMatches: "一致が多すぎます — 検索条件を絞ってください",
     messageSearchPartial_one: "1 件のセッションはメッセージ本文を検索できませんでした",
     messageSearchPartial_other: "{{count}} 件のセッションはメッセージ本文を検索できませんでした",
@@ -371,7 +370,7 @@ export const ja: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "新しいセッション",
+    fallbackTitle: "新しいスレッド",
     messageMatch: {
       user: "あなた:",
       assistant: "返信:",
@@ -399,7 +398,8 @@ export const ja: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "ホストオフライン",
-      runningAgent: "このエージェントはまだ実行中です。アーカイブするとエージェントが停止します。",
+      runningAgent:
+        "このスレッドのエージェントはまだ実行中です。スレッドをアーカイブするとエージェントが停止します。",
       archive: "アーカイブ",
     },
   },
@@ -417,12 +417,12 @@ export const ja: TranslationResources = {
       copyCode: "コードをコピー",
       copyTurn: "ターンをコピー",
       copyMessage: "メッセージをコピー",
-      forkMenu: "メッセージをフォーク",
+      forkMenu: "ここからスレッドをフォーク",
       forkInNewTab: "新しいタブにフォーク",
       forkInNewWorkspace: "新しいワークスペースにフォーク",
       forkUnavailable: "これを使用するにはホストを更新してください。",
       forkMissingWorkspace: "このエージェントはワークスペース内にありません。",
-      forkFailed: "チャットのフォークに失敗しました",
+      forkFailed: "スレッドのフォークに失敗しました",
       openFile: "ファイルを開く",
       copied: "コピーしました",
     },
@@ -771,6 +771,203 @@ export const ja: TranslationResources = {
     },
   },
   importSession: {
+    folder: {
+      title: "フォルダーから取り込む · ステップ {{step}} / 4",
+      actions: {
+        look: "フォルダーを調べる",
+        lookAgain: "もう一度調べる",
+        check: "確認",
+        bringIn: "{{count}} 件を取り込む",
+        done: "完了",
+      },
+      name: {
+        title: "フォルダーを指定",
+        lead: "Claude Code の projects フォルダーのコピーをホストのホームフォルダー内に置いてください。Vorteo はコピーを読み取るだけです。",
+        folder: "ホスト上のフォルダー",
+        copyOnlyProjects:
+          "別のコンピューターの ~/.claude から projects だけをコピーしてください。file-history やログイン情報、設定、履歴ファイルは除いてください。",
+      },
+      where: {
+        title: "取り込み先",
+        lead: "取り込むプロジェクトごとに、このホスト上のフォルダーと Claude アカウントを選んでください。",
+        signInFiles:
+          "コピー内に別のコンピューターのログイン情報や設定ファイルがあります。Vorteo は開いていません。コピーから削除してください。",
+        useRecorded: "各スレッドに記録されたモデルを使う",
+        recordedHint:
+          "アカウントで使える場合、記録されたモデルと推論レベルを使います。速度とモードはコピーから除外されます。",
+        defaultHint: "各スレッドはアカウントの既定のモデルと推論レベルを使います。",
+        noModel: "モデルの記録なし",
+        noLevel: "推論レベルの記録なし",
+        modelCount: "{{model}} · {{count}} 件",
+        threads: "スレッド · {{count}} 件",
+        folder: "このホスト上のフォルダー",
+        emptyFolder: "このプロジェクトを除くには空欄にしてください",
+        useFolder: "{{path}} を使う",
+        account: "Claude アカウント",
+        chooseAccount: "アカウントを選ぶ",
+        noAccount: "このホストに Claude アカウントがありません",
+      },
+      check: {
+        lead: "まだ変更はありません。",
+        receiver:
+          "{{account}} で続けるスレッド · {{count}} 件。スレッドを再開すると、全文が Anthropic や設定済みのゲートウェイなど、そのアカウントのサービスに送信されます。",
+        recorded: "アカウントで使える場合、各スレッドは記録されたモデルと推論レベルを使います。",
+        contents:
+          "メッセージ、応答、ツール呼び出しとその結果がコピーされます。保存された指示、設定、推論、画像、補助フォルダー、巻き戻し地点は含まれません。",
+        omissions: "コピーから除いた内容",
+        hold: "各スレッドは「常に確認」モードで保留されます。過去のメッセージの本文は残ります。アカウントやプロジェクトですでに許可された操作と、選択したフォルダー内の読み取りは引き続き可能です。",
+        unknownVersion: "不明なバージョン",
+        untested:
+          "未検証の Claude Code バージョンのスレッド · {{count}} 件（{{versions}}）。これらも保留されます。",
+        tooLarge: "大きすぎて取り込めないスレッド",
+        notShown:
+          "読み込まなかった古いスレッド · {{count}} 件。リストには最新の 500 件まで表示されます。",
+      },
+      labelValue: "{{label}} · {{value}}",
+      leftOut: "取り込まれなかったスレッド",
+      run: {
+        title: "スレッドを取り込み中",
+        progress: "{{completed}} / {{total}}",
+        starting: "開始中",
+      },
+      done: {
+        title: "取り込み済み · {{count}} 件",
+        lead: "上の件数はホストで確認できたスレッドです。",
+        unconfirmed: "{{thread}} を確認できませんでした · {{reasons}}",
+      },
+      hold: {
+        refused: {
+          thread: "このスレッドの保留中に {{from}} からのメッセージを {{count}} 件拒否しました。",
+          thread_one:
+            "このスレッドの保留中に {{from}} からのメッセージを {{count}} 件拒否しました。",
+          thread_other:
+            "このスレッドの保留中に {{from}} からのメッセージを {{count}} 件拒否しました。",
+          schedule:
+            "このスレッドの保留中にスケジュール {{from}} からのメッセージを {{count}} 件拒否しました。",
+          schedule_one:
+            "このスレッドの保留中にスケジュール {{from}} からのメッセージを {{count}} 件拒否しました。",
+          schedule_other:
+            "このスレッドの保留中にスケジュール {{from}} からのメッセージを {{count}} 件拒否しました。",
+          worker: "このスレッドの保留中に {{from}} からの報告を {{count}} 件拒否しました。",
+          worker_one: "このスレッドの保留中に {{from}} からの報告を {{count}} 件拒否しました。",
+          worker_other: "このスレッドの保留中に {{from}} からの報告を {{count}} 件拒否しました。",
+          others:
+            "このスレッドの保留中にその他の送信元からのメッセージを {{count}} 件拒否しました。",
+          others_one:
+            "このスレッドの保留中にその他の送信元からのメッセージを {{count}} 件拒否しました。",
+          others_other:
+            "このスレッドの保留中にその他の送信元からのメッセージを {{count}} 件拒否しました。",
+          untitledThread:
+            "このスレッドの保留中に 無題のスレッド からのメッセージを {{count}} 件拒否しました。",
+          untitledThread_one:
+            "このスレッドの保留中に 無題のスレッド からのメッセージを {{count}} 件拒否しました。",
+          untitledThread_other:
+            "このスレッドの保留中に 無題のスレッド からのメッセージを {{count}} 件拒否しました。",
+          untitledSchedule:
+            "このスレッドの保留中に無題のスケジュール からのメッセージを {{count}} 件拒否しました。",
+          untitledSchedule_one:
+            "このスレッドの保留中に無題のスケジュール からのメッセージを {{count}} 件拒否しました。",
+          untitledSchedule_other:
+            "このスレッドの保留中に無題のスケジュール からのメッセージを {{count}} 件拒否しました。",
+          untitledWorker:
+            "このスレッドの保留中に 無題のサブエージェント からの報告を {{count}} 件拒否しました。",
+          untitledWorker_one:
+            "このスレッドの保留中に 無題のサブエージェント からの報告を {{count}} 件拒否しました。",
+          untitledWorker_other:
+            "このスレッドの保留中に 無題のサブエージェント からの報告を {{count}} 件拒否しました。",
+        },
+        lift: "保留を解除",
+        liftAll: "{{count}} 件すべての保留を解除",
+        liftAllTitle: "これらのスレッド（{{count}} 件）の保留を解除しますか？",
+        liftAllWarning:
+          "以前のメッセージは Vorteo の外から来ています。コピーを編集できる人なら誰でも変更できた可能性があります。確認なしで動作することを許可しますか？",
+        lifted: "保留解除済み · {{count}} 件",
+        stays: "ここかスレッド内で保留を解除するまで、「常に確認」モードのままです。",
+        reconnect: "ホストに再接続してからやり直してください。",
+        liftFailed: "保留を解除できませんでした。",
+        liftTitle: "保留を解除しますか？",
+        liftWarning:
+          "このスレッドの以前のメッセージは Vorteo の外から来ています。コピーを編集できる人なら誰でも変更できた可能性があります。確認なしで動作することを許可しますか？",
+        imported: "{{day}} に取り込まれました。",
+        importedFrom: "{{day}} に {{source}} から取り込まれました。",
+        notice:
+          "以前のメッセージは Vorteo の外から来ています。このスレッドが保留中は、権限リクエストに応答できるのはあなただけです。",
+      },
+      refusal: {
+        owner_only: "フォルダーからスレッドを取り込めるのは所有者のアプリだけです。",
+        not_absolute: "/ で始まるフォルダーの完全なパスを入力してください。",
+        not_found: "Vorteo はフォルダーを見つけられないか、読み取れませんでした。",
+        protected_folder:
+          "このフォルダーは Vorteo、アカウント、または Projects で使用されています。ホストのホームフォルダー内の別の場所にコピーを置いてください。",
+        outside_home: "Vorteo を実行するアカウントのホームフォルダー内にコピーを置いてください。",
+        link: "projects フォルダーがリンクです。フォルダーそのものをコピーしてください。",
+        no_projects_folder: "コピー内に projects フォルダーがありません。",
+        not_owned: "コピーはこのホストの別のユーザーが所有しています。",
+        writable_by_others:
+          "他のユーザーがコピーを編集できます。コピーを非公開にしてからやり直してください。",
+        dev_container_present: "Dev コンテナーがあるホストではフォルダーから取り込めません。",
+        installation_unknown:
+          "Vorteo はこのホストでフォルダーから取り込めるか確認できませんでした。",
+        listing_expired:
+          "フォルダー一覧の有効期限が切れました。もう一度調べて一覧を更新してください。",
+        too_many: "このリクエストにはスレッドが多すぎます。",
+        failed: "ホストが取り込みを完了できませんでした。もう一度調べて残りを確認してください。",
+        searchFailed: "フォルダーを読み取れませんでした。",
+        checkFailed:
+          "ホストが選択内容を確認できませんでした。もう一度調べて一覧を更新してください。",
+        hostChanged: "ホストの接続が変わりました。取り込む前にもう一度調べてください。",
+        interrupted:
+          "ホストは最終結果を確認しませんでした。一部のスレッドが取り込まれた可能性があります。もう一度調べて残りを確認してください。",
+      },
+      reason: {
+        in_vorteo: "Vorteo に取り込み済み",
+        archived_in_vorteo: "Vorteo でアーカイブ済み",
+        other_service: "別のサービスで作成済み",
+        unknown_service: "モデルを特定できる応答がない",
+        bad_folder_text: "プロジェクトのパスを読み取れなかった",
+        folder_missing: "プロジェクトのフォルダーが見つからない",
+        cannot_check: "ホストがプロジェクトのフォルダーを確認できなかった",
+        still_open: "別の場所で開いたまま",
+        no_destination: "このプロジェクトのフォルダーまたはアカウントが未選択",
+        not_importable: "ホストが記録を安全に読み取れなかった",
+        copy_without_thread: "スレッドに紐づいていないコピーがアカウントフォルダーに存在する",
+        destination_refused: "ホストが選択したフォルダーを拒否した",
+        account_refused: "ホストが選択したアカウントを拒否した",
+        too_large: "サイズが大きすぎる",
+        not_found: "フォルダー一覧にない",
+        changed: "元のファイルが変更された",
+        long_line: "記録が大きすぎる",
+        broken_chain: "メッセージ履歴が壊れている",
+        no_conversation: "取り込めるメッセージがなかった",
+        no_space: "ホストのディスクに空き容量がない",
+        already_there: "取り込み先にコピーが存在する",
+        not_identical: "ホストがコピーを確認できなかった",
+        time: "ホストでのコピーが時間切れになった",
+        import_failed: "ホストがスレッドを取り込めなかった",
+        not_verified: "ホストが取り込んだスレッドを確認できなかった",
+        unknown: "ホストから表示できる理由が返らなかった",
+      },
+      omission: {
+        otherBranch: "最後の応答につながらないメッセージ",
+        thinking: "モデルの推論",
+        images: "画像",
+        attachments: "添付ファイル",
+        hiddenMessages: "非表示または読み取れないメッセージ",
+        toolDetails: "非表示のツール詳細",
+        settings: "設定の記録",
+        checkpoints: "巻き戻し地点",
+        other: "その他の記録",
+      },
+      verify: {
+        thread_exists: "スレッドを利用できない",
+        same_conversation: "元のスレッドと一致しなかった",
+        chosen_account: "アカウントが一致しなかった",
+        chosen_folder: "フォルダーが一致しなかった",
+        held: "保留を確認できなかった",
+        history: "履歴が見つからなかった",
+        unknown: "ホストでの確認に失敗した",
+      },
+    },
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "セッションをインポート",
     searchPlaceholder: "セッションを検索...",
@@ -999,14 +1196,14 @@ export const ja: TranslationResources = {
     tabs: {
       loading: "読み込み中...",
       modified: "未保存の変更",
-      loadingAgentTitle: "エージェントタイトルを読み込み中",
+      loadingAgentTitle: "スレッドのタイトルを読み込み中",
       fallback: {
-        newAgent: "新しいエージェント",
+        newAgent: "新しいスレッド",
         setup: "セットアップ",
         workspaceSetup: "ワークスペースセットアップ",
         terminal: "ターミナル",
         browser: "ブラウザ",
-        agent: "エージェント",
+        agent: "スレッド",
         workspace: "ワークスペース",
       },
       switcher: {
@@ -1017,7 +1214,7 @@ export const ja: TranslationResources = {
       menu: {
         openFor: "{{label}}のメニューを開く",
         copyResumeCommand: "再開コマンドをコピー",
-        copyAgentId: "エージェントIDをコピー",
+        copyAgentId: "スレッドIDをコピー",
         copyTerminalId: "ターミナルIDをコピー",
         copyFilePath: "ファイルパスをコピー",
         rename: "名前を変更",
@@ -1032,12 +1229,12 @@ export const ja: TranslationResources = {
           "スキル、MCP、ログイン状態を更新するためにエージェントを再読み込みします。",
         close: "閉じる",
         renameTerminal: "ターミナルの名前を変更",
-        renameAgent: "エージェントの名前を変更",
+        renameAgent: "スレッドの名前を変更",
       },
       actions: {
         exitFocusMode: "フォーカスモードを終了",
         newTab: "新しいタブ",
-        newAgent: "新しいエージェント",
+        newAgent: "新しいスレッド",
         newTerminal: "新しいターミナル",
         preparingTerminal: "ターミナルタブを準備中",
         preparingTerminalTooltip: "ターミナルを準備中...",
@@ -1062,7 +1259,7 @@ export const ja: TranslationResources = {
       },
       toasts: {
         copyFailed: "コピーに失敗しました",
-        agentIdCopiedLabel: "エージェントID",
+        agentIdCopiedLabel: "スレッドID",
         terminalIdCopiedLabel: "ターミナルID",
         resumeCommandCopiedLabel: "再開コマンド",
         filePathCopiedLabel: "ファイルパス",
@@ -1071,7 +1268,7 @@ export const ja: TranslationResources = {
         reloadingAgent: "エージェントを再読み込み中...",
         reloadedAgent: "エージェントを再読み込みしました",
         failedToReloadAgent: "エージェントの再読み込みに失敗しました",
-        failedToCloseAgent: "エージェントを閉じられませんでした",
+        failedToCloseAgent: "スレッドを閉じられませんでした",
       },
       confirmations: {
         unsavedTitle: "未保存の変更",
@@ -1084,23 +1281,23 @@ export const ja: TranslationResources = {
         archive: "アーカイブ",
         closeTerminalTitle: "ターミナルを閉じますか？",
         closeTerminalMessage: "このターミナルで実行中のプロセスはすぐに停止されます。",
-        archiveRunningAgentTitle: "実行中のエージェントをアーカイブしますか？",
+        archiveRunningAgentTitle: "実行中のスレッドをアーカイブしますか？",
         archiveRunningAgentMessage:
-          "このエージェントはまだ実行中です。アーカイブするとエージェントが停止してタブが閉じられます。",
+          "このスレッドのエージェントはまだ実行中です。スレッドをアーカイブするとエージェントが停止し、タブが閉じられます。",
         closeTabsLeftTitle: "左のタブを閉じますか？",
         closeTabsRightTitle: "右のタブを閉じますか？",
         closeOtherTabsTitle: "他のタブを閉じますか？",
         bulk: {
-          all: "{{agents}}件のエージェントをアーカイブし、{{terminals}}件のターミナルを閉じ、{{tabs}}件のタブを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
+          all: "{{agents}}件のスレッドをアーカイブし、{{terminals}}件のターミナルを閉じ、{{tabs}}件のタブを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
           agentsAndTerminals:
-            "{{agents}}件のエージェントをアーカイブし、{{terminals}}件のターミナルを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
+            "{{agents}}件のスレッドをアーカイブし、{{terminals}}件のターミナルを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
           terminalsAndTabs:
             "{{terminals}}件のターミナルを閉じ、{{tabs}}件のタブを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
-          agentsAndTabs: "{{agents}}件のエージェントをアーカイブし、{{tabs}}件のタブを閉じます。",
+          agentsAndTabs: "{{agents}}件のスレッドをアーカイブし、{{tabs}}件のタブを閉じます。",
           terminals:
             "{{terminals}}件のターミナルを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
           tabs: "{{tabs}}件のタブを閉じます。",
-          agents: "{{agents}}件のエージェントをアーカイブします。",
+          agents: "{{agents}}件のスレッドをアーカイブします。",
         },
       },
     },
@@ -1108,7 +1305,7 @@ export const ja: TranslationResources = {
       actions: {
         workspaceActions: "ワークスペースアクション",
         workspaceActionsUnhealthy: "ワークスペースアクション、異常なサービスがあります",
-        newAgent: "新しいエージェント",
+        newAgent: "新しいスレッド",
         newTerminal: "新しいターミナル",
         newBrowser: "新しいブラウザタブ",
         importSession: "セッションをインポート",
@@ -1809,7 +2006,7 @@ export const ja: TranslationResources = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "スレッド",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -2378,7 +2575,32 @@ export const ja: TranslationResources = {
     },
   },
   rewind: {
+    submit: "巻き戻す",
+    confirm: {
+      conversation: "会話を巻き戻しますか？",
+      files: "ファイルを巻き戻しますか？",
+      both: "会話とファイルを巻き戻しますか？",
+    },
+    removeOne: "このメッセージを削除します。",
+    removeTail: "このメッセージとそれ以降のメッセージを削除します。",
+    removeLater: "このメッセージとそれ以降の{{number}}件を削除します。",
+    restoreFiles: "このメッセージ以降に変更されたファイルを元に戻します。",
+    progress: {
+      conversation: "会話を巻き戻しています",
+      files: "ファイルを巻き戻しています",
+      both: "会話とファイルを巻き戻しています",
+    },
+    long: "巻き戻し中です。進まない場合は停止してください",
+    elapsed: "{{seconds}}秒",
+    partial: "巻き戻しを途中で停止しました",
+    stopped: "巻き戻しを停止しました",
+    fileWarning:
+      "一部のファイルのみ元に戻った可能性があります。会話に変更はありません。次の送信前に変更を確認してください。",
+    unchanged: "会話に変更はありません。",
+    dismissError: "通知を閉じられませんでした。",
+    removePair: "このメッセージと次の1件を削除します。",
     tooltip: "このメッセージに巻き戻す",
+    confirmWarning: "この操作は元に戻せません。",
     warning: "この操作は元に戻せません",
     actions: {
       conversation: "会話を巻き戻す",
@@ -2386,7 +2608,7 @@ export const ja: TranslationResources = {
       both: "会話とファイルを巻き戻す",
     },
     errors: {
-      failed: "エージェントの巻き戻しに失敗しました",
+      failed: "スレッドの巻き戻しに失敗しました",
     },
   },
   diffViewer: {
@@ -2415,7 +2637,7 @@ export const ja: TranslationResources = {
     parent: {
       backToParent: "親に戻る",
       backTo: "{{label}} に戻る",
-      parentAgent: "親エージェント",
+      parentAgent: "スーパーバイザー",
       openParent: "親を開く",
     },
     title: "スレッド",
@@ -2469,8 +2691,8 @@ export const ja: TranslationResources = {
   panels: {
     loadFailed: "このパネルを読み込めませんでした。接続を確認して再試行してください。",
     draft: {
-      newAgent: "新しいエージェント",
-      creatingAgent: "エージェントを作成中",
+      newAgent: "新しいスレッド",
+      creatingAgent: "スレッドを作成中",
     },
     file: {
       filePanels: {
@@ -2629,6 +2851,10 @@ export const ja: TranslationResources = {
     reload: "再読み込み",
   },
   buildQueue: {
+    emptyTitle: "実行中のビルドはありません",
+    emptyDetail: "スレッドがビルドやテストを始めると、実行中や順番待ちの間ここに表示されます。",
+    goBack: "戻る",
+    fullPage: "ビルドキューを全画面で開く",
     counts: "実行中 {{running}} · 待機中 {{waiting}}",
     holdsUp: "{{n}} スレッドを待たせています",
     holdsUpOne: "1 スレッドを待たせています",
@@ -2699,7 +2925,7 @@ export const ja: TranslationResources = {
     feedback: {
       send: "フィードバックを送信 ({{count}})",
       sending: "フィードバックを送信中 ({{count}})",
-      chooseAgent: "エージェントを選択",
+      chooseAgent: "スレッドを選択",
       sent: "{{recipient}} にフィードバックを送信しました",
       "no-agents":
         "フィードバックを送信するには、このワークスペースでエージェントタブを開いてください。",
@@ -2908,13 +3134,19 @@ export const ja: TranslationResources = {
       selection: "モデル選択",
       automatic: "自動",
       preferred: "手動",
-      automaticHint: "Vorteo が利用可能な高速モデルを選択します",
-      preferredHint: "Vorteo が使用するモデルを選択します",
+      automaticHint:
+        "Claude のスレッドはそのアカウントの Haiku が名前を付けます。その他のスレッドは最初の行を使います。新しいワークスペースのタイトルとブランチ名には最初のスレッドのアカウントを使います。",
+      preferredHint:
+        "設定したモデルがすべてのアカウントのスレッドの名前とメタデータを作成します。スレッドの自動命名には、ツールを使わずに実行できるモデルのみを使用します。",
       model: "モデル",
       fallbackHint: "利用できない場合、Vorteo は別の利用可能なモデルを使用します",
-      modelHint: "このモデルのみを使用します。失敗しても、Vorteo は別のモデルを試しません",
+      modelHint: "Vorteo はこのモデルを最初に試し、次に他の設定済みモデルを順番に試します。",
       docs: "ドキュメント",
       saveError: "メタデータ生成を更新できません",
+      writtenBy: "{{account}} の {{model}} が作成",
+      writtenByAccount: "{{account}} が作成",
+      namesSource: "名前は「メタデータ生成」で設定したモデルが作成します",
+      change: "変更",
     },
     voice: {
       offline: "音声を設定するには、このホストに接続してください。",
@@ -3315,7 +3547,7 @@ export const ja: TranslationResources = {
       },
       commandLine: {
         title: "コマンドライン",
-        description: "ターミナルからエージェントを制御し、スクリプトで操作",
+        description: "ターミナルからスレッドを制御し、スクリプトで操作",
         accessibilityLabel: "Vorteo CLI をインストール",
       },
     },
@@ -3439,7 +3671,7 @@ export const ja: TranslationResources = {
         unavailable: "オーケストレーションを管理するにはこのホストに接続してください",
         enableTools: {
           title: "Vorteoツールを有効にする",
-          hint: "エージェントがワークツリー、エージェント、スケジュールを管理できるようになります",
+          hint: "エージェントがワークツリー、スレッド、スケジュールを管理できるようになります",
           accessibilityLabel: "Vorteoツールを有効にする",
           updateFailed: "Vorteoツールを更新できませんでした。",
         },
@@ -3458,9 +3690,9 @@ export const ja: TranslationResources = {
       agents: {
         unavailable: "エージェントを管理するにはこのホストに接続してください",
         resumeOnStartup: {
-          title: "再起動後にエージェントを再開",
-          info: "再開メッセージは、条件を満たす読み込み済みのCodexセッションにのみ送信します。未読み込みのセッションや未対応のプロバイダーは手動で再開してください。追跡された再起動による継続は別の仕組みです。",
-          hint: "条件を満たす読み込み済みセッションを自動再開します。",
+          title: "再起動後にスレッドを再開",
+          info: "再開メッセージは、条件を満たす読み込み済みのCodexのスレッドにのみ送信します。未読み込みのスレッドや未対応のプロバイダーは手動で再開してください。追跡された再起動による継続は別の仕組みです。",
+          hint: "条件を満たす読み込み済みスレッドを自動再開します。",
           prompt: "再開メッセージ",
           edit: "編集",
           editAccessibilityLabel: "メッセージを編集",
@@ -3509,7 +3741,7 @@ export const ja: TranslationResources = {
         unavailable: "エージェントプロファイルを管理するにはこのホストに接続してください",
         unsupported: "このホストで動作するデーモンはまだエージェントプロファイルに対応していません",
         emptyState:
-          "プロファイルがまだありません。保存したプロバイダーとモデルでエージェントを起動するために追加してください。",
+          "プロファイルがまだありません。保存したプロバイダーとモデルでスレッドを開始するために追加してください。",
         addProfileTitle: "エージェントプロファイルを追加",
         newProfile: "新しいプロファイル",
         editProfile: "プロファイルを編集",
@@ -3532,7 +3764,7 @@ export const ja: TranslationResources = {
         featureCountOne: "{{count}}個の機能",
         notesLabel: "使用する場面",
         notesPlaceholder: "UI作業に使用 — コンポーネント、レイアウト、デザイントークンなど。",
-        notesHint: "別のエージェントを起動するとき、このプロファイルを選ぶために使用されます。",
+        notesHint: "別のスレッドを開始するとき、このプロファイルを選ぶために使用されます。",
         save: "保存",
         saving: "保存中...",
         remove: "削除",

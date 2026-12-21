@@ -226,6 +226,26 @@ function withoutRemovedKeys<T>(
   return kept;
 }
 
+function compactTrueFlags(record: Record<string, boolean> | undefined): Record<string, boolean> {
+  if (!record) return {};
+  const kept: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value) kept[key] = true;
+  }
+  return kept;
+}
+
+function compactOptionalTrueFlags(
+  record: Record<string, boolean | null> | undefined,
+): Record<string, boolean> | undefined {
+  if (!record) return undefined;
+  const kept: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value === true) kept[key] = true;
+  }
+  return kept;
+}
+
 /**
  * Applies a patch and then repairs the folder tree, so every device and the Host reach the same
  * structure even when concurrent edits conflict. Removing a folder moves its contents to its parent.
@@ -241,10 +261,12 @@ export function applySidebarStatePatch(
   const merged = placeFirst ? applyPlaceFirst(replaced, placeFirst) : replaced;
   const next = SidebarStateSchema.parse({
     ...merged,
+    collapsedProjects: compactTrueFlags(merged.collapsedProjects),
+    collapsedWorkspaceGroups: compactTrueFlags(merged.collapsedWorkspaceGroups),
     sidebarFolders: withoutRemovedKeys(merged.sidebarFolders),
     itemFolder: withoutRemovedKeys(merged.itemFolder),
     childOrder: withoutRemovedKeys(merged.childOrder),
-    collapsedFolders: withoutRemovedKeys(merged.collapsedFolders),
+    collapsedFolders: compactOptionalTrueFlags(merged.collapsedFolders),
   });
   return normalizeSidebarFolders({ previous: state, patch, next });
 }

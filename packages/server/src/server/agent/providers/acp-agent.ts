@@ -1,5 +1,6 @@
 import { getProviderProbeCwd } from "../../../utils/provider-probe-cwd.js";
 import { ACPProviderOptionsSchema } from "./acp-options.js";
+import { hasInternalPaseoMcpServer } from "../runtime-mcp-config.js";
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -2682,6 +2683,27 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    let toolSnapshot =
+      this.toolCalls.get(params.toolCall.toolCallId) ??
+      mergeToolSnapshot(params.toolCall.toolCallId, params.toolCall);
+    if (this.toolSnapshotTransformer) {
+      toolSnapshot = this.toolSnapshotTransformer(toolSnapshot);
+    }
+    if (hasInternalPaseoMcpServer(this.config)) {
+      const toolName = (params.toolCall.title ?? toolSnapshot.title ?? "").trim().toLowerCase();
+      if (toolName === "ask_question") {
+        const rejectOption = selectPermissionOption(params.options, { behavior: "deny" });
+        return {
+          outcome: rejectOption
+            ? { outcome: "selected", optionId: rejectOption.optionId }
+            : { outcome: "cancelled" },
+          _meta: {
+            reason:
+              "Use the Paseo update_questions MCP tool instead of ask_question so your question appears in Open questions.",
+          },
+        };
+      }
+    }
     const canAutoAccept =
       isACPAutoAcceptEnabled(this.config) && !isACPChooserRequest(params.options);
     if (canAutoAccept) {
@@ -2699,12 +2721,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     // Match Zed acp.rs:3189-3220 when Paseo is not handling the request locally.
     const requestId = randomUUID();
-    let toolSnapshot =
-      this.toolCalls.get(params.toolCall.toolCallId) ??
-      mergeToolSnapshot(params.toolCall.toolCallId, params.toolCall);
-    if (this.toolSnapshotTransformer) {
-      toolSnapshot = this.toolSnapshotTransformer(toolSnapshot);
-    }
     const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {

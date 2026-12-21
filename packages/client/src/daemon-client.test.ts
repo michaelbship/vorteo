@@ -11373,6 +11373,36 @@ test.each([null, "Prepared artifact changed"])(
   },
 );
 
+test("a tracked rewind waits beyond the session RPC deadline", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "rewind",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features: { rewindProgress: true } });
+  await connecting;
+  const result = client.rewindAgent("thread", "target", "files").catch((error) => error);
+  await vi.advanceTimersByTimeAsync(61_000);
+  const frame = mock.sent
+    .filter((data) => JSON.parse(assertStr(data)).type === "session")
+    .map(parseSentFrame)
+    .find((sent) => sent.type === "agent.rewind.request");
+  if (!frame) throw new Error("Missing rewind");
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.rewind.response",
+      payload: { requestId: frame.requestId, agentId: "thread", ok: true, error: null },
+    }),
+  );
+  expect(await result).toMatchObject({ ok: true });
+});
+
 test.each([null, "Approved artifact changed"])(
   "bootstrap approval retains a delayed response without resending: %s",
   async (responseError) => {

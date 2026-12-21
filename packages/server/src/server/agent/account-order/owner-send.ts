@@ -70,6 +70,7 @@ export interface ThreadView {
     | "quotaReserve"
     | "quotaPausedAt"
     | "profileLaunch"
+    | "importHold"
   >;
   internal?: boolean;
   managed: boolean;
@@ -180,7 +181,10 @@ export function ordinaryThread(thread: ThreadView): boolean {
   const protectedTurn =
     config.quotaReserve || config.quotaPausedAt || hasManagedWorkers(config.profileLaunch);
   const optedOut = config.usageLimitHold?.optOut || config.usageLimitHold?.gaveUp;
-  return !managed && !protectedTurn && !optedOut;
+  // A thread brought in from a folder stays on the account the owner chose for it until the hold
+  // is lifted, so its text goes to no service the owner did not pick.
+  const held = Boolean(config.importHold);
+  return !managed && !protectedTurn && !optedOut && !held;
 }
 
 export function ordinaryIdleThread(agent: ManagedAgent): boolean {

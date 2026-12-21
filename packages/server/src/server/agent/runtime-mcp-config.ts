@@ -118,6 +118,11 @@ export function withRelayedPaseoMcpServer<T extends Pick<AgentSessionConfig, "mc
   };
 }
 
+export function hasInternalPaseoMcpServer(config: Pick<AgentSessionConfig, "mcpServers">): boolean {
+  const server = config.mcpServers?.[PASEO_MCP_SERVER_NAME];
+  return Boolean(server && isInternalPaseoMcpServer(server));
+}
+
 /**
  * The injected server in either form: the direct connection the worker injects, or the session
  * host's stdio relay that replaced it inside the host. Both are the daemon's own tools and never

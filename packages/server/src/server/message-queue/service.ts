@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
 import type { QueueItem, QueueOperation, QueueSnapshot } from "@getpaseo/protocol/message-queue";
-import { QueueAttachmentStore } from "./attachments.js";
+import { QueueAttachmentStore, type CapturedAttachmentSource } from "./attachments.js";
 import { MessageQueueStore, QueueStoreError, type QueueMutationOptions } from "./store.js";
 import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { answerMessageId } from "../agent/questions/model.js";
 
+interface QuestionAnswerQueueOptions extends Pick<QueueMutationHooks, "afterCommit"> {
+  attachments?: readonly CapturedAttachmentSource[];
+}
+
 type QueueListener = (snapshot: QueueSnapshot) => void;
+
+interface QueueMutationHooks extends Pick<QueueMutationOptions, "afterCommit"> {
+  beforeCommit?: () => Promise<void>;
+}
 
 /** One instance belongs to the daemon. Subscriptions never own stored messages. */
 /**
@@ -128,22 +136,58 @@ export class MessageQueueService {
   }
 
   /** A retried answer keeps its place behind earlier owner messages. */
-  async queueQuestionAnswer(agentId: string, questionId: string, text: string): Promise<void> {
-    await this.queueOwnerMessage(agentId, answerMessageId(questionId), text);
+  async queueQuestionAnswer(
+    agentId: string,
+    questionId: string,
+    text: string,
+    options?: QuestionAnswerQueueOptions,
+  ): Promise<void> {
+    const attachments = options?.attachments;
+    const messageId = answerMessageId(questionId);
+    if (!attachments?.length) {
+      await this.queueOwnerMessage(agentId, messageId, text, options);
+      return;
+    }
+    // Photos are copied from their frozen answer files, so a restart never depends on the
+    // upload folder. The answer still waits its turn like any other owner message.
+    await this.trackQueueMutation(agentId, async () => {
+      await this.attachments.captureFromPaths(attachments);
+      await this.mutateQueued(
+        agentId,
+        {
+          kind: "enqueue",
+          operationId: messageId,
+          messageId,
+          attachments: attachments.map((entry) => entry.attachment),
+          text,
+        },
+        undefined,
+        options,
+      );
+    });
   }
 
   /**
    * Queue a message from the owner that did not come through the composer, such as
    * preview feedback. The caller's stable ID makes a retry enqueue at most once.
    */
-  async queueOwnerMessage(agentId: string, messageId: string, text: string): Promise<void> {
-    await this.mutate(agentId, {
-      kind: "enqueue",
-      operationId: messageId,
-      messageId,
-      attachments: [],
-      text,
-    });
+  async queueOwnerMessage(
+    agentId: string,
+    messageId: string,
+    text: string,
+    hooks?: Pick<QueueMutationHooks, "afterCommit">,
+  ): Promise<void> {
+    await this.mutate(
+      agentId,
+      {
+        kind: "enqueue",
+        operationId: messageId,
+        messageId,
+        attachments: [],
+        text,
+      },
+      hooks,
+    );
   }
 
   /**
@@ -507,10 +551,10 @@ export class MessageQueueService {
   async mutate(
     agentId: string,
     operation: QueueOperation,
-    beforeCommit?: () => Promise<void>,
+    hooks?: QueueMutationHooks,
   ): Promise<QueueSnapshot> {
     return this.trackQueueMutation(agentId, () =>
-      this.mutateQueued(agentId, operation, beforeCommit),
+      this.mutateQueued(agentId, operation, hooks?.beforeCommit, hooks),
     );
   }
 

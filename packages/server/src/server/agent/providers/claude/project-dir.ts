@@ -106,6 +106,11 @@ function normalizeProjectPath(input: string): string {
   return process.platform === "darwin" ? input.normalize("NFC") : input;
 }
 
+/** The folder name Claude Code keeps a project's transcripts under, for an already real path. */
+export function claudeProjectFolderName(realPath: string): string {
+  return encode(normalizeProjectPath(realPath));
+}
+
 function encode(input: string): string {
   const replaced = input.replace(/[^a-zA-Z0-9]/g, "-");
   if (replaced.length <= PROJECT_DIR_LENGTH_CAP) {

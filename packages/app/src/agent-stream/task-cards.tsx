@@ -16,6 +16,7 @@ import { goalQueueNotice } from "@/goals/goal-presentation";
 import { LegacyQueueImport } from "@/message-queue/legacy-import";
 import { SignedOutNotice } from "@/signed-out/notice";
 import { UsageLimitNotice } from "@/usage-limit/notice";
+import { ImportHeldNotice } from "@/components/import-conversations/held-notice";
 
 const ignoreCreatedDraft = () => {};
 
@@ -91,6 +92,7 @@ export function AgentQueueCards({
   const queuedCount = queue.snapshot?.items.length ?? 0;
   return (
     <>
+      <ImportHeldNotice serverId={serverId} agentId={agentId} />
       <SignedOutNotice serverId={serverId} agentId={agentId} queuedCount={queuedCount}>
         <UsageLimitNotice serverId={serverId} agentId={agentId} queuedCount={queuedCount} />
       </SignedOutNotice>

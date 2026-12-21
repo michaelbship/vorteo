@@ -186,6 +186,14 @@ export interface AcpTransformer {
       previous?: AcpToolCallSnapshot;
     },
   ): AcpToolCallSnapshot;
+  /** Intercepts an ACP permission request before auto-accept or prompting the user. */
+  permission?(
+    context: AcpContext & {
+      toolCall: AcpToolCallSnapshot;
+      options: readonly { optionId: string; name: string; kind: string }[];
+      mcpServerNames?: readonly string[];
+    },
+  ): { decision: "deny"; optionId?: string; message?: string } | null | undefined;
   /** Inspects a finishing turn's outcome and optionally promotes an unproductive refusal into a failure. */
   turnOutcome?(context: {
     sessionId: string;

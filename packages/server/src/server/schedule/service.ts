@@ -12,6 +12,7 @@ import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
 import { ensureAgentLoaded } from "../agent/agent-loading.js";
+import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "../agent/import-hold.js";
 import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
 import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
@@ -338,6 +339,7 @@ type ScheduleAgentManager = Pick<
     | "getRegisteredProviderIds"
     | "hydrateTimelineFromProvider"
     | "needsTimelineHydration"
+    | "restoreAgentFromRecord"
     | "resumeAgentFromPersistence"
     | "retryTimelineHydration"
     | "runAgent"
@@ -347,7 +349,11 @@ type ScheduleAgentManager = Pick<
   Partial<
     Pick<
       AgentManager,
-      "usageLimitedUntil" | "resolveProviderType" | "accountOrderWouldHold" | "queueOwnerMessage"
+      | "usageLimitedUntil"
+      | "resolveProviderType"
+      | "accountOrderWouldHold"
+      | "queueOwnerMessage"
+      | "noteHeldRefusal"
     >
   >;
 
@@ -1696,6 +1702,24 @@ export class ScheduleService {
       );
   }
 
+  /** A held thread refuses the schedule before it is loaded; its owner sees who and how often. */
+  private async refuseHeldTarget(
+    schedule: StoredSchedule,
+    record: StoredAgentRecord,
+  ): Promise<void> {
+    if (!record.config?.importHold) return;
+    await this.agentManager
+      .noteHeldRefusal?.(record.id, {
+        kind: "schedule",
+        id: schedule.id,
+        from: schedule.name ?? "",
+      })
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error, scheduleId: schedule.id }, "A held refusal was not counted");
+      });
+    throw new ImportHoldError(HELD_MESSAGE_REFUSAL);
+  }
+
   private async executeSchedule(
     schedule: StoredSchedule,
     runId: string,
@@ -1709,6 +1733,7 @@ export class ScheduleService {
       if (record.archivedAt) {
         throw new ScheduleTargetGoneError(`Agent ${schedule.target.agentId} is archived`);
       }
+      await this.refuseHeldTarget(schedule, record);
 
       const agent = await ensureAgentLoaded(schedule.target.agentId, {
         agentManager: this.agentManager,

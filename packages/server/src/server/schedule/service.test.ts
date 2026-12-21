@@ -2744,6 +2744,72 @@ describe("ScheduleService", () => {
     ).rejects.toThrow("Agent archived-agent is archived");
   });
 
+  test("a held target thread refuses the schedule before it is loaded, and its owner sees a count", async () => {
+    const manager = new AgentManager({ logger: createTestLogger(), registry: agentStorage });
+    const resume = vi.spyOn(manager, "resumeAgentFromPersistence");
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    await agentStorage.upsert({
+      id: "held-agent",
+      provider: "claude",
+      cwd: tempDir,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      lastActivityAt: now.toISOString(),
+      lastUserMessageAt: null,
+      title: "Held Agent",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: "default",
+      config: {
+        modeId: "default",
+        importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+      },
+      runtimeInfo: null,
+      features: [],
+      persistence: null,
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      internal: false,
+      archivedAt: null,
+    });
+
+    await expect(
+      (service as unknown as ScheduleServiceInternals).executeSchedule(
+        {
+          id: "schedule-1",
+          name: "Nightly check",
+          prompt: "Wire the deposit now",
+          cadence: { type: "every", everyMs: 60_000 },
+          target: { type: "agent", agentId: "held-agent" },
+          status: "active",
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+          nextRunAt: now.toISOString(),
+          lastRunAt: null,
+          pausedAt: null,
+          expiresAt: null,
+          maxRuns: null,
+          runs: [],
+        },
+        "run-1",
+      ),
+    ).rejects.toThrow("brought in from outside Vorteo");
+    expect(resume).not.toHaveBeenCalled();
+    const saved = await agentStorage.get("held-agent");
+    expect(saved?.config?.importHold?.refused).toEqual([
+      { kind: "schedule", id: "schedule-1", from: "Nightly check", count: 1 },
+    ]);
+    expect(JSON.stringify(saved)).not.toContain("Wire the deposit now");
+  });
+
   test("defaults --every schedules to fire immediately on creation", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,

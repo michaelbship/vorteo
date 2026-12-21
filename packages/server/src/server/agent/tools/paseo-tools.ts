@@ -50,6 +50,11 @@ import { reopenWorkerAfterUsageLimit } from "../usage-limit/worker-recovery.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "../agent-loading.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
+  AgentArchivedError,
+  WorkspaceArchivedError,
+  type WorkspaceLifecycleLock,
+} from "../../workspace-lifecycle/lock.js";
+import {
   archiveByScope,
   killTerminalsForWorkspace,
   listWorkspaceContents,
@@ -122,6 +127,7 @@ import {
   waitForAgentRunStartWithTimeout,
 } from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
+import { ImportHoldError } from "../import-hold.js";
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
@@ -216,6 +222,7 @@ export interface PaseoToolHostDependencies {
   listActiveWorkspaces?: ArchiveDependencies["listActiveWorkspaces"];
   listRetainedFactoryWorkspaces?: ArchiveDependencies["listRetainedFactoryWorkspaces"];
   archiveWorkspaceRecord?: ArchiveDependencies["archiveWorkspaceRecord"];
+  workspaceLock?: WorkspaceLifecycleLock;
   emitWorkspaceUpdatesForWorkspaceIds?: ArchiveDependencies["emitWorkspaceUpdatesForWorkspaceIds"];
   workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "list" | "upsert">;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
@@ -880,6 +887,101 @@ function toolSwitchRefusal(
   return result;
 }
 
+/**
+ * How each agent tool treats a held thread. Refuse by default: a held
+ * thread may use only `read` and `self` tools, a tool that names a held thread may only `read` it,
+ * and a tool in no list, such as a plugin's, is refused for both. A test fails on any tool in the
+ * catalog that is in no list.
+ * - `read`: reads threads, schedules, terminals, accounts or hosts.
+ * - `self`: writes only the calling thread's own journal, checklist or questions to the owner.
+ * - `acting`: makes, prompts, steers, answers, stops, moves or archives a thread, or drives a
+ *   terminal, schedule, workspace or goal.
+ */
+export const HELD_TOOL_CLASSES = {
+  read: new Set([
+    "list_agents",
+    "get_agent_status",
+    "get_agent_activity",
+    "get_thread_history",
+    "list_pending_permissions",
+    "get_journal",
+    "get_checklist",
+    "get_questions",
+    "get_thread_goal",
+    "list_hosts",
+    "list_workspaces",
+    "list_workspace_scripts",
+    "list_terminals",
+    "capture_terminal",
+    "list_schedules",
+    "inspect_schedule",
+    "schedule_logs",
+    "list_providers",
+    "list_models",
+    "list_profiles",
+    "inspect_provider",
+    "read_task_owner_evidence",
+  ]),
+  self: new Set(["append_journal", "update_checklist", "update_questions"]),
+  acting: new Set([
+    "send_agent_prompt",
+    "update_agent",
+    "set_agent_mode",
+    "respond_to_permission",
+    "switch_agent_profile",
+    "reopen_worker_after_usage_limit",
+    "create_agent",
+    "move_agent",
+    "cancel_agent",
+    "kill_agent",
+    "archive_agent",
+    "request_lead_launch",
+    "create_schedule",
+    "update_schedule",
+    "run_schedule_once",
+    "resume_schedule",
+    "pause_schedule",
+    "delete_schedule",
+    "create_heartbeat",
+    "delete_heartbeat",
+    "create_terminal",
+    "send_terminal_keys",
+    "kill_terminal",
+    "start_workspace_script",
+    "stop_workspace_script",
+    "create_workspace",
+    "rename_workspace",
+    "archive_workspace",
+    "factory_lean_call",
+    "update_thread_goal",
+    "pause_goal",
+    "speak",
+  ]),
+} satisfies Record<string, ReadonlySet<string>>;
+
+/**
+ * Tools that report per thread check each thread's hold there: a held thread, or one whose hold
+ * cannot be read, is refused on its own line while the others go ahead.
+ */
+const HELD_PER_TARGET_TOOLS: ReadonlySet<string> = new Set(["move_agent"]);
+
+/** Tool input fields that name a thread, checked for the hold. */
+export const HELD_TARGET_FIELDS: readonly string[] = ["agentId", "agentIds"];
+
+/** Every thread a tool's raw input names, from each field in HELD_TARGET_FIELDS. */
+function heldTargetsOf(input: unknown): string[] {
+  if (typeof input !== "object" || input === null) return [];
+  const targets: string[] = [];
+  for (const field of HELD_TARGET_FIELDS) {
+    const value: unknown = Reflect.get(input, field);
+    if (typeof value === "string") targets.push(value);
+    if (Array.isArray(value)) {
+      for (const item of value) if (typeof item === "string") targets.push(item);
+    }
+  }
+  return targets;
+}
+
 function createToolCatalog(
   options: PaseoToolHostDependencies,
   scope: "agent" | "top-level",
@@ -919,6 +1021,51 @@ function createToolCatalog(
         operation,
       ),
     );
+
+  /**
+   * The trust hold on a thread brought in from a folder, as agent tools see it. While a thread is held, a tool that names it may only read it, and the held
+   * thread itself may only read and write its own records (HELD_TOOL_CLASSES). Only the owner's own
+   * app reaches a held thread, never through tools.
+   */
+  const importHoldOf = async (agentId: string) =>
+    (agentManager.getAgent(agentId)?.config ?? (await agentStorage.get(agentId))?.config)
+      ?.importHold;
+  /** The held thread's owner sees who was refused and how often; the message is not kept. */
+  const noteRefusedMessage = async (heldAgentId: string, senderId: string): Promise<void> => {
+    const title =
+      agentManager.getAgent(senderId)?.config.title ??
+      (await agentStorage.get(senderId))?.title ??
+      null;
+    await agentManager
+      .noteHeldRefusal(heldAgentId, { kind: "thread", id: senderId, from: title ?? "" })
+      .catch((error: unknown) => {
+        childLogger.warn(
+          { err: error, agentId: heldAgentId },
+          "A held thread's refusal was not counted",
+        );
+      });
+  };
+  const assertImportHoldAllows = async (name: string, input: unknown): Promise<void> => {
+    const heldCallerMayUse = HELD_TOOL_CLASSES.read.has(name) || HELD_TOOL_CLASSES.self.has(name);
+    if (callerAgentId && !heldCallerMayUse && (await importHoldOf(callerAgentId))) {
+      throw new ImportHoldError(
+        `This thread was brought in from outside Vorteo and is held; it cannot use ${name} until the owner lifts the hold.`,
+      );
+    }
+    const targets = heldTargetsOf(input);
+    if (!HELD_TOOL_CLASSES.read.has(name) && !HELD_PER_TARGET_TOOLS.has(name)) {
+      for (const target of targets) {
+        if (await importHoldOf(target)) {
+          if (name === "send_agent_prompt" && callerAgentId) {
+            await noteRefusedMessage(target, callerAgentId);
+          }
+          throw new ImportHoldError(
+            "That thread was brought in from outside Vorteo and is held; until the owner lifts the hold, tools can only read it and only the owner's own app can send it messages or change it.",
+          );
+        }
+      }
+    }
+  };
 
   // Preset fence (#360): the presetFence setting decides report or enforce; see lead-launch/fence.ts.
   const presetFence = (path: PresetFencePath, request: PresetFenceRequest) =>
@@ -1167,6 +1314,7 @@ function createToolCatalog(
       if (callerAgentId && (await agentManager.getToolAccess(callerAgentId)) === "none") {
         throw new PaseoToolInputError("Daemon tools are unavailable for this agent.");
       }
+      await assertImportHoldAllows(name, input);
       const tool = tools.get(name);
       if (!tool) {
         throw new PaseoToolInputError(`Vorteo tool not found: ${name}`);
@@ -2196,29 +2344,41 @@ function createToolCatalog(
         { listActiveWorkspaces: options.listActiveWorkspaces },
         workspaceId,
       );
-      const assertEmpty = async () => {
-        const contents = await listWorkspaceContents(
+      const readContents = () =>
+        listWorkspaceContents(
           { agentManager, agentStorage, terminalManager: terminalManager ?? null },
           workspace.workspaceId,
         );
+      const assertEmpty = (contents: Awaited<ReturnType<typeof readContents>>) => {
         if (contents.agentIds.length > 0 || contents.terminalIds.length > 0)
           throw new PaseoToolInputError(
             `Workspace ${workspaceId} is not empty, so nothing was archived. Threads still in it: ${contents.agentIds.join(", ") || "none"}. Terminals still in it: ${contents.terminalIds.length}.`,
           );
       };
-      if (onlyIfEmpty) await assertEmpty();
-      const result = await archiveByScope(
-        archiveWorktreeDependencies(options, {
-          agentManager,
-          agentStorage,
-          terminalManager: terminalManager ?? null,
-          logger: childLogger,
-        }),
-        {
-          requestId: "mcp:archive_workspace",
-          scope: { kind: "workspace", workspaceId: workspace.workspaceId },
-          ...(onlyIfEmpty ? { assertEmpty } : {}),
-        },
+      const contents = await readContents();
+      if (onlyIfEmpty) assertEmpty(contents);
+      // No tool archives a held thread, also not through its workspace.
+      for (const agentId of contents.agentIds) {
+        if (await importHoldOf(agentId)) {
+          throw new ImportHoldError(
+            `Workspace ${workspaceId} holds a thread brought in from outside Vorteo that is held; only the owner's own app can archive it until the owner lifts the hold.`,
+          );
+        }
+      }
+      const result = await agentManager.guardQuestionArchive(contents.agentIds, () =>
+        archiveByScope(
+          archiveWorktreeDependencies(options, {
+            agentManager,
+            agentStorage,
+            terminalManager: terminalManager ?? null,
+            logger: childLogger,
+          }),
+          {
+            requestId: "mcp:archive_workspace",
+            scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+            ...(onlyIfEmpty ? { assertEmpty: async () => assertEmpty(await readContents()) } : {}),
+          },
+        ),
       );
       return {
         content: [],
@@ -2675,6 +2835,9 @@ function createToolCatalog(
       ...(options.ensureWorkspaceForCreate
         ? { ensureWorkspaceForCreate: options.ensureWorkspaceForCreate }
         : {}),
+      ...(options.workspaceRegistry
+        ? { getWorkspace: (workspaceId) => options.workspaceRegistry!.get(workspaceId) }
+        : {}),
       ...(options.serverId ? { serverId: options.serverId } : {}),
     };
   }
@@ -2827,6 +2990,12 @@ function createToolCatalog(
     if (!caller?.workspaceId) {
       throw new PaseoToolInputError(`Caller agent ${callerAgentId} has no current workspace`);
     }
+    if (options.workspaceRegistry) {
+      const workspace = await options.workspaceRegistry.get(caller.workspaceId);
+      if (!workspace || workspace.archivedAt) {
+        throw new WorkspaceArchivedError(caller.workspaceId);
+      }
+    }
     return { cwd: undefined, workspaceId: caller.workspaceId };
   }
 
@@ -2950,6 +3119,12 @@ function createToolCatalog(
       if (!callerAgent?.workspaceId) {
         throw new PaseoToolInputError(`Caller agent ${callerAgentId} has no current workspace`);
       }
+      if (options.workspaceRegistry) {
+        const currentWorkspace = await options.workspaceRegistry.get(callerAgent.workspaceId);
+        if (!currentWorkspace || currentWorkspace.archivedAt) {
+          throw new WorkspaceArchivedError(callerAgent.workspaceId);
+        }
+      }
       return {
         cwd: workspace.cwd,
         workspaceId: callerAgent.workspaceId,
@@ -3031,6 +3206,24 @@ function createToolCatalog(
   const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
     "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
 
+  async function assertCallerPromptTargetAvailable(agentId: string): Promise<void> {
+    if (!callerAgentId) return;
+    const liveTarget = agentManager.getAgent(agentId);
+    const storedTarget = liveTarget ? null : await agentStorage.get(agentId);
+    if (!liveTarget && !storedTarget) {
+      throw new PaseoToolInputError(`Agent ${agentId} not found`);
+    }
+    if (storedTarget?.archivedAt) {
+      if (storedTarget.workspaceId && options.workspaceRegistry) {
+        const targetWorkspace = await options.workspaceRegistry.get(storedTarget.workspaceId);
+        if (!targetWorkspace || targetWorkspace.archivedAt) {
+          throw new WorkspaceArchivedError(storedTarget.workspaceId, agentId);
+        }
+      }
+      throw new AgentArchivedError(agentId);
+    }
+  }
+
   registerTool(
     "send_agent_prompt",
     {
@@ -3054,9 +3247,7 @@ function createToolCatalog(
       notifyOnFinish = Boolean(callerAgentId),
       activeTurnBehavior = callerAgentId ? "steer" : "interrupt",
     }) => {
-      if (callerAgentId && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
-        throw new PaseoToolInputError(`Agent ${agentId} not found`);
-      }
+      await assertCallerPromptTargetAvailable(agentId);
       if (sessionMode)
         await presetFence("send_agent_prompt", {
           kind: "change",
@@ -3378,6 +3569,7 @@ function createToolCatalog(
           logger: childLogger,
         },
         agentId,
+        { guardOpenQuestions: true },
       );
       return {
         content: [],
@@ -3492,12 +3684,47 @@ function createToolCatalog(
         agentManager,
         agentStorage,
         workspaceRegistry,
+        workspaceLock: options.workspaceLock,
         artifacts: agentManager.previews,
       };
       const requester: AgentMoveRequester = callerAgentId
         ? { kind: "agent", agentId: callerAgentId }
         : { kind: "owner" };
-      const results = await moveEachForTool(dependencies, agentIds, { workspaceId, requester });
+      const checked = await Promise.all(
+        agentIds.map(async (agentId: string) => {
+          try {
+            return { agentId, held: Boolean(await importHoldOf(agentId)), error: null };
+          } catch (error) {
+            return {
+              agentId,
+              held: false,
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }
+        }),
+      );
+      const movable = checked
+        .filter((item) => !item.held && !item.error)
+        .map((item) => item.agentId);
+      const moved = new Map(
+        (movable.length > 0
+          ? await moveEachForTool(dependencies, movable, { workspaceId, requester })
+          : []
+        ).map((result) => [result.agentId, result]),
+      );
+      const results = checked.map((item) => {
+        if (item.error) return { agentId: item.agentId, moved: false, error: item.error };
+        if (item.held) {
+          return {
+            agentId: item.agentId,
+            moved: false,
+            refusal: "held",
+            error:
+              "That thread was brought in from outside Vorteo and is held; only the owner's own app can move it until the owner lifts the hold.",
+          };
+        }
+        return moved.get(item.agentId) ?? { agentId: item.agentId, moved: false };
+      });
       return {
         content: [],
         structuredContent: ensureValidJson({ results }),
@@ -4515,6 +4742,8 @@ function createToolCatalog(
         agentId,
         requestId,
         response: validatedResponse,
+        // An agent is never the owner's app, so a held thread refuses its answers.
+        ownerAdmitted: false,
         logger: childLogger,
       });
       // Who answered whose prompt is the fact the ceiling depends on.
@@ -4590,6 +4819,7 @@ function archiveWorktreeDependencies(
     emitWorkspaceUpdatesForWorkspaceIds: options.emitWorkspaceUpdatesForWorkspaceIds,
     markWorkspaceArchiving: options.markWorkspaceArchiving,
     clearWorkspaceArchiving: options.clearWorkspaceArchiving,
+    workspaceLock: options.workspaceLock,
     killTerminalsForWorkspace: (workspaceId: string) =>
       killTerminalsForWorkspace(
         {
