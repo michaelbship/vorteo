@@ -8,7 +8,9 @@ import {
   type DirectoryRecordInput,
 } from "./by-directory";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
-import { buildDirectories } from "./use-directories";
+import { buildDirectories, listedDirectoryThreads } from "./use-directories";
+import { planDirectoryMerge } from "./directory-actions";
+import { samePlan } from "./merge-plan";
 
 function record(overrides: Partial<DirectoryRecordInput> = {}): DirectoryRecordInput {
   return {
@@ -287,12 +289,12 @@ describe("daemonSections", () => {
   });
 });
 
-function agentIn(id: string, parentAgentId: string | null = null): Agent {
+function agentIn(id: string, parentAgentId: string | null = null, workspaceId = "redwood"): Agent {
   const at = new Date("2026-01-01T00:00:00.000Z");
   return {
     serverId: "host-a",
     id,
-    workspaceId: "redwood",
+    workspaceId,
     provider: "codex",
     status: "idle",
     turn: { phase: "idle", cancellationRequestId: null },
@@ -320,12 +322,13 @@ function agentIn(id: string, parentAgentId: string | null = null): Agent {
   };
 }
 
-it("M5 and H3: lists and counts only the threads today's sidebar lists, without a subagent or a pending archive", () => {
+it("M5 and H3: By directory draws and counts only the threads today's sidebar lists, while the directory keeps every thread", () => {
   const workspace = {
     ...record(),
     workspaceKind: "local_checkout",
     name: "Redwood Homes",
   } as unknown as WorkspaceDescriptor;
+  const workspaces = new Map([[workspace.id, workspace]]);
   const agents = new Map(
     [
       agentIn("framing"),
@@ -334,13 +337,40 @@ it("M5 and H3: lists and counts only the threads today's sidebar lists, without 
       agentIn("permits"),
     ].map((agent) => [agent.id, agent]),
   );
-  const nodes = buildDirectories({
-    serverId: "host-a",
-    workspaces: new Map([[workspace.id, workspace]]),
-    agents,
-    pendingArchive: new Set(["permits"]),
-  });
-  const listed = (list: DirectoryNode[]): string[] =>
-    list.flatMap((node) => [...node.threadIds, ...listed(node.children)]);
-  expect(listed(nodes).sort()).toEqual(["framing", "windows"]);
+  const listed = listedDirectoryThreads(workspaces, agents, new Set(["permits"]));
+  expect([...listed].sort()).toEqual(["framing", "windows"]);
+  const nodes = buildDirectories({ serverId: "host-a", workspaces, agents });
+  const all = (list: DirectoryNode[]): string[] =>
+    list.flatMap((node) => [...node.threadIds, ...all(node.children)]);
+  expect(all(nodes).sort()).toEqual(["framing", "framing-check", "permits", "windows"]);
+});
+
+it("B1: a secondary record's starter and its subagent merge with the screen's plan equal to the action's", () => {
+  const descriptor = (id: string, createdAt: string) =>
+    ({
+      ...record({ id, createdAt: new Date(createdAt) }),
+      workspaceKind: "local_checkout",
+      name: id,
+    }) as unknown as WorkspaceDescriptor;
+  const workspaces = new Map([
+    ["redwood", descriptor("redwood", "2026-01-01T00:00:00.000Z")],
+    ["redwood-again", descriptor("redwood-again", "2026-02-01T00:00:00.000Z")],
+  ]);
+  const agents = new Map(
+    [
+      agentIn("plans"),
+      agentIn("framing", null, "redwood-again"),
+      agentIn("framing-check", "framing", "redwood-again"),
+    ].map((agent) => [agent.id, agent]),
+  );
+  const [node] = buildDirectories({ serverId: "host-a", workspaces, agents });
+  // The screen plans from the directory's threads; the action re-plans from every agent.
+  const screenAgents = node!.threadIds.flatMap((id) => agents.get(id) ?? []);
+  const screen = planDirectoryMerge(node!, screenAgents);
+  const action = planDirectoryMerge(node!, agents.values());
+  expect(screen.kind).toBe("plan");
+  expect(action.kind).toBe("plan");
+  if (screen.kind !== "plan" || action.kind !== "plan") return;
+  expect(samePlan(screen, action)).toBe(true);
+  expect(screen.moves.map(({ agentId }) => agentId).sort()).toEqual(["framing", "framing-check"]);
 });

@@ -21,20 +21,23 @@ type RenderThread = (thread: DirectoryThread) => ReactNode;
 interface DirectoryBranchProps {
   node: DirectoryNode;
   depth: number;
+  /** The threads drawn and counted here, as today's sidebar lists them. */
+  listed: ReadonlySet<string>;
   renderThread: RenderThread;
 }
 
-function DirectoryBranch({ node, depth, renderThread }: DirectoryBranchProps) {
+function DirectoryBranch({ node, depth, listed, renderThread }: DirectoryBranchProps) {
+  const drawn = node.threadIds.filter((id) => listed.has(id));
   return (
     <View>
       <View style={[sidebarContainerRowStyles.row, sidebarIndentStyle(depth)]}>
         <View style={sidebarContainerRowStyles.main}>
           <Text style={sidebarContainerRowStyles.title}>{node.name}</Text>
           <Text style={styles.metadata}>{DIRECTORY_KIND_LABELS[node.kind]}</Text>
-          <Text style={styles.metadata}>{threadCount(node.threadIds.length)}</Text>
+          <Text style={styles.metadata}>{threadCount(drawn.length)}</Text>
         </View>
       </View>
-      {node.threadIds.map((agentId) => (
+      {drawn.map((agentId) => (
         <View key={agentId} style={sidebarIndentStyle(depth + 1)}>
           {renderThread({ serverId: node.serverId, agentId })}
         </View>
@@ -44,6 +47,7 @@ function DirectoryBranch({ node, depth, renderThread }: DirectoryBranchProps) {
           key={child.key}
           node={child}
           depth={depth + 1}
+          listed={listed}
           renderThread={renderThread}
         />
       ))}
@@ -60,12 +64,18 @@ interface DaemonDirectoriesProps {
 function DaemonDirectories({ serverId, label, renderThread }: DaemonDirectoriesProps) {
   // The list asks for each daemon's directory itself, so a cold mount fills in.
   useDirectoryDemand(serverId);
-  const { nodes } = useDirectories(serverId);
+  const { nodes, listed } = useDirectories(serverId);
   return (
     <View>
       {label !== null && <Text style={styles.daemon}>{label}</Text>}
       {nodes.map((node) => (
-        <DirectoryBranch key={node.key} node={node} depth={0} renderThread={renderThread} />
+        <DirectoryBranch
+          key={node.key}
+          node={node}
+          depth={0}
+          listed={listed}
+          renderThread={renderThread}
+        />
       ))}
     </View>
   );
