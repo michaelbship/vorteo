@@ -45,9 +45,12 @@ export interface FolderDialogHostProps extends DialogContext {
   /** Whether a thread may be moved: the sidebar's Host files threads. */
   threadMovesOffered: boolean;
   tidyReady: boolean;
+  /** Why Tidy cannot decide now, for the tidy dialog's status line. */
+  tidyBlockedReason: string;
   onFailed: () => void;
   onMoved: (result: MovedResult) => void;
-  onTidyApply: (plan: TidyPlan) => void;
+  /** Starts a tidy, or answers "busy" at once when another tidy was still settling. */
+  onTidyApply: (plan: TidyPlan) => "started" | "busy";
 }
 
 /** Draws the one dialog the sidebar asked for, or nothing. Every dialog closes with `onClose`. */
@@ -114,6 +117,7 @@ export function FolderDialogHost(props: FolderDialogHostProps) {
           tree={tree}
           treeState={treeState}
           complete={props.tidyReady}
+          blockedReason={props.tidyBlockedReason}
           onApply={props.onTidyApply}
           onClose={onClose}
         />

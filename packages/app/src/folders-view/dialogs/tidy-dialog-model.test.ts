@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { TidyCandidate } from "@/folders-view/model/tidy";
 import {
   afterTidy,
+  afterTidyAnswer,
   canApplyTidy,
   initialTidyState,
   namePlaceholder,
   shownName,
+  tidyBlockedReason,
   tidyChoices,
 } from "./tidy-dialog-model";
 
@@ -134,5 +136,30 @@ describe("when the tidy dialog may apply", () => {
     expect(canApplyTidy(state, false)).toBe(false);
     state.keep.add("kitchen");
     expect(canApplyTidy(state, true)).toBe(false);
+  });
+});
+
+describe("the tidy dialog after it sends a tidy", () => {
+  it("J1 closes or shows skipped rows once the tidy started, and stays when another was settling", () => {
+    const skippedKitchen = {
+      skipped: [{ folderId: "kitchen", folderName: "Oak St Kitchen", reason: "changed" as const }],
+    };
+    expect(afterTidyAnswer("busy", skippedKitchen)).toBe("stay");
+    expect(afterTidyAnswer("busy", { skipped: [] })).toBe("stay");
+    expect(afterTidyAnswer("started", skippedKitchen)).toBe("review");
+    expect(afterTidyAnswer("started", { skipped: [] })).toBe("close");
+  });
+
+  it("J2 names why Tidy cannot decide, not only that lists are loading", () => {
+    const label = (serverId: string) => (serverId === "dev" ? "Dev laptop" : serverId);
+    expect(tidyBlockedReason({ kind: "running" }, label)).toBe(
+      "Tidy waits for the last tidy to settle.",
+    );
+    expect(tidyBlockedReason({ kind: "daemons-offline", serverIds: ["dev"] }, label)).toBe(
+      "Tidy waits for Dev laptop to come online.",
+    );
+    expect(tidyBlockedReason({ kind: "loading", serverIds: ["dev"] }, label)).toBe(
+      "Still loading. Tidy is available when every list has loaded.",
+    );
   });
 });

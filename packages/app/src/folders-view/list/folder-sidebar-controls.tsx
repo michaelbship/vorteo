@@ -9,6 +9,7 @@ import type { ToastApi } from "@/components/toast-host";
 import { FolderMenu } from "@/folders-view/dialogs/folder-menu";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { TidyNotice } from "@/folders-view/dialogs/tidy-notice";
+import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
 import { FOLDER_SAVE_FAILED, MOVE_UNDO_FAILED } from "@/folders-view/dialogs/words";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { FolderTree, FolderTreeFolderNode } from "@/folders-view/model/rows";
@@ -346,11 +347,15 @@ export function useFolderSidebarControls({
   );
   const tidyRunner = useMemo(() => createTidyRunner(tidyRunPorts(toast)), [toast]);
   const onTidyApply = useCallback(
-    (plan: TidyPlan) => {
-      void tidyRunner.run(plan);
+    (plan: TidyPlan): "started" | "busy" => {
+      // Asked before the run, so the dialog answers at once instead of when the tidy settles.
+      if (tidyRuns.active() > 0) return "busy";
+      void tidyRunner.run(plan).catch(() => toast.error(FOLDER_SAVE_FAILED));
+      return "started";
     },
-    [tidyRunner],
+    [tidyRunner, toast],
   );
+  const blockedReason = useMemo(() => tidyBlockedReason(tidyBlocked, hostLabel), [tidyBlocked]);
   const directories = useMemo(
     () => placeDirectories(workspaceEntries, hostLabel),
     [workspaceEntries],
@@ -410,6 +415,7 @@ export function useFolderSidebarControls({
       onClose={close}
       onFailed={onFailed}
       onMoved={onMoved}
+      tidyBlockedReason={blockedReason}
       onTidyApply={onTidyApply}
     />
   );
