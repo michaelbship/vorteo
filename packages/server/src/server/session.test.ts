@@ -40,6 +40,7 @@ import {
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
 import { PreviewsService } from "./previews/service.js";
+import { ProviderLoginService } from "../services/provider-login/service.js";
 import { PreviewStore } from "./previews/store.js";
 import { resolveThreadExecutionNodeBinding, Session } from "./session.js";
 import { ProviderUsageService } from "../services/quota-fetcher/service.js";
@@ -551,6 +552,7 @@ interface SessionForTestOptions {
   clientType?: SessionOptions["clientType"];
   executionNodes?: SessionOptions["executionNodes"];
   daemonConfigStore?: Parameters<typeof asDaemonConfigStore>[0];
+  providerLoginService?: SessionOptions["providerLoginService"];
 }
 
 function responseErrorCode(message: SessionOutboundMessage): unknown {
@@ -668,6 +670,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       ...options.daemonConfigStore,
     }),
     clientType: options.clientType,
+    providerLoginService: options.providerLoginService,
     pluginRuntime: options.pluginRuntime,
     orchestrationSkills: options.orchestrationSkills,
     stt: options.stt ?? null,
@@ -7340,6 +7343,10 @@ test.each([
     name: "replace quota policy",
     patch: { accountQuotaPolicy: { version: 1, ladder: {}, accounts: {} } },
   },
+  {
+    name: "enable gateway rollover",
+    patch: { usageRollover: { nextModel: true, gateways: "profile" as const } },
+  },
   { name: "clear quota policy", patch: { accountQuotaPolicy: null } },
   {
     name: "write automatic primary eligibility",
@@ -7358,7 +7365,13 @@ test.each([
   const daemonConfigStore = { get: vi.fn(() => config), patchFromClient };
   const messages: unknown[] = [];
   const cli = createSessionForTest({ clientType: "cli", messages, daemonConfigStore });
-  const owner = createSessionForTest({ clientType: "browser", daemonConfigStore });
+  const owner = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    daemonConfigStore,
+  });
+  const ownerSocket = {};
+  owner.setSourceCredential(ownerSocket, "password");
   try {
     const request: SessionInboundMessage = {
       type: "set_daemon_config_request",
@@ -7373,11 +7386,96 @@ test.each([
         payload: expect.objectContaining({ requestId: request.requestId }),
       }),
     );
-    await owner.handleMessage(request);
+    await owner.handleMessage(request, ownerSocket);
     expect(patchFromClient).toHaveBeenCalledExactlyOnceWith(request.config);
   } finally {
     await cli.cleanup();
     await owner.cleanup();
+  }
+});
+
+// Raising gateway spending needs the full owner fence.
+test.each([
+  { name: "an app socket on the local credential", credential: "local" as const, routed: false },
+  { name: "a routed owner app", credential: "password" as const, routed: true },
+  { name: "an app on a passwordless daemon", credential: "open" as const, routed: false },
+])("$name cannot let moves land on pay-per-use gateways", async ({ credential, routed }) => {
+  const config = { mcp: { injectIntoAgents: false }, providers: {} };
+  const patchFromClient = vi.fn(async () => config);
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    messages,
+    daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+  });
+  const socket = {};
+  session.setSourceCredential(socket, credential);
+  session.setSourceRouted(socket, routed);
+  try {
+    await session.handleMessage(
+      {
+        type: "set_daemon_config_request",
+        requestId: "raise-gateways",
+        config: { usageRollover: { nextModel: true, gateways: "profile" } },
+      },
+      socket,
+    );
+    expect(patchFromClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ requestId: "raise-gateways" }),
+      }),
+    );
+    // Lowering stays open to the owner's app on any socket.
+    const lower = { usageRollover: { nextModel: false, gateways: "never" as const } };
+    await session.handleMessage(
+      { type: "set_daemon_config_request", requestId: "lower", config: lower },
+      socket,
+    );
+    expect(patchFromClient).toHaveBeenCalledExactlyOnceWith(lower);
+  } finally {
+    await session.cleanup();
+  }
+});
+
+// Turning the next model back on while a profile's
+// gateways are allowed raises paid moves too, so it needs the owner fence like the gateway choice.
+test("an unfenced socket cannot turn paid moves on through the next-model control", async () => {
+  const config = {
+    mcp: { injectIntoAgents: false },
+    providers: {},
+    usageRollover: { nextModel: false, gateways: "profile" as const },
+  };
+  const patchFromClient = vi.fn(async () => config);
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    clientType: "browser",
+    principalId: "owner",
+    messages,
+    daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+  });
+  const socket = {};
+  session.setSourceCredential(socket, "local");
+  try {
+    await session.handleMessage(
+      {
+        type: "set_daemon_config_request",
+        requestId: "next-model-on",
+        config: { usageRollover: { nextModel: true } },
+      },
+      socket,
+    );
+    expect(patchFromClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ requestId: "next-model-on" }),
+      }),
+    );
+  } finally {
+    await session.cleanup();
   }
 });
 
@@ -7849,6 +7947,280 @@ test("update_agent_request execution node mutations require server-side owner ad
   sharedSession.setSourceRouted(routedSocket, true);
   expect(sharedSession.canMutateExecutionNodes(directSocket)).toBe(true);
   expect(sharedSession.canMutateExecutionNodes(routedSocket)).toBe(false);
+});
+
+test("a plugin CLI's own login starts only from the fenced owner app on a bound Host", async () => {
+  const open = vi.fn(async () => ({
+    scope: "grok:default",
+    start: async () => ({
+      verificationUrl: "https://accounts.x.ai/oauth2/device?user_code=AB12-CD34",
+      userCode: "AB12-CD34",
+    }),
+    cancel: async () => {},
+    dispose: async () => {},
+  }));
+  const attempt = async (opts: {
+    clientType?: "browser" | "cli";
+    credential: "password" | "open" | "local" | null;
+    routed?: boolean;
+    hostLinked?: boolean;
+    environment?: "host" | "container";
+  }) => {
+    const login = new ProviderLoginService({
+      getClient: () => ({ openDeviceLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: "owner",
+      clientType: opts.clientType ?? "browser",
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+      daemonConfigStore: {
+        get: vi.fn(() => ({
+          mcp: { injectIntoAgents: false },
+          providers: {},
+          sharedProviderPreferences: opts.environment
+            ? { installation: { environment: opts.environment } }
+            : {},
+        })) as never,
+      },
+    });
+    const source = {};
+    if (opts.credential) session.setSourceCredential(source, opts.credential);
+    if (opts.routed) session.setSourceRouted(source, true);
+    if (opts.hostLinked) session.setSourceHostLink(source, { producerServerId: "srv_remote" });
+    await session.handleMessage(
+      { type: "provider.login.start.request", requestId: "req-login", providerId: "grok" },
+      source,
+    );
+    await login.dispose();
+    return {
+      allowed: session.canRunHostDeviceLogin(source),
+      started: findByType(messages, "provider.login.start.response"),
+    };
+  };
+  const owner = { credential: "password" as const, environment: "host" as const };
+  expect(await attempt(owner)).toMatchObject({ allowed: true, started: expect.anything() });
+  expect(open).toHaveBeenCalledTimes(1);
+  for (const refused of [
+    // A passwordless Host: any local process, such as an agent, is admitted as the owner.
+    { ...owner, credential: "open" as const },
+    { ...owner, credential: "local" as const },
+    { ...owner, credential: null },
+    { ...owner, clientType: "cli" as const },
+    { ...owner, routed: true },
+    { ...owner, hostLinked: true },
+    { ...owner, environment: "container" as const },
+    { ...owner, environment: undefined },
+  ]) {
+    const result = await attempt(refused);
+    expect(result, JSON.stringify(refused)).toMatchObject({ allowed: false, started: undefined });
+  }
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+// Sockets that resume one session are
+// each judged by the client type they declared, in both orders.
+test("a resumed socket is judged by its own client type, not the session's first", async () => {
+  const start = async (session: ReturnType<typeof createSessionForTest>, socket: object) => {
+    await session.handleMessage(
+      { type: "provider.login.start.request", requestId: "start", providerId: "codex" },
+      socket,
+    );
+  };
+  const refusals = (messages: SessionOutboundMessage[]) =>
+    messages.filter(
+      (message) =>
+        message.type === "rpc_error" &&
+        (message.payload as { code?: string }).code === "owner_app_required",
+    ).length;
+  for (const order of [
+    { opened: "browser" as const, resumed: "cli" as const },
+    { opened: "cli" as const, resumed: "browser" as const },
+  ]) {
+    const open = vi.fn(async () => ({
+      scope: "codex:account",
+      start: async () => ({
+        verificationUrl: "https://auth.example.test/device",
+        userCode: "AB12",
+      }),
+      cancel: async () => {},
+      dispose: async () => {},
+    }));
+    const login = new ProviderLoginService({
+      getClient: () => ({ openAccountLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: "owner",
+      clientType: order.opened,
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+    });
+    // Both sockets hold the password, as a CLI that read the password file would.
+    const first = {};
+    const second = {};
+    for (const [socket, type] of [
+      [first, order.opened],
+      [second, order.resumed],
+    ] as const) {
+      session.setSourceCredential(socket, "password");
+      session.setSourceClientType(socket, type);
+    }
+    const appSocket = order.opened === "browser" ? first : second;
+    const cliSocket = order.opened === "browser" ? second : first;
+    await start(session, cliSocket);
+    expect(refusals(messages), JSON.stringify(order)).toBe(1);
+    await start(session, appSocket);
+    expect(refusals(messages), JSON.stringify(order)).toBe(1);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(session.canMutateExecutionNodes(cliSocket)).toBe(false);
+    expect(session.canMutateExecutionNodes(appSocket)).toBe(true);
+    await login.dispose();
+    await session.cleanup();
+  }
+});
+
+test("owner-only requests on a resumed socket follow that socket's own client type", async () => {
+  const questionId = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  for (const order of [
+    { opened: "browser" as const, resumed: "cli" as const },
+    { opened: "cli" as const, resumed: "browser" as const },
+  ]) {
+    const read = vi.fn(async () => null);
+    const session = createSessionForTest({
+      principalId: "owner",
+      clientType: order.opened,
+      agentStorage: { get: read },
+    });
+    const first = {};
+    const second = {};
+    for (const [socket, type] of [
+      [first, order.opened],
+      [second, order.resumed],
+    ] as const) {
+      session.setSourceCredential(socket, "password");
+      session.setSourceClientType(socket, type);
+    }
+    const appSocket = order.opened === "browser" ? first : second;
+    const cliSocket = order.opened === "browser" ? second : first;
+    for (const request of [
+      { type: "agent.questions.answer.request" as const, answer: "Yes" },
+      { type: "agent.questions.withdraw.request" as const },
+    ]) {
+      // Refused before the thread is read: the command-line socket never reaches storage.
+      await session.handleMessage(
+        { ...request, agentId: "agent-1", requestId: "cli", questionId },
+        cliSocket,
+      );
+      expect(read, JSON.stringify(order)).not.toHaveBeenCalled();
+      await session.handleMessage(
+        { ...request, agentId: "agent-1", requestId: "app", questionId },
+        appSocket,
+      );
+      expect(read, JSON.stringify(order)).toHaveBeenCalled();
+      read.mockClear();
+    }
+    await session.cleanup();
+  }
+});
+
+test("every provider sign-in request is refused unless it comes from the fenced owner app", async () => {
+  const open = vi.fn(async () => ({
+    scope: "codex:account",
+    start: async () => ({ verificationUrl: "https://auth.example.test/device", userCode: "AB12" }),
+    cancel: async () => {},
+    dispose: async () => {},
+  }));
+  const attempt = async (opts: {
+    clientType: "browser" | "mobile" | "cli" | "mcp";
+    credential: "password" | "local" | "open" | "service" | "plugin";
+    principalId?: string;
+    routed?: boolean;
+    hostLink?: boolean;
+    noSource?: boolean;
+  }) => {
+    const login = new ProviderLoginService({
+      getClient: () => ({ openAccountLoginSession: open }),
+      onConnected: vi.fn(),
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      principalId: opts.principalId ?? "owner",
+      clientType: opts.clientType,
+      providerLoginService: login,
+      clientCapabilities: { [CLIENT_CAPS.allProviders]: true },
+    });
+    const socket = {};
+    session.setSourceCredential(socket, opts.credential);
+    if (opts.routed) session.setSourceRouted(socket, true);
+    if (opts.hostLink) session.setSourceHostLink(socket, { producerServerId: "other-host" });
+    // An internal call has no socket, so it has no credential or client facts.
+    const source = opts.noSource ? undefined : socket;
+    for (const type of [
+      "provider.login.read.request",
+      "provider.login.start.request",
+      "provider.login.cancel.request",
+    ] as const)
+      await session.handleMessage(
+        type === "provider.login.cancel.request"
+          ? { type, requestId: type, providerId: "codex", attemptId: "attempt" }
+          : { type, requestId: type, providerId: "codex" },
+        source,
+      );
+    await session.handleMessage(
+      {
+        type: "provider.login.submit_code.request",
+        requestId: "submit",
+        providerId: "codex",
+        attemptId: "attempt",
+        code: "code",
+      },
+      source,
+    );
+    await login.dispose();
+    return messages.filter((message) => message.type === "rpc_error");
+  };
+  // An agent or MCP client, the local CLI, a password holder
+  // that is not the owner's app, a local process claiming to be the app, the app routed or over a
+  // host link, a passwordless daemon, and a request with no socket.
+  for (const refused of [
+    { clientType: "mcp" as const, credential: "local" as const },
+    { clientType: "cli" as const, credential: "local" as const },
+    { clientType: "cli" as const, credential: "password" as const },
+    { clientType: "browser" as const, credential: "local" as const },
+    { clientType: "browser" as const, credential: "password" as const, routed: true },
+    { clientType: "browser" as const, credential: "password" as const, hostLink: true },
+    { clientType: "browser" as const, credential: "open" as const },
+    { clientType: "browser" as const, credential: "password" as const, noSource: true },
+    { clientType: "browser" as const, credential: "service" as const, principalId: "service:ci" },
+    { clientType: "browser" as const, credential: "plugin" as const },
+  ]) {
+    const errors = await attempt(refused);
+    expect(errors, JSON.stringify(refused)).toHaveLength(4);
+    // A service principal is already refused by its permissions; every other caller is told to
+    // run the provider's sign-in command on the Host.
+    const codes = new Set(errors.map((error) => (error.payload as { code?: string }).code));
+    expect([...codes], JSON.stringify(refused)).toEqual([
+      refused.credential === "service" ? "access_denied" : "owner_app_required",
+    ]);
+    if (refused.credential !== "service")
+      expect(JSON.stringify(errors)).toContain("run the provider's sign-in command");
+  }
+  expect(open).not.toHaveBeenCalled();
+  // The owner's app, admitted with the password its owner unlock installed.
+  for (const owner of ["mobile", "browser"] as const) {
+    const errors = await attempt({ clientType: owner, credential: "password" });
+    expect(errors.filter((error) => JSON.stringify(error).includes("owner_app_required"))).toEqual(
+      [],
+    );
+  }
+  expect(open).toHaveBeenCalledTimes(2);
 });
 
 test("create_agent_request rejects unknown node IDs and pins registered fingerprints (S-a)", async () => {

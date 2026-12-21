@@ -1,3 +1,4 @@
+import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
 import { readPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
 import {
   createFinishSubscriptions,
@@ -712,6 +713,7 @@ function buildAgentManagerSpies() {
     hydrateTimelineFromProvider: vi.fn().mockResolvedValue(undefined),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
+    usageLimitsByProvider: vi.fn().mockResolvedValue(new Map()),
     getToolAccess: vi.fn().mockResolvedValue("default"),
     getPluginTools: () => [],
     reloadStalePluginSession: async () => {},
@@ -8105,6 +8107,70 @@ describe("schedule_logs MCP tool", () => {
 describe("provider listing MCP tool", () => {
   const logger = createTestLogger();
 
+  it("advertises get_account_usage as read-only and never fetches on a cold cache", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["claude"]);
+    const fetchUsage = vi.fn(async () => ({
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available" as const,
+      planLabel: null,
+      windows: [{ id: "weekly", label: "Weekly", usedPct: 85 }],
+    }));
+    const accountUsage = new ProviderUsageService({
+      logger,
+      fetchers: [{ providerId: "claude", displayName: "Claude", fetchUsage }],
+    });
+    const settings = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: true } });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: providers.manager,
+      daemonConfigStore: { get: () => settings },
+      accountUsage,
+      logger,
+    });
+
+    const client = await connectInMemoryMcpClient(server);
+    try {
+      const { tools } = await client.listTools();
+      expect(
+        tools.find(({ name }) => name === "get_account_usage")?.annotations?.readOnlyHint,
+      ).toBe(true);
+
+      const query = { name: "get_account_usage", arguments: { accountId: "claude" } };
+      const cold = await client.callTool(query);
+      expect(cold.structuredContent).toMatchObject({
+        accounts: [{ status: "unknown", reason: "cold_cache" }],
+      });
+      expect(fetchUsage).not.toHaveBeenCalled();
+
+      const snapshot = await accountUsage.sampleUsage();
+      const warm = await client.callTool(query);
+      expect(warm.structuredContent).toMatchObject({
+        accounts: [{ status: "ok", reason: null, weekly: { utilizationPct: 85 } }],
+        pools: [{ weeklyHeadroomPct: 15, status: "ok" }],
+      });
+      const holdUntil = new Date(Date.now() + 3_600_000).toISOString();
+      spies.agentManager.usageLimitsByProvider.mockResolvedValueOnce(
+        new Map([["claude", holdUntil]]),
+      );
+      const held = await client.callTool(query);
+      expect(held.structuredContent).toMatchObject({
+        accounts: [{ status: "out", reason: "usage_hold", holdUntil }],
+        pools: [{ status: "out", reason: "usage_hold", holdUntil }],
+      });
+      expect(providers.listRegisteredProviderIds).toHaveBeenCalledWith({ enabledOnly: true });
+      expect(fetchUsage).toHaveBeenCalledTimes(1);
+      expect(accountUsage.peekCachedUsage()).toBe(snapshot);
+      expect(providers.listProviders).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("returns providers from the registry, including custom providers", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const provStub = createProviderSnapshotManagerStub();
@@ -8780,6 +8846,45 @@ describe("agent snapshot MCP serialization", () => {
     await expect(tool.handler({ agentId: "internal-agent" })).rejects.toThrow(
       "Agent internal-agent not found",
     );
+  });
+
+  it("reports a stored thread on a turned-off account as unavailable and keeps it listed", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const record = createStoredRecord({
+      id: "turned-off-thread",
+      provider: "codex-work-off",
+      cwd: REPO_CWD,
+      updatedAt: new Date().toISOString(),
+      archivedAt: null,
+      persistence: { provider: "codex-work-off", sessionId: "session-off" },
+    });
+    spies.agentManager.getAgent.mockReturnValue(null);
+    spies.agentStorage.get.mockResolvedValue(record);
+    spies.agentStorage.list.mockResolvedValue([record]);
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockImplementation((options) =>
+      options?.enabledOnly ? ["claude"] : ["claude", "codex-work-off"],
+    );
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      logger,
+      providerSnapshotManager: providers.manager,
+    });
+    const status = await registeredTool(server, "get_agent_status").handler({
+      agentId: "turned-off-thread",
+    });
+    const listed = await registeredTool(server, "list_agents").handler({ cwd: REPO_CWD });
+
+    expect(status.structuredContent.snapshot).toMatchObject({
+      id: "turned-off-thread",
+      providerUnavailable: true,
+      persistence: null,
+    });
+    expect(agentsOf(listed)).toEqual([
+      expect.objectContaining({ id: "turned-off-thread", providerUnavailable: true }),
+    ]);
   });
 
   it("defaults list_agents to caller cwd and excludes archived agents", async () => {

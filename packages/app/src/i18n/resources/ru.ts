@@ -326,6 +326,7 @@ export const ru: TranslationResources = {
     states: {
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       notFound: "Агент не найден",
       failedToLoad: "Не удалось загрузить агента",
@@ -1555,6 +1556,12 @@ export const ru: TranslationResources = {
       working: "В работе",
       done: "Простаивает",
       waiting: "Ждёт других",
+      usageLimit: "Лимит использования",
+      usageLimitAt: "Лимит использования · сброс в {{time}}",
+      usageLimitHeld:
+        "{{account}} исчерпал лимит. Работа продолжится автоматически после сброса лимита.",
+      usageLimitHeldAt: "{{account}} исчерпал лимит. Работа продолжится автоматически в {{time}}.",
+      usageLimitThisAccount: "Этот аккаунт",
     },
     threads: {
       show: "Показать потоки: {{count}}",
@@ -2437,6 +2444,7 @@ export const ru: TranslationResources = {
     pillLabelOne: "1 тред",
     pillLabelMany: "Тредов: {{count}}",
     pillLabelWorking: "{{count}} в работе",
+    pillLabelUsageLimit: "{{count}} лимит использования",
     pillLabelFailed: "{{count}} с ошибкой",
     finishedCount: "{{count}} завершено",
     pillLabelNeedsInputOne: "1 ожидает ввода",
@@ -2733,6 +2741,11 @@ export const ru: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "Вход отключён для этого подключения: это не приложение владельца с паролем Host. Выполните команду входа провайдера на Host.",
+    hostSignIn: {
+      hint: "Войдите в {{name}} на Host с помощью одноразового кода. Подтвердите его в браузере.",
+    },
     codexSignOut: {
       action: "Выйти во всех средах",
       title: "Выйти из Codex во всех средах?",
@@ -2812,6 +2825,21 @@ export const ru: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "Когда исчерпан лимит диалога",
+      moves: "Переключать диалоги в этом порядке",
+      off: "Выкл.",
+      on: "По порядку",
+      orderHint: "Попробовать следующий доступный аккаунт того же провайдера с той же моделью.",
+      next: "Продолжить на следующей модели профиля",
+      nextHint:
+        "Если нет подходящих аккаунтов, начнётся сеанс с сохранённым контекстом, возможно у другого провайдера.",
+      disabled: "Сначала включите смену аккаунтов.",
+      gateways: "Шлюзы с оплатой за использование",
+      never: "Никогда",
+      listed: "Только указанные в профиле",
+      saveFailed: "Не удалось сохранить выбор: хост не подключён.",
+    },
     title: "Настройки",
     loading: "Загрузка настроек...",
     groups: {
@@ -3194,6 +3222,11 @@ export const ru: TranslationResources = {
         title: "Макет",
         contentWidth: "Ширина содержимого",
         contentWidthHint: "Максимальная ширина чата и файлов Markdown на широких экранах",
+        accountsShownBy: "Показывать аккаунты по",
+        accountsShownByHint:
+          "Приложение: Claude, Codex. Лаборатория: Anthropic, OpenAI. Меняет букву каждого аккаунта в мини-графиках использования на боковой панели.",
+        accountsShownByApp: "Приложение",
+        accountsShownByLab: "Лаборатория",
         contentWidthAccessibility: "Ширина содержимого в пикселях",
         reset: "Сбросить",
         resetAccessibility: "Сбросить ширину содержимого",
@@ -3620,6 +3653,19 @@ export const ru: TranslationResources = {
     providers: {
       title: "Провайдеры",
       addProvider: "Добавить провайдера",
+      setup: {
+        ready: "Готовы на хосте",
+        remaining: "Ещё не установлены",
+        installed: "Установлен · Не подключён",
+        notConnected: "Не подключён",
+        add: "Добавить",
+        signIn: "Войти",
+        remove: "Убрать",
+        run: "Выполните эту команду на хосте и повторите проверку.",
+        manual: "Войдите в {{name}} на хосте и повторите проверку.",
+        check: "Проверить снова",
+        checked: "Только что проверено",
+      },
       providerDetails: "Сведения о провайдере {{name}}",
       enableProvider: "Включить {{name}}",
       unavailable: "Подключитесь к этому хосту, чтобы увидеть провайдеров",

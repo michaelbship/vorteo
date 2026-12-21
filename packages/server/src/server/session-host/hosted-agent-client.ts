@@ -1063,6 +1063,7 @@ export function createHostedAgentClient(input: {
     // Quota-governed sessions need trusted in-process callbacks; they never run in the host.
     openQuotaGovernedSession: inner.openQuotaGovernedSession?.bind(inner),
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
+    openDeviceLoginSession: inner.openDeviceLoginSession?.bind(inner),
     ...nativeSessionOperations(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };

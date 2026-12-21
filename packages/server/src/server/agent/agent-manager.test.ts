@@ -1,3 +1,6 @@
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import { localAccountPolicy } from "../factory/lean/bootstrap.js";
+import { classifyAntigravityQuotaMessage } from "../../../../../plugins/antigravity-provider/server/provider.js";
 import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
 import { createLocalRunnerRuntime } from "../factory/lean/runner-adapters.js";
 import { initializeRunnerProvenance } from "../factory/lean/runner-provenance.js";
@@ -3921,6 +3924,129 @@ test("admitQueuedMessageQuota blocks automatic queue dispatch during 0% telemetr
   } finally {
     await manager.flush();
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a restored Google third-party limit admits Gemini workers and Factory profiles only", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "paseo-google-hold-"));
+  const provider = "antigravity";
+  const gemini = "gemini-4-neon";
+  const claude = "claude-opus-5-5";
+  const now = Date.parse("2026-11-30T10:00:00Z");
+  const resetsAt = "2026-12-07T01:18:24.000Z";
+  const client = new SessionRecordingAgentClient(provider);
+  const storage = () => new AgentStorage(join(cwd, "agents"), logger);
+  const createManager = (registry: AgentStorage) =>
+    new AgentManager({
+      clients: { [provider]: client },
+      registry,
+      logger,
+      now: () => now,
+    });
+  const original = createManager(storage());
+  const disk = storage();
+  const manager = createManager(disk);
+  try {
+    const stopped = await original.createAgent({ provider, model: claude, cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    const warning =
+      "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 159h18m24s.";
+    const report = classifyAntigravityQuotaMessage(warning, now);
+    if (!report) throw new Error("Expected a usage stop");
+    client.sessions[0].pushEvent({
+      type: "turn_failed",
+      provider,
+      code: "quota_exhausted",
+      error: warning,
+      usageLimit: report,
+    });
+    await vi.waitFor(() =>
+      expect(original.getAgent(stopped.id)?.config.usageLimitHold).toBeDefined(),
+    );
+    await original.flush();
+    const saved = await disk.get(stopped.id);
+    const hold = saved?.config?.usageLimitHold;
+    if (!saved || !hold) throw new Error("Expected a saved hold");
+    expect(hold).toMatchObject({ window: "3p-weekly", resetsAt });
+    expect(await manager.isAccountQuotaAllowed(provider, gemini)).toEqual({ allowed: true });
+    expect(await manager.usageLimitedUntil(provider)).toBe(resetsAt);
+    const gate = new AccountQuotaGate({
+      now: () => now,
+      readCachedUsage: async () => ({ fetchedAt: hold.stoppedAt, providers: [] }),
+      readHeldThreads: (id) => manager.readHeldThreadsForProvider(id),
+      resolveProviderType: (id) => manager.resolveProviderType(id),
+    });
+    expect(await gate.check(provider, gemini)).toEqual({ allowed: true });
+    expect(await gate.check(provider, claude)).toMatchObject({ allowed: false, resetsAt });
+    const profiles = [gemini, claude].map((model) => ({ id: model, name: model, provider, model }));
+    const root = await manager.createAgent(
+      {
+        provider,
+        cwd,
+        model: gemini,
+        profileLaunch: {
+          profile: { id: "team", name: "Team", provider, maxWorkers: 1 },
+          worker: profiles[0],
+        },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const launch = (model: string) =>
+      manager.createAgent({ provider, model, cwd }, undefined, {
+        workspaceId: undefined,
+        labels: { [PARENT_AGENT_ID_LABEL]: root.id },
+      });
+    await expect(launch(claude)).rejects.toThrow(resetsAt);
+    await expect(launch(gemini)).resolves.toMatchObject({ provider });
+    const settings = MutableDaemonConfigSchema.parse({
+      agentProfiles: profiles,
+      providers: {},
+      mcp: { injectIntoAgents: false },
+    });
+    const policy = localAccountPolicy(
+      {
+        settings: () => settings,
+        serverId: "host",
+        readAuthority: async () => null,
+        providerSnapshot: async () => [{ provider, status: "ready", enabled: true }],
+        runner: { agentManager: manager },
+        factoryAccounts: { profileAccount: () => provider },
+      },
+      "project",
+      null,
+      async () => ({ fetchedAt: hold.stoppedAt, providers: [] }),
+    );
+    const choose = (profileId: string) =>
+      policy({
+        role: "lead",
+        providerType: provider,
+        projectId: "project",
+        serverId: null,
+        profileId,
+        builder: null,
+        runners: {},
+        now: () => new Date(now),
+        candidates: [
+          { local: provider, placed: provider, definition: null, reason: null, until: NaN },
+        ],
+      });
+    await expect(choose(claude)).resolves.toMatchObject({ parked: { resetsAt } });
+    await expect(choose(gemini)).resolves.toMatchObject({
+      account: provider,
+      expectedQuotaModel: gemini,
+    });
+    await disk.upsert({
+      ...saved,
+      config: { ...saved.config, usageLimitHold: { ...hold, window: undefined } },
+    });
+    await expect(launch(gemini)).rejects.toThrow(resetsAt);
+    await expect(choose(gemini)).resolves.toMatchObject({ parked: { resetsAt } });
+  } finally {
+    await original.flush();
+    await manager.flush();
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 

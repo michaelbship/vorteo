@@ -565,6 +565,7 @@ describe("generic provider account session & websocket wiring", () => {
       // Per-socket gates the payload asks the session about; closed here.
       canMutateExecutionNodes: () => false,
       canManageWebPush: () => false,
+      canRunHostDeviceLogin: () => false,
     });
     expect(serverInfo.features.genericAccountCreation).toBe(true);
     expect(serverInfo.features.claudeFullSignIn).toBe(true);

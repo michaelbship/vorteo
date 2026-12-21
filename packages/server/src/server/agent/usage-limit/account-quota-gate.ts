@@ -1,12 +1,10 @@
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
-import {
-  ClaudeModelFamilySchema,
-  type ClaudeModelFamily,
-  type UsageLimitHold,
-} from "@getpaseo/protocol/usage-limit";
+import { ClaudeModelFamilySchema, type UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import type { UsageLimitReport } from "../agent-sdk-types.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
 import {
   antigravityTargetGroup,
+  isGoogleThirdPartyWindow,
   claudeModelFamily,
   usageForLaunchModel,
 } from "../account-pool/model-windows.js";
@@ -94,6 +92,18 @@ export function quotaBucketKey(
   return family ? `claude:${family}` : "*";
 }
 
+// The selected model may have changed since Google reported the exhausted window.
+function reportedBucket(
+  providerType: string,
+  model: string | null | undefined,
+  window?: string,
+): QuotaBucketKey {
+  if (isGoogleThirdPartyWindow(providerType, window)) {
+    return "third_party";
+  }
+  return quotaBucketKey(providerType, model);
+}
+
 /**
  * The bucket a stop or hold covers. A Claude limit covers only the model family it named, and
  * only when that is the stopped thread's own family; any other Claude limit covers the account.
@@ -101,9 +111,10 @@ export function quotaBucketKey(
 function stopBucketKey(
   providerType: string,
   model: string | null | undefined,
-  family: string | undefined,
+  report: UsageLimitReport | undefined,
 ): QuotaBucketKey {
-  if (providerType !== "claude") return quotaBucketKey(providerType, model);
+  if (providerType !== "claude") return reportedBucket(providerType, model, report?.window);
+  const family = report?.claudeModelFamily;
   return family && claudeModelFamily(model) === family ? `claude:${family}` : "*";
 }
 
@@ -112,7 +123,7 @@ function holdBucketKey(
   model: string | null | undefined,
   hold: UsageLimitHold,
 ): QuotaBucketKey {
-  if (providerType !== "claude") return quotaBucketKey(providerType, model);
+  if (providerType !== "claude") return reportedBucket(providerType, model, hold.window);
   // A continuation copied to a teammate still represents the original stop's family.
   const family = ClaudeModelFamilySchema.safeParse(hold.claudeModelFamily);
   if (!family.success) return "*";
@@ -175,7 +186,7 @@ export class AccountQuotaGate {
 
   recordLiveStop(
     provider: string,
-    stop: { usageLimit?: { resetsAt?: string; claudeModelFamily?: ClaudeModelFamily } },
+    stop: { usageLimit?: UsageLimitReport },
     model?: string | null,
   ): void {
     const now = this.now();
@@ -185,7 +196,7 @@ export class AccountQuotaGate {
       return;
     }
     const providerType = this.options.resolveProviderType(provider);
-    const bucket = stopBucketKey(providerType, model, stop.usageLimit?.claudeModelFamily);
+    const bucket = stopBucketKey(providerType, model, stop.usageLimit);
     const key = liveStopKey(provider, bucket);
     if (providerType === "claude") {
       // Preserve earlier completion evidence in other buckets, including the shared bucket.

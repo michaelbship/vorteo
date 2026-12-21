@@ -1212,6 +1212,7 @@ export interface AgentClient {
   /** Construct protection before native connection. Unsupported providers must not fall back. */
   openQuotaGovernedSession?(input: QuotaGovernedSessionInput): Promise<AgentSession>;
   openAccountLoginSession?(): Promise<ProviderLoginSession>;
+  openDeviceLoginSession?(): Promise<ProviderLoginSession>;
   /**
    * The command an owner types to set a goal the provider keeps for itself and does not offer
    * as `AgentSession.goals`, such as Claude Code's `/goal`.

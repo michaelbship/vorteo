@@ -26,3 +26,20 @@ test.each([
     expect(switchCarry(from, to, loaded ? providers : null, host)).toBe(keeps);
   },
 );
+
+test.each(["codex", "claude"])(
+  "a disabled or unavailable %s source carries recorded context",
+  (family) => {
+    const source = `${family}-source`;
+    const target = `${family}-target`;
+    const enabled = {
+      [source]: { extends: family, enabled: true },
+      [target]: { extends: family, enabled: true },
+    };
+    const disabled = { ...enabled, [source]: { extends: family, enabled: false } };
+
+    expect(switchCarry(source, target, enabled, true)).toBe("session");
+    expect(switchCarry(source, target, disabled, true)).toBe("record");
+    expect(switchCarry(source, target, enabled, true, true)).toBe("record");
+  },
+);

@@ -17,6 +17,7 @@ import { claudeSignInMode } from "../providers/claude/sign-in-mode.js";
 import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "../usage-limit/account-quota-gate.js";
 import { hasManagedWorkers } from "../worker-limit.js";
 import type { AccountOrderReading, AccountOrderSource } from "./shared-order.js";
+import { isGatewayAccount } from "./paid-usage.js";
 import { capacityOf, decideMove, type MoveDecision, type RowFacts } from "./walk.js";
 
 /** Told about each ordinary thread that waits because every account in the order is out. */
@@ -108,11 +109,20 @@ export function storedView(record: StoredAgentRecord): ThreadView {
 export async function hasAccountOrderCandidate(
   options: AccountOrderTurnOptions,
   record: StoredAgentRecord,
+  deferWait?: (note: () => Promise<void>) => void,
 ): Promise<boolean> {
   if (record.archivedAt) return false;
-  // A held thread checked in the background is told when it waits.
-  const evaluated = await evaluateMove(options, storedView(record), { noteWait: true });
-  return evaluated !== null;
+  const view = storedView(record);
+  const judged = await judgeMove(options, view);
+  if (!judged) return false;
+  const { decision } = judged;
+  // A held thread may still have a profile route. Announce a wait only after checking it.
+  if (decision.kind === "wait" && view.id && sourceStop(view, (options.now ?? Date.now)())) {
+    const note = () => noteEndOfOrder(options, judged, decision);
+    if (deferWait) deferWait(note);
+    else await note();
+  }
+  return decision.kind === "move";
 }
 
 export function accountLabel(settings: MutableDaemonConfig, provider: string): string {
@@ -173,7 +183,7 @@ export function ordinaryThread(thread: ThreadView): boolean {
   return !managed && !protectedTurn && !optedOut;
 }
 
-function ordinaryIdleThread(agent: ManagedAgent): boolean {
+export function ordinaryIdleThread(agent: ManagedAgent): boolean {
   const idle = agent.lifecycle === "idle" || agent.lifecycle === "error";
   return idle && agent.pendingPermissions.size === 0 && ordinaryThread(liveView(agent));
 }
@@ -349,46 +359,82 @@ function withKnownBilling(
   });
 }
 
-/** The saved order's move for this thread now, or null when it stays. */
-async function evaluateMove(
-  options: AccountOrderTurnOptions,
-  view: ThreadView,
-  { noteWait }: { noteWait: boolean },
-): Promise<Omit<OwnerMove, "agent"> | null> {
-  const judged = await judgeMove(options, view);
-  if (!judged) return null;
-  const { decision } = judged;
-  // Only a thread already stopped at its limit, checked in the background, waits.
-  const held = sourceStop(view, (options.now ?? Date.now)()) !== null;
-  if (decision.kind === "wait" && noteWait && view.id && held)
-    await noteEndOfOrder(options, judged, decision);
-  if (decision.kind !== "move") return null;
-  return {
-    source: judged.source,
-    settings: judged.settings,
-    revision: judged.order.revision,
-    decision,
-  };
+/**
+ * What the move rule needs to know about a provider family. Claude has its own entry, for the
+ * money rules of a Claude sign-in; every other family shares the default, so a provider moves
+ * between its own accounts as soon as it has usage readings, with nothing written for it here.
+ */
+interface FamilyRules {
+  /** The account's binding when it may give up or take a moved thread, otherwise null. */
+  movable(providerId: string, settings: MutableDaemonConfig): ProviderOverride | null;
+  /** The id names one model, so the same id on another account is the same model. */
+  exactModel(model: string): boolean;
+  /** The thread itself stays where it is (Claude fast mode). */
+  threadStays(view: ThreadView): boolean;
+  /** What the account's own reading establishes about billing. */
+  billing(reading: ProviderUsage | undefined): Pick<RowFacts, "route" | "routeCause">;
+  /**
+   * Moves early, on a reading at 1% left. Only where the provider carries the session itself to
+   * the next account. A move that starts a new session from a summary waits until the provider
+   * has refused the thread at its usage limit, which also leaves alone an account the owner lets
+   * go past its plan: it keeps running, so it is never refused.
+   */
+  readonly movesBeforeRefusal: boolean;
+}
+
+const CLAUDE_RULES: FamilyRules = {
+  movable(providerId, settings) {
+    const override = settings.providers?.[providerId];
+    return isDirectClaudeBinding(override) ? override : null;
+  },
+  exactModel: (model) => normalizeClaudeManifestModelId(model) === model,
+  threadStays: (view) => view.config.featureValues?.fast_mode === true,
+  billing: billingRoute,
+  movesBeforeRefusal: true,
+};
+
+// KNOWN-LIMITATION(account-order-needs-readings): outside Claude, an account takes a moved thread
+// only on a fresh usage reading that shows room in every window, so a family without usage
+// readings never moves, and a family whose readings refresh slowly moves a pass later; accepted
+// because a move onto an account that may be out, or may bill, is worse than a wait; to close:
+// give each family a usage reading kept fresh.
+// KNOWN-LIMITATION(account-order-gateways-stay): a model gateway neither gives up nor takes a
+// moved thread, in any family; accepted because a gateway is paid per use and runs only by the
+// owner's explicit choice, and leaving one would spend plan usage the owner may be saving; to
+// close: the owner's decision on gateways in the order.
+const DEFAULT_RULES: FamilyRules = {
+  movable(providerId, settings) {
+    const override = settings.providers?.[providerId];
+    if (!override || override.removed || override.enabled === false) return null;
+    return isGatewayAccount(providerId, settings) ? null : override;
+  },
+  exactModel: (model) => model.trim().length > 0,
+  threadStays: () => false,
+  billing: (reading) => ({ route: reading?.status === "available" ? "subscription" : "unknown" }),
+  movesBeforeRefusal: false,
+};
+
+function familyRules(providerType: string): FamilyRules {
+  return providerType === "claude" ? CLAUDE_RULES : DEFAULT_RULES;
 }
 
 /**
- * Whether the owner's order governs this thread now: an ordinary thread, moves on, a Claude
- * account with a direct web sign-in and an exact model, fast mode off. The judgement and the
- * reservation's money check share it, so they can never disagree.
+ * Whether the owner's order governs this thread now: an ordinary thread, moves on, on an account
+ * its family's rules let move, with an exact model. The judgement and the reservation's money
+ * check share it, so they can never disagree.
  */
 function orderGoverns(
   view: ThreadView,
   settings: MutableDaemonConfig,
   reading: AccountOrderReading,
-): { model: string; providerType: string; source: ProviderOverride } | null {
+): { model: string; providerType: string; source: ProviderOverride; rules: FamilyRules } | null {
   if (!ordinaryThread(view) || reading.kind !== "stored" || !reading.order.enabled) return null;
   const providerType = safeProviderType(view.provider, settings);
+  const rules = familyRules(providerType);
   const model = view.model;
-  if (!model || providerType !== "claude" || normalizeClaudeManifestModelId(model) !== model)
-    return null;
-  const source = settings.providers?.[view.provider];
-  if (!isDirectClaudeBinding(source) || view.config.featureValues?.fast_mode === true) return null;
-  return { model, providerType, source };
+  if (!model || !rules.exactModel(model) || rules.threadStays(view)) return null;
+  const source = rules.movable(view.provider, settings);
+  return source ? { model, providerType, source, rules } : null;
 }
 
 /**
@@ -405,11 +451,12 @@ export function accountOrderReservationHold(
   const reading = options.store.readNow?.();
   if (!reading) return null;
   const settings = options.getSettings();
-  if (!orderGoverns(view, settings, reading) || !chosenByOrder(view)) return null;
+  const governed = orderGoverns(view, settings, reading);
+  if (!governed || !chosenByOrder(view)) return null;
   const usage = options.readUsage();
   const memory = billingMemory(options);
   if (usage) {
-    const measured = billingRoute(
+    const measured = governed.rules.billing(
       usage.providers.find(({ providerId }) => providerId === view.provider),
     );
     const known = memory.get(view.provider);
@@ -437,15 +484,14 @@ async function judgeMove(
   // KNOWN-LIMITATION(paid-usage-mover-plan-only): automatic moves judge plan windows only and
   // ignore "When a plan runs out" (Settings › Accounts): a thread still moves off an account at 1%
   // left even when that account may go past its plan, and a destination counts as having room
-  // only on its plan; accepted because the mover is Claude-only and moves between direct Claude
-  // sign-ins, where the default leaves extra usage to the owner's pick, and moving early never
-  // spends money; to close: pass the per-account paid-usage verdict (mayGoPastPlan) into the
+  // only on its plan; accepted because early moves happen only between direct Claude sign-ins,
+  // where the default leaves extra usage to the owner's pick, every other family moves only
+  // after its provider refused the thread, and moving early never spends money; to close: pass the per-account paid-usage verdict (mayGoPastPlan) into the
   // walk, keep a thread on an account allowed past its plan instead of moving it, rank a
-  // destination allowed past its plan after every one with plan room, and give the mover Codex
-  // rows (a Codex thread is "unsupported" today).
+  // destination allowed past its plan after every one with plan room.
   const governed = orderGoverns(view, settings, reading);
   if (!governed) return null;
-  const { model, providerType, source } = governed;
+  const { model, providerType, source, rules } = governed;
   const usage = options.readUsage();
   if (!usage) {
     // No sample: an account the order chose whose last known reading would bill still holds.
@@ -469,6 +515,7 @@ async function judgeMove(
     options,
     references: reading.order.rows.map(({ account }) => account),
     thread: view,
+    providerType,
     model,
     settings,
     source,
@@ -485,6 +532,7 @@ async function judgeMove(
     model,
     leftUntil,
     chosenByOrder: chosenByOrder(view),
+    movesBeforeRefusal: rules.movesBeforeRefusal,
   };
   const decision = decideMove({ order: reading.order, rows, thread, nowMs });
   const sampleAt = usage.fetchedAt;
@@ -558,8 +606,7 @@ async function applyOwnerMove(
         const eligible =
           live &&
           ordinaryIdleThread(live) &&
-          (live.runtimeInfo?.model ?? live.config.model) === decision.model &&
-          live.config.featureValues?.fast_mode !== true;
+          (live.runtimeInfo?.model ?? live.config.model) === decision.model;
         if (
           !expectedOrder ||
           !expectedSource ||
@@ -635,6 +682,8 @@ interface OwnerSendRowsInput {
   references: readonly string[];
   /** The thread being moved, or null when describing the order without one. */
   thread: ThreadView | null;
+  /** The provider family judged: a thread moves only inside its own. Absent: Claude. */
+  providerType?: string;
   model: string;
   settings: MutableDaemonConfig;
   /** The thread's own binding; null without a thread. */
@@ -648,7 +697,7 @@ interface OwnerSendRowsInput {
 export interface ExcludedRow {
   readonly ref: string;
   readonly providerId: string | null;
-  /** missing: names no account here; unsupported: not a Claude web sign-in on Anthropic's own address; same-sign-in: another provider for the thread's own sign-in. */
+  /** missing: names no account here; unsupported: another provider family, or an account its family's rules never move (for Claude, anything but a web sign-in on Anthropic's own address; a gateway); same-sign-in: another provider for the thread's own sign-in. */
   readonly excluded: "missing" | "unsupported" | "same-sign-in";
 }
 
@@ -657,6 +706,8 @@ export async function readOrderRows(
   input: OwnerSendRowsInput,
 ): Promise<(RowFacts | ExcludedRow)[]> {
   const { options, references, thread, model, settings, source, usage, providers, nowMs } = input;
+  const providerType = input.providerType ?? "claude";
+  const rules = familyRules(providerType);
   const overrides = settings.providers ?? {};
   return Promise.all(
     references.map(async (ref): Promise<RowFacts | ExcludedRow> => {
@@ -665,6 +716,7 @@ export async function readOrderRows(
       const excluded = rowExclusion({
         providerId,
         provider,
+        providerType,
         settings,
         source,
         thread,
@@ -677,9 +729,9 @@ export async function readOrderRows(
         provider.status === "ready" &&
         !measurement?.authRecovery &&
         measurement?.credentialsMissing !== true;
-      // Rows that reach here are Claude web sign-ins; only a measured plan with extra usage off
-      // takes a moved thread, so a move never bills per use.
-      const { route, routeCause } = billingRoute(measurement);
+      // Rows that reach here are accounts their family's rules let move; only one whose reading
+      // establishes a plan that does not bill per use takes a moved thread.
+      const { route, routeCause } = rules.billing(measurement);
       const stop =
         thread && providerId === thread.provider
           ? sourceStop(thread, nowMs)
@@ -692,12 +744,12 @@ export async function readOrderRows(
       return {
         ref,
         providerId,
-        providerType: "claude",
+        providerType,
         ready,
         exactModel: offersModel(provider, model) ? model : null,
         route,
         routeCause,
-        usage: modelUsage(measurement, model),
+        usage: modelUsage(measurement, providerType, model),
         stop,
       };
     }),
@@ -712,20 +764,19 @@ export function offersModel(provider: ProviderSnapshotEntry, model: string): boo
 function rowExclusion(input: {
   providerId: string | null;
   provider: ProviderSnapshotEntry | undefined;
+  providerType: string;
   settings: MutableDaemonConfig;
   source: ProviderOverride | null;
   thread: ThreadView | null;
 }): ExcludedRow["excluded"] | null {
-  const { providerId, provider, settings, source, thread } = input;
+  const { providerId, provider, providerType, settings, source, thread } = input;
   if (!providerId || !provider) return "missing";
-  // KNOWN-LIMITATION(account-order-claude-only): only Claude accounts are judged, and only Claude
-  // web sign-ins on Anthropic's own address move automatically; Codex and other families stay
-  // put; accepted because the switch and usage readings are verified for Claude sign-ins only;
-  // to close: add each family's capacity reading and switch checks.
-  if (safeProviderType(providerId, settings) !== "claude") return "unsupported";
-  const override = settings.providers?.[providerId];
-  // A setup-token sign-in, a custom command or another address is never a move destination.
-  if (!isDirectClaudeBinding(override)) return "unsupported";
+  // A thread moves only inside its own provider family: another family is another model.
+  if (safeProviderType(providerId, settings) !== providerType) return "unsupported";
+  // For Claude, a setup-token sign-in, a custom command or another address is never a move
+  // destination; in every family, a gateway never is.
+  const override = familyRules(providerType).movable(providerId, settings);
+  if (!override) return "unsupported";
   const sameBinding = sameSignIn(source, override);
   return sameBinding && providerId !== thread?.provider ? "same-sign-in" : null;
 }
@@ -743,11 +794,15 @@ function sameSignIn(left: ProviderOverride | null, right: ProviderOverride): boo
   );
 }
 
-function modelUsage(reading: ProviderUsage | undefined, model: string): RowFacts["usage"] {
+function modelUsage(
+  reading: ProviderUsage | undefined,
+  providerType: string,
+  model: string,
+): RowFacts["usage"] {
   if (reading?.status !== "available" || !reading.fetchedAt) return null;
   return {
     fetchedAt: reading.fetchedAt,
-    windows: usageForLaunchModel(reading, "claude", model).windows,
+    windows: usageForLaunchModel(reading, providerType, model).windows,
   };
 }
 

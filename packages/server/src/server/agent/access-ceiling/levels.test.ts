@@ -77,6 +77,7 @@ describe("permission table", () => {
     ["opencode", "full-access", "unattended"],
     ["omp", "ask", "attended"],
     ["omp", "full", "unattended"],
+    ["antigravity", "full-access", "unattended"],
   ] as const)("%s %s is %s", (provider, modeId, tier) => {
     expect(resolveChildTier(child({ provider, modeId }), TRUTHFUL)).toEqual({
       tier,

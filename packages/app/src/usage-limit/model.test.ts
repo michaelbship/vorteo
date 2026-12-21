@@ -1,6 +1,14 @@
 import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import { expect, it } from "vitest";
-import { formatUsageLimitReset, usageLimitNotice } from "./model";
+import type { TFunction } from "i18next";
+import { en } from "@/i18n/resources/en";
+import { formatUsageLimitHoldSummary, formatUsageLimitReset, usageLimitNotice } from "./model";
+
+// The English strings, filled in the way i18next fills them.
+const t = ((key: string, values: Record<string, string> = {}) => {
+  const name = key.split(".").pop() as keyof typeof en.sidebar.statusBucket;
+  return String(en.sidebar.statusBucket[name]).replace(/{{(\w+)}}/g, (_, v: string) => values[v]);
+}) as unknown as TFunction;
 
 const clock = {
   now: new Date("2026-10-22T18:00:00.000Z"),
@@ -86,4 +94,27 @@ it("dims the actions that need the host while offline, but not Switch account", 
   expect(usageLimitNotice(hold(), clock, { canSwitch: true, connected: true })?.actions).toEqual(
     allActions(true),
   );
+});
+
+it("names the account and the reset time of a thread held at a usage limit", () => {
+  const timed = formatUsageLimitHoldSummary({
+    resetsAt: "2026-10-22T23:00:00.000Z",
+    account: "Claude Pro",
+    clock,
+    t,
+  });
+  expect(timed.resetTime).toBe("4:00 PM");
+  expect(timed.heading).toContain("4:00 PM");
+  expect(timed.description).toContain("Claude Pro");
+  expect(timed.description).toContain("4:00 PM");
+
+  const untimed = formatUsageLimitHoldSummary({
+    resetsAt: undefined,
+    account: undefined,
+    clock,
+    t,
+  });
+  expect(untimed.resetTime).toBeNull();
+  expect(untimed.heading).not.toContain("·");
+  expect(untimed.description).toContain(en.sidebar.statusBucket.usageLimitThisAccount);
 });

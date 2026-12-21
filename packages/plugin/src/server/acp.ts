@@ -91,7 +91,11 @@ export interface AcpOptions {
      */
     steerWithoutCancel?: boolean;
   };
-  /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
+  /**
+   * An unattended mode that approves ACP allow-once requests in the specified native mode. An
+   * agent that never reports a mode has nothing to switch, so the unattended mode applies as it
+   * is. Once an agent has reported a mode in any form, only the specified native mode counts.
+   */
   autoAcceptMode?: {
     mode: Omit<ProviderMode, "isUnattended">;
     nativeMode: string;
@@ -192,6 +196,8 @@ export interface AcpTransformer {
     toolCallCount: number;
     /** Text emitted by the final prompt request in the turn (equals `assistantText` unless steered). */
     lastPromptAssistantText?: string;
+    /** Final assistant message in this prompt, empty if no text followed the last tool call. */
+    lastAssistantMessage?: string;
     /** Tool calls started during the final prompt request in the turn (equals `toolCallCount` unless steered). */
     lastPromptToolCallCount?: number;
     error?: ProviderError;

@@ -22,6 +22,14 @@ import {
   QuestionError,
   snapshotQuestions,
 } from "./questions/model.js";
+import {
+  CrossProviderRescueError,
+  evaluateCrossProviderRescueEligibility,
+  resolveCrossProviderFeatures,
+  resolveCrossProviderMode,
+  resolveStoredProviderFamily as resolveStoredFamily,
+  type CrossProviderRescueContext,
+} from "./profile-switch/cross-provider.js";
 import { editThreadGoal, type ThreadGoalEdit } from "./agent-goal.js";
 import {
   LEAD_LAUNCH_EXPIRY_ACTOR,
@@ -175,10 +183,21 @@ import {
   isSignedOutHoldError,
   SignedOutHoldError,
 } from "./sign-in/hold-error.js";
-import { claudeModelFamily, quotaModelForThread } from "./account-pool/model-windows.js";
+import {
+  claudeModelFamily,
+  quotaModelForThread,
+  isGoogleThirdPartyWindow,
+  launchLimitedUntil,
+  type LaunchUsageLimits,
+} from "./account-pool/model-windows.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { advertisedConversationSettings } from "./imported-conversation-settings.js";
+import {
+  routedLaunchAfterEvent,
+  type RefusedLaunchRecovery,
+  type RoutedLaunch,
+} from "./account-order/refused-launch.js";
 import {
   buildStoredAgentPayload,
   restoreStoredUsage,
@@ -385,7 +404,10 @@ const SAVED_TIMELINE_CONCURRENT_READS = 2;
 /** How the account order reaches threads that are not loaded. */
 export interface AccountOrderClosedThreads {
   /** Whether the saved record would move now; reads no provider. */
-  hasCandidate(record: StoredAgentRecord): Promise<boolean>;
+  hasCandidate(
+    record: StoredAgentRecord,
+    deferWait?: (note: () => Promise<void>) => void,
+  ): Promise<boolean>;
   /** Whether the order would let the saved thread's next turn go out (or move it) now. */
   admits?(record: StoredAgentRecord): Promise<boolean>;
   load(agentId: string): Promise<void>;
@@ -407,6 +429,8 @@ export interface AgentProfileSwitchInput {
   carriedContextChars: number;
   /** Effective source settings captured before profile resolution. */
   preservedSettings?: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+  /** Stored source metadata used to admit fail-closed cross-provider quota/unavailable rescues. */
+  crossProviderRescue?: CrossProviderRescueContext;
   /** Live settings captured by the command before any asynchronous target resolution. */
   expectedSource?: {
     config: AgentSessionConfig;
@@ -1552,6 +1576,9 @@ export class AgentManager {
   // request field that is never stored on the thread, and the failure is a wait, never a spend;
   // to close: store the pick on the thread's record, with an older-build-safe field.
   private readonly ownerPickedAccounts = new Map<string, string>();
+  /** New threads the profile route placed, until their first turn ends (refused-launch.ts). */
+  private readonly routedLaunches = new Map<string, RoutedLaunch>();
+  private refusedLaunchRecovery?: RefusedLaunchRecovery;
   private accountQuotaGate: AccountQuotaGate | null = null;
   private signedOutAccounts: SignedOutAccounts | null = null;
   private accountOrderTurnPreparer?: (agentId: string) => Promise<"ready" | "hold">;
@@ -1741,10 +1768,13 @@ export class AgentManager {
   }
 
   /** Whether the owner's account order would move this thread now, from its saved record. */
-  async hasAccountOrderMove(agentId: string): Promise<boolean> {
+  async hasAccountOrderMove(
+    agentId: string,
+    deferWait?: (note: () => Promise<void>) => void,
+  ): Promise<boolean> {
     const closed = this.accountOrderClosedThreads;
     const record = await this.registry?.get(agentId);
-    return Boolean(closed && record && (await closed.hasCandidate(record)));
+    return Boolean(closed && record && (await closed.hasCandidate(record, deferWait)));
   }
 
   /**
@@ -2199,7 +2229,16 @@ export class AgentManager {
     const queue = this.messageQueueControl?.queueUsageLimitContinuation;
     if (!agent || !hold || hold.releasedAt || hold.optOut || hold.gaveUp) return false;
     if (!this.accountOrderTurnPreparer || !queue || this.hasInFlightRun(agentId)) return false;
-    if (!(await this.hasAccountOrderMove(agentId))) return false;
+    // A new thread refused before any work follows its profile's route when the order has no move.
+    let noteWait: (() => Promise<void>) | undefined;
+    const orderMove = await this.hasAccountOrderMove(agentId, (note) => {
+      noteWait = note;
+    });
+    const profileMove = orderMove ? null : await this.usageLimitProfileMove(agentId);
+    if (!orderMove && !profileMove) {
+      await noteWait?.();
+      return false;
+    }
     const queued = await queue.call(
       this.messageQueueControl,
       agentId,
@@ -2207,6 +2246,8 @@ export class AgentManager {
       text,
     );
     if (queued === "paused") return false;
+    // A different model may run on the very same account.
+    if (profileMove) return profileMove();
     const from = agent.provider;
     await this.prepareAccountOrderTurn(agentId);
     const moved = this.agents.get(agentId);
@@ -2343,13 +2384,51 @@ export class AgentManager {
     if (this.accountQuotaGate) {
       return this.accountQuotaGate.check(provider, model);
     }
-    const until = await this.usageLimitedUntil(provider);
+    const until = await this.usageLimitedUntil(provider, model);
     return until ? { allowed: false, source: "usage_hold", resetsAt: until } : { allowed: true };
   }
 
   /** The owner picked this account for the thread himself, at launch (accountChosenByOwner). */
   markAccountChosenByOwner(agentId: string, provider: string): void {
     this.ownerPickedAccounts.set(agentId, provider);
+  }
+
+  setRefusedLaunchRecovery(recovery: RefusedLaunchRecovery): void {
+    this.refusedLaunchRecovery = recovery;
+  }
+
+  /** The profile route placed this new thread; the owner pressed no account for it. */
+  markProfileRoutedLaunch(agentId: string, launch: { profileId: string; provider: string }): void {
+    this.routedLaunches.set(agentId, { ...launch, refused: false });
+  }
+
+  /** A routed launch lasts until its first turn ends; only a refusal before any work keeps it. */
+  private settleRoutedLaunch(
+    agent: ActiveManagedAgent,
+    event: AgentStreamEvent,
+    terminalDisposition: ActiveTurnTerminalDisposition,
+    options?: HandleStreamEventOptions,
+  ): void {
+    if (terminalDisposition === "stale" || options?.fromHistory) return;
+    const agentId = agent.id;
+    const launch = this.routedLaunches.get(agentId);
+    if (!launch) return;
+    const next = routedLaunchAfterEvent(launch, event);
+    if (next) this.routedLaunches.set(agentId, next);
+    else this.routedLaunches.delete(agentId);
+  }
+
+  /** The move for a new thread its account refused before any work, when its route has one. */
+  private async usageLimitProfileMove(agentId: string): Promise<(() => Promise<boolean>) | null> {
+    const recovery = this.refusedLaunchRecovery;
+    if (!recovery) return null;
+    const launch = this.routedLaunches.get(agentId);
+    if (launch?.refused) {
+      const sameModel = await recovery.plan(agentId, launch);
+      if (sameModel) return () => recovery.move(agentId, launch, sameModel);
+    }
+    const target = await recovery.planNextModel(agentId);
+    return target ? () => recovery.moveNextModel(agentId, target) : null;
   }
 
   /** True while the thread still runs on the account the owner picked for it. */
@@ -2445,17 +2524,24 @@ export class AgentManager {
   }
 
   /**
-   * The latest reset among this account's unreleased usage stops, or null when the account
-   * is not known to be limited. A stop without a reset time counts for an hour.
+   * The latest reset that applies to this launch. An unknown model checks every allowance.
+   * A stop without a reset time counts for an hour.
    */
-  async usageLimitedUntil(provider: AgentProvider): Promise<string | null> {
-    return (await this.usageLimitsByProvider(provider)).get(provider) ?? null;
+  async usageLimitedUntil(provider: AgentProvider, model?: string | null): Promise<string | null> {
+    const limits = (await this.usageLimitsByProvider(provider)).get(provider);
+    return launchLimitedUntil(limits, this.resolveProviderType(provider), model);
   }
 
   /** Read the registry once when a placement decision compares multiple accounts. */
-  async usageLimitsByProvider(onlyProvider?: AgentProvider): Promise<ReadonlyMap<string, string>> {
+  async usageLimitsByProvider(
+    onlyProvider?: AgentProvider,
+  ): Promise<ReadonlyMap<string, LaunchUsageLimits>> {
     const now = this.now();
-    const limits = new Map<string, string>();
+    const limits = new Map<string, LaunchUsageLimits>();
+    const recordHold = (provider: AgentProvider, hold?: UsageLimitHold) => {
+      if (hold)
+        recordProviderHoldEnd(limits, provider, this.resolveProviderType(provider), hold, now);
+    };
     const records = (await this.registry?.list()) ?? [];
     const seen = new Set<string>();
     for (const record of records) {
@@ -2463,13 +2549,15 @@ export class AgentManager {
         continue;
       seen.add(record.id);
       const live = this.agents.get(record.id);
-      const hold = live ? live.config.usageLimitHold : record.config?.usageLimitHold;
-      recordProviderHoldEnd(limits, record.provider, hold, now);
+      recordHold(
+        record.provider,
+        live ? live.config.usageLimitHold : record.config?.usageLimitHold,
+      );
     }
     for (const live of this.agents.values()) {
       if ((onlyProvider !== undefined && live.provider !== onlyProvider) || seen.has(live.id))
         continue;
-      recordProviderHoldEnd(limits, live.provider, live.config.usageLimitHold, now);
+      recordHold(live.provider, live.config.usageLimitHold);
     }
     return limits;
   }
@@ -2538,9 +2626,10 @@ export class AgentManager {
   private async assertWorkerAccountAvailable(
     parent: ManagedAgent | StoredAgentRecord | null | undefined,
     provider: AgentProvider,
+    model?: string | null,
   ): Promise<void> {
     if (!hasManagedWorkers(parent?.config?.profileLaunch) || !this.registry) return;
-    const limitedUntil = await this.usageLimitedUntil(provider);
+    const limitedUntil = await this.usageLimitedUntil(provider, model);
     if (limitedUntil)
       throw new WorkerLaunchRefusal(
         `Quota exhausted on this account until ${limitedUntil}. Start the worker on another account.`,
@@ -5700,7 +5789,7 @@ export class AgentManager {
     // Only team workers wait on the check; other creation must not yield here.
     const launch = parent?.config?.profileLaunch;
     if (parent && hasManagedWorkers(launch)) {
-      await this.assertWorkerAccountAvailable(parent, config.provider);
+      await this.assertWorkerAccountAvailable(parent, config.provider, config.model);
       const pending = this.pendingWorkerCreations.get(parent.id) ?? 0;
       const running = this.listAgents().filter(
         (agent) =>
@@ -6646,14 +6735,22 @@ export class AgentManager {
     }
   }
 
-  /** Coordinator requests and source preconditions recheck the source; app switches do not. */
+  /** Coordinator requests, stored-thread rescues and source preconditions recheck the source; app switches do not. */
   private async recheckProfileSwitchSource(
     agentId: string,
-    input: AgentProfileSwitchPreviewInput,
+    input: AgentProfileSwitchPreviewInput &
+      Partial<Pick<AgentProfileSwitchInput, "preservedSettings">>,
     expectedSource: NonNullable<AgentProfileSwitchInput["expectedSource"]>,
     existing: ManagedAgent | undefined,
   ): Promise<void> {
-    if (input.expectedSource === undefined && input.validateScope === undefined) return;
+    if (
+      input.expectedSource === undefined &&
+      input.validateScope === undefined &&
+      input.storedSource === undefined &&
+      input.preservedSettings === undefined
+    ) {
+      return;
+    }
     await this.assertProfileSwitchSourceCurrent(agentId, input, expectedSource, existing);
   }
 
@@ -6681,6 +6778,14 @@ export class AgentManager {
         input.preservedSettings,
         prepared.storedConfig,
         client,
+        {
+          sourceConfig: expectedSource.config,
+          sourcePersistenceProvider:
+            input.crossProviderRescue?.sourcePersistenceProvider ??
+            input.storedSource?.record.persistence?.provider,
+          explicitTargetSelected: input.crossProviderRescue?.explicitTargetSelected,
+          sharedProviders: input.crossProviderRescue?.sharedProviders,
+        },
       );
     }
     await this.checkProfileSwitchScope(input, expectedSource);
@@ -6730,21 +6835,272 @@ export class AgentManager {
     }
   }
 
+  async isProviderUnavailable(provider: AgentProvider): Promise<boolean> {
+    if (this.providerEnabled.get(provider) === false || this.isProviderOutOfUse(provider)) {
+      return true;
+    }
+    if (!this.clients.has(provider)) {
+      return true;
+    }
+    return !(await this.getProviderAvailability(provider)).available;
+  }
+
+  resolveStoredProviderFamily(
+    provider: AgentProvider,
+    rescueContext?: Pick<
+      CrossProviderRescueContext,
+      "sourceConfig" | "sourcePersistenceProvider" | "sharedProviders"
+    >,
+  ): AgentProvider | null {
+    return resolveStoredFamily({
+      provider,
+      resolveRegisteredFamily: (id) => this.resolveProviderFamily(id),
+      sharedProviders:
+        rescueContext?.sharedProviders ?? this.getSharedProviderConfig?.()?.providers,
+      persistenceProvider: rescueContext?.sourcePersistenceProvider,
+      profileProviderType: rescueContext?.sourceConfig?.profileLaunch?.providerType,
+      profileProvider: rescueContext?.sourceConfig?.profileLaunch?.profile?.provider,
+    });
+  }
+
+  private async prepareCrossProviderRescueTarget(input: {
+    sourceProvider: AgentProvider;
+    target: AgentSessionConfig;
+    client?: AgentClient;
+    rescueContext?: CrossProviderRescueContext;
+  }): Promise<{
+    sourceFamily: AgentProvider;
+    targetFamily: AgentProvider;
+    client: AgentClient;
+    catalog: Awaited<ReturnType<AgentClient["fetchCatalog"]>>;
+    model: AgentModelDefinition;
+    supportedFeatures: AgentFeature[];
+  }> {
+    const sourceProviderUnavailable = await this.isProviderUnavailable(input.sourceProvider);
+    const eligibility = evaluateCrossProviderRescueEligibility({
+      sourceConfig: input.rescueContext?.sourceConfig,
+      sourceProviderUnavailable,
+    });
+    if (!eligibility.eligible) {
+      throw new ProfileSwitchError(
+        "Incompatible target: permission and feature preservation across providers cannot be established.",
+        "incompatible-target",
+      );
+    }
+    if (!input.rescueContext?.explicitTargetSelected) {
+      throw new ProfileSwitchError(
+        "Incompatible target: cross-provider rescue requires an explicit target profileId or provider/model.",
+        "incompatible-target",
+      );
+    }
+    const sourceFamily = this.resolveStoredProviderFamily(
+      input.sourceProvider,
+      input.rescueContext,
+    );
+    const targetFamily = this.resolveStoredProviderFamily(input.target.provider, {
+      sharedProviders: input.rescueContext?.sharedProviders,
+    });
+    if (!sourceFamily || !targetFamily) {
+      throw new ProfileSwitchError(
+        "Incompatible target: permission and feature preservation across providers cannot be established.",
+        "incompatible-target",
+      );
+    }
+    if (!input.target.model) {
+      throw new ProfileSwitchError(
+        "Incompatible target: cross-provider rescue requires an explicit target model or a profile with a model.",
+        "incompatible-target",
+      );
+    }
+    const client =
+      input.client ?? (await this.requireAvailableClient({ provider: input.target.provider }));
+    const catalog = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: input.target.cwd,
+      force: false,
+      providerOptions: input.target.providerOptions,
+    });
+    const model = catalog.models.find(
+      (candidate) =>
+        candidate.id === input.target.model || candidate.aliases?.includes(input.target.model!),
+    );
+    if (!model) {
+      throw new ProfileSwitchError(
+        "Incompatible target: the model is not advertised.",
+        "incompatible-target",
+      );
+    }
+    const supportedFeatures = (await client.listFeatures?.(input.target)) ?? [];
+    return { sourceFamily, targetFamily, client, catalog, model, supportedFeatures };
+  }
+
+  private resolveCrossProviderThinkingOption(
+    model: AgentModelDefinition,
+    explicitTargetThinking: string | undefined,
+    preservedThinking: string | undefined,
+  ): string | undefined {
+    const supported = model.thinkingOptions ?? [];
+    if (explicitTargetThinking) {
+      if (!supported.some((option) => option.id === explicitTargetThinking)) {
+        throw new ProfileSwitchError(
+          "Incompatible target: the requested thinking option is not advertised for this model.",
+          "incompatible-target",
+        );
+      }
+      return explicitTargetThinking;
+    }
+    if (preservedThinking && supported.some((option) => option.id === preservedThinking)) {
+      return preservedThinking;
+    }
+    return undefined;
+  }
+
+  async resolveCrossProviderRescueSettings(input: {
+    sourceProvider: AgentProvider;
+    preserved: NonNullable<AgentProfileSwitchInput["preservedSettings"]>;
+    target: AgentSessionConfig;
+    targetProfileModeId?: string;
+    targetProfileThinkingOptionId?: string;
+    targetProfileFeatureValues?: AgentSessionConfig["featureValues"];
+    rescueContext?: CrossProviderRescueContext;
+  }): Promise<NonNullable<AgentProfileSwitchInput["preservedSettings"]>> {
+    const prepared = await this.prepareCrossProviderRescueTarget({
+      sourceProvider: input.sourceProvider,
+      target: input.target,
+      rescueContext: input.rescueContext,
+    });
+    try {
+      const mode = resolveCrossProviderMode({
+        sourceFamily: prepared.sourceFamily,
+        sourceModeId: input.preserved.modeId,
+        targetFamily: prepared.targetFamily,
+        requestedTargetModeId: input.targetProfileModeId,
+        targetCatalogModes: prepared.catalog.modes,
+      });
+      const thinkingOptionId = this.resolveCrossProviderThinkingOption(
+        prepared.model,
+        input.targetProfileThinkingOptionId,
+        input.preserved.thinkingOptionId,
+      );
+      const featureValues = resolveCrossProviderFeatures({
+        sourceFamily: prepared.sourceFamily,
+        sourceFeatureValues: input.preserved.featureValues,
+        targetProfileFeatureValues: input.targetProfileFeatureValues,
+        targetSupportedFeatures: prepared.supportedFeatures,
+        sourceIsUnattended: mode.isUnattended,
+      });
+      return {
+        modeId: mode.modeId,
+        thinkingOptionId,
+        featureValues,
+      };
+    } catch (error) {
+      if (error instanceof CrossProviderRescueError) {
+        throw new ProfileSwitchError(error.message, error.code);
+      }
+      throw error;
+    }
+  }
+
+  private async validateCrossProviderRescueSettings(
+    sourceProvider: AgentProvider,
+    preserved: NonNullable<AgentProfileSwitchInput["preservedSettings"]>,
+    target: AgentSessionConfig,
+    client: AgentClient | undefined,
+    rescueContext: CrossProviderRescueContext | undefined,
+  ): Promise<void> {
+    const prepared = await this.prepareCrossProviderRescueTarget({
+      sourceProvider,
+      target,
+      client,
+      rescueContext,
+    });
+    try {
+      const mode = resolveCrossProviderMode({
+        sourceFamily: prepared.sourceFamily,
+        sourceModeId: preserved.modeId,
+        targetFamily: prepared.targetFamily,
+        requestedTargetModeId: target.modeId,
+        targetCatalogModes: prepared.catalog.modes,
+      });
+      if (
+        target.thinkingOptionId &&
+        !prepared.model.thinkingOptions?.some((option) => option.id === target.thinkingOptionId)
+      ) {
+        throw new ProfileSwitchError(
+          "Incompatible target: the preserved thinking option is not advertised for this model.",
+          "incompatible-target",
+        );
+      }
+      const expectedFeatures = resolveCrossProviderFeatures({
+        sourceFamily: prepared.sourceFamily,
+        sourceFeatureValues: preserved.featureValues,
+        targetProfileFeatureValues: target.featureValues,
+        targetSupportedFeatures: prepared.supportedFeatures,
+        sourceIsUnattended: mode.isUnattended,
+      });
+      this.assertSupportedFeatureValues(target.featureValues, prepared.supportedFeatures);
+      const actualFeatures = Object.fromEntries(
+        Object.entries(target.featureValues ?? {}).filter(
+          ([, value]) => value !== undefined && value !== null,
+        ),
+      );
+      if (!isDeepStrictEqual(actualFeatures, expectedFeatures)) {
+        throw new ProfileSwitchError(
+          "Incompatible target: target features do not satisfy fail-closed cross-provider guards.",
+          "incompatible-target",
+        );
+      }
+    } catch (error) {
+      if (error instanceof CrossProviderRescueError) {
+        throw new ProfileSwitchError(error.message, error.code);
+      }
+      throw error;
+    }
+  }
+
+  private assertSupportedFeatureValues(
+    featureValues: AgentSessionConfig["featureValues"],
+    supportedFeatures: readonly AgentFeature[],
+  ): void {
+    for (const [id, value] of Object.entries(featureValues ?? {})) {
+      if (value === undefined || value === null) continue;
+      const feature = supportedFeatures.find((candidate) => candidate.id === id);
+      const supported =
+        feature?.type === "toggle"
+          ? typeof value === "boolean"
+          : feature?.type === "select" &&
+            typeof value === "string" &&
+            feature.options.some((option) => option.id === value);
+      if (!supported) {
+        throw new ProfileSwitchError(
+          `Incompatible target: preserved feature '${id}' is unsupported.`,
+          "incompatible-target",
+        );
+      }
+    }
+  }
+
   async validateProfileSwitchSettings(
     sourceProvider: AgentProvider,
     preserved: NonNullable<AgentProfileSwitchInput["preservedSettings"]>,
     target: AgentSessionConfig,
     client?: AgentClient,
+    rescueContext?: CrossProviderRescueContext,
   ): Promise<void> {
-    const sourceFamily = this.resolveProviderFamily(sourceProvider);
-    if (
-      sourceProvider !== target.provider &&
-      (!sourceFamily || sourceFamily !== this.resolveProviderFamily(target.provider))
-    ) {
-      throw new ProfileSwitchError(
-        "Incompatible target: permission and feature preservation across providers cannot be established.",
-        "incompatible-target",
+    const sourceFamily = this.resolveStoredProviderFamily(sourceProvider, rescueContext);
+    const targetFamily = this.resolveStoredProviderFamily(target.provider, {
+      sharedProviders: rescueContext?.sharedProviders,
+    });
+    if (sourceProvider !== target.provider && (!sourceFamily || sourceFamily !== targetFamily)) {
+      await this.validateCrossProviderRescueSettings(
+        sourceProvider,
+        preserved,
+        target,
+        client,
+        rescueContext,
       );
+      return;
     }
     const resolved = {
       modeId: target.modeId,
@@ -7188,7 +7544,8 @@ export class AgentManager {
    * The source's native session, when the target can carry it: the same account under another
    * profile, or another account of the same provider family, where both clients support the
    * carry. Null starts a new session, as does a session id another thread already holds on the
-   * target account.
+   * target account, or a source account that is turned off: its client is not loaded, so the
+   * switch always continues with recorded context.
    */
   private async locateNativeSwitchSession(input: {
     agentId: string;
@@ -7200,6 +7557,7 @@ export class AgentManager {
     const { agentId, sourceProvider, target, persistence } = input;
     if (!persistence || !target.carryNativeSession || this.isPrivateFactoryAcceptance(agentId))
       return null;
+    if (this.providerEnabled.get(sourceProvider) === false) return null;
     const family = this.resolveProviderFamily(sourceProvider);
     if (sourceProvider !== target.provider) {
       if (!family || family !== this.resolveProviderFamily(target.provider)) return null;
@@ -7398,6 +7756,7 @@ export class AgentManager {
     if (record.marker.to.provider !== record.marker.from.provider) {
       this.ownerPickedAccounts.delete(agentId);
     }
+    this.routedLaunches.delete(agentId);
     this.accountQuotaGate?.clearWaitingAgent(agentId);
     this.messageQueueControl?.wake(agentId);
     this.logger.info(
@@ -12286,6 +12645,7 @@ export class AgentManager {
 
   private discardRetainedAgentState(agentId: string): void {
     this.ownerPickedAccounts.delete(agentId);
+    this.routedLaunches.delete(agentId);
     this.closedBackgroundWork.delete(agentId);
     this.privateAcceptanceOutput.delete(agentId);
     this.completeRetainedTimelines.delete(agentId);
@@ -13089,13 +13449,7 @@ export class AgentManager {
     const eventTurnId = identified.turnId;
     const isForegroundEvent = agent.activeForegroundTurnId === eventTurnId;
     this.traceHandleStreamEventStart(agent, event, eventTurnId, isForegroundEvent);
-    if (
-      eventTurnId &&
-      (isTurnTerminalEvent(event) || event.type === "turn_started") &&
-      this.runs.hasFinalizedTurn(agent, eventTurnId)
-    ) {
-      return false;
-    }
+    if (this.isFinalizedTurnEvent(agent, event, eventTurnId)) return false;
 
     // Only update timestamp for live events, not history replay
     if (!options?.fromHistory) {
@@ -13118,6 +13472,7 @@ export class AgentManager {
     }
 
     const flags: StreamEventFlags = { shouldDispatchEvent: true, shouldNotifyWaiters: true };
+    this.settleRoutedLaunch(agent, event, terminalDisposition, options);
 
     const dispatchPromise = this.dispatchStreamEventByType({
       agent,
@@ -13149,6 +13504,18 @@ export class AgentManager {
     this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
 
     return flags.shouldNotifyWaiters;
+  }
+
+  private isFinalizedTurnEvent(
+    agent: ActiveManagedAgent,
+    event: AgentStreamEvent,
+    eventTurnId: string | undefined,
+  ): boolean {
+    return Boolean(
+      eventTurnId &&
+      (isTurnTerminalEvent(event) || event.type === "turn_started") &&
+      this.runs.hasFinalizedTurn(agent, eventTurnId),
+    );
   }
 
   private traceHandleStreamEventStart(
@@ -15002,18 +15369,21 @@ function withReportedCost(usage: AgentUsage, previous: AgentUsage | undefined): 
 }
 
 function recordProviderHoldEnd(
-  limits: Map<string, string>,
+  limits: Map<string, LaunchUsageLimits>,
   provider: string,
-  hold: UsageLimitHold | undefined,
+  providerType: string,
+  hold: UsageLimitHold,
   now: number,
 ): void {
-  if (!hold || hold.releasedAt) return;
+  if (hold.releasedAt) return;
   const end =
     hold.resetsAt ??
     new Date(Date.parse(hold.stoppedAt) + USAGE_LIMIT_UNKNOWN_RESET_MS).toISOString();
-  const until = limits.get(provider);
+  const scope = isGoogleThirdPartyWindow(providerType, hold.window) ? "thirdParty" : "account";
+  const current = limits.get(provider);
+  const until = current?.[scope];
   if (Date.parse(end) > now && (!until || end > until)) {
-    limits.set(provider, end);
+    limits.set(provider, { ...current, [scope]: end });
   }
 }
 

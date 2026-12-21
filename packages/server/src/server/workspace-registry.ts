@@ -218,6 +218,11 @@ export interface WorkspaceRegistry {
   existsOnDisk(): Promise<boolean>;
   list(): Promise<PersistedWorkspaceRecord[]>;
   get(workspaceId: string): Promise<PersistedWorkspaceRecord | null>;
+  /**
+   * The loaded record, read without yielding; each change stores a new object. Absent from
+   * registries that cannot answer synchronously.
+   */
+  getLoadedRecord?(workspaceId: string): PersistedWorkspaceRecord | null;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,

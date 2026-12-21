@@ -4,3 +4,9 @@ export function buildPluginSettingsRoute(serverId: string, pluginId: string, scr
     params: { serverId, pluginId, screenId },
   };
 }
+
+// The client catalog exposes plugin IDs but no provider registrations. Bundled
+// provider plugins use the provider ID followed by "-provider".
+export function pluginProviderId(pluginId: string): string | null {
+  return /^(.+)-provider$/.exec(pluginId)?.[1] ?? null;
+}

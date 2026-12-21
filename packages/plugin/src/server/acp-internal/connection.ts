@@ -575,6 +575,10 @@ interface WirePrompt {
 
 const ACTIVE_PROMPT_TEXT_CAP = 4096;
 
+function appendPromptText(prefix: string, chunk: string): string {
+  return prefix + chunk.slice(0, ACTIVE_PROMPT_TEXT_CAP - prefix.length);
+}
+
 interface ActivePrompt {
   turnId: string;
   settled: Promise<void>;
@@ -591,6 +595,7 @@ interface ActivePrompt {
   assistantText: string;
   toolCallCount: number;
   lastPromptAssistantText: string;
+  lastAssistantMessage?: { id: string; text: string };
   lastPromptToolCallCount: number;
 }
 
@@ -622,8 +627,13 @@ class AcpRuntime {
   private readonly pendingCompactions = new Set<string>();
   private readonly permissions = new Map<string, PendingPermission>();
   private readonly transformers: readonly AcpTransformer[];
-  private configOptions: SessionConfigOption[] = [];
-  private modes: NewSessionResponse["modes"] = null;
+  private configOptionsValue: SessionConfigOption[] = [];
+  private modesValue: NewSessionResponse["modes"] = null;
+  /**
+   * Set once the agent reports a mode in any form and never cleared. Only an agent that has never
+   * reported one is modeless, so losing mode data later cannot widen the unattended mode.
+   */
+  private modesReported = false;
   private commandWaiter: (() => void) | null = null;
   private receivedInitialCommands = false;
   private messageSequence = 0;
@@ -1128,6 +1138,7 @@ class AcpRuntime {
     active.replyState = "idle";
     this.fallbackChunkIds.clear();
     active.lastPromptAssistantText = "";
+    active.lastAssistantMessage = undefined;
     active.lastPromptToolCallCount = 0;
     active.wirePromptsInFlight += 1;
     return { next: wakeup.prompt };
@@ -1328,10 +1339,16 @@ class AcpRuntime {
         await this.close();
         throw failure;
       }
-      this.autoAccept = previousAutoAccept;
       this.modes = previousModes;
       this.configOptions = previousOptions;
       this.stagedTransformerConfig = null;
+      // A mode the agent reported during the failed change or its rollback still counts, so the
+      // unattended mode comes back only where it still applies.
+      this.autoAccept = previousAutoAccept && this.inAutoAcceptNativeMode();
+      if (previousAutoAccept && !this.autoAccept) {
+        this.configTransaction = false;
+        this.emitConfig();
+      }
       throw error;
     } finally {
       this.configTransaction = false;
@@ -1444,6 +1461,11 @@ class AcpRuntime {
       (this.autoAccept || change.value === autoAcceptMode.mode.id)
     ) {
       const enableAutoAccept = change.value === autoAcceptMode.mode.id;
+      // An agent that never reported a mode stays in its one unnamed mode: nothing to switch.
+      if (enableAutoAccept && !this.modesReported) {
+        this.autoAccept = true;
+        return;
+      }
       const nativeMode = enableAutoAccept ? autoAcceptMode.nativeMode : change.value;
       this.autoAccept = false;
       if (nativeMode !== this.nativeModeId()) {
@@ -1542,10 +1564,38 @@ class AcpRuntime {
     return selectedValue(modeOption(this.configOptions)) ?? this.modes?.currentModeId;
   }
 
+  private get modes(): NewSessionResponse["modes"] {
+    return this.modesValue;
+  }
+
+  private set modes(modes: NewSessionResponse["modes"]) {
+    this.modesValue = modes;
+    if (modes) this.modesReported = true;
+  }
+
+  private get configOptions(): SessionConfigOption[] {
+    return this.configOptionsValue;
+  }
+
+  private set configOptions(options: SessionConfigOption[]) {
+    this.configOptionsValue = options;
+    // Any option in the mode category counts, including one this adapter cannot select.
+    if (options.some((option) => option.category === "mode")) this.modesReported = true;
+  }
+
+  /** Whether the agent is where the unattended mode applies: its native mode, or no modes ever. */
+  private inAutoAcceptNativeMode(): boolean {
+    const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
+    if (!autoAcceptMode) return false;
+    return this.modesReported
+      ? this.nativeModeId() === autoAcceptMode.nativeMode
+      : this.nativeModeId() === undefined;
+  }
+
   private emitConfigSnapshot(config: ProviderConfigState): void {
     const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
     if (autoAcceptMode) {
-      if (this.nativeModeId() !== autoAcceptMode.nativeMode) this.autoAccept = false;
+      if (!this.inAutoAcceptNativeMode()) this.autoAccept = false;
       config = {
         ...config,
         mode: this.autoAccept ? autoAcceptMode.mode.id : config.mode,
@@ -1583,13 +1633,15 @@ class AcpRuntime {
     for (const option of options) {
       const value = option.currentValue;
       if (currentValues[option.id] === value) continue;
-      await this.call(
+      const response = await this.call(
         this.connection.setSessionConfigOption({
           sessionId: this.nativeSessionId,
           configId: option.id,
           ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
         }),
       );
+      // The caller restores the cached list; storing the reply first records any mode it reports.
+      this.configOptions = response.configOptions;
     }
   }
 
@@ -1603,7 +1655,7 @@ class AcpRuntime {
     if (
       this.autoAccept &&
       request.sessionId === this.nativeSessionId &&
-      this.nativeModeId() === this.options.options.acpOptions?.autoAcceptMode?.nativeMode
+      this.inAutoAcceptNativeMode()
     ) {
       const allowOptions = request.options.filter((option) => option.kind.startsWith("allow"));
       const allowOnce = allowOptions.find((option) => option.kind === "allow_once");
@@ -1744,24 +1796,22 @@ class AcpRuntime {
       );
       this.fallbackChunkIds.delete("user_message_chunk");
       if (update.content.type !== "text") return;
+      const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       if (
         update.sessionUpdate === "agent_message_chunk" &&
         this.activePrompt &&
         this.replayWindow === null
       ) {
-        const remaining = ACTIVE_PROMPT_TEXT_CAP - this.activePrompt.assistantText.length;
-        if (remaining > 0)
-          this.activePrompt.assistantText += update.content.text.slice(0, remaining);
-        const promptRemaining =
-          ACTIVE_PROMPT_TEXT_CAP - this.activePrompt.lastPromptAssistantText.length;
-        if (promptRemaining > 0) {
-          this.activePrompt.lastPromptAssistantText += update.content.text.slice(
-            0,
-            promptRemaining,
-          );
-        }
+        const active = this.activePrompt;
+        const last = active.lastAssistantMessage;
+        const chunk = update.content.text;
+        active.lastAssistantMessage = {
+          id,
+          text: appendPromptText(last?.id === id ? last.text : "", chunk),
+        };
+        active.assistantText = appendPromptText(active.assistantText, chunk);
+        active.lastPromptAssistantText = appendPromptText(active.lastPromptAssistantText, chunk);
       }
-      const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
       this.messages.set(id, text);
       this.emit({
@@ -1867,6 +1917,7 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "current_mode_update") {
+      this.modesReported = true;
       const option = modeOption(this.configOptions);
       if (option?.type === "select") {
         this.configOptions = this.configOptions.map((candidate) =>
@@ -1992,6 +2043,7 @@ class AcpRuntime {
       if (this.activePrompt && this.replayWindow === null) {
         this.activePrompt.toolCallCount += 1;
         this.activePrompt.lastPromptToolCallCount += 1;
+        this.activePrompt.lastAssistantMessage = undefined;
       }
     }
     const tool = this.toolCalls.get(update.toolCallId);
@@ -2051,6 +2103,7 @@ class AcpRuntime {
         if (this.activePrompt && this.replayWindow === null && update.item.status === "running") {
           this.activePrompt.toolCallCount += 1;
           this.activePrompt.lastPromptToolCallCount += 1;
+          this.activePrompt.lastAssistantMessage = undefined;
         }
         if (update.item.status === "running") this.vendorToolCalls.set(update.item.id, update.item);
         else this.vendorToolCalls.delete(update.item.id);
@@ -2131,6 +2184,7 @@ class AcpRuntime {
         assistantText: active.assistantText,
         toolCallCount: active.toolCallCount,
         lastPromptAssistantText: active.lastPromptAssistantText,
+        lastAssistantMessage: active.lastAssistantMessage?.text ?? "",
         lastPromptToolCallCount: active.lastPromptToolCallCount,
         error,
         now: Date.now,
@@ -2257,6 +2311,7 @@ class AcpRuntime {
         this.fallbackChunkIds.clear();
         active.lastPromptResponseWireSeq = null;
         active.lastPromptAssistantText = "";
+        active.lastAssistantMessage = undefined;
         active.lastPromptToolCallCount = 0;
         if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
         const response = await this.sendWirePrompt(active, prompt);
@@ -2488,9 +2543,11 @@ class AcpRuntime {
   ): void {
     const previousPrompt = active.wirePrompt;
     const previousText = active.lastPromptAssistantText;
+    const previousMessage = active.lastAssistantMessage;
     const previousToolCount = active.lastPromptToolCallCount;
     active.lastPromptResponseWireSeq = null;
     active.lastPromptAssistantText = "";
+    active.lastAssistantMessage = undefined;
     active.lastPromptToolCallCount = 0;
     active.crossedEndTurn = false;
     active.replyState = "idle";
@@ -2515,6 +2572,7 @@ class AcpRuntime {
       active.wirePrompt = previousPrompt;
       active.lastPromptResponseWireSeq = previousPrompt?.responseSequence ?? null;
       active.lastPromptAssistantText = previousText;
+      active.lastAssistantMessage = previousMessage;
       active.lastPromptToolCallCount = previousToolCount;
       active.inFlightReplyState = "settled";
       this.emit({

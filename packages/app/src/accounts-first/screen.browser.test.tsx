@@ -164,7 +164,7 @@ test("shows each provider's real state: a Host sign-in and an added account read
     },
   ]);
   expect(status("claude")).toBe("Connected as Claude 1.");
-  expect(status("codex")).toBe("Connected through the Host's Codex sign-in, pro plan.");
+  expect(status("codex")).toBe("Connected as Codex on Host, pro plan.");
   expect(rowButton("claude")).toBe("Add another");
   expect(rowButton("codex")).toBe("Add another");
   expect(

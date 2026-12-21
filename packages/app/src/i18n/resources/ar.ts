@@ -347,6 +347,7 @@ export const ar: TranslationResources = {
     states: {
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       notFound: "لم يتم العثور على Agent",
       failedToLoad: "فشل تحميل الوكيل",
@@ -1550,6 +1551,11 @@ export const ar: TranslationResources = {
       working: "قيد العمل",
       done: "عاطل",
       waiting: "في الانتظار",
+      usageLimit: "حد الاستخدام",
+      usageLimitAt: "حد الاستخدام · يُعاد ضبطه {{time}}",
+      usageLimitHeld: "بلغ {{account}} حده. يستأنف تلقائيًا عند إعادة ضبط الحد.",
+      usageLimitHeldAt: "بلغ {{account}} حده. يستأنف تلقائيًا في {{time}}.",
+      usageLimitThisAccount: "هذا الحساب",
     },
     threads: {
       show: "عرض {{count}} من المحادثات",
@@ -2411,6 +2417,7 @@ export const ar: TranslationResources = {
     pillLabelOne: "سلسلة واحدة",
     pillLabelMany: "{{count}} سلاسل",
     pillLabelWorking: "{{count}} قيد التشغيل",
+    pillLabelUsageLimit: "{{count}} عند حد الاستخدام",
     pillLabelFailed: "{{count}} فشلت",
     finishedCount: "{{count}} مكتمل",
     pillLabelNeedsInputOne: "واحد يحتاج إدخالاً",
@@ -2703,6 +2710,11 @@ export const ar: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "تسجيل الدخول متوقف لهذا الاتصال لأنه ليس تطبيق المالك بكلمة مرور Host. شغّل أمر تسجيل الدخول الخاص بالمزوّد على Host بدلًا من ذلك.",
+    hostSignIn: {
+      hint: "سجّل الدخول إلى {{name}} على Host باستخدام رمز لمرة واحدة. وافق عليه في متصفحك.",
+    },
     codexSignOut: {
       action: "تسجيل الخروج في كل البيئات",
       title: "تسجيل الخروج من Codex في كل البيئات؟",
@@ -2818,6 +2830,20 @@ export const ar: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "عند نفاد حصة المحادثة",
+      moves: "نقل المحادثات بهذا الترتيب",
+      off: "إيقاف",
+      on: "نقل بالترتيب",
+      orderHint: "جرّب الحساب المتاح التالي لدى المزوّد نفسه وبالنموذج نفسه.",
+      next: "المتابعة بالنموذج التالي في الملف الشخصي",
+      nextHint: "إذا لم يتوفر حساب، تبدأ جلسة بالسياق المحفوظ، وقد تكون لدى مزوّد آخر.",
+      disabled: "فعّل نقل المحادثات بين الحسابات أولًا.",
+      gateways: "بوابات الدفع حسب الاستخدام",
+      never: "أبدًا",
+      listed: "البوابات المدرجة في الملف الشخصي فقط",
+      saveFailed: "تعذّر حفظ الاختيار: Host غير متصل.",
+    },
     title: "إعدادات",
     loading: "جارٍ تحميل الإعدادات...",
     groups: {
@@ -3189,6 +3215,11 @@ export const ar: TranslationResources = {
         title: "التخطيط",
         contentWidth: "عرض المحتوى",
         contentWidthHint: "أقصى عرض للمحادثة وملفات Markdown على الشاشات العريضة",
+        accountsShownBy: "عرض الحسابات حسب",
+        accountsShownByHint:
+          "التطبيق: Claude وCodex. المختبر: Anthropic وOpenAI. يغيّر حرف كل حساب في معاينات الاستخدام في الشريط الجانبي.",
+        accountsShownByApp: "التطبيق",
+        accountsShownByLab: "المختبر",
         contentWidthAccessibility: "عرض المحتوى بالبكسل",
         reset: "إعادة تعيين",
         resetAccessibility: "إعادة عرض المحتوى إلى الافتراضي",
@@ -3604,6 +3635,19 @@ export const ar: TranslationResources = {
     providers: {
       title: "مقدمي الخدمات",
       addProvider: "إضافة مزود",
+      setup: {
+        ready: "جاهز على المضيف",
+        remaining: "لم يُثبَّت بعد",
+        installed: "مثبّت · غير متصل",
+        notConnected: "غير متصل",
+        add: "إضافة",
+        signIn: "تسجيل الدخول",
+        remove: "إزالة",
+        run: "شغّل هذا الأمر على المضيف، ثم تحقّق مجددًا.",
+        manual: "سجّل الدخول إلى {{name}} على المضيف، ثم تحقّق مجددًا.",
+        check: "تحقّق مجددًا",
+        checked: "تم التحقق الآن",
+      },
       providerDetails: "تفاصيل مزود{{name}}",
       enableProvider: "تمكين{{name}}",
       unavailable: "اتصل بهذا المضيف لرؤية مقدمي الخدمة",

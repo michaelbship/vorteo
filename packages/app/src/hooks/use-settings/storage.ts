@@ -10,6 +10,11 @@ import {
   type UsagePreferences,
 } from "@/usage/preferences";
 import {
+  DEFAULT_PROVIDER_MARK,
+  PROVIDER_MARKS,
+  type ProviderMark,
+} from "@/components/provider-lab";
+import {
   DEFAULT_SIDEBAR_CHECKS_DISPLAY,
   type SidebarChecksDisplay,
 } from "@/components/sidebar/display-preferences/checks-display";
@@ -136,6 +141,8 @@ export interface AppSettings {
   workspaceTitleSource: WorkspaceTitleSource;
   sidebarWorkspaceTrailing: SidebarWorkspaceTrailing;
   workspaceStatusLine: WorkspaceStatusLineMode;
+  /** Whether accounts and providers are shown by their app or by the lab that makes it. */
+  providerMark: ProviderMark;
   sidebarRowItems: SidebarRowItems;
   sidebarChecksDisplay: SidebarChecksDisplay;
   /** Top-level sidebar rows in display order; empty means the default order, all visible. */
@@ -203,6 +210,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   workspaceTitleSource: "title",
   sidebarWorkspaceTrailing: "timestamp",
   workspaceStatusLine: "off",
+  providerMark: DEFAULT_PROVIDER_MARK,
   sidebarRowItems: DEFAULT_SIDEBAR_ROW_ITEMS,
   sidebarChecksDisplay: DEFAULT_SIDEBAR_CHECKS_DISPLAY,
   sidebarNavItems: [],
@@ -320,6 +328,7 @@ const StoredAppSettingsSchema = z
     workspaceTitleSource: z.enum(["title", "branch"]).catch("title"),
     sidebarWorkspaceTrailing: z.enum(["diff", "timestamp", "none"]).catch("timestamp"),
     workspaceStatusLine: z.enum(["off", "hover", "always"]).catch("off"),
+    providerMark: z.enum(PROVIDER_MARKS).catch(DEFAULT_PROVIDER_MARK),
     sidebarRowItems: SidebarRowItemsSchema,
     sidebarChecksDisplay: z
       .enum(["iconAndText", "icon", "none"])

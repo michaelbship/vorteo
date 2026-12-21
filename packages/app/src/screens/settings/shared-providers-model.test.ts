@@ -1,20 +1,24 @@
 import { expect, test } from "vitest";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import {
+  addProviderSections,
   awaitingFirstConnection,
+  connectionLabel,
   connectionsNeedingSignIn,
   groupInstallationProviders,
   providerFamilyGroup,
+  providerFamilyAction,
   providerInstallCommand,
   providersNeedingAttention,
   type SignInSource,
   type ProviderDetectionSource,
 } from "./shared-providers-model";
 
-test("returns the Antigravity installer for copying and leaves unknown CLIs without a command", () => {
+test("returns known provider installers for copying and leaves unknown CLIs without a command", () => {
   expect(providerInstallCommand("antigravity")).toBe(
     "curl -fsSL https://antigravity.google/cli/install.sh | bash",
   );
+  expect(providerInstallCommand("grok")).toBe("curl -fsSL https://x.ai/cli/install.sh | bash");
   expect(providerInstallCommand("custom")).toBeUndefined();
 });
 
@@ -128,16 +132,63 @@ test("a found sign-in the Host reports signed out is installed but off, and a mi
   ]);
 });
 
+test("an unadded CLI with a signed-out installation comes before missing providers", () => {
+  const grok = {
+    id: "plugin/grok-provider/grok",
+    providerType: "grok",
+    bindings: { host: "grok" },
+    policy: { label: "Grok" },
+  };
+  function family(detected?: "signed-out") {
+    const entries = [{ provider: "grok", status: "unavailable", detected }];
+    const sources: ProviderDetectionSource[] = [{ serverId: "host", kind: "host", entries }];
+    const [result] = groupInstallationProviders([grok], "active", sources);
+    return { ...result, group: providerFamilyGroup(result) };
+  }
+  expect(family("signed-out")).toMatchObject({
+    group: "available",
+    installed: true,
+    controllable: false,
+    enabled: false,
+  });
+  expect(family()).toMatchObject({ group: "available", installed: false, controllable: false });
+  const sources: ProviderDetectionSource[] = [
+    {
+      serverId: "host",
+      kind: "host",
+      entries: [
+        { provider: "grok", status: "unavailable", detected: "signed-out" },
+        { provider: "claude", status: "ready" },
+      ],
+    },
+  ];
+  const families = groupInstallationProviders(
+    [builtin("pi"), builtin("claude"), grok, builtin("codex", { enabled: false })],
+    "active",
+    sources,
+  );
+  expect(families.map(providerFamilyGroup)).toEqual(["available", "on", "available", "off"]);
+  const { ready, remaining } = addProviderSections(families);
+  expect(ready.map((item) => item.id)).toEqual(["grok"]);
+  expect(remaining.map((item) => item.id)).toEqual(["pi"]);
+});
+
 test("an explicit owner choice wins over detection in both directions", () => {
   const families = groupInstallationProviders(
-    [builtin("claude", { enabled: false }), builtin("pi", { enabled: true })],
+    [
+      builtin("claude", { enabled: false }),
+      builtin("pi", { enabled: true }),
+      builtin("muse", { enabled: false }),
+    ],
     "active",
-    detection({ claude: "ready", pi: "unavailable" }),
+    detection({ claude: "ready", pi: "unavailable", muse: "unavailable" }),
   );
   expect(families.map((family) => [family.id, family.enabled, family.installed])).toEqual([
     ["claude", false, true],
     ["pi", true, false],
+    ["muse", false, false],
   ]);
+  expect(providerFamilyAction(families[2]!, null)).toBe("switch");
 });
 
 test("detection is unknown while a snapshot loads, and off by default meanwhile", () => {
@@ -183,6 +234,37 @@ test("a saved family choice stays reversible through disable, reload, restoratio
     { id: "codex", enabled: true, installed: true, controllable: true, group: "on" },
     available,
   ]);
+  // Saved accounts still have a switch and a count when no runtime is currently ready.
+  for (const [enabled, status] of [
+    [false, "unavailable"],
+    [true, "error"],
+    [true, undefined],
+  ] as const) {
+    const [family] = groupInstallationProviders(
+      [{ ...definition, policy: { ...definition.policy, enabled } }],
+      "active",
+      detection(status === undefined ? undefined : { codex: status }),
+    );
+    expect(family).toMatchObject({ connected: true, enabled });
+    expect(family.accounts).toHaveLength(1);
+    expect(
+      awaitingFirstConnection(family, [
+        { serverId: "host", kind: "host", providers: {}, entries: [], usage: [] },
+      ]),
+    ).toBeNull();
+  }
+  const [migrated, cli] = groupInstallationProviders(
+    [
+      {
+        ...builtin("antigravity"),
+        bindings: { host: "antigravity-account-work" },
+      },
+      builtin("muse"),
+    ],
+    "active",
+    detection({ muse: "ready" }),
+  );
+  expect([migrated, cli].map((family) => family.connected)).toEqual([true, true]);
   const disabled = { ...definition, policy: { ...definition.policy, enabled: false } };
   const off = { id: "codex", enabled: false, installed: false, controllable: true, group: "off" };
   expect(familyState(disabled, "unavailable")).toEqual([off, available]);
@@ -220,6 +302,31 @@ test("a saved family choice stays reversible through disable, reload, restoratio
       available,
     ]);
   }
+});
+
+test("a signed-out default needs setup, while a failed account connection still needs attention", () => {
+  const entries = ["grok", "expired"].map((provider) => ({
+    provider,
+    status: "error",
+    enabled: true,
+    detected: "signed-out" as const,
+  }));
+  const definitions = [
+    { ...builtin("grok", { enabled: true }), id: "plugin/grok-provider/grok" },
+    { ...builtin("expired", { enabled: true }), accountId: "work" },
+  ];
+  expect(
+    providersNeedingAttention({ entries, definitions, serverId: "host", sources: [] }),
+  ).toEqual([entries[1]]);
+  const priorGrant = { ...entries[0]!, hostGrantExpiresAt: 1 };
+  expect(
+    providersNeedingAttention({
+      entries: [priorGrant],
+      definitions,
+      serverId: "host",
+      sources: [],
+    }),
+  ).toEqual([priorGrant]);
 });
 
 test("needs attention skips failing providers that are off by default", () => {
@@ -385,4 +492,88 @@ test("signed-in accounts with inaccessible Host credentials need attention but s
   expect(
     providersNeedingAttention({ entries, serverId: "host", definitions, sources: [] }),
   ).toEqual(entries);
+});
+
+test("auto-detected Host sign-ins use '<Provider> on Host', preserve custom names, and leave quietly on sign-out", () => {
+  const claudeDefault = builtin("claude");
+  const codexDefault = builtin("codex");
+  const renamedDefault = builtin("antigravity", { label: "Redwood" });
+  const manual: InstallationProvider = {
+    id: "account/shop",
+    providerType: "claude",
+    accountId: "shop",
+    bindings: { host: "claude-shop" },
+    policy: { label: "Shop", enabled: true },
+  };
+  const explicitOff = builtin("codex", { enabled: false });
+
+  // Signed-in Host defaults appear in the unified list as "<Provider> on Host".
+  const signedIn = groupInstallationProviders(
+    [claudeDefault, manual, codexDefault, renamedDefault],
+    "active",
+    [
+      {
+        serverId: "host",
+        kind: "host",
+        entries: [
+          { provider: "claude", status: "ready" },
+          { provider: "claude-shop", status: "ready" },
+          { provider: "codex", status: "ready" },
+          { provider: "antigravity", status: "ready" },
+        ],
+      },
+    ],
+  );
+  expect(signedIn.find((family) => family.id === "claude")!.accounts.map((a) => a.name)).toEqual([
+    "Claude on Host",
+    "Shop",
+  ]);
+  expect(signedIn.find((family) => family.id === "codex")!.accounts.map((a) => a.name)).toEqual([
+    "Codex on Host",
+  ]);
+  expect(
+    signedIn.find((family) => family.id === "antigravity")!.accounts.map((a) => a.name),
+  ).toEqual(["Redwood"]);
+
+  // When an untouched Host default signs out, it leaves the list quietly (with or without added accounts).
+  const signedOut = groupInstallationProviders([claudeDefault, manual, codexDefault], "active", [
+    {
+      serverId: "host",
+      kind: "host",
+      entries: [
+        { provider: "claude", status: "unavailable", detected: "signed-out" },
+        { provider: "claude-shop", status: "ready" },
+        { provider: "codex", status: "unavailable", detected: "signed-out" },
+      ],
+    },
+  ]);
+  const claude = signedOut.find((family) => family.id === "claude")!;
+  expect(claude.installed).toBe(true);
+  expect(claude.enabled).toBe(true);
+  expect(claude.accounts.map((a) => a.name)).toEqual(["Shop"]);
+
+  const codex = signedOut.find((family) => family.id === "codex")!;
+  expect(codex.installed).toBe(true);
+  expect(codex.enabled).toBe(false);
+  expect(codex.accounts).toEqual([]);
+
+  // An explicit Off switch stays visible so the owner's toggle remains reversible.
+  const toggledOff = groupInstallationProviders([explicitOff], "active", [
+    {
+      serverId: "host",
+      kind: "host",
+      entries: [{ provider: "codex", status: "unavailable", detected: "signed-out" }],
+    },
+  ]);
+  expect(toggledOff[0]!.accounts.map((a) => [a.name, a.enabled])).toEqual([
+    ["Codex on Host", false],
+  ]);
+
+  // Legacy "Default connection" labels also normalize to "<Provider> on Host".
+  expect(
+    connectionLabel(
+      { name: "Claude" },
+      { id: "default/claude", name: "Default connection", enabled: true, definitions: [] },
+    ),
+  ).toBe("Claude on Host");
 });

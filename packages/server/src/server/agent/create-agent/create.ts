@@ -25,6 +25,7 @@ import {
 import { setAgentGoalWithContext } from "../agent-goal.js";
 import type { FinishSubscriptions } from "../finish-subscriptions/index.js";
 import type { AgentPromptSource } from "../agent-messages/index.js";
+import type { CrossProviderRescueContext } from "../profile-switch/cross-provider.js";
 import type { Logger } from "pino";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
@@ -261,6 +262,78 @@ interface ResolvedCreateAgent {
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
+/**
+ * Keeps the source thread's settings on a profile switch. Within one provider family they carry
+ * over unchanged. Across families (a coordinator rescuing a thread held at a usage limit or on an
+ * unavailable account) they are mapped fail-closed by `profile-switch/cross-provider.ts`.
+ */
+async function applyProfileSwitchPreservation(input: {
+  dependencies: CreateAgentCommandDependencies;
+  config: AgentSessionConfig;
+  resolved: AgentSessionConfig;
+  settings: MutableDaemonConfig | undefined;
+  preservation: {
+    sourceProvider: AgentSessionConfig["provider"];
+    sourceModel?: string | null;
+    settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+    rescueContext?: CrossProviderRescueContext;
+  };
+}): Promise<void> {
+  const { dependencies, config, resolved, settings, preservation } = input;
+  if (resolved.provider !== config.provider)
+    throw new Error("The selected profile belongs to a different target account.");
+  const rescueContext: CrossProviderRescueContext = {
+    ...preservation.rescueContext,
+    sharedProviders: preservation.rescueContext?.sharedProviders ?? settings?.providers,
+  };
+  const sourceFamily = dependencies.agentManager.resolveStoredProviderFamily(
+    preservation.sourceProvider,
+    rescueContext,
+  );
+  const targetFamily = dependencies.agentManager.resolveStoredProviderFamily(resolved.provider, {
+    sharedProviders: rescueContext.sharedProviders,
+  });
+  const isSameFamily =
+    preservation.sourceProvider === resolved.provider ||
+    Boolean(sourceFamily && sourceFamily === targetFamily);
+  if (isSameFamily) {
+    // Account moves continue the selected execution model, even when it was previously unset.
+    // Keep this precedence local: ordinary creation and app switches retain profile defaults.
+    resolved.model = config.model ?? resolved.model ?? preservation.sourceModel ?? undefined;
+    if (!resolved.model) {
+      throw new ProfileSwitchError(
+        "Cannot establish the source model. Load the source thread to record its runtime model, or select an explicit model or a profile with a model before switching accounts.",
+        "incompatible-target",
+      );
+    }
+    Object.assign(resolved, structuredClone(preservation.settings));
+    await dependencies.agentManager.validateProfileSwitchSettings(
+      preservation.sourceProvider,
+      preservation.settings,
+      resolved,
+      undefined,
+      rescueContext,
+    );
+    return;
+  }
+  const targetProfileModeId = resolved.modeId;
+  const targetProfileThinkingOptionId = config.thinkingOptionId ?? resolved.thinkingOptionId;
+  const targetProfileFeatureValues = resolved.featureValues;
+  resolved.model = config.model ?? resolved.model;
+  const mapped = await dependencies.agentManager.resolveCrossProviderRescueSettings({
+    sourceProvider: preservation.sourceProvider,
+    preserved: preservation.settings,
+    target: resolved,
+    targetProfileModeId,
+    targetProfileThinkingOptionId,
+    targetProfileFeatureValues,
+    rescueContext,
+  });
+  resolved.modeId = mapped.modeId;
+  resolved.thinkingOptionId = mapped.thinkingOptionId;
+  resolved.featureValues = mapped.featureValues;
+}
+
 /** Resolves a profile switch target through the same admission as a new task. */
 export async function resolveProfileSwitchConfig(
   dependencies: CreateAgentCommandDependencies,
@@ -270,6 +343,7 @@ export async function resolveProfileSwitchConfig(
     sourceModel?: string | null;
     settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
     frozenWorker?: AgentSessionConfig["profileLaunch"];
+    rescueContext?: CrossProviderRescueContext;
   },
 ): Promise<AgentSessionConfig> {
   const bindings = observeLaunchBindings(dependencies);
@@ -299,23 +373,13 @@ export async function resolveProfileSwitchConfig(
   }
   // Profile defaults must not replace the source settings before validation or policy capture.
   if (preservation) {
-    if (resolved.provider !== config.provider)
-      throw new Error("The selected profile belongs to a different target account.");
-    // Account moves continue the selected execution model, even when it was previously unset.
-    // Keep this precedence local: ordinary creation and app switches retain profile defaults.
-    resolved.model = config.model ?? resolved.model ?? preservation.sourceModel ?? undefined;
-    if (!resolved.model) {
-      throw new ProfileSwitchError(
-        "Cannot establish the source model. Load the source thread to record its runtime model, or select an explicit model or a profile with a model before switching accounts.",
-        "incompatible-target",
-      );
-    }
-    Object.assign(resolved, structuredClone(preservation.settings));
-    await dependencies.agentManager.validateProfileSwitchSettings(
-      preservation.sourceProvider,
-      preservation.settings,
+    await applyProfileSwitchPreservation({
+      dependencies,
+      config,
       resolved,
-    );
+      settings,
+      preservation,
+    });
   }
   const created = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: resolved.cwd,
@@ -502,6 +566,19 @@ async function admitAndCreateAgent(
     snapshot.provider === input.config.provider
   )
     dependencies.agentManager.markAccountChosenByOwner(snapshot.id, snapshot.provider);
+  // The profile route placed this new thread (the owner pressed no account): if that account
+  // refuses its first turn for quota before any work, the route is asked again
+  // (account-order/refused-launch.ts). A manager that cannot remember it creates as before.
+  if (
+    input.kind === "session" &&
+    input.routeProfile === true &&
+    input.config.profileId &&
+    (input.config as { accountChosenByOwner?: boolean }).accountChosenByOwner !== true
+  )
+    dependencies.agentManager.markProfileRoutedLaunch?.(snapshot.id, {
+      profileId: input.config.profileId,
+      provider: snapshot.provider,
+    });
   return { dependencies, resolved, snapshot };
 }
 

@@ -354,6 +354,7 @@ export const ptBR: TranslationResources = {
     states: {
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       notFound: "Agente não encontrado",
       failedToLoad: "Falha ao carregar agente",
@@ -1593,6 +1594,12 @@ export const ptBR: TranslationResources = {
       working: "Em execução",
       done: "Ocioso",
       waiting: "Aguardando",
+      usageLimit: "Limite de uso",
+      usageLimitAt: "Limite de uso · redefine às {{time}}",
+      usageLimitHeld:
+        "{{account}} atingiu o limite. Retoma automaticamente quando o limite for redefinido.",
+      usageLimitHeldAt: "{{account}} atingiu o limite. Retoma automaticamente às {{time}}.",
+      usageLimitThisAccount: "Esta conta",
     },
     threads: {
       show: "Mostrar {{count}} conversas",
@@ -2462,6 +2469,7 @@ export const ptBR: TranslationResources = {
     pillLabelOne: "1 conversa",
     pillLabelMany: "{{count}} conversas",
     pillLabelWorking: "{{count}} em execução",
+    pillLabelUsageLimit: "{{count}} no limite de uso",
     pillLabelFailed: "{{count}} com falha",
     finishedCount: "{{count}} concluídos",
     pillLabelNeedsInputOne: "1 precisa de resposta",
@@ -2757,6 +2765,11 @@ export const ptBR: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "O login está desativado nesta conexão porque ela não é o app do proprietário com a senha do Host. Execute o comando de login do provedor no Host.",
+    hostSignIn: {
+      hint: "Entre no {{name}} no Host com um código de uso único. Você o aprova no navegador.",
+    },
     codexSignOut: {
       action: "Sair em todos os ambientes",
       title: "Sair do Codex em todos os ambientes?",
@@ -2836,6 +2849,21 @@ export const ptBR: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "Quando a conversa esgota a cota",
+      moves: "Mover conversas nesta ordem",
+      off: "Não",
+      on: "Em ordem",
+      orderHint: "Tentar a próxima conta disponível com o mesmo provedor e modelo.",
+      next: "Continuar com o próximo modelo do perfil",
+      nextHint:
+        "Se nenhuma conta puder continuar, uma sessão será iniciada com o contexto salvo, talvez em outro provedor.",
+      disabled: "Ative primeiro a troca de contas.",
+      gateways: "Gateways pagos por uso",
+      never: "Nunca",
+      listed: "Somente os listados no perfil",
+      saveFailed: "Não foi possível salvar a escolha: o Host não está conectado.",
+    },
     title: "Configurações",
     loading: "Carregando configurações...",
     groups: {
@@ -3211,6 +3239,11 @@ export const ptBR: TranslationResources = {
         title: "Layout",
         contentWidth: "Largura do conteúdo",
         contentWidthHint: "Largura máxima do chat e dos arquivos Markdown em telas largas",
+        accountsShownBy: "Contas exibidas por",
+        accountsShownByHint:
+          "App: Claude, Codex. Laboratório: Anthropic, OpenAI. Muda a letra de cada conta nas prévias de uso da barra lateral.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Laboratório",
         contentWidthAccessibility: "Largura do conteúdo em pixels",
         reset: "Redefinir",
         resetAccessibility: "Redefinir a largura do conteúdo",
@@ -3634,6 +3667,19 @@ export const ptBR: TranslationResources = {
     providers: {
       title: "Provedores",
       addProvider: "Adicionar provedor",
+      setup: {
+        ready: "Prontos no host",
+        remaining: "Ainda não instalados",
+        installed: "Instalado · Não conectado",
+        notConnected: "Não conectado",
+        add: "Adicionar",
+        signIn: "Entrar",
+        remove: "Remover",
+        run: "Execute este comando no host e verifique novamente.",
+        manual: "Entre em {{name}} no host e verifique novamente.",
+        check: "Verificar novamente",
+        checked: "Verificado agora",
+      },
       providerDetails: "Detalhes do provedor {{name}}",
       enableProvider: "Ativar {{name}}",
       unavailable: "Conecte-se a este host para ver provedores",

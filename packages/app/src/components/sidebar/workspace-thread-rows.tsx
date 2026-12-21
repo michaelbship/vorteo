@@ -23,6 +23,7 @@ import {
 import { useVortonTouch } from "@/vorton-touch";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { sidebarIndentStyle } from "./indent";
+import { useQuotaHoldSummary } from "@/usage-limit/use-quota-hold-summary";
 
 /** A workspace folds its threads out only when it has more than one; one thread is its own row. */
 export const MIN_FOLDABLE_THREADS = 2;
@@ -172,10 +173,21 @@ function WorkspaceThreadLine({
     row.state === "needs_input" || row.state === "failed" || row.state === "attention";
   const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
   const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
+  // A thread held at a usage limit names its account and when it continues.
+  const held = row.state === "quota_held";
+  const quotaSummary = useQuotaHoldSummary({
+    serverId,
+    quotaHold: held
+      ? { resetsAt: row.quotaResetsAt ?? undefined, provider: row.quotaProvider ?? undefined }
+      : null,
+    enabled: held,
+  });
+  const tooltipLabel = quotaSummary?.heading ?? word;
   const a11yLabel = row.migratedFromDev
-    ? `${title}, ${migratedTooltip}, ${word}`
-    : `${title}, ${word}`;
+    ? `${title}, ${migratedTooltip}, ${tooltipLabel}`
+    : `${title}, ${tooltipLabel}`;
   const tipParts: string[] = [];
+  if (quotaSummary?.description) tipParts.push(quotaSummary.description);
   if (row.migratedFromDev) tipParts.push(migratedTooltip);
   if (row.openQuestions > 0) {
     tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
@@ -230,7 +242,7 @@ function WorkspaceThreadLine({
         <View style={styles.tip}>
           <StatusMark state={row.state} surface="popover" />
           <TooltipText
-            label={word}
+            label={tooltipLabel}
             description={tipParts.length > 0 ? tipParts.join(" · ") : undefined}
           />
         </View>

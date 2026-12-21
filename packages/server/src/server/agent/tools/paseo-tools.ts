@@ -164,6 +164,8 @@ import {
   type PaseoToolResult,
 } from "./types.js";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+import { summarizeAccountUsage } from "../account-pool/account-usage.js";
+import type { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
 import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 import { createThreadGoalTools } from "./thread-goal.js";
 import {
@@ -260,6 +262,7 @@ export interface PaseoToolHostDependencies {
   resolveCallerContext?: (callerAgentId: string) => VoiceCallerContext | null;
   enableVoiceTools?: boolean;
   voiceOnly?: boolean;
+  accountUsage?: Pick<ProviderUsageService, "peekCachedUsage">;
   logger: Logger;
 }
 
@@ -1139,6 +1142,7 @@ function createToolCatalog(
       description: config.description ?? name,
       inputSchema: config.inputSchema,
       outputSchema: config.outputSchema,
+      readOnlyHint: config.readOnlyHint,
       handler: handler as PaseoToolDefinition["handler"],
     });
   };
@@ -3197,9 +3201,11 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
 
+      // A stored thread whose account is turned off reports providerUnavailable, as it does in
+      // the app.
       const structuredSnapshot = buildStoredAgentPayload(
         record,
-        new Set(providerSnapshotManager.listRegisteredProviderIds()),
+        new Set(providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true })),
       );
       return {
         content: [],
@@ -3254,9 +3260,11 @@ function createToolCatalog(
         projectStored: (record) =>
           buildStoredAgentPayload(
             record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds()),
+            new Set(providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true })),
           ),
         isProviderVisible: () => true,
+        // Every registered provider, enabled or not: a thread on a turned-off account stays
+        // listed and carries providerUnavailable instead of disappearing.
         isStoredProviderAvailable: (record) =>
           isStoredAgentProviderAvailable(
             record,
@@ -4185,6 +4193,8 @@ function createToolCatalog(
     },
   );
 
+  maybeRegisterAccountUsage(registerTool, options);
+
   registerTool(
     "list_models",
     {
@@ -4519,6 +4529,44 @@ function archiveWorktreeDependencies(
       ),
     sessionLogger: context.logger,
   };
+}
+
+function maybeRegisterAccountUsage(
+  registerTool: (
+    name: string,
+    config: PaseoToolConfig,
+    handler: (filter: { provider?: string; accountId?: string }) => Promise<PaseoToolResult>,
+  ) => void,
+  options: PaseoToolHostDependencies,
+): void {
+  const { accountUsage, daemonConfigStore, providerSnapshotManager } = options;
+  if (!accountUsage || !daemonConfigStore) return;
+  registerTool(
+    "get_account_usage",
+    {
+      title: "Get account usage",
+      description:
+        "Read cached usage for enabled accounts. Pools are authoritative across aliases. Google has separate rows for gemini and third_party (Claude and GPT via Google). status is out or waiting for an exhausted window or an active hold, and unknown for signed-out accounts or missing or stale weekly data, with the reason. There is no threshold below 100 percent. Check modelCaps separately.",
+      readOnlyHint: true,
+      inputSchema: {
+        provider: z.string().min(1).optional().describe("Provider family."),
+        accountId: z.string().min(1).optional().describe("Account ID from list_providers."),
+      },
+    },
+    async ({ provider, accountId }) => {
+      const limits = await options.agentManager.usageLimitsByProvider();
+      const usage = summarizeAccountUsage({
+        limits,
+        accountIds: providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
+        settings: daemonConfigStore.get(),
+        snapshot: accountUsage.peekCachedUsage(),
+        nowMs: Date.now(),
+        provider,
+        accountId,
+      });
+      return { content: [], structuredContent: ensureValidJson(usage) };
+    },
+  );
 }
 
 function maybeRegisterExecutionNodeTools(

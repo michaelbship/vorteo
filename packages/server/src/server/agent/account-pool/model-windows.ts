@@ -38,6 +38,32 @@ export function antigravityTargetGroup(
   return null;
 }
 
+export function isGoogleThirdPartyWindow(providerType: string, window?: string): boolean {
+  return providerType === "antigravity" && (window === "3p-5h" || window === "3p-weekly");
+}
+
+/** Keep both expiries until the destination profile and account aliases are resolved. */
+export interface LaunchUsageLimits {
+  account?: string;
+  thirdParty?: string;
+}
+
+export function launchLimitedUntil(
+  limits: LaunchUsageLimits | undefined,
+  providerType: string,
+  model?: string | null,
+): string | null {
+  if (!limits) return null;
+  const { account, thirdParty } = limits;
+  if (
+    !thirdParty ||
+    (providerType === "antigravity" && antigravityTargetGroup(model) === "gemini")
+  ) {
+    return account ?? null;
+  }
+  return account && account > thirdParty ? account : thirdParty;
+}
+
 /** Display IDs may be lossy. Only the adapter's explicit family can exempt a window. */
 export function usageForLaunchModel(
   reading: ProviderUsage,

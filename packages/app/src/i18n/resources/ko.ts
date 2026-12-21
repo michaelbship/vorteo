@@ -321,6 +321,7 @@ export const ko: TranslationResources = {
     states: {
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
       notFound: "에이전트를 찾을 수 없습니다",
       failedToLoad: "에이전트를 불러오지 못했습니다",
@@ -1537,6 +1538,13 @@ export const ko: TranslationResources = {
       working: "실행 중",
       done: "대기 중",
       waiting: "보류 중",
+      usageLimit: "사용량 한도",
+      usageLimitAt: "사용량 한도 · {{time}}에 초기화",
+      usageLimitHeld:
+        "{{account}}이(가) 한도에 도달했습니다. 한도가 초기화되면 자동으로 다시 시작합니다.",
+      usageLimitHeldAt:
+        "{{account}}이(가) 한도에 도달했습니다. {{time}}에 자동으로 다시 시작합니다.",
+      usageLimitThisAccount: "이 계정",
     },
     threads: {
       show: "스레드 {{count}}개 보기",
@@ -2402,6 +2410,7 @@ export const ko: TranslationResources = {
     pillLabelOne: "스레드 1개",
     pillLabelMany: "스레드 {{count}}개",
     pillLabelWorking: "{{count}}개 실행 중",
+    pillLabelUsageLimit: "{{count}}개 사용량 한도",
     pillLabelFailed: "{{count}}개 실패",
     finishedCount: "{{count}}개 완료",
     pillLabelNeedsInputOne: "1개 입력 필요",
@@ -2696,6 +2705,11 @@ export const ko: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "이 연결은 Host 비밀번호를 가진 소유자 앱이 아니어서 로그인할 수 없습니다. 대신 Host에서 제공자의 로그인 명령을 실행하세요.",
+    hostSignIn: {
+      hint: "일회용 코드로 Host에서 {{name}}에 로그인합니다. 브라우저에서 승인하세요.",
+    },
     codexSignOut: {
       action: "모든 환경에서 로그아웃",
       title: "모든 환경에서 Codex에서 로그아웃할까요?",
@@ -2775,6 +2789,21 @@ export const ko: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "스레드 사용량을 모두 소진했을 때",
+      moves: "이 순서로 스레드 이동",
+      off: "끔",
+      on: "순서대로 이동",
+      orderHint: "같은 제공업체에서 같은 모델을 쓸 수 있는 다음 계정을 시도합니다.",
+      next: "프로필의 다음 모델로 계속",
+      nextHint:
+        "사용 가능한 계정이 없으면 기록한 맥락으로 새 세션을 시작합니다. 제공업체가 바뀔 수 있습니다.",
+      disabled: "먼저 계정 이동을 켜세요.",
+      gateways: "종량제 게이트웨이",
+      never: "사용 안 함",
+      listed: "프로필에 명시된 게이트웨이만",
+      saveFailed: "선택을 저장하지 못했습니다. 호스트가 연결되어 있지 않습니다.",
+    },
     title: "설정",
     loading: "설정 불러오는 중...",
     groups: {
@@ -3149,6 +3178,11 @@ export const ko: TranslationResources = {
         title: "레이아웃",
         contentWidth: "콘텐츠 너비",
         contentWidthHint: "와이드 화면에서 채팅과 Markdown 파일의 최대 너비",
+        accountsShownBy: "계정 표시 기준",
+        accountsShownByHint:
+          "앱: Claude, Codex. 연구소: Anthropic, OpenAI. 사이드바 사용량 미리보기에서 각 계정의 글자가 바뀝니다.",
+        accountsShownByApp: "앱",
+        accountsShownByLab: "연구소",
         contentWidthAccessibility: "콘텐츠 너비(픽셀)",
         reset: "재설정",
         resetAccessibility: "콘텐츠 너비를 기본값으로 재설정",
@@ -3567,6 +3601,19 @@ export const ko: TranslationResources = {
     providers: {
       title: "프로바이더",
       addProvider: "프로바이더 추가",
+      setup: {
+        ready: "호스트에서 준비됨",
+        remaining: "아직 설치되지 않음",
+        installed: "설치됨 · 연결 안 됨",
+        notConnected: "연결 안 됨",
+        add: "추가",
+        signIn: "로그인",
+        remove: "제거",
+        run: "호스트에서 이 명령을 실행한 다음 다시 확인하세요.",
+        manual: "호스트에서 {{name}}에 로그인한 다음 다시 확인하세요.",
+        check: "다시 확인",
+        checked: "방금 확인함",
+      },
       providerDetails: "{{name}} 프로바이더 세부 정보",
       enableProvider: "{{name}} 활성화",
       unavailable: "프로바이더를 보려면 이 호스트에 연결하세요",

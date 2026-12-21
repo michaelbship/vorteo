@@ -1,5 +1,9 @@
 import { claudeHostSignedIn } from "../../execution-installation/accounts/claude-oauth-recovery.js";
-import type { ProviderLoginService } from "../../../services/provider-login/service.js";
+import {
+  PROVIDER_LOGIN_OWNER_APP_REQUIRED,
+  type ProviderLoginRequester,
+  type ProviderLoginService,
+} from "../../../services/provider-login/service.js";
 import type pino from "pino";
 import { createHash } from "node:crypto";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
@@ -54,6 +58,8 @@ const LEGACY_MODE_ICONS = new Set<string>([
  * and draft features the AgentManager owns.
  */
 export interface ProviderCatalogSessionHost {
+  /** Who sends the current request; a CLI's default login is open only to the owner's app. */
+  loginRequester?(): ProviderLoginRequester;
   emit(msg: SessionOutboundMessage): void;
   // COMPAT(providersSnapshot): visibility gating for older clients lives on the shell
   // (agent-lifecycle shares it). Reads appVersion live.
@@ -560,7 +566,25 @@ export class ProviderCatalogSession {
     >,
   ): Promise<void> {
     const service = this.providerLoginService;
-    if (!service || !this.host.isProviderVisibleToClient(msg.providerId)) {
+    const requester = this.host.loginRequester?.();
+    // A sign-in can save an account for every thread, so only the owner's app may run one.
+    if (!requester?.ownerApp) {
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          code: "owner_app_required",
+          error: PROVIDER_LOGIN_OWNER_APP_REQUIRED,
+        },
+      });
+      return;
+    }
+    if (
+      !service ||
+      !this.host.isProviderVisibleToClient(msg.providerId) ||
+      !service.canAccess(msg.providerId, requester)
+    ) {
       this.host.emit({
         type: "rpc_error",
         payload: {
@@ -582,7 +606,7 @@ export class ProviderCatalogSession {
       case "provider.login.start.request":
         this.host.emit({
           type: "provider.login.start.response",
-          payload: { requestId: msg.requestId, state: service.start(msg.providerId) },
+          payload: { requestId: msg.requestId, state: service.start(msg.providerId, requester) },
         });
         break;
       case "provider.login.submit_code.request":

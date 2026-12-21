@@ -150,6 +150,7 @@ import {
   settleClaudeIdleRenewals,
 } from "./model-discovery.js";
 import { claudeQuery, type ClaudeOptions, type ClaudeQueryFactory } from "./query.js";
+import { PromptSnapshotArgProbe, withoutPromptSnapshot } from "./prompt-snapshot.js";
 import {
   findSteeredMessageParent,
   realClaudeRewindSdk,
@@ -649,6 +650,8 @@ interface ClaudeAgentClientOptions {
   resolveVersion?: (signal?: AbortSignal) => Promise<string>;
   /** Claude Code's version for the executable one launch uses; null when it cannot be told. */
   resolveBinaryVersion?: (executable: string) => Promise<string | null>;
+  /** Whether the executable one launch uses accepts the argument that turns its prompt record off. */
+  binaryAcceptsPromptSnapshotArg?: (executable: string) => Promise<boolean>;
   rewindSdk?: ClaudeRewindSdk;
   /** A model gateway account: its key comes only from the host key store. */
   gateway?: ClaudeGatewayAccount;
@@ -672,6 +675,7 @@ interface ClaudeAgentSessionOptions {
   queryFactory?: ClaudeQueryFactory;
   resolveBinary: () => Promise<string>;
   resolveBinaryVersion: (executable: string) => Promise<string | null>;
+  binaryAcceptsPromptSnapshotArg: (executable: string) => Promise<boolean>;
   rewindSdk?: ClaudeRewindSdk;
   /** A model gateway account: its key comes only from the host key store. */
   gateway?: ClaudeGatewayAccount;
@@ -1926,6 +1930,8 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly resolveBinary: () => Promise<string>;
   private readonly resolveVersion: (signal?: AbortSignal) => Promise<string>;
   private readonly resolveBinaryVersion: (executable: string) => Promise<string | null>;
+  private readonly binaryAcceptsPromptSnapshotArg: (executable: string) => Promise<boolean>;
+  private readonly promptSnapshotProbe = new PromptSnapshotArgProbe();
   private readonly rewindSdk: ClaudeRewindSdk;
   private readonly gateway?: ClaudeGatewayAccount;
   private readonly scheduleImportDescriptors = createImportDescriptorScheduler(
@@ -1953,6 +1959,10 @@ export class ClaudeAgentClient implements AgentClient {
     this.resolveBinaryVersion =
       options.resolveBinaryVersion ??
       ((executable) => claudeExecutableVersion(executable, this.runtimeSettings));
+    this.binaryAcceptsPromptSnapshotArg =
+      options.binaryAcceptsPromptSnapshotArg ??
+      ((executable) =>
+        this.promptSnapshotProbe.accepts(executable, { runtimeSettings: this.runtimeSettings }));
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.gateway = options.gateway;
   }
@@ -1978,6 +1988,7 @@ export class ClaudeAgentClient implements AgentClient {
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
       resolveBinaryVersion: this.resolveBinaryVersion,
+      binaryAcceptsPromptSnapshotArg: this.binaryAcceptsPromptSnapshotArg,
       rewindSdk: this.rewindSdk,
       autoAnswerSetting: this.autoAnswerSetting,
       gateway: this.gateway,
@@ -2017,6 +2028,7 @@ export class ClaudeAgentClient implements AgentClient {
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
       resolveBinaryVersion: this.resolveBinaryVersion,
+      binaryAcceptsPromptSnapshotArg: this.binaryAcceptsPromptSnapshotArg,
       rewindSdk: this.rewindSdk,
       autoAnswerSetting: this.autoAnswerSetting,
       gateway: this.gateway,
@@ -2606,6 +2618,9 @@ export async function resolveClaudeBinary(
   );
 }
 
+// Executables already reported as launching without the prompt-record argument.
+const executablesWithoutPromptSnapshotArg = new Set<string>();
+
 /**
  * Claude Code's version for one executable, which may differ from the one the catalog probed:
  * a session host or a provider command can launch another installation. Null when it cannot be
@@ -3057,6 +3072,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly autoAnswerSetting?: AutoAnswerSetting;
   private readonly resolveBinary: () => Promise<string>;
   private readonly resolveBinaryVersion: (executable: string) => Promise<string | null>;
+  private readonly binaryAcceptsPromptSnapshotArg: (executable: string) => Promise<boolean>;
   private query: Query | null = null;
   private reviewHandshake: Promise<void> | null = null;
   private readonly runtimeSafety = new ClaudeRuntimeSafety();
@@ -3215,6 +3231,7 @@ class ClaudeAgentSession implements AgentSession {
     this.autoAnswerSetting = options.autoAnswerSetting;
     this.resolveBinary = options.resolveBinary;
     this.resolveBinaryVersion = options.resolveBinaryVersion;
+    this.binaryAcceptsPromptSnapshotArg = options.binaryAcceptsPromptSnapshotArg;
     this.gateway = options.gateway;
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.contextUsage = new ClaudeContextUsageState(
@@ -4917,7 +4934,34 @@ class ClaudeAgentSession implements AgentSession {
       ];
     }
     if (selectedSkills) base.skills = selectedSkills;
-    return this.restrictFactoryOptions(base, permissionMode, appendedSystemPrompt);
+    const restricted = await this.restrictFactoryOptions(
+      base,
+      permissionMode,
+      appendedSystemPrompt,
+    );
+    return this.renderPromptFromThisLaunch(restricted, claudeBinary);
+  }
+
+  /**
+   * Applied last, after the restrictions that drop launch arguments, so every kind of thread
+   * runs on the instructions this launch passes and not on those Claude Code recorded on the
+   * thread's first turn. An executable that does not know the argument launches unchanged.
+   */
+  private async renderPromptFromThisLaunch(
+    options: ClaudeOptions,
+    claudeBinary: string,
+  ): Promise<ClaudeOptions> {
+    if (await this.binaryAcceptsPromptSnapshotArg(claudeBinary)) {
+      return withoutPromptSnapshot(options);
+    }
+    if (!executablesWithoutPromptSnapshotArg.has(claudeBinary)) {
+      executablesWithoutPromptSnapshotArg.add(claudeBinary);
+      this.logger.info(
+        { claudeBinary },
+        "This Claude Code does not list --system-prompt-snapshot; if it records system prompts, a resumed thread keeps the instructions from its first turn",
+      );
+    }
+    return options;
   }
 
   private async restrictFactoryOptions(
