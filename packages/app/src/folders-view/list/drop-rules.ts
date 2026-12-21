@@ -177,7 +177,7 @@ export interface FolderDropPorts {
   actions: Pick<FolderSidebarActions, "moveThread" | "moveFolder">;
   /** The folder set-up is still running: edits are paused, and the list already says so. */
   paused: () => boolean;
-  /** Whether the Host that keeps the sidebar is connected now. */
+  /** Whether the sidebar queue can send to the Host that keeps the sidebar now. */
   hostOnline: () => boolean;
   /** Starts waiting for the Host's next answer; start it before the edit is committed. */
   watchHostAnswer: () => SidebarAcknowledgement;

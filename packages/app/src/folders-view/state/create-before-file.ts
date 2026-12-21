@@ -106,6 +106,9 @@ function watchSidebarQueue(listener: (event: QueueEvent) => void): () => void {
   });
 }
 
-export const folderCreations = createFolderCreations(watchSidebarQueue, () =>
-  queueCanSend(useSidebarSyncStatus.getState()),
-);
+/** Whether the sidebar queue can send to its Host now: the one offline check for folder edits. */
+export function sidebarQueueCanSend(): boolean {
+  return queueCanSend(useSidebarSyncStatus.getState());
+}
+
+export const folderCreations = createFolderCreations(watchSidebarQueue, sidebarQueueCanSend);
