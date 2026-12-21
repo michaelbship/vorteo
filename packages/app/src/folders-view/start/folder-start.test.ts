@@ -7,6 +7,7 @@ import {
   folderThreadOptions,
   planFolderStart,
   retainedThreadLabels,
+  sheetComposerDirectory,
   sheetPickedPlace,
 } from "./folder-start";
 
@@ -205,5 +206,19 @@ describe("retainedThreadLabels", () => {
   it("keeps the labels consumed with the pending submission for a retried create", () => {
     const labels = { [THREAD_FOLDER_ID_LABEL]: "kitchen" };
     expect(retainedThreadLabels(undefined, labels)).toEqual(labels);
+  });
+});
+
+describe("sheetComposerDirectory", () => {
+  it("browses the folder's place while the thread starts there, else the shown project", () => {
+    const input = {
+      folderPlace: "/redwood/oak",
+      isolation: "local" as const,
+      multiplicity: true,
+      selectedSourceDirectory: "/other/repo",
+    };
+    expect(sheetComposerDirectory(input)).toBe("/redwood/oak");
+    expect(sheetComposerDirectory({ ...input, isolation: "worktree" })).toBe("/other/repo");
+    expect(sheetComposerDirectory({ ...input, folderPlace: null })).toBe("/other/repo");
   });
 });

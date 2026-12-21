@@ -193,6 +193,7 @@ import {
   folderThreadOptions,
   labelledWorkspaceAgent,
   planFolderStart,
+  sheetComposerDirectory,
   type FolderStartRequest,
 } from "@/folders-view/start/folder-start";
 import { FolderStartLines } from "@/folders-view/start/folder-start-lines";
@@ -1924,6 +1925,7 @@ export function NewWorkspaceScreen({
   const {
     folderStart,
     folderModeLost,
+    folderPlace,
     sidebarSaving,
     title: screenTitle,
     notePickedProject,
@@ -2750,6 +2752,12 @@ export function NewWorkspaceScreen({
   const importSession = useImportSession({ serverId: selectedServerId });
 
   const isComposerFullscreen = composerEditing.isFullscreen(isTerminalLaunch);
+  const composerDirectory = sheetComposerDirectory({
+    folderPlace,
+    isolation: effectiveIsolation,
+    multiplicity: supportsWorkspaceMultiplicity,
+    selectedSourceDirectory,
+  });
   const composer = isTerminalLaunch ? (
     <Composer
       key="terminal"
@@ -2806,7 +2814,7 @@ export function NewWorkspaceScreen({
       onChangeAttachments={chatDraft.setAttachments}
       onForgeChangeRequestDetected={handleForgeChangeRequestDetected}
       onForgeChangeRequestAutoAttach={handleForgeChangeRequestAutoAttach}
-      cwd={selectedSourceDirectory ?? ""}
+      cwd={composerDirectory}
       clearDraft={handleClearDraft}
       autoFocus
       autoFocusKey={launchFocusKey}
