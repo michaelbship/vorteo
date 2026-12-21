@@ -1,4 +1,13 @@
 import type { TidyCandidate, TidyChoices, TidyPlan } from "@/folders-view/model/tidy";
+import type { TidyBlock } from "@/folders-view/list/controls-model";
+import {
+  TIDY_BLOCKED_FILTERS,
+  TIDY_BLOCKED_HOST,
+  TIDY_BLOCKED_OFFLINE,
+  TIDY_BLOCKED_RUNNING,
+  TIDY_BLOCKED_SET_UP,
+  TIDY_INCOMPLETE,
+} from "./words";
 
 export interface TidyDialogState {
   listed: TidyCandidate[];
@@ -83,4 +92,40 @@ export function namePlaceholder(
   naming: TidyDialogState["naming"],
 ): string | null {
   return naming === "folder" ? candidate.folderName : candidate.threadTitle;
+}
+
+/**
+ * What the dialog does once its tidy is started or refused: close, show the skipped rows for
+ * review, or stay as it was because another tidy was still settling and nothing was sent.
+ */
+export function afterTidyAnswer(
+  result: "started" | "busy",
+  plan: Pick<TidyPlan, "skipped">,
+): "close" | "review" | "stay" {
+  if (result === "busy") return "stay";
+  return plan.skipped.length > 0 ? "review" : "close";
+}
+
+/** Why Tidy cannot decide now, in the owner's words. */
+export function tidyBlockedReason(
+  block: TidyBlock | null,
+  hostLabel: (serverId: string) => string,
+): string {
+  switch (block?.kind) {
+    case "filters":
+      return TIDY_BLOCKED_FILTERS;
+    case "set-up":
+    case "nothing-set-up":
+      return TIDY_BLOCKED_SET_UP;
+    case "running":
+      return TIDY_BLOCKED_RUNNING;
+    case "host-offline":
+      return TIDY_BLOCKED_HOST;
+    case "daemons-offline":
+      return TIDY_BLOCKED_OFFLINE.replace("{names}", () =>
+        block.serverIds.map(hostLabel).join(", "),
+      );
+    default:
+      return TIDY_INCOMPLETE;
+  }
 }

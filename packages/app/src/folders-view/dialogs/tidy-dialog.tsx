@@ -21,6 +21,7 @@ import type { TreeState } from "@/folders-view/model/tree-wire";
 import type { Theme } from "@/styles/theme";
 import {
   afterTidy,
+  afterTidyAnswer,
   blankNameRows,
   canApplyTidy,
   initialTidyState,
@@ -30,13 +31,14 @@ import {
   type TidyDialogState,
 } from "./tidy-dialog-model";
 import {
-  TIDY_INCOMPLETE,
+  TIDY_BLOCKED_RUNNING,
   TIDY_ITS_FOLDER,
   TIDY_ITS_THREAD,
   TIDY_NAME_BLANK,
   TIDY_NAME_SOURCE,
   TIDY_TITLE,
   TIDY_NOW,
+  TIDY_SENT_SETTLING,
   TIDY_SKIPPED,
 } from "./words";
 
@@ -77,7 +79,10 @@ interface TidyDialogProps {
   tree: FolderTree<FolderViewThread>;
   treeState: TreeState;
   complete: boolean;
-  onApply: (plan: TidyPlan) => void;
+  /** Why Tidy cannot decide now, shown while it cannot. */
+  blockedReason: string;
+  /** Starts the tidy, or answers "busy" at once when another was still settling and nothing was sent. */
+  onApply: (plan: TidyPlan) => "started" | "busy";
   onClose: () => void;
 }
 
@@ -87,7 +92,14 @@ export function TidyDialog(props: TidyDialogProps) {
   return <TidyDraft {...props} />;
 }
 
-function TidyDraft({ tree, treeState, complete, onApply, onClose }: TidyDialogProps) {
+function TidyDraft({
+  tree,
+  treeState,
+  complete,
+  blockedReason,
+  onApply,
+  onClose,
+}: TidyDialogProps) {
   const { t } = useTranslation();
   const [state, setState] = useState(() =>
     initialTidyState(findCandidates(tree, treeState, { complete })),
@@ -122,14 +134,12 @@ function TidyDraft({ tree, treeState, complete, onApply, onClose }: TidyDialogPr
       editId: newEditId(),
     };
     const plan = buildPlan(tree, treeState, choices);
-    onApply(plan);
-    if (plan.skipped.length > 0) {
+    const next = afterTidyAnswer(onApply(plan), plan);
+    if (next === "review") {
       setSkipped(plan.skipped);
       // The folded rows leave the list; the rest are shown as they are now, for review.
       setState(afterTidy(state, plan, findCandidates(tree, treeState, { complete })));
-      return;
-    }
-    onClose();
+    } else if (next === "close") onClose();
   }, [canApply, complete, onApply, onClose, state, tree, treeState]);
 
   const footer = useMemo(
@@ -178,7 +188,10 @@ function TidyDraft({ tree, treeState, complete, onApply, onClose }: TidyDialogPr
         ))}
         {!complete ? (
           <Text role="status" style={styles.status}>
-            {TIDY_INCOMPLETE}
+            {/* Once rows were skipped, the tidy still settling is the one this dialog sent. */}
+            {skipped.length > 0 && blockedReason === TIDY_BLOCKED_RUNNING
+              ? TIDY_SENT_SETTLING
+              : blockedReason}
           </Text>
         ) : null}
         {skipped.length > 0 ? (
