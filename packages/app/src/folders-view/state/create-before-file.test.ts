@@ -5,19 +5,23 @@ import {
   type SidebarStatePatch,
   type SidebarStateSnapshot,
 } from "@getpaseo/protocol/sidebar-state";
+import { newFolderPatch } from "@/folders-view/model/actions";
+import { readTreeState } from "@/folders-view/model/tree-wire";
 import { SidebarSync, type SidebarSyncStatus } from "@/sidebar-state/sync";
 import { createFolderCreations } from "./create-before-file";
 
-const CREATE_SHED: SidebarStatePatch = {
-  treeFolders: {
-    shed: {
-      id: "shed",
-      name: "Garden shed",
-      parentId: null,
-      createdAt: "2026-12-20T00:00:00.000Z",
-    },
+// The model's own structural create, with its editId and position hint.
+const CREATE_SHED = newFolderPatch({
+  tree: readTreeState({}),
+  folder: {
+    id: "shed",
+    name: "Garden shed",
+    parentId: null,
+    createdAt: "2026-12-20T00:00:00.000Z",
   },
-};
+  siblingEntries: [],
+  editId: "create-shed",
+});
 
 it("M4b: files a thread in a folder made here only after the queue has sent the folder", async () => {
   const events: string[] = [];
@@ -64,6 +68,7 @@ it("M4b: files a thread in a folder made here only after the queue has sent the 
   });
   await sync.refresh();
 
+  if (!CREATE_SHED) throw new Error("The model would not make the fixture folder");
   sync.record(CREATE_SHED);
   creations.noteCreated("shed");
   const filed = creations.fileThread("shed", async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { Text } from "react-native";
 import { useTranslation } from "react-i18next";
 import { resolveAgentLabel } from "@/agent-presentation";
@@ -20,6 +20,8 @@ interface FolderThreadLineProps {
   placeKey: string | null;
   placeName: string;
   onBeforeNavigate?: () => void;
+  /** The line's trailing controls, given the title the line shows. */
+  renderMenu?: (title: string) => ReactNode;
 }
 
 export function FolderThreadLine({
@@ -29,6 +31,7 @@ export function FolderThreadLine({
   placeKey,
   placeName,
   onBeforeNavigate,
+  renderMenu,
 }: FolderThreadLineProps) {
   const { t } = useTranslation();
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
@@ -60,6 +63,7 @@ export function FolderThreadLine({
       {placeKey === null ? null : (
         <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={12} />
       )}
+      {renderMenu?.(title) ?? null}
     </PressHighlight>
   );
 }
