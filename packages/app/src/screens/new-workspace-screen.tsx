@@ -1,3 +1,4 @@
+import { guardDraftClientBeforeDispatch } from "@/agent-profiles/internal/draft-node-access-guard";
 import { queryClient as appQueryClient } from "@/data/query-client";
 import { retryAgentConfig } from "./new-workspace-retry";
 import {
@@ -25,7 +26,7 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import {
   clearAttachedNodes,
-  resolveDraftNodeCreationPayload,
+  replaceDraftAttachedNodeOptions,
 } from "@/task-environments/attached-nodes-store";
 import {
   readExecutionInstallation,
@@ -1029,17 +1030,14 @@ async function transferNewWorkspaceFiles(
   return result;
 }
 
-function buildAttachedNodeOptions(
+function withFreshAttachedNodeOptions(
+  agent: NonNullable<CreateWorkspaceRequestOptions["agent"]>,
   serverId: string,
-  client: DaemonClient | null | undefined,
-): {
-  attachedNodeIds?: string[];
-  primaryNodeId?: string;
-  hostExcluded?: boolean;
-} {
-  return resolveDraftNodeCreationPayload(serverId, {
-    supportsExecutionNodes: client?.supportsExecutionNodes() === true,
-    supportsLiveAttach: client?.supportsExecutionNodesLiveAttach() === true,
+  client: DaemonClient,
+): NonNullable<CreateWorkspaceRequestOptions["agent"]> {
+  return replaceDraftAttachedNodeOptions(agent, serverId, {
+    supportsExecutionNodes: client.supportsExecutionNodes(),
+    supportsLiveAttach: client.supportsExecutionNodesLiveAttach(),
   });
 }
 
@@ -1088,15 +1086,22 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     clientMessageId: `${input.draftId}:initial-message`,
     images: images?.length ? images : undefined,
     attachments: wirePayload.attachments?.length ? wirePayload.attachments : undefined,
-    ...buildAttachedNodeOptions(serverId, input.resolveClient()),
   };
   const execute = async (requestedAgent = initialAgent): Promise<AgentSnapshotPayload> => {
+    const sendingClient = await guardDraftClientBeforeDispatch({
+      serverId,
+      profileId: requestedAgent.config?.profileId,
+      queryClient: appQueryClient,
+      resolveClient: input.resolveClient,
+      disconnectedMessage: "Host disconnected",
+    });
+    const guardedAgent = withFreshAttachedNodeOptions(requestedAgent, serverId, sendingClient);
     const { agent } = await ensureWorkspace({
       cwd,
       prompt: text,
       attachments: workspaceNamingAttachments,
       withInitialAgent: true,
-      agent: requestedAgent,
+      agent: guardedAgent,
       onEvent: (snapshot) => {
         if (!snapshot.workspace || navigated) return;
         navigated = true;
@@ -2133,10 +2138,26 @@ export function NewWorkspaceScreen({
             selectedItem ?? defaultBasePickerItem(checkoutStatusForCreate),
           )
         : undefined;
+      const sendingClient = await guardDraftClientBeforeDispatch({
+        serverId: selectedServerId,
+        profileId: input.withInitialAgent ? input.agent?.config?.profileId : undefined,
+        queryClient,
+        resolveClient: withConnectedClient,
+        disconnectedMessage: t("newWorkspace.errors.hostDisconnected"),
+      });
+      const preparedAgent = input.agent
+        ? withFreshAttachedNodeOptions(
+            input.agent.config && !selectedSourceDirectory
+              ? { ...input.agent, config: { ...input.agent.config, cwd: sourceDirectory } }
+              : input.agent,
+            selectedServerId,
+            sendingClient,
+          )
+        : undefined;
       const normalizedWorkspace = await createMultiplicityWorkspace({
         idempotencyKey: creationIdentity.draftId,
         worktreeSlug: creationIdentity.worktreeSlug,
-        client: connectedClient,
+        client: sendingClient,
         isolation: createsWorktree ? "worktree" : "local",
         project: selectedProject,
         sourceDirectory,
@@ -2144,10 +2165,7 @@ export function NewWorkspaceScreen({
         withInitialAgent: input.withInitialAgent,
         prompt: input.prompt,
         attachments: input.attachments,
-        agent:
-          input.agent?.config && !selectedSourceDirectory
-            ? { ...input.agent, config: { ...input.agent.config, cwd: sourceDirectory } }
-            : input.agent,
+        agent: preparedAgent,
         onEvent: input.onEvent,
         mergeWorkspaces,
         serverId: selectedServerId,

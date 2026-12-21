@@ -201,6 +201,9 @@ function withoutGroupModel(
   return inherit;
 }
 
+/** Provider-neutral scope segment for shared profiles not anchored to one legacy provider group. */
+export const UNIVERSAL_PROFILE_PROVIDER_SCOPE = "any";
+
 /** The provider type a `shared-profile/<type>/<workflow>` id names, or undefined. */
 export function sharedProfileType(id: string): string | undefined {
   const parts = id.split("/");
@@ -211,12 +214,26 @@ export function sharedProfileType(id: string): string | undefined {
 /**
  * Which of a profile's models older readers see: the per-provider groups file a profile under
  * the provider type in its id, so they see the first model of that type. Other profiles (local
- * daemon profiles) show their first model. -1 when no model has the id's type.
+ * daemon profiles) show their first model. -1 when no model has the id's type or the profile
+ * uses the provider-neutral `any` scope.
  */
 export function projectedModelIndex(profile: AgentProfile): number {
   const type = sharedProfileType(profile.id);
   if (type === undefined) return 0;
+  if (type === UNIVERSAL_PROFILE_PROVIDER_SCOPE) return -1;
   return profileModels(profile).findIndex((entry) => entry.provider === type);
+}
+
+/**
+ * True when a shared profile lives only in the version 2 profile library and cannot be
+ * represented in legacy per-provider workflow groups (either because it uses the provider-neutral
+ * `any` scope, such as a gateway-only profile, or because its models moved wholly off the
+ * provider type encoded in its id).
+ */
+export function isLibraryOnlyProfile(profile: AgentProfile): boolean {
+  const type = sharedProfileType(profile.id);
+  if (type === undefined) return false;
+  return type === UNIVERSAL_PROFILE_PROVIDER_SCOPE || projectedModelIndex(profile) < 0;
 }
 
 function toVersion2(
@@ -318,6 +335,8 @@ function keptDefault(
 ): string | null {
   const id = stored.defaultProfileId;
   if (!id || !ids.has(id)) return null;
+  const storedDefault = stored.profiles.find((profile) => profile.id === id);
+  if (storedDefault && isLibraryOnlyProfile(storedDefault)) return id;
   const type = sharedProfileType(id);
   const groupDefault = type === undefined ? null : preferences?.providers[type]?.defaultWorkflowId;
   if (type === undefined || !groupDefault) return id;
@@ -330,8 +349,10 @@ function keptDefault(
  * apps and coordinators still read and write. Those writers see each profile as its first
  * model only, so their edits win for everything they can see: the profile-level fields,
  * the first model, and the overall default as their group default. The library keeps what
- * they cannot see: further models, its order and earlier ids. A profile they deleted is
- * dropped; one they added is appended. With nothing stored this is the first migration.
+ * they cannot see: further models, its order, earlier ids, and library-only profiles
+ * (provider-neutral `any` profiles or profiles whose models moved wholly off their id's
+ * original provider). A projected profile they deleted is dropped; one they added is
+ * appended. With nothing stored this is the first migration.
  */
 export function reconcileProfileLibrary(
   stored: ProfileLibrary | null | undefined,
@@ -340,12 +361,19 @@ export function reconcileProfileLibrary(
   const migrated = migrateToProfileLibrary(input);
   if (!stored) return migrated;
   const current = new Map(migrated.library.profiles.map((profile) => [profile.id, profile]));
-  const kept = stored.profiles.filter((profile) => current.has(profile.id));
+  const kept = stored.profiles.filter(
+    (profile) => current.has(profile.id) || isLibraryOnlyProfile(profile),
+  );
   const keptIds = new Set(kept.map((profile) => profile.id));
   const issues = [...migrated.issues];
   const profiles = [
     ...kept.map((previous) => {
-      const visible = current.get(previous.id) as AgentProfile;
+      const visible = current.get(previous.id);
+      if (!visible) {
+        const preserved = structuredClone(previous);
+        delete preserved.isDefault;
+        return preserved;
+      }
       // KNOWN-LIMITATION(older-app-edits-win): an older app's save replaces every field it can
       // see, including the model older readers launch, even if the list changed it meanwhile;
       // accepted because that save is the owner's latest intent and revisions make a concurrent
@@ -384,8 +412,11 @@ export function reconcileProfileLibrary(
     }
     return target;
   };
+  const rawAliases = input.sharedProviderPreferences
+    ? collectAliases(input.sharedProviderPreferences, input.providers ?? {}, [])
+    : {};
   const aliases = Object.fromEntries(
-    Object.entries({ ...stored.aliases, ...migrated.library.aliases })
+    Object.entries({ ...stored.aliases, ...rawAliases, ...migrated.library.aliases })
       .map(([from, to]) => [from, survivor(to)] as const)
       .filter(([from, to]) => ids.has(to) && !ids.has(from)),
   );

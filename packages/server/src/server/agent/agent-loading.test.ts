@@ -1,9 +1,12 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { writeFileAtomic } from "../atomic-file.js";
+import { toAgentPersistenceHandle } from "../persistence-hooks.js";
 import { AgentManager } from "./agent-manager.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
@@ -141,6 +144,75 @@ test("resuming a stored agent keeps its unread flag and its last-activity time",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test.each(["cold load", "direct resume"] as const)(
+  "%s reads the record written by a queued update",
+  async (entry) => {
+    const root = await mkdtemp(path.join(tmpdir(), "agent-loading-queued-record-"));
+    const logger = createTestLogger();
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    let holdNextWrite = false;
+    const storage = new AgentStorage(path.join(root, "agents"), logger, async (...args) => {
+      if (holdNextWrite) {
+        holdNextWrite = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      await writeFileAtomic(...args);
+    });
+    const manager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+    });
+    const agentId = "00000000-0000-4000-8000-000000000402";
+    try {
+      await manager.createAgent({ provider: "codex", cwd: root, modeId: "auto" }, agentId, {});
+      await manager.closeAgent(agentId);
+      await manager.flush();
+      await storage.flush();
+      const stored = await storage.get(agentId);
+      const handle = toAgentPersistenceHandle(
+        manager.getRegisteredProviderIds(),
+        stored?.persistence,
+      );
+      if (!stored || !handle) throw new Error("expected a stored agent with persistence");
+
+      holdNextWrite = true;
+      const written = storage.upsert({
+        ...stored,
+        lastModeId: "read-only",
+        launchEnv: { QUEUED_RECORD_TEST: "written" },
+      });
+      try {
+        await writeStarted.promise;
+        const loading =
+          entry === "cold load"
+            ? ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger })
+            : manager.resumeAgentFromPersistence(handle, { cwd: root }, agentId);
+        // Let the load reach storage while the new record is still being written.
+        await setImmediate();
+        releaseWrite.resolve();
+        await written;
+        const loaded = await loading;
+        if (entry === "cold load") {
+          expect(loaded.config.modeId).toBe("read-only");
+        } else {
+          expect(loaded.launchEnv).toEqual({ QUEUED_RECORD_TEST: "written" });
+        }
+      } finally {
+        releaseWrite.resolve();
+        await written.catch(() => undefined);
+      }
+    } finally {
+      await manager.closeAgent(agentId).catch(() => undefined);
+      await manager.flush();
+      await storage.flush();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("loads an archived agent's history after its working directory is removed", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-missing-cwd-"));

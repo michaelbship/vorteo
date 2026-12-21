@@ -689,6 +689,42 @@ test.skipIf(process.platform !== "darwin").each(["no-tool-effects", "checkout-wr
   },
 );
 
+test("a profile with delegation off also switches Codex's own sub-agents off", async () => {
+  const startedWith = async (workers: [] | undefined) => {
+    const appServer = createFakeCodexAppServer({
+      "thread/start": () => ({ thread: { id: "thread-1" } }),
+      "turn/start": () => ({ turn: { id: "turn-1" } }),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const internals = castInternals<{
+      spawnAppServer(env: unknown, options: object): Promise<ChildProcessWithoutNullStreams>;
+    }>(provider);
+    const spawn = vi.fn(async (_env: unknown, _options: object) => appServer.child);
+    internals.spawnAppServer = spawn;
+    const session = await provider.createSession(
+      createConfig({
+        profileLaunch: { profile: { id: "solo", name: "Solo", provider: "codex" }, workers },
+      }),
+    );
+    try {
+      await session.startTurn("work");
+      const thread = appServer.requests().find(({ method }) => method === "thread/start");
+      const config = (thread?.params as { config?: { features?: object } } | undefined)?.config;
+      return { spawn: spawn.mock.calls[0]?.[1], features: config?.features };
+    } finally {
+      await session.close();
+    }
+  };
+
+  expect(await startedWith([])).toMatchObject({
+    spawn: { helpersDisabled: true },
+    features: { multi_agent: false, multi_agent_v2: false },
+  });
+  const ordinary = await startedWith(undefined);
+  expect(ordinary.spawn).not.toMatchObject({ helpersDisabled: true });
+  expect(ordinary.features ?? {}).not.toMatchObject({ multi_agent: false });
+});
+
 test("uses native metadata before listing or importing a private Acceptance thread", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "codex-acceptance-import-"));
   vi.stubEnv("PASEO_HOME", home);

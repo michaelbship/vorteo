@@ -23,6 +23,19 @@ function makePanelState(overrides: Partial<PanelCoreState> = {}): PanelCoreState
 }
 
 describe("panel-store migration", () => {
+  it("keeps the Setup & skills disclosure preference for each card placement", () => {
+    const state = migratePanelState(
+      {
+        supportingCardExpanded: { setupSkills: true },
+        inlineCardExpanded: { setupSkills: false },
+      },
+      19,
+    );
+
+    expect(state.supportingCardExpanded).toEqual({ setupSkills: true });
+    expect(state.inlineCardExpanded).toEqual({ setupSkills: false });
+  });
+
   it("defaults hidden-file visibility to showing hidden files", () => {
     const state = migratePanelState({}, 10);
 

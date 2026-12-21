@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { quotaAccounts } from "./global-quota";
+import { deriveProfileRouteSummary } from "./multi-limit";
 import { quotaReading } from "./quota-reading";
 import {
   isRingLimitLow,
@@ -78,7 +80,7 @@ describe("ringReading", () => {
     );
   });
 
-  it("keeps the ring on the active Google allowance including shared windows", () => {
+  it("keeps the ring and route on the active Google allowance including shared windows", () => {
     const providerId = "antigravity-account-example";
     const resetsAt = new Date(86_400_000).toISOString();
     const shared = { id: "session", label: "Session", remainingPct: 80, resetsAt };
@@ -116,13 +118,21 @@ describe("ringReading", () => {
       },
     };
     function read(model: string) {
-      return ringReadingFromQuota(quotaReading(view, providerId, 0, { model })).value;
+      const ring = ringReadingFromQuota(quotaReading(view, providerId, 0, { model }));
+      const route = deriveProfileRouteSummary({
+        accounts: quotaAccounts(view, 0),
+        currentProviderId: providerId,
+        activeModelId: model,
+        orderStatus: null,
+        now: 0,
+      });
+      return [ring.value, route?.multiLimit?.kind, route?.quotaPaused];
     }
-    expect(read("gemini-example")).toBe(50);
-    expect(read("claude-example")).toBe(0);
-    expect(read("unknown")).toBe(0);
+    expect(read("gemini-example")).toEqual([50, "quiet", false]);
+    expect(read("claude-example")).toEqual([0, "out", true]);
+    expect(read("unknown")).toEqual([0, "out", true]);
     shared.remainingPct = 40;
-    expect(read("gemini-example")).toBe(40);
+    expect(read("gemini-example")).toEqual([40, "dual", false]);
   });
 
   it("maps quotaReading cleanly without showing another model's limit as the account's", () => {

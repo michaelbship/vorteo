@@ -15,9 +15,12 @@ import {
   protectAcceptanceNativeSession,
 } from "../../private-acceptance-workspace.js";
 import {
+  replaceSessionSkillSnapshot,
   sessionSkillSnapshot,
   verifySkillSnapshot,
 } from "../../../orchestration-skills/internal/policy.js";
+import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
+import { linkDaemonSkillsIntoClaudeAccount } from "../../../orchestration-skills/internal/account-links.js";
 import { ClaudeSetupTokenLoginSession } from "./setup-token-login.js";
 import { ClaudeLoginSession } from "./login.js";
 import { CLAUDE_SIGN_IN_ENV, claudeSignInMode } from "./sign-in-mode.js";
@@ -113,6 +116,7 @@ import { parsePartialJsonObject } from "./partial-json.js";
 import { withClaudeReplayHistory, type ClaudeReplayHistory } from "./transcript-history.js";
 import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
 import { readClaudeSubagentHandback } from "./subagent-handback.js";
+import { claudeHelperDenials } from "../../program-helpers.js";
 import { ClaudeTaskState } from "./task-state.js";
 import {
   ClaudeTaskProtocolSource,
@@ -3184,6 +3188,8 @@ class ClaudeAgentSession implements AgentSession {
   >();
   private queryPumpPromise: Promise<void> | null = null;
   private queryRestartNeeded = false;
+  /** Skills changed; the CLI restarts at a turn start where that loses no background work. */
+  private skillRestartPending = false;
   private querySkillSnapshot: ReturnType<typeof sessionSkillSnapshot>;
   private queryCredentialDigest: string | null = null;
   private pendingInterruptAbort = false;
@@ -3357,10 +3363,7 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
 
-    await this.verifySessionSkills();
-    if (this.query && sessionSkillSnapshot(this.config) !== this.querySkillSnapshot) {
-      this.queryRestartNeeded = true;
-    }
+    await this.prepareSkillsForTurn();
     const slashCommand = this.resolveSlashCommandInvocation(prompt);
     if (this.config.factoryReviewHead) {
       if (slashCommand) throw new Error("The Factory Reviewer cannot use slash commands.");
@@ -3703,6 +3706,45 @@ class ClaudeAgentSession implements AgentSession {
 
   private chromeIntegrationEnabled(): boolean {
     return this.config.featureValues?.[CLAUDE_CHROME_FEATURE_ID] === true;
+  }
+
+  /**
+   * Claude reads its skill folders and the skill allow-list, which the SDK passes as `Skill(name)`
+   * launch rules, when its CLI starts. Changed skills therefore take effect in a new CLI process
+   * with the same session ID, like the Chrome flag. The refreshed selection is checked from the
+   * next turn on; the process restarts at the first turn start that stops no background work.
+   */
+  async refreshSkills(selection: SkillSnapshot | null): Promise<void> {
+    this.assertOpen();
+    if (this.config.toolAccess === "none") return;
+    if (selection) replaceSessionSkillSnapshot(this.config, selection);
+    this.skillRestartPending = true;
+  }
+
+  private async prepareSkillsForTurn(): Promise<void> {
+    const beforeVerify = sessionSkillSnapshot(this.config);
+    await this.verifySessionSkills();
+    const afterVerify = sessionSkillSnapshot(this.config);
+    if (
+      this.query &&
+      afterVerify !== this.querySkillSnapshot &&
+      (afterVerify !== beforeVerify || !this.skillRestartPending)
+    ) {
+      this.queryRestartNeeded = true;
+    }
+    await this.restartForChangedSkills();
+  }
+
+  private async restartForChangedSkills(): Promise<void> {
+    if (!this.skillRestartPending) return;
+    if (!this.query) {
+      // The next CLI starts with the current skills anyway.
+      this.skillRestartPending = false;
+      return;
+    }
+    if (!(await this.canStopRuntime())) return;
+    this.skillRestartPending = false;
+    this.queryRestartNeeded = true;
   }
 
   private applyChromeLaunchArg(options: ClaudeOptions): void {
@@ -4834,6 +4876,28 @@ class ClaudeAgentSession implements AgentSession {
     this.protectedNativeIds.add(id);
   }
 
+  /**
+   * A thread on an account lists personal skills only from the account's Claude folder. Runs
+   * before every query start, including the draft session that reads an account's default skills,
+   * and skips chat-only (`toolAccess === "none"`) sessions.
+   */
+  private async linkDaemonSkills(): Promise<void> {
+    if (this.config.toolAccess === "none") return;
+    const configDir = claudeConfigDir(this.harnessEnvironment);
+    const createIfMissing = Boolean(
+      this.gateway?.folder && path.resolve(configDir) === path.resolve(this.gateway.folder),
+    );
+    try {
+      await linkDaemonSkillsIntoClaudeAccount(configDir, { createIfMissing });
+    } catch (error) {
+      // Like a missing built-in skill list: the thread still starts, without the daemon's skills.
+      this.logger.warn(
+        { err: error, configDir },
+        "Could not link the daemon's skills into the account's Claude folder",
+      );
+    }
+  }
+
   private verifySessionSkills(): Promise<string[] | undefined> {
     return verifySkillSnapshot(this.config, {
       claudeConfigDir: claudeConfigDir(this.harnessEnvironment),
@@ -4842,6 +4906,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
+    await this.linkDaemonSkills();
     const selectedSkills = await this.verifySessionSkills();
     const { thinking, effort, ultracode } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
@@ -4927,11 +4992,13 @@ class ClaudeAgentSession implements AgentSession {
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
-    if (this.runtimeSettings?.disallowedTools?.length) {
-      base.disallowedTools = [
-        ...(base.disallowedTools ?? []),
-        ...this.runtimeSettings.disallowedTools,
-      ];
+    // A profile with delegation off also turns Claude Code's own helper tools off.
+    const denied = [
+      ...(this.runtimeSettings?.disallowedTools ?? []),
+      ...claudeHelperDenials(this.config),
+    ];
+    if (denied.length) {
+      base.disallowedTools = [...new Set([...(base.disallowedTools ?? []), ...denied])];
     }
     if (selectedSkills) base.skills = selectedSkills;
     const restricted = await this.restrictFactoryOptions(

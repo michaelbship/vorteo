@@ -2770,6 +2770,8 @@ export class VoiceAssistantWebSocketServer {
       executionNodesLiveAttach: true,
       // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
       workerNodeSharing: true,
+      // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
+      agentProfileNodeAccess: true,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
       executionNodesLiveAttachAllowed: liveAttachAllowed,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
@@ -2880,6 +2882,8 @@ export class VoiceAssistantWebSocketServer {
         scheduleConfigurationRevision: true,
         // Policy-aware scheduling fails closed when its execution backend is unavailable.
         scheduleQuotaPolicy: true,
+        // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+        scheduleProfileId: true,
         estimatedHourlyQuota: true,
         prepaidQuotaAuthorization: true,
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
@@ -3212,6 +3216,8 @@ export class VoiceAssistantWebSocketServer {
         agentConfigApply: true,
         // COMPAT(agentProfileSwitch): added in Vorteo 2026-10, remove gate after 2027-04-22.
         agentProfileSwitch: true,
+        // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+        agentProfileSwitchRoute: this.readProfileRouteFacts !== undefined,
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: true,
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
@@ -3220,6 +3226,8 @@ export class VoiceAssistantWebSocketServer {
         agentProfileSwitchAfterTurn: true,
         // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12.
         agentProfileSwitchFullerRecord: true,
+        // COMPAT(agentProfileApplyUpdates): added 2026-12-19; retain gate through 2027-06-19.
+        agentProfileApplyUpdates: true,
         // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06.
         agentHistoryLookup: true,
         // COMPAT(conversationImport): added 2026-12-07; retain gate through 2027-06-07.

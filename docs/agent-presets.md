@@ -131,6 +131,10 @@ Aliases for the same account share a persistent operation record under the Vorte
 
 Results distinguish applied, already redeemed, no credit, and nothing to reset. A failed balance refresh does not turn a confirmed result into an unknown redemption. Redemption neither buys credits nor switches accounts or resumes work. A successful reset unlocks earlier quota-stopped threads on the selected provider. Newer quota stops remain locked, and duplicate confirmation uses the original operation cutoff. Grant schedules and availability remain provider-controlled.
 
+## Switching to a named profile in the same provider family
+
+A thread put on a named `profileId` within the same provider family runs with that profile's permission mode, effort and features. Where the profile leaves one unset, the thread keeps its own value when the target supports it. When the target advertises features, the switch uses the advertised definitions to check support. When the target advertises none, the switch carries only the features explicitly saved on the selected profile. The result must stay within the access of the thread's creator and the agent requesting the switch. Moves without a `profileId` (usage rollover, account order, worker recovery, a frozen worker) keep the thread's mode, effort and features, and switches across provider families keep their existing mapping.
+
 ## Review boundaries
 
 Vorteo has one product behavior. There is no Standard or Paseo mode switch. Legacy mode preferences are discarded without deleting accounts, profiles or running tasks. Installing Vorteo does not install a separate Paseo app; independently installed Paseo is configured through its own interface.
@@ -169,7 +173,13 @@ The third borderless composer control follows permissions and shows both thresho
 
 Acceptance includes threshold equality, multiple windows, stale data, manual stops, worker completion races, restart recovery, and duplicate wake prevention. Deploy through the [instance continuity workflow](instance-continuity.md); source and web publication alone cannot activate daemon enforcement.
 
+### Delegation off disables native helpers
+
+A profile with delegation turned off (`workers: []`) also turns off each provider's own built-in helper agents (Claude Code's `Agent`, `Task` and `Workflow` tools, Codex's `multi_agent` and `multi_agent_v2` features, OpenCode's `task` permission), so delegated work stays visible as Vorteo threads. Every non-internal launch also tells the agent to delegate through Vorteo threads with a saved profile rather than a provider's hidden helper.
+
 ### Explicit worker accounts
+
+A profile names no account for its helpers: a helper gets its account the way every thread does, from the owner's account order. The editor no longer shows **Worker account**, and launches ignore a saved `workerAccount` value (`COMPAT(workerAccountIgnored)`, added 2026-12-19); the value stays on disk so an older build still reads it. Likewise a profile's model line names one exact account only when naming it is the consent to spend: a model gateway, or an account the payer policy admits only when a profile names it. A line saved naming a subscription (a plan or a metered sign-in) is served by any account of that provider type, in the owner's account order. An older Host keeps honouring saved values until the profile is saved again. The rest of this section describes the field for older builds.
 
 `workerProfileId` identifies the shared worker definition. The optional `workerAccount` field binds it to a specific account; installation edits use a portable installation account reference so each environment can resolve its own local account ID. Existing profiles without this field keep their previous account resolution. Launch refuses a missing, disabled or mismatched explicit account instead of substituting another account. That applies when the supervisor launches. At worker dispatch the explicit account is the default, not a pin, when it has the supervisor's provider type: see [supervision](#supervision). The `explicitWorkerAccounts` daemon capability and the installation snapshot's `workerAccounts` flag gate editing during mixed-version updates.
 

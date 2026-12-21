@@ -97,11 +97,17 @@ export function storedNodeBinding(
   record: StoredAgentRecord,
 ): Pick<
   AgentSessionConfig,
-  "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+  | "nodePolicy"
+  | "nodeSelectionAtCreate"
+  | "attachedNodeIds"
+  | "attachedNodeFingerprints"
+  | "primaryNodeId"
+  | "hostExcluded"
 > {
   const config = record.config ?? {};
   return {
     ...(config.nodePolicy ? { nodePolicy: { ...config.nodePolicy } } : {}),
+    ...(config.nodeSelectionAtCreate ? { nodeSelectionAtCreate: true as const } : {}),
     ...(config.attachedNodeIds ? { attachedNodeIds: [...config.attachedNodeIds] } : {}),
     ...(config.attachedNodeFingerprints && Object.keys(config.attachedNodeFingerprints).length > 0
       ? { attachedNodeFingerprints: { ...config.attachedNodeFingerprints } }

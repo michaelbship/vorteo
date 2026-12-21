@@ -4,6 +4,7 @@ import {
   BottomSheetFlatList as GorhomBottomSheetFlatList,
   BottomSheetScrollView as GorhomBottomSheetScrollView,
 } from "@gorhom/bottom-sheet";
+import { useIsInsideBottomSheet } from "./bottom-sheet-scope";
 import { attachScrollEdgeFade } from "./scroll-edge-fade.web";
 import type { SharedFlatListProps, SharedScrollViewProps } from "./scroll-view";
 
@@ -92,10 +93,21 @@ export const FlatList = forwardRef(FadingFlatList) as <Item>(
 /**
  * Bottom sheet scrollers with the same edge fade. The sheet library forwards its ref to an
  * animated React Native Web ScrollView, which exposes the scrolling DOM node.
+ *
+ * The sheet library's scrollers throw ("useBottomSheetInternal cannot be used out of the
+ * BottomSheet") outside a sheet. A caller can pick one from a pane-width signal while the
+ * Combobox chose a desktop popover from the window form factor, so outside a sheet these render
+ * the shared fading scroller instead of taking down the app.
  */
-function withSheetEdgeFade<C extends React.ComponentType<never>>(Scroller: C, name: string): C {
+function withSheetEdgeFade<C extends React.ComponentType<never>>(
+  Scroller: C,
+  Fallback: React.ComponentType<never>,
+  name: string,
+): C {
+  const Outside = Fallback as unknown as React.ComponentType<Record<string, unknown>>;
   const Faded = forwardRef<unknown, { edgeFade?: boolean; horizontal?: boolean | null }>(
     function SheetScroller({ edgeFade = true, ...props }, ref) {
+      const inSheet = useIsInsideBottomSheet();
       const removeFade = useRef<(() => void) | null>(null);
       const axis = props.horizontal ? "horizontal" : "vertical";
       const setRef = useCallback(
@@ -110,6 +122,7 @@ function withSheetEdgeFade<C extends React.ComponentType<never>>(Scroller: C, na
         },
         [ref, edgeFade, axis],
       );
+      if (!inSheet) return <Outside {...props} edgeFade={edgeFade} ref={ref} />;
       const Inner = Scroller as unknown as React.ComponentType<Record<string, unknown>>;
       return <Inner {...props} ref={setRef} />;
     },
@@ -120,9 +133,11 @@ function withSheetEdgeFade<C extends React.ComponentType<never>>(Scroller: C, na
 
 export const BottomSheetScrollView = withSheetEdgeFade(
   GorhomBottomSheetScrollView,
+  ScrollView,
   "BottomSheetScrollView",
 );
 export const BottomSheetFlatList = withSheetEdgeFade(
   GorhomBottomSheetFlatList,
+  FlatList,
   "BottomSheetFlatList",
 );

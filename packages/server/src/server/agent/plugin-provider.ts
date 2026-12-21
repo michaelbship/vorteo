@@ -1204,10 +1204,16 @@ class PluginAgentClient implements AgentClient {
     history: "replay" | "skip";
     persist: boolean;
   }): Promise<PluginAgentSession> {
+    if (input.config.toolAccess === "none") {
+      throw new Error(
+        `Plugin provider '${this.provider}' does not support toolAccess: "none" (cannot hard-disable built-in tools).`,
+      );
+    }
     const sessionId = randomUUID();
+    const config = mapSessionConfig(input.config, input.launchContext, input.persist);
     const bridge = await this.runtime.openSession({
       sessionId,
-      config: mapSessionConfig(input.config, input.launchContext, input.persist),
+      config,
       persistence: input.persistence,
       history: input.history,
     });
@@ -1220,7 +1226,6 @@ class PluginAgentClient implements AgentClient {
       this.rootsBySession.set(next.id, session);
       this.attachPendingChildren();
     };
-    const config = mapSessionConfig(input.config, input.launchContext, input.persist);
     const session = new PluginAgentSession(
       this.provider,
       bridge,

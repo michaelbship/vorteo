@@ -3,6 +3,7 @@ import {
   resolveProviderType,
   type ProviderAncestry,
 } from "@getpaseo/protocol/provider-preferences";
+import { isPayPerUseProvider } from "@/create-agent-preferences/preferences";
 
 interface EnvironmentCatalog {
   serverId: string | null;
@@ -29,7 +30,9 @@ export function selectProfileCatalogSources(
   for (const catalog of catalogs) {
     if (!catalog.serverId) continue;
     for (const entry of catalog.entries ?? []) {
-      const type = resolveProviderType(entry.provider, catalog.providers ?? {});
+      const type = isPayPerUseProvider(entry.provider)
+        ? entry.provider
+        : resolveProviderType(entry.provider, catalog.providers ?? {});
       const priority = catalogPriority(entry);
       // Preserve environment order on ties, but never let a disabled base hide a ready account.
       if (priority <= (priorities.get(type) ?? -1)) continue;

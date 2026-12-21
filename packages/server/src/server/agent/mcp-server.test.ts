@@ -2385,6 +2385,34 @@ describe("create_agent MCP tool", () => {
         initialPrompt: "Do work",
       }),
     ).rejects.toThrow("Caller agent parent-agent has no current workspace");
+
+    // An agent's bare provider with a profile is not read as provider/model (row 50b).
+    const placed = registeredTool(
+      await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        listActiveWorkspaces: async () => [
+          { workspaceId: "wks_existing", cwd: existingCwd, kind: "worktree" },
+        ],
+        callerAgentId: "parent-agent",
+        logger,
+      }),
+      "create_agent",
+    );
+    const outcome = await placed
+      .handler({
+        ...detachedExistingWorkspace("wks_existing"),
+        title: "Child",
+        profileId: "shared-profile/codex/coder",
+        provider: "codex",
+        initialPrompt: "Do work",
+      })
+      .then(
+        () => "created",
+        (error: Error) => error.message,
+      );
+    expect(outcome).not.toContain("provider must be provider/model");
   });
 
   it("attaches create_agent to an existing workspace id", async () => {
@@ -2584,6 +2612,16 @@ describe("create_agent MCP tool", () => {
         (issue: { path: Array<string | number> }) => issue.path[0] === "provider",
       ),
     ).toBe(true);
+    // A saved profile may stand in for the provider, or repeat its provider or account.
+    for (const provider of [undefined, "claude-work"]) {
+      const saved = await tool.inputSchema.safeParseAsync({
+        title: "Planner",
+        initialPrompt: "Plan",
+        profileId: "planner",
+        provider,
+      });
+      expect(saved.success).toBe(true);
+    }
 
     const providerWithoutModel = await tool.inputSchema.safeParseAsync({
       ...detachedDirectoryWorkspace(existingCwd),
@@ -2611,6 +2649,40 @@ describe("create_agent MCP tool", () => {
       initialPrompt: "test",
     });
     expect(providerWithEmptyProvider.success).toBe(false);
+
+    // An agent may name neither, for the owner's default profile; a bare provider still needs a
+    // model (rows D4, D5).
+    const agentTool = registeredTool(
+      await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        ensureWorkspaceForCreate,
+        callerAgentId: "agent-1",
+        logger,
+      }),
+      "create_agent",
+    );
+    const agentParse = (fields: Record<string, unknown>) =>
+      agentTool.inputSchema.safeParseAsync({
+        title: "Short title",
+        initialPrompt: "test",
+        ...fields,
+      });
+    expect((await agentParse({})).success).toBe(true);
+    const agentBareProvider = await agentParse({ provider: "codex" });
+    expect(agentBareProvider.success).toBe(false);
+    expect(
+      agentBareProvider.error.issues.map(
+        (issue: { path: Array<string | number> }) => issue.path[0],
+      ),
+    ).toContain("provider");
+    expect((await agentParse({ provider: "codex/gpt-5.4" })).success).toBe(true);
+    // With a profile, a bare provider repeats the profile's own and leaves the account to the
+    // owner's order (row 50b).
+    expect(
+      (await agentParse({ profileId: "shared-profile/codex/coder", provider: "codex" })).success,
+    ).toBe(true);
 
     await expect(
       tool.handler({
@@ -7472,6 +7544,33 @@ describe("create_schedule MCP tool", () => {
         featureValues: { auto_accept: true },
       },
     });
+  });
+
+  it("passes a saved profile through create_schedule input", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const createOrReplace = vi.fn(async (scheduleInput: CreateScheduleInput) =>
+      createStoredSchedule(scheduleInput),
+    );
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      scheduleService: { createOrReplace } as unknown as ScheduleService,
+      logger,
+    });
+    await invokeToolWithParsedInput(registeredTool(server, "create_schedule"), {
+      prompt: "plan the week",
+      cron: "0 9 * * 1",
+      provider: "claude",
+      profileId: "shared-profile/claude/planner",
+    });
+    expect(createOrReplace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: expect.objectContaining({
+          config: expect.objectContaining({ profileId: "shared-profile/claude/planner" }),
+        }),
+      }),
+    );
   });
 
   it("passes timezone through cron create_schedule input", async () => {

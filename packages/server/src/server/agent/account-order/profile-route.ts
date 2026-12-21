@@ -1,3 +1,4 @@
+import { resolveProfileLineMode } from "@getpaseo/protocol/profile-permission-level";
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
 import {
   profileModels,
@@ -175,6 +176,7 @@ const LAST_RESORT_ORDER: readonly LastResortReason[] = ["low", "past-plan", "met
 
 export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
   const models = allowedModels(input.profile);
+  const named = namedAccounts(input.accounts);
   if (models.length === 0) return hold("no-models", [], null);
   const explicit = input.explicitAccount !== null;
   const candidates = explicit
@@ -192,7 +194,7 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
   for (const { model, provider } of models) {
     const rejected: { account: string; reason: AccountRejection; cause?: NotReadyCause }[] = [];
     for (const account of candidates) {
-      const offer = servesProvider(account, provider)
+      const offer = servesProvider(account, provider, named)
         ? account.models.find((offered) => offered.model === model)
         : undefined;
       if (!offer) continue;
@@ -226,7 +228,7 @@ export function resolveProfileRoute(input: ProfileRouteInput): ProfileRoute {
     passedOver.push({
       model,
       offered: rejected.length > 0,
-      accounts: withNotOffered(rejected, candidates, provider, model, input.gatewaysLoading),
+      accounts: withNotOffered(rejected, candidates, provider, model, input.gatewaysLoading, named),
     });
   }
   // Nothing has room, but an account that is only nearly out (the 1% rule), or a metered one whose
@@ -291,6 +293,7 @@ function withNotOffered(
   provider: string | undefined,
   model: string,
   gatewaysLoading: readonly string[] | undefined,
+  named: NamedAccounts,
 ): { account: string; reason: AccountRejection; cause?: NotReadyCause }[] {
   const gatewayLoading = (gatewaysLoading?.length ?? 0) > 0;
   if (!gatewayLoading && !rejected.some(({ reason }) => reason === "pay-per-use"))
@@ -298,7 +301,7 @@ function withNotOffered(
   const lacking = candidates.filter(
     (account) =>
       account.payer !== "pay-per-use" &&
-      servesProvider(account, provider) &&
+      servesProvider(account, provider, named) &&
       !account.models.some((offered) => offered.model === model),
   );
   return [
@@ -471,10 +474,42 @@ function allowedModels(profile: ProfileModels): readonly ProfileModelChoice[] {
   return profile.kind === "single" ? models.slice(0, 1) : models;
 }
 
-function servesProvider(account: ProfileAccountFacts, provider: string | undefined): boolean {
+/** The accounts a profile line may name, by account id, built once for each route. */
+type NamedAccounts = ReadonlyMap<string, ProfileAccountFacts>;
+
+/**
+ * Whether an account may serve a line. A line that names one account is served by that account
+ * only when naming it is the consent to spend: a pay-per-use gateway, or an account the payer
+ * policy admits only when a profile names it. A line naming a subscription (a plan or a metered
+ * sign-in) is served by any account of that provider type, in the owner's order. The saved
+ * line is not changed.
+ */
+function servesProvider(
+  account: ProfileAccountFacts,
+  provider: string | undefined,
+  named: NamedAccounts,
+): boolean {
+  if (
+    provider === undefined ||
+    provider === account.providerType ||
+    provider === account.providerId
+  )
+    return true;
+  const target = named.get(provider);
   return (
-    provider === undefined || provider === account.providerType || provider === account.providerId
+    target !== undefined &&
+    (target.payer === "plan" || target.payer === "metered") &&
+    target.providerType === account.providerType
   );
+}
+
+function namedAccounts(accounts: readonly ProfileAccountFacts[]): NamedAccounts {
+  const named = new Map<string, ProfileAccountFacts>();
+  for (const account of accounts) {
+    named.set(account.providerId, account);
+    named.set(account.ref, account);
+  }
+  return named;
 }
 
 /**
@@ -482,12 +517,23 @@ function servesProvider(account: ProfileAccountFacts, provider: string | undefin
  * returns null so the caller supplies one (the account's current model) or holds with
  * `needs-model`. Entries of an ordered profile that name no model are left out.
  */
-export function profileModelsForRoute(profile: AgentProfile): ProfileModels | null {
+export function profileModelsForRoute(
+  profile: AgentProfile,
+  typeOf?: (provider: string) => string,
+): ProfileModels | null {
   const selection = profileModelSelection(profile);
   if (selection === "inherit") return null;
-  const models = profileModels(profile).flatMap(({ model, provider }) => {
-    const name = model?.trim();
-    return name ? [{ model: name, provider }] : [];
+  const models = profileModels(profile).flatMap((line) => {
+    const name = line.model?.trim();
+    // A line no mode of its provider fits at the profile's permission level cannot run; it is
+    // passed over like a model no account offers.
+    if (
+      typeOf &&
+      line.provider &&
+      resolveProfileLineMode(profile, line, typeOf(line.provider)).kind === "cannot-run"
+    )
+      return [];
+    return name ? [{ model: name, provider: line.provider }] : [];
   });
   return { kind: selection === "exact" ? "single" : "multi", models };
 }
@@ -497,7 +543,10 @@ export function resolveSavedProfileRoute(
   profile: AgentProfile,
   input: Omit<ProfileRouteInput, "profile">,
 ): ProfileRoute {
-  const models = profileModelsForRoute(profile);
+  const typeOf = (provider: string) =>
+    input.accounts.find((account) => account.providerId === provider || account.ref === provider)
+      ?.providerType ?? provider;
+  const models = profileModelsForRoute(profile, typeOf);
   if (models === null) return hold("needs-model", [], null);
   return resolveProfileRoute({ ...input, profile: models });
 }

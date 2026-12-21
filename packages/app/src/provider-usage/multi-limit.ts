@@ -1,3 +1,4 @@
+import type { AccountOrderRowStatus, AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import { formatAmount } from "./format";
 import {
   accountForModel,
@@ -350,5 +351,151 @@ export function deriveAccountMultiLimit(
     burstNotch: null,
     tooltipTitle: account.name,
     tooltipDescription: tooltipLines.length > 0 ? tooltipLines.join("\n") : summary,
+  };
+}
+
+export type ProfileRouteNext =
+  | {
+      readonly kind: "account";
+      readonly providerId: string;
+      readonly name: string;
+      readonly detail: string;
+    }
+  | { readonly kind: "waiting"; readonly until: string | null }
+  | { readonly kind: "stays"; readonly until: string | null };
+
+export interface ProfileRouteSummary {
+  readonly activeProviderId: string;
+  readonly activeAccountName: string;
+  readonly multiLimit: AccountMultiLimit | null;
+  readonly next: ProfileRouteNext | null;
+  readonly quotaPaused: boolean;
+  /** Provider family route for the "Order ›" Settings shortcut, or null when ordering does not apply. */
+  readonly orderFamilyId: string | null;
+}
+
+function earliestOrderReset(
+  rows: readonly AccountOrderRowStatus[],
+  accounts: readonly QuotaAccount[],
+  now: number,
+  timeZone?: string,
+): string | null {
+  const times = rows
+    .map(
+      (row) =>
+        row.resetsAt ?? accounts.find((a) => a.providerId === row.providerId)?.resetsAt ?? null,
+    )
+    .filter((iso): iso is string => iso !== null && Number.isFinite(Date.parse(iso)));
+  if (times.length === 0) return null;
+  const soonest = times.reduce((min, iso) => (Date.parse(iso) < Date.parse(min) ? iso : min));
+  return formatShortMoment(soonest, now, timeZone);
+}
+
+function resolveOrderRouteNext(
+  orderStatus: AccountOrderStatus | null,
+  currentProviderId: string,
+  accounts: readonly QuotaAccount[],
+  now: number,
+  timeZone?: string,
+): { next: ProfileRouteNext; orderFamilyId: string } | null {
+  if (!orderStatus?.enabled) return null;
+  const movable = orderStatus.rows.filter((row) => row.movable);
+  const currentRow = movable.find((row) => row.providerId === currentProviderId);
+  if (!currentRow || movable.length < 2) return null;
+  if (currentRow.reason === "resets-soon") {
+    return {
+      orderFamilyId: "claude",
+      next: { kind: "stays", until: formatShortMoment(currentRow.resetsAt, now, timeZone) },
+    };
+  }
+  const destination = orderStatus.rows.find(
+    (row) => row.eligible && row.providerId !== currentProviderId,
+  );
+  const destAccount = destination
+    ? accounts.find((account) => account.providerId === destination.providerId)
+    : undefined;
+  if (destAccount) {
+    const destRunway = accountRunway(destAccount, now);
+    return {
+      orderFamilyId: "claude",
+      next: {
+        kind: "account",
+        providerId: destAccount.providerId,
+        name: destAccount.name,
+        detail: runwaySummary(destAccount, destRunway, now, timeZone),
+      },
+    };
+  }
+  const counted = movable.filter((row) => row.reason !== "route");
+  return {
+    orderFamilyId: "claude",
+    next: { kind: "waiting", until: earliestOrderReset(counted, accounts, now, timeZone) },
+  };
+}
+
+function resolveActiveMultiLimit(
+  activeAccount: QuotaAccount | null,
+  activeRunway: Runway | null,
+  now: number,
+  options: { timeZone?: string; activeModelId?: string | null },
+): AccountMultiLimit | null {
+  if (!activeAccount || !activeRunway) return null;
+  return deriveAccountMultiLimit(activeAccount, activeRunway, now, options);
+}
+
+function resolveWaitingFallback(
+  quotaPaused: boolean,
+  activeRunway: Runway | null,
+  activeAccount: QuotaAccount | null,
+  now: number,
+  timeZone?: string,
+): ProfileRouteNext | null {
+  if (!quotaPaused) return null;
+  const iso = activeRunway?.returnsAt ?? activeAccount?.resetsAt ?? null;
+  return { kind: "waiting", until: formatShortMoment(iso, now, timeZone) };
+}
+
+/**
+ * Builds the compact active route summary (`Now → Next`) displayed at the top of the Composer
+ * Profile dropdown.
+ */
+export function deriveProfileRouteSummary(input: {
+  accounts: readonly QuotaAccount[];
+  currentProviderId: string | null | undefined;
+  currentAccountName?: string | null;
+  activeModelId?: string | null;
+  orderStatus: AccountOrderStatus | null;
+  quotaPaused?: boolean;
+  now: number;
+  timeZone?: string;
+}): ProfileRouteSummary | null {
+  const { currentProviderId, accounts, orderStatus, now, timeZone } = input;
+  if (!currentProviderId) return null;
+
+  const current = accounts.find((account) => account.providerId === currentProviderId);
+  const activeAccount = current ? accountForModel(current, input.activeModelId) : null;
+  const activeRunway = activeAccount ? accountRunway(activeAccount, now) : null;
+  const multiLimit = resolveActiveMultiLimit(activeAccount, activeRunway, now, {
+    timeZone,
+    activeModelId: input.activeModelId,
+  });
+
+  const activeAccountName = activeAccount?.name ?? input.currentAccountName ?? currentProviderId;
+  const quotaPaused = Boolean(input.quotaPaused || activeRunway?.state === "out");
+
+  const orderRoute = resolveOrderRouteNext(orderStatus, currentProviderId, accounts, now, timeZone);
+  const next =
+    orderRoute?.next ??
+    resolveWaitingFallback(quotaPaused, activeRunway, activeAccount, now, timeZone);
+
+  if (!multiLimit && !next) return null;
+
+  return {
+    activeProviderId: currentProviderId,
+    activeAccountName,
+    multiLimit,
+    next,
+    quotaPaused,
+    orderFamilyId: orderRoute?.orderFamilyId ?? null,
   };
 }

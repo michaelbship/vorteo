@@ -615,6 +615,31 @@ test.each(["agent", "workspace"] as const)(
   },
 );
 
+test.each(["agent", "workspace"] as const)(
+  "an older Host without tool access support refuses a %s create without tools before sending",
+  async (kind) => {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "older-host-tool-access",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    transport.triggerOpen({ features: {} });
+    await connecting;
+    const agent = { provider: "codex", cwd: "/project", toolAccess: "none" as const };
+    const creation =
+      kind === "agent"
+        ? client.createAgent({ ...agent, initialPrompt: "Chat only" })
+        : client.createWorkspace({ source: { kind: "directory", path: "/project" }, agent });
+    // An older Host would drop toolAccess and start the agent with every tool.
+    await expect(creation).rejects.toThrow("Update the Paseo host to create agents without tools.");
+    expect(transport.sent).toEqual([]);
+  },
+);
+
 test("connection errors preserve legacy outcome flags and upstream context", () => {
   expect(
     isRequestOutcomeUnknown(
@@ -8648,6 +8673,111 @@ test("creation reconnect observation uses connection-owned subscriptions and rel
   expect(phases).toEqual(["accepted", "failed"]);
 });
 
+test.each([
+  { profileId: "planner", nodeAccess: undefined, replayed: true },
+  { profileId: "chat-only", nodeAccess: { mode: "none" }, replayed: false },
+])(
+  "checks profile Node access after reconnecting to an older Host ($profileId)",
+  async ({ profileId, nodeAccess, replayed }) => {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "profile-reconnect",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const features = { creationLifecycle: true, ownedSubscriptions: true };
+    const connect = client.connect();
+    transport.triggerOpen({ features: { ...features, agentProfileNodeAccess: true } });
+    await connect;
+
+    const intent = {
+      provider: "codex",
+      cwd: "/project",
+      profileId,
+      idempotencyKey: "reconnect-profile",
+    };
+    const creation = client.createAgent(intent);
+    let refusal: unknown;
+    const settled = creation.catch((error: unknown) => {
+      refusal = error;
+    });
+    const expectedRequest = {
+      type: "agent.create.request",
+      idempotencyKey: intent.idempotencyKey,
+      config: { profileId },
+    };
+    expect(parseSentFrame(transport.sent[0])).toMatchObject(expectedRequest);
+
+    transport.triggerClose();
+    const reconnect = client.connect();
+    transport.triggerOpen({ features });
+    await reconnect;
+    const subscription = parseSentFrame(transport.sent[0]);
+    expect(subscription).toMatchObject({
+      type: "creation.subscribe.request",
+      idempotencyKey: intent.idempotencyKey,
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "creation.subscribe.response",
+        payload: {
+          requestId: subscription.requestId,
+          subscriptionId: "creation-recovery",
+          snapshot: null,
+          error: null,
+        },
+      }),
+    );
+    await expect
+      .poll(() => refusal ?? parseSentFrame(transport.sent.at(-1)))
+      .toMatchObject({
+        type: "get_daemon_config_request",
+      });
+    const configRequest = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "get_daemon_config_response",
+        payload: {
+          requestId: configRequest.requestId,
+          config: {
+            mcp: { injectIntoAgents: false },
+            agentProfiles: [{ id: profileId, provider: "codex", name: profileId, nodeAccess }],
+          },
+        },
+      }),
+    );
+
+    await expect.poll(() => transport.sent.length).toBe(3);
+    const followup = parseSentFrame(transport.sent[2]);
+    if (followup.type === "agent.create.request") {
+      transport.triggerMessage(
+        wrapSessionMessage({
+          type: "agent.create.response",
+          payload: { requestId: followup.requestId, agent: null, error: "Provider unavailable" },
+        }),
+      );
+    }
+    await settled;
+    const release = parseSentFrame(transport.sent.at(-1));
+    expect(release).toMatchObject({
+      type: "subscription.release.request",
+      subscriptionId: "creation-recovery",
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "subscription.release.response",
+        payload: { requestId: release.requestId, subscriptionId: "creation-recovery" },
+      }),
+    );
+    const createRequests = transport.sent
+      .map(parseSentFrame)
+      .filter((request) => request.type === "agent.create.request");
+    expect(createRequests).toMatchObject(replayed ? [expectedRequest] : []);
+  },
+);
+
 test("uploadFile started while connecting waits for the connection and uploads", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({
@@ -8967,6 +9097,65 @@ test.each([
   },
 );
 
+test("routed profile switches require the Host routing capability", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "profile-switch-route",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { agentProfileSwitch: true } });
+  await connected;
+  const pending = client.switchAgentProfile("thread", {
+    provider: "codex",
+    profileId: "planner",
+    routeProfile: true,
+  });
+  void pending.catch(() => {});
+  expect(mock.sent).toEqual([]);
+  await expect(pending).rejects.toBeInstanceOf(Error);
+});
+
+test("a capable Host receives both profile-routing fields on a switch", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "profile-switch-route-send",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { agentProfileSwitch: true, agentProfileSwitchRoute: true } });
+  await connected;
+
+  const target = {
+    provider: "codex",
+    profileId: "planner",
+    routeProfile: true,
+    accountChosenByOwner: true,
+  } as const;
+  const pending = client.switchAgentProfile("thread", target);
+  const { message } = JSON.parse(assertStr(mock.sent[0]));
+  expect(message).toMatchObject({
+    type: "agent.profile.switch.request",
+    agentId: "thread",
+    ...target,
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.profile.switch.response",
+      payload: { requestId: message.requestId, agentId: "thread", accepted: true, error: null },
+    }),
+  );
+  await expect(pending).resolves.toBeUndefined();
+});
+
 test.each(["legacy", "preview", "refused", "legacy-refused"] as const)(
   "profile switch replies retain optional results (%s)",
   async (kind) => {
@@ -9073,6 +9262,46 @@ test("schedule quota policies never reach a policy-unaware host", async () => {
       client.scheduleUpdate({ id: "schedule", newAgentConfig: { quotaPolicy } }),
     ).rejects.toThrow("Update the host");
   }
+  expect(mock.sent).toEqual([]);
+});
+
+test("a schedule's saved profile never reaches a Host without schedule profiles, even after a reconnect", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "schedule-profile-test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const profiled = {
+    prompt: "Planned work",
+    cadence: { type: "cron" as const, expression: "0 * * * *" },
+    target: {
+      type: "new-agent" as const,
+      config: { provider: "claude", cwd: "/tmp/work", profileId: "shared-profile/claude/planner" },
+    },
+  };
+  let connected = client.connect();
+  mock.triggerOpen({ features: { scheduleProfileId: true } });
+  await connected;
+  const first = client.scheduleCreate(profiled).then(
+    () => "created",
+    () => "refused",
+  );
+  expect(JSON.parse(assertStr(mock.sent[0])).message.target.config.profileId).toBe(
+    "shared-profile/claude/planner",
+  );
+  // The connection drops before an answer: the request fails and is never sent again.
+  mock.triggerClose();
+  expect(await first).toBe("refused");
+  connected = client.connect();
+  // While reconnecting, the next Host's capabilities are unknown.
+  await expect(client.scheduleCreate(profiled)).rejects.toThrow("Update the host");
+  mock.triggerOpen();
+  await connected;
+  await expect(client.scheduleCreate(profiled)).rejects.toThrow("Update the host");
   expect(mock.sent).toEqual([]);
 });
 

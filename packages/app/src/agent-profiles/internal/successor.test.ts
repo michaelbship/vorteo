@@ -35,6 +35,7 @@ function client() {
       ],
     }),
     fetchAgent: vi.fn().mockResolvedValue({ agent: source }),
+    getDaemonConfig: vi.fn().mockResolvedValue({ config: { agentProfiles: [profile] } }) as never,
     createAgent: vi.fn().mockResolvedValue({ id: "successor" }),
   };
 }
@@ -127,6 +128,9 @@ it("cross-environment handoff uses the reviewed destination workspace instead of
       emptyProjects: [],
       pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
     })),
+    getDaemonConfig: vi.fn(async () => ({
+      config: { agentProfiles: [profile] },
+    })) as never,
     createAgent: vi.fn(async () => ({
       ...source,
       id: "destination-successor",

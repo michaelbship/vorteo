@@ -1,9 +1,9 @@
 import { expect, it } from "vitest";
 import { bestChoice, rankedRows } from "./best-account";
-import { deriveAccountMultiLimit } from "./multi-limit";
+import { deriveProfileRouteSummary } from "./multi-limit";
 import { quotaReading } from "./quota-reading";
 import { accountRunway } from "./runway";
-import { accountForModel, attentionCount, quotaAccounts, quotaFreshness } from "./global-quota";
+import { attentionCount, quotaAccounts, quotaFreshness } from "./global-quota";
 import { quotaCellLayout, quotaCellSeries } from "./quota-timeline";
 import type { ProviderUsage, ProviderUsageView } from "./types";
 
@@ -156,17 +156,21 @@ it("uses the Claude account fallback for the lane but each model’s own limits 
   ]);
   const accounts = quotaAccounts(usage, now);
   const account = accounts[0]!;
-  function reading(activeModelId: string) {
-    const forModel = accountForModel(account, activeModelId);
-    return deriveAccountMultiLimit(forModel, accountRunway(forModel, now), now, { activeModelId });
-  }
+  const route = (activeModelId: string) =>
+    deriveProfileRouteSummary({
+      accounts,
+      currentProviderId: id,
+      activeModelId,
+      orderStatus: null,
+      now,
+    });
   expect(quotaReading(usage, id, now).remaining).toBe(65);
   expect(accountRunway(account, now).state).toBe("capacity");
   expect(account.remaining).toBe(65);
   expect(account.windows.map((row) => row.remaining)).toEqual([0, 65]);
-  expect(reading("claude-fable").kind).toBe("out");
-  expect(reading("claude-opus").quietText).toBe("65% left");
-  expect(reading("claude-sonnet").kind).toBe("unknown");
+  expect(route("claude-fable")?.multiLimit?.kind).toBe("out");
+  expect(route("claude-opus")?.multiLimit?.kind).toBe("quiet");
+  expect(route("claude-sonnet")?.multiLimit?.kind).toBe("unknown");
 });
 
 it("draws every window separately and marks the one that limits work", () => {

@@ -41,8 +41,14 @@ vi.mock("@/attachments/service", () => ({
   garbageCollectAttachments: async () => undefined,
 }));
 
+function useFixtureProfile(initialId: string | undefined) {
+  const [selectedProfileId, setSelectedProfileId] = React.useState(initialId);
+  return { selectedProfileId, clearProfileFromUser: () => setSelectedProfileId(undefined) };
+}
+
 vi.mock("@/hooks/use-agent-form-state", () => ({
-  useAgentFormState: () => ({
+  useAgentFormState: (input: { initialValues?: { profileId?: string } }) => ({
+    ...useFixtureProfile(input.initialValues?.profileId),
     selectedServerId: "host-1",
     selectedProvider: "codex",
     setProviderFromUser: () => undefined,
@@ -154,6 +160,40 @@ describe("useAgentInputDraft live contract", () => {
       createModalDraft: null,
       attachmentFocusRequestByDraftKey: {},
     });
+  });
+
+  it("clears the saved profile when a feature is edited manually", async () => {
+    const result: { draft?: ReturnType<typeof useAgentInputDraft> } = {};
+    function Probe() {
+      result.draft = useAgentInputDraft({
+        draftKey: "draft:feature-edit",
+        composer: {
+          initialServerId: "host-1",
+          initialValues: { profileId: "planner" },
+          isVisible: true,
+          lockedWorkingDir: "/repo",
+        },
+      });
+      return null;
+    }
+    const container = document.getElementById("root");
+    if (!container) throw new Error("Missing root container");
+    const root = createTestRoot(container);
+    const queryClient = new QueryClient();
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <Probe />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(result.draft?.composerState?.selectedProfileId).toBe("planner");
+    const setFeature = result.draft?.composerState?.agentControls.onSetFeature;
+    if (!setFeature) throw new Error("Missing draft feature control");
+    await act(async () => setFeature("fast", true));
+    expect(result.draft?.composerState?.selectedProfileId).toBeUndefined();
+    expect(result.draft?.composerState?.effectiveModelId).toBe("gpt-5.4");
   });
 
   it("hydrates persisted text and attachments and returns draft-mode composer state for a caller-provided key", async () => {

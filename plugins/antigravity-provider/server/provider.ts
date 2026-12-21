@@ -9,7 +9,11 @@ import type {
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import { mapToolCall } from "./tool-calls.js";
-import { createAntigravityAccountSupport, withIsolatedAccountQueue } from "./accounts.js";
+import {
+  createAntigravityAccountSupport,
+  ensureAntigravityAccountSkills,
+  withIsolatedAccountQueue,
+} from "./accounts.js";
 import { stripAcpSubcommand, type AntigravityUsage } from "./usage.js";
 
 const legacySession = z.object({
@@ -407,6 +411,9 @@ export function createAntigravityProvider(usage?: AntigravityUsage): ProviderReg
     async connect(request) {
       if (!request.launch) return provider.connect(request);
       const launch = withIsolatedAccountQueue(request.launch);
+      if (launch.env.HOME) {
+        await ensureAntigravityAccountSkills(launch.env.HOME).catch(() => {});
+      }
       usage?.remember(launch);
       return provider.connect({ ...request, launch });
     },
