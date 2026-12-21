@@ -10,6 +10,7 @@ import type { ListRenderItem } from "react-native";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
+import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
 import { FlatList } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
@@ -25,13 +26,14 @@ import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-mode
 import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
 import { SidebarFocusProvider } from "@/sidebar-focus/context";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
-import { useFolderSetup } from "../state/use-folder-setup";
+import { useFolderSetupInFlight } from "../state/use-folder-setup";
 import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { presentFolderSidebar, useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRow } from "./folder-row";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
 import { FolderThreadLine } from "./folder-thread-line";
 import { useFolderTreeDrop } from "./folder-tree-drop";
+import { archiveAwareToasts } from "./toast-wait";
 import { useFolderFocus, type FolderFocus } from "./use-folder-focus";
 
 type SidebarRow = FolderViewRow<FolderSidebarThread>;
@@ -140,6 +142,7 @@ function FolderSidebarRows({
     ({ item }: DraggableRenderItemInfo<SidebarRow>) => renderRow(item),
     [renderRow],
   );
+  const reach = useSidebarListReachReporter();
   const newButton = renderNewButton?.(null) ?? null;
   // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
   const breadcrumb =
@@ -181,6 +184,8 @@ function FolderSidebarRows({
       renderItem={renderItem}
       keyExtractor={rowKey}
       ListHeaderComponent={header}
+      onLayout={reach.onLayout}
+      onContentSizeChange={reach.onContentSizeChange}
     />
   );
 }
@@ -191,7 +196,7 @@ export function FolderSidebarList({
   listTopComponent,
   onBeforeNavigate,
 }: FolderSidebarListProps) {
-  const setupInFlight = useFolderSetup({ structure: "folders" });
+  const setupInFlight = useFolderSetupInFlight();
   const sidebar = useFolderSidebar({ workspaceEntries });
   useRevealOnOpen({ tree: sidebar.tree, treeState: sidebar.treeState, setupInFlight });
   const focus = useFolderFocus({
@@ -207,7 +212,7 @@ export function FolderSidebarList({
     topFolderId: focus.folder?.folder.id ?? null,
     actions: sidebar.actions,
     baseLevel: focus.levelOffset,
-    onRefused: (words) => toast.error(words),
+    onRefused: (words) => archiveAwareToasts(toast).error(words),
   });
   const controls = useFolderRequestControls({
     treeState: sidebar.treeState,

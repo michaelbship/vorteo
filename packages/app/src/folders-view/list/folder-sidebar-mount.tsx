@@ -1,5 +1,9 @@
 import { useMemo, type ReactNode } from "react";
+import { StyleSheet } from "react-native-unistyles";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
+import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import { ScrollView } from "@/components/ui/scroll-view";
+import { isWeb } from "@/constants/platform";
 import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
 import { createDemoScenario, DEMO_SERVER_ID } from "@/demo/scenario";
@@ -21,7 +25,7 @@ import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
 import { demoFolderSetupInput, demoFolderView } from "../state/demo-setup";
 import { toFolderSidebarThreads } from "../state/folder-view-threads";
-import { useFolderSetupInFlight } from "../state/use-folder-setup";
+import { useFolderSetup } from "../state/use-folder-setup";
 import { useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRail } from "./folder-rail";
 import { useCloseFolderRequestsUnless } from "./folder-requests";
@@ -78,12 +82,14 @@ export function FolderSidebarSwitch({
           onBeforeNavigate={onBeforeNavigate}
         />
       ) : (
-        <FolderSidebarList
-          workspaceEntries={workspaceEntries}
-          projectNames={projectNames}
-          listTopComponent={listTopComponent}
-          onBeforeNavigate={onBeforeNavigate}
-        />
+        <ScrollOnWeb>
+          <FolderSidebarList
+            workspaceEntries={workspaceEntries}
+            projectNames={projectNames}
+            listTopComponent={listTopComponent}
+            onBeforeNavigate={onBeforeNavigate}
+          />
+        </ScrollOnWeb>
       ),
     [demo, listTopComponent, onBeforeNavigate, projectNames, projects, workspaceEntries],
   );
@@ -148,11 +154,33 @@ function DirectoryList({
     [onBeforeNavigate],
   );
   return (
-    <>
+    <SidebarScroll>
       {listTopComponent}
       <ByDirectoryList serverIds={serverIds} renderThread={renderThread} />
-    </>
+    </SidebarScroll>
   );
+}
+
+/**
+ * A list that scrolls inside the sidebar and tells the footer when it runs under it, as today's
+ * list does. By directory's rows are plain views, so it always needs one.
+ */
+function SidebarScroll({ children }: { children: ReactNode }) {
+  const reach = useSidebarListReachReporter();
+  return (
+    <ScrollView
+      style={styles.scroll}
+      onLayout={reach.onLayout}
+      onContentSizeChange={reach.onContentSizeChange}
+    >
+      {children}
+    </ScrollView>
+  );
+}
+
+/** The web folder list's drop rows are plain views; native draws a scrolling list of its own. */
+function ScrollOnWeb({ children }: { children: ReactNode }) {
+  return isWeb ? <SidebarScroll>{children}</SidebarScroll> : children;
 }
 
 function DirectoryThread({
@@ -312,7 +340,9 @@ function MountedFolderDialogs({
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
 }) {
   const sidebar = useFolderSidebar({ workspaceEntries });
-  const setupInFlight = useFolderSetupInFlight();
+  // The one set-up for the folder sidebar. This host is drawn whenever the folder sidebar is, so
+  // set-up runs whether the sidebar is collapsed to its rail, in By directory or open.
+  const setupInFlight = useFolderSetup({ structure: "folders" });
   return useFolderDialogHost({
     treeState: sidebar.treeState,
     tree: sidebar.tree,
@@ -321,3 +351,7 @@ function MountedFolderDialogs({
     setupInFlight,
   });
 }
+
+const styles = StyleSheet.create({
+  scroll: { flex: 1, minHeight: 0 },
+});
