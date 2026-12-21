@@ -150,3 +150,22 @@ it("the queue's answer is a move into synced, and a waiter ends when the Host ch
   useSidebarSyncStatus.setState({ serverId: "host-b" });
   expect(await orphan.acknowledged).toBe(false);
 });
+
+it("only a folder made here and not yet sent holds a filing", () => {
+  const queue: { listener: ((event: QueueEvent) => void) | null } = { listener: null };
+  const creations = createFolderCreations(
+    (listener) => {
+      queue.listener = listener;
+      return () => {
+        queue.listener = null;
+      };
+    },
+    () => true,
+  );
+  expect(creations.holds("shed")).toBe(false);
+  creations.noteCreated("shed");
+  expect(creations.holds("shed")).toBe(true);
+  expect(creations.holds("kitchen")).toBe(false);
+  queue.listener?.("synced");
+  expect(creations.holds("shed")).toBe(false);
+});
