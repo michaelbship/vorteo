@@ -232,16 +232,22 @@ function DemoFolderSidebar({
   const serverInfo = useSessionStore((state) => state.sessions[DEMO_SERVER_ID]?.serverInfo);
   const agents = useSessionStore((state) => state.sessions[DEMO_SERVER_ID]?.agents);
   const projectsRoot = advertisedProjectsRoot(serverInfo);
-  const order = useMemo(() => projects.map((project) => project.viewKey), [projects]);
+  // Each Space today's (possibly filtered) list shows, with its Project's place there.
+  const spaceRank = useMemo(() => {
+    const rank = new Map<string, number>();
+    projects.forEach((project, index) => {
+      for (const placement of project.workspaces) rank.set(placement.workspaceId, index);
+    });
+    return rank;
+  }, [projects]);
   const input = useMemo(() => {
     const scenario = createDemoScenario();
     return demoFolderSetupInput({
       projects: scenario.projects,
       workspaces: scenario.workspaces,
       projectsRoot,
-      order,
     });
-  }, [order, projectsRoot]);
+  }, [projectsRoot]);
   const pending = usePendingArchiveAgentIds(DEMO_SERVER_ID);
   const threads = useMemo(
     () =>
@@ -257,10 +263,10 @@ function DemoFolderSidebar({
   const view = useMemo(
     () =>
       demoFolderView(input, {
-        projects: new Set(order),
+        spaceRank,
         spacesWithThreads: new Set(threads.flatMap(({ spaceId }) => (spaceId ? [spaceId] : []))),
       }),
-    [input, order, threads],
+    [input, spaceRank, threads],
   );
   return (
     <FolderSidebarListForDemo
