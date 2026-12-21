@@ -231,15 +231,26 @@ function SetPlaceHost({
   );
 }
 
-/** Folders the Host kept from the last tidy, shown inside that tidy's toast while it is open. */
-/** What the Host's answer to the last tidy showed, drawn inside that tidy's toast while it is open. */
-export const useTidyKept = create<{ at: string | null; kept: number; namesFailed: boolean }>(
-  () => ({ at: null, kept: 0, namesFailed: false }),
-);
+/**
+ * What the Host's answer to the last tidy showed, drawn inside that tidy's toast while it is open.
+ * `shown` names the tidy whose toast is on screen now; another toast may replace it at any time.
+ */
+export const useTidyKept = create<{
+  at: string | null;
+  kept: number;
+  namesFailed: boolean;
+  shown: string | null;
+}>(() => ({ at: null, kept: 0, namesFailed: false, shown: null }));
 
 export function TidyDoneToast({ at, onUndo }: { at: string; onUndo: () => void }) {
   const kept = useTidyKept((state) => (state.at === at ? state.kept : 0));
   const namesFailed = useTidyKept((state) => state.at === at && state.namesFailed);
+  useEffect(() => {
+    useTidyKept.setState({ shown: at });
+    return () => {
+      if (useTidyKept.getState().shown === at) useTidyKept.setState({ shown: null });
+    };
+  }, [at]);
   const detail = tidyReportLines(kept, namesFailed);
   return <UndoToast message={TIDY_DONE} detail={detail} onUndo={onUndo} />;
 }
