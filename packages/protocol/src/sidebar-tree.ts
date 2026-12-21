@@ -2,6 +2,7 @@ import { getThreadFolderLabel } from "./agent-labels.js";
 import {
   SIDEBAR_ROOT_CONTAINER,
   SidebarFolderPatchError,
+  parseSidebarThreadEntry,
   sidebarFolderEntry,
 } from "./sidebar-folders.js";
 import {
@@ -185,14 +186,14 @@ function containerKey(folderId: string | null): string {
 }
 
 const FOLDER_ENTRY_PREFIX = "folder:";
-const THREAD_ENTRY_PREFIX = "thread:";
 
 function folderOfEntry(entry: string): string | null {
   return entry.startsWith(FOLDER_ENTRY_PREFIX) ? entry.slice(FOLDER_ENTRY_PREFIX.length) : null;
 }
 
+/** Only a well-formed `thread:<serverId>:<threadId>` is a thread entry (settled point 9). */
 function isThreadEntry(entry: string): boolean {
-  return entry.startsWith(THREAD_ENTRY_PREFIX);
+  return parseSidebarThreadEntry(entry) !== null;
 }
 
 /** A folder id the set-up derives from a workspace or a project. */
@@ -202,12 +203,14 @@ export function isDerivedTreeFolderId(folderId: string): boolean {
 
 /**
  * True when applying the patch's set-ups to this state would write one. Only the stored markers
- * decide, never the patch's own `treeSetup` edits.
+ * and the ids already applied decide, never the patch's own `treeSetup` edits.
  */
 export function sidebarPatchRunsTreeSetup(
   state: SidebarState | null,
   patch: SidebarStatePatch,
 ): boolean {
+  const repeated = patch.editId !== undefined && state?.appliedEdits?.includes(patch.editId);
+  if (repeated) return false;
   return Object.keys(patch.createIfAbsent ?? {}).some(
     (serverId) => !has(state?.treeSetup, serverId),
   );
@@ -241,20 +244,26 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** An empty record or list says nothing, so it neither makes a patch structural nor mixed. */
-function isPresent(value: unknown): boolean {
+/** Lists that travel on a patch only; empty, they say nothing. */
+const PATCH_ONLY_LISTS = new Set(["restoreFolders", "dropEntries"]);
+
+/**
+ * Whether a patch key says anything. An empty record says nothing, nor does an empty patch-only
+ * list. An empty list of today's sidebar is a clear, and so it counts.
+ */
+function saysSomething(key: string, value: unknown): boolean {
   if (value === undefined) return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (value !== null && typeof value === "object") return Object.keys(value).length > 0;
+  if (Array.isArray(value)) return value.length > 0 || !PATCH_ONLY_LISTS.has(key);
+  if (isRecordValue(value)) return Object.keys(value).length > 0;
   return true;
 }
 
 function structuralKindsOf(patch: SidebarStatePatch): SidebarStructuralKind[] {
   const kinds = new Set<SidebarStructuralKind>();
   const restored = new Set(patch.restoreFolders);
-  if (isPresent(patch.createIfAbsent)) kinds.add("set-up");
-  if (isPresent(patch.restoreFolders)) kinds.add("restore");
-  if (isPresent(patch.removeExpecting)) kinds.add("remove");
+  if (saysSomething("createIfAbsent", patch.createIfAbsent)) kinds.add("set-up");
+  if (saysSomething("restoreFolders", patch.restoreFolders)) kinds.add("restore");
+  if (saysSomething("removeExpecting", patch.removeExpecting)) kinds.add("remove");
   for (const [id, record] of Object.entries(patch.treeFolders ?? {})) {
     if (record === null) kinds.add("remove");
     else kinds.add(restored.has(id) ? "restore" : "create");
@@ -264,18 +273,13 @@ function structuralKindsOf(patch: SidebarStatePatch): SidebarStructuralKind[] {
   return KIND_ORDER.filter((kind) => kinds.has(kind));
 }
 
-/** Whether a patch holds any structural kind, mixed or not. */
-export function isStructuralSidebarPatch(patch: SidebarStatePatch): boolean {
-  return structuralKindsOf(patch).length > 0;
-}
-
 /** The keys beside a structural kind that make the patch mixed (settled point 1). */
 function keysBesideKind(patch: SidebarStatePatch, kind: SidebarStructuralKind): string[] {
   const allowed = new Set([...ALWAYS_ALLOWED_KEYS, ...STRUCTURAL_KIND_KEYS[kind]]);
   const restored = new Set(patch.restoreFolders);
   const other: string[] = [];
   for (const [key, value] of Object.entries(patch)) {
-    if (!isPresent(value) || allowed.has(key)) continue;
+    if (!saysSomething(key, value) || allowed.has(key)) continue;
     const restoredOnly =
       kind === "restore" &&
       RESTORED_FOLDER_RECORDS.has(key) &&
@@ -327,9 +331,12 @@ interface TreeWork {
   setups: NonNullable<SidebarState["treeSetup"]>;
 }
 
+/** A stored loop is cut before any edit runs, so no removal walks it (I1). */
 function startTreeWork(state: SidebarState): TreeWork {
+  const folders = { ...state.treeFolders };
+  settleParents(folders);
   return {
-    folders: { ...state.treeFolders },
+    folders,
     order: { ...state.treeOrder },
     forward: { ...state.folderForward },
     pinned: { ...state.treePinned },
@@ -346,17 +353,28 @@ function isUsed(record: object): boolean {
 
 function finishTreeWork(state: SidebarState, work: TreeWork): SidebarState {
   keepTreeInvariants(work);
-  // Records a state never had stay absent until used, so it is stored exactly as before.
+  // Records a state never had stay absent until used, so it is stored exactly as before. A tree
+  // appears only when something is in it: an empty tree would turn the earlier sidebar's
+  // forwards off (`threadsShowInTree`).
+  const tree =
+    hasTree(state) ||
+    isUsed(work.folders) ||
+    isUsed(work.order) ||
+    isUsed(work.collapsed) ||
+    isUsed(work.pinned);
   const archived = state.treeArchived !== undefined || isUsed(work.archived);
   const forward = state.folderForward !== undefined || isUsed(work.forward);
   const places = state.folderPlaces !== undefined || isUsed(work.places);
   const setups = state.treeSetup !== undefined || isUsed(work.setups);
-  return settleSharedFolderRecords({
-    ...state,
+  const treeRecords = {
     treeFolders: work.folders,
     treeOrder: work.order,
     treeCollapsed: work.collapsed,
     treePinned: work.pinned,
+  };
+  return settleSharedFolderRecords({
+    ...state,
+    ...(tree ? treeRecords : {}),
     ...(archived ? { treeArchived: work.archived } : {}),
     ...(forward ? { folderForward: work.forward } : {}),
     ...(places ? { folderPlaces: work.places } : {}),
@@ -458,8 +476,28 @@ function applyCreates(
   records: TreeFolders,
   hints: Readonly<Record<string, string[]>>,
 ): void {
+  const refused = new Set<string>();
   for (const id of parentsFirst(records))
-    if (!isTaken(work, id)) placeNewFolder(work, records[id]!, hints);
+    if (!isTaken(work, id)) placeInBatch({ work, folder: records[id]!, hints, refused });
+}
+
+/**
+ * Places one folder of a batch. A folder whose planned parent in the same batch was not placed
+ * for lack of room is not placed either, rather than land at the top.
+ */
+function placeInBatch(input: {
+  work: TreeWork;
+  folder: SidebarTreeFolder;
+  hints: Readonly<Record<string, string[]>>;
+  refused: Set<string>;
+}): boolean {
+  const { work, folder, hints, refused } = input;
+  const parentRefused = folder.parentId !== null && refused.has(folder.parentId);
+  if (parentRefused || !placeNewFolder(work, folder, hints)) {
+    refused.add(folder.id);
+    return false;
+  }
+  return true;
 }
 
 function setCarried<T>(
@@ -486,11 +524,12 @@ function applyRestores(
   const records: TreeFolders = {};
   for (const [id, record] of Object.entries(patch.treeFolders ?? {}))
     if (record !== null && named.has(id)) records[id] = record;
+  const refused = new Set<string>();
   for (const id of parentsFirst(records)) {
     if (has(work.folders, id) || !has(work.forward, id)) continue;
     const forward = work.forward[id]!;
     delete work.forward[id];
-    if (!placeNewFolder(work, records[id]!, hints)) {
+    if (!placeInBatch({ work, folder: records[id]!, hints, refused })) {
       work.forward[id] = forward;
       continue;
     }
@@ -524,7 +563,15 @@ function removeFolder(work: TreeWork, id: string, expected: ReadonlySet<string> 
   const parentContainer = containerKey(folder.parentId);
   const siblings = listOf(work, parentContainer);
   const placed = new Set(siblings);
-  const moving = own.filter((moved) => !placed.has(moved));
+  // What moves up: the folder's own thread entries and child folders, the listed ones in their
+  // order and any unlisted child after them; nothing else it lists counts against the limit.
+  const childEntries = children.map(sidebarFolderEntry);
+  const listedChildren = new Set(own.filter((listed) => childEntries.includes(listed)));
+  const contents = [
+    ...own.filter((listed) => isThreadEntry(listed) || listedChildren.has(listed)),
+    ...childEntries.filter((child) => !listedChildren.has(child)),
+  ];
+  const moving = contents.filter((moved) => !placed.has(moved));
   const index = siblings.indexOf(entry);
   const lifted =
     index < 0
@@ -581,6 +628,11 @@ function moveFolder(
   insertEntry(work, container, entry, hintFor(hints, container, entry));
 }
 
+/**
+ * Moves run one after another in folder id order, each against the tree the one before left, so
+ * a move that would loop only because of a later move in the same patch is refused. A sender
+ * that needs both sends them as two patches.
+ */
 function applyMoves(
   work: TreeWork,
   edits: Record<string, SidebarTreeFolderEdit>,
@@ -606,9 +658,12 @@ function applyOneSetup(
 ): void {
   const planned = { ...hints, ...setup.treeOrder };
   const created: string[] = [];
-  for (const id of parentsFirst(setup.treeFolders))
-    if (!isTaken(work, id) && placeNewFolder(work, setup.treeFolders[id]!, planned))
+  const refused = new Set<string>();
+  for (const id of parentsFirst(setup.treeFolders)) {
+    const folder = setup.treeFolders[id]!;
+    if (!isTaken(work, id) && placeInBatch({ work, folder, hints: planned, refused }))
       created.push(id);
+  }
   for (const id of created) {
     if (has(setup.treePinned, id)) work.pinned[id] = setup.treePinned![id]!;
     if (has(setup.folderPlaces, id) && !has(work.places, id))
@@ -675,11 +730,15 @@ function isLiveContainer(work: TreeWork, container: string): boolean {
   return folderId !== null && has(work.folders, folderId);
 }
 
-/** Thread entries named in more than one sent list; neither list moves them (settled point 11). */
-function threadsNamedTwice(lists: Record<string, string[]>): Set<string> {
+/**
+ * Thread entries named in more than one list a patch sent for a live container; none of those
+ * lists moves them (settled point 11). A list for a container that is not live is ignored whole.
+ */
+function threadsNamedTwice(work: TreeWork, lists: Record<string, string[]>): Set<string> {
   const seen = new Set<string>();
   const twice = new Set<string>();
-  for (const entries of Object.values(lists))
+  const live = Object.entries(lists).filter(([container]) => isLiveContainer(work, container));
+  for (const [, entries] of live)
     for (const entry of new Set(entries.filter(isThreadEntry))) {
       if (seen.has(entry)) twice.add(entry);
       seen.add(entry);
@@ -695,13 +754,14 @@ function threadsNamedTwice(lists: Record<string, string[]>): Set<string> {
  * would pass the limit.
  */
 function arrangeLists(work: TreeWork, lists: Record<string, string[]>): void {
-  const twice = threadsNamedTwice(lists);
+  const twice = threadsNamedTwice(work, lists);
   for (const [container, entries] of Object.entries(lists)) {
     if (!isLiveContainer(work, container)) continue;
-    const unique = [...new Set(entries)];
-    const wanted = unique.filter((entry) => belongsInList({ work, container, twice, entry }));
-    const mentioned = new Set(wanted);
     const saved = listOf(work, container);
+    const unique = [...new Set(entries)];
+    const here = new Set(saved);
+    const wanted = unique.filter((entry) => belongsInList({ work, container, twice, here, entry }));
+    const mentioned = new Set(wanted);
     const arranged = [...wanted, ...saved.filter((entry) => !mentioned.has(entry))];
     if (arranged.length > SIDEBAR_ORDER_LIMIT) continue;
     const arriving = new Set(
@@ -714,15 +774,19 @@ function arrangeLists(work: TreeWork, lists: Record<string, string[]>): void {
   }
 }
 
-/** Whether a sent list may place this entry: see `arrangeLists`. */
+/**
+ * Whether a sent list may place this entry: see `arrangeLists`. A thread named twice is not
+ * moved, but its own list may still arrange it where it already is.
+ */
 function belongsInList(input: {
   work: TreeWork;
   container: string;
   twice: ReadonlySet<string>;
+  here: ReadonlySet<string>;
   entry: string;
 }): boolean {
-  const { work, container, twice, entry } = input;
-  if (isThreadEntry(entry)) return !twice.has(entry);
+  const { work, container, twice, here, entry } = input;
+  if (isThreadEntry(entry)) return !twice.has(entry) || here.has(entry);
   const folderId = folderOfEntry(entry);
   if (folderId === null || !has(work.folders, folderId)) return false;
   return containerKey(work.folders[folderId]!.parentId) === container;
@@ -762,7 +826,9 @@ export function applyOrdinaryTreeEdits(input: {
 }): SidebarState {
   const { state, patch } = input;
   const touchesTree =
-    isPresent(patch.treeOrder) || isPresent(patch.dropEntries) || isPresent(patch.treeFolderEdits);
+    saysSomething("treeOrder", patch.treeOrder) ||
+    saysSomething("dropEntries", patch.dropEntries) ||
+    saysSomething("treeFolderEdits", patch.treeFolderEdits);
   if (!hasTree(state) && !touchesTree) return settleSharedFolderRecords(state);
   const work = startTreeWork(state);
   renameFolders(work, patch.treeFolderEdits ?? {});

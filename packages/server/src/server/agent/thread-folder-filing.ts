@@ -8,7 +8,11 @@ import {
   type SidebarStateChange,
   type SidebarStatePatch,
 } from "@getpaseo/protocol/sidebar-state";
-import { isDerivedTreeFolderId, isStructuralSidebarPatch } from "@getpaseo/protocol/sidebar-tree";
+import {
+  classifySidebarPatch,
+  isDerivedTreeFolderId,
+  type SidebarStructuralKind,
+} from "@getpaseo/protocol/sidebar-tree";
 import { assertNoReservedLabels, isOwnerAppClient } from "./lead-launch/fence.js";
 
 /*
@@ -168,36 +172,54 @@ export function assertMayWriteFolderLabel(
  */
 const HOST_ONLY_SIDEBAR_KEYS = ["folderForward", "appliedEdits"] as const;
 
+/** Structural kinds only the owner's app, as the owner, may send (row F12). */
+const OWNER_ONLY_STRUCTURAL_KINDS: ReadonlySet<SidebarStructuralKind> = new Set([
+  "set-up",
+  "restore",
+]);
+
 /**
  * Rows F12 and F15: what of a client's sidebar change the Host takes. Host-only keys are dropped
  * from every change, owner-only keys from a change the owner's app did not send as the owner.
- * The rest applies.
+ * The rest applies. A patch is judged as the client sent it: a mixed structural patch, or one
+ * without an `editId`, is refused whole here with `SidebarStructuralPatchError`, and a structural
+ * patch from anyone but the owner keeps its kind or goes whole.
  */
 export function admitSidebarChange(
   change: SidebarStateChange,
   sender: { ownerApp: boolean },
 ): SidebarStateChange {
+  if (change.type === "initialize")
+    return { type: "initialize", state: admittedBody(change.state, sender) };
+  const sent = withoutKeys(change.patch, HOST_ONLY_SIDEBAR_KEYS);
+  const structural = classifySidebarPatch(sent);
+  if (!structural || sender.ownerApp)
+    return { type: "patch", patch: admittedBody(change.patch, sender) };
+  return { type: "patch", patch: admittedStructural(sent, structural.kind) };
+}
+
+function admittedBody(body: SidebarStatePatch, sender: { ownerApp: boolean }): SidebarStatePatch {
   const dropped: readonly string[] = sender.ownerApp
     ? HOST_ONLY_SIDEBAR_KEYS
     : [...HOST_ONLY_SIDEBAR_KEYS, ...OWNER_ONLY_SIDEBAR_KEYS];
-  function admitted(body: SidebarStatePatch): SidebarStatePatch {
-    const kept = withoutKeys(body, dropped);
-    return withoutOrphanedHint(body, sender.ownerApp ? kept : withoutDerivedFolderRecords(kept));
-  }
-  return change.type === "initialize"
-    ? { type: "initialize", state: admitted(change.state) }
-    : { type: "patch", patch: admitted(change.patch) };
+  const kept = withoutKeys(body, dropped);
+  return sender.ownerApp ? kept : withoutDerivedFolderRecords(kept);
 }
 
 /**
- * A structural patch's `treeOrder` is only a position hint. When the owner check took every
- * structural key, the hint goes too, so it can never act as an arrangement of saved order.
+ * A structural patch from anyone but the owner's app, as the owner. An owner-only kind goes
+ * whole, with its position hint and everything it carried, so it never becomes another kind, a
+ * refusal or an arrangement. A create loses its records at derived ids (F17) and goes whole when
+ * none is left. Removals and moves are anyone's.
  */
-function withoutOrphanedHint(sent: SidebarStatePatch, kept: SidebarStatePatch): SidebarStatePatch {
-  if (!kept.treeOrder || !isStructuralSidebarPatch(sent) || isStructuralSidebarPatch(kept))
-    return kept;
-  const { treeOrder: _hint, ...rest } = kept;
-  return rest;
+function admittedStructural(
+  sent: SidebarStatePatch,
+  kind: SidebarStructuralKind,
+): SidebarStatePatch {
+  if (OWNER_ONLY_STRUCTURAL_KINDS.has(kind)) return {};
+  if (kind !== "create") return sent;
+  const kept = withoutDerivedFolderRecords(sent);
+  return Object.keys(kept.treeFolders ?? {}).length > 0 ? kept : {};
 }
 
 /**

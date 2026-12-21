@@ -698,20 +698,25 @@ so a client sends them only when the capability is advertised.
 - `editId`: a string of 1 to 200 characters naming one structural patch.
 - `dropEntries`: `thread:` entries whose saved position is deleted from every `treeOrder` list.
 - `appliedEdits`: the Host's record of the last 256 structural patch ids it applied, oldest
-  first. The Host drops it from every client change, the owner's included, and
-  `applySidebarStatePatch` never takes it from a patch.
+  first. The Host drops it, and `folderForward`, from every client change, the owner's
+  included, and `applySidebarStatePatch` never takes either from a patch.
 
 A structural patch holds one kind, its `editId`, a `treeOrder` read only as a position hint,
 and for a restore the pin, fold, archive and place of the folders it restores. A patch that
 holds two kinds, or one kind beside any other key of the tree or of the earlier sidebar, or a
-name and a parent in one edit, is mixed. A Host refuses a mixed patch, and a structural patch
-without an `editId`, whole: nothing applies, nothing is recorded, and the answer is `rpc_error`
+name and a parent in one edit, is mixed. An empty list of the earlier sidebar (`projectOrder: []`
+and the like) is a clear, so it counts; an empty record says nothing. A Host refuses a mixed
+patch, and a structural patch without an `editId`, whole: nothing applies, nothing is recorded, and the answer is `rpc_error`
 code `sidebar_structural_patch_refused` (`SidebarStructuralPatchError`, reason `mixed` or
 `missing_edit_id`). Nothing else refuses a whole patch: an edit that cannot apply is dropped and
 the rest of its kind applies. A patch whose `editId` is in `appliedEdits` changes nothing. One
 whose every edit was dropped still records its id. A structural patch is never merged with
-another patch; a queue sends it alone. When the Host's owner check strips every structural key
-from a client's change, it drops that change's `treeOrder` too, so a hint never arranges.
+another patch; a queue sends it alone.
+
+The Host judges a patch as the client sent it, before its owner check. A set-up or a restore
+from anyone but the owner's app, as the owner, goes whole, with its hint and everything it
+carried; it never becomes a create, a refusal or an arrangement. A create from anyone else loses
+its records at derived ids, and goes whole when none is left. Removals and moves are anyone's.
 
 The edits of one structural patch apply one after another, each against the tree the one before
 left. Removals run deepest first.
@@ -730,9 +735,11 @@ left. Removals run deepest first.
   archive and place it carried for that id are ignored, so an Undo sent again changes nothing.
   It is owner-only on the Host, like `createIfAbsent`.
 - Move: refused when the folder or its new parent is not live, or when the move would make a
-  loop. Never repaired into something else.
+  loop. Never repaired into something else. Moves of one patch run in folder id order, so a
+  move that would loop only until a later move of the same patch runs is refused; send the two
+  as two patches.
 - A create or restore whose parent is not live goes where that parent's forward leads, else the
-  top. A created, restored or moved folder takes its place in its new parent's list by the hint:
+  top. One whose parent in the same patch was not made for lack of room is not made either. A created, restored or moved folder takes its place in its new parent's list by the hint:
   just before the first entry that follows it in the hint and is already saved, else at the end.
 
 #### Saved order
@@ -745,15 +752,19 @@ order, then every saved entry the list did not mention, in saved order.
 - A `folder:<id>` entry belongs only in the list of that folder's parent; a list cannot move a
   folder.
 - A `thread:` entry moves to the list that names it and leaves any other. One named in two lists
-  of the same patch moves in neither.
+  of the same patch moves in neither, and keeps its place in its own list.
 - A list for a container that is not live is ignored whole, and so is a list whose result would
-  pass the limit. A `null` for a list is ignored. An entry that is neither `folder:` nor
-  `thread:` is dropped.
-- `dropEntries` is the one way a thread entry leaves saved order. The app sends it when a thread
-  is archived. Sending it again changes nothing.
+  pass the limit. A `null` for a list is ignored. An entry that is neither `folder:<id>` nor a
+  well-formed `thread:<serverId>:<threadId>` is dropped.
+- `dropEntries` is the one way a thread entry leaves saved order. The owner's app sends it when
+  the owner archives a thread. Sending it again changes nothing.
 
 Names (`treeFolderEdits[id].name`), pins, folds, places, starting places and arrangements are not
 structural. They merge by key, names field by field.
+
+A patch that changes nothing in the tree leaves a state without a tree as it was: the tree
+records appear only when something is in them, so the earlier sidebar keeps writing its own
+forwards until there is a tree.
 
 An `initialize` change carries a device's whole sidebar to a Host that has none. The Host drops
 every folder-tree key from it, and the tree is made only by a set-up and structural patches.
@@ -765,8 +776,10 @@ Limits that stay:
 - A Host remembers the last 256 structural ids. A patch repeated after 256 others is applied
   again against the tree as it is then, which the rules above keep safe: a create finds the id
   taken, a removal finds it gone, a restore finds it live.
-- Until the app sends `dropEntries` when a thread is archived, an archived thread's saved entry
-  stays, and a guarded removal of its folder is refused. That is the safe direction.
+- Only the owner's archive drops a thread's saved entry. A thread archived another way (by an
+  agent, the command line or the Host's own rules) keeps its entry, and a guarded removal of its
+  folder is refused. Only archiving the thread again from the owner's app drops it today
+  (`archived-thread-entry-kept`). That is the safe direction.
 
 The folder label needs the owner principal as well as the app's kind of client, the same as a
 place. Both read the client kind of the socket that sent the request, so a resumed session's

@@ -401,7 +401,8 @@ function compactOptionalTrueFlags(
  * Applies a patch and then repairs the folder trees, so every device and the Host reach the same
  * structure even when concurrent edits conflict. A structural patch to the folder sidebar's tree
  * applies by the rules in sidebar-tree.ts; every other patch merges by key, and its tree lists
- * arrange. `appliedEdits` is the Host's own record and is never taken from a patch.
+ * arrange. `appliedEdits` and `folderForward` are the Host's own records and are never taken
+ * from a patch.
  */
 export function applySidebarStatePatch(
   state: SidebarState,
@@ -409,7 +410,8 @@ export function applySidebarStatePatch(
 ): SidebarState {
   validateSidebarFolderPatch(patch);
   validateSidebarTreePatch(patch);
-  const { appliedEdits: _hostOnly, ...sent } = patch;
+  // The Host's own records, never taken from a patch (the Host drops them from every change too).
+  const { appliedEdits: _applied, folderForward: _forward, ...sent } = patch;
   const structural = classifySidebarPatch(sent);
   const next = structural
     ? applyStructuralTreePatch({ state, patch: sent, structural })
