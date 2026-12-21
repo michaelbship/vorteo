@@ -83,7 +83,7 @@ function SchedulesScreenContent(): ReactElement {
   const agentOptions = workspaceAgents.map((agent) => ({
     id: agent.id,
     value: agent.id,
-    label: agent.title || "Untitled agent",
+    label: agent.title || "Untitled thread",
   }));
   const selectedAgent = agentOptions.find((agent) => agent.id === agentId);
   const { projects } = useProjects();

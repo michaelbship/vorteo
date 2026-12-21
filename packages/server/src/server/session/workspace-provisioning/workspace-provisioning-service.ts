@@ -26,6 +26,8 @@ import {
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { logicalProjectsPath, projectsFolderLocation } from "../../projects-folder.js";
 import { trustProjectsFolderRepositoryForAgents } from "../../projects-folder-agent-git-trust.js";
+import type { AgentStorage } from "../../agent/agent-storage.js";
+import type { WorkspaceLifecycleLock } from "../../workspace-lifecycle/lock.js";
 
 /** Requested directories may arrive through a Projects folder alias; records use the logical path. */
 function logicalPath(value: string): string {
@@ -43,6 +45,7 @@ export interface ResolveOrCreateWorkspaceIdInput {
 
 export interface ImportWorkspaceInput {
   cwd: string;
+  agentStorage: Pick<AgentStorage, "listByWorkspace">;
   requestedWorkspaceId?: string;
 }
 
@@ -107,6 +110,7 @@ export interface WorkspaceProvisioningService {
   findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord>;
   ensureWorkspaceRecordUnarchived(
     workspace: PersistedWorkspaceRecord,
+    options?: { lockHeld?: boolean },
   ): Promise<PersistedWorkspaceRecord>;
 }
 
@@ -134,6 +138,7 @@ export function createWorkspaceProvisioningService(deps: {
   isDirectory: (path: string) => Promise<boolean>;
   logger: Logger;
   lifecycle?: PluginLifecycle;
+  workspaceLock?: WorkspaceLifecycleLock;
 }): WorkspaceProvisioningService {
   const { serverId, workspaceRegistry, projectRegistry, workspaceGitService, logger } = deps;
 
@@ -179,66 +184,78 @@ export function createWorkspaceProvisioningService(deps: {
       workspaceRegistry.list(),
     ]);
     const workspace = await findOrCreateWorkspaceForDirectory(input.cwd);
-    const createdWorkspace = workspacesBeforeImport.some(
+    const previousWorkspace = workspacesBeforeImport.find(
       (candidate) => candidate.workspaceId === workspace.workspaceId,
-    )
-      ? null
-      : workspace;
+    );
+    const createdWorkspace = previousWorkspace ? null : workspace;
     const previousProject =
       projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
 
-    // An archived workspace the import reopened goes back to how it was if the import fails.
-    const reopened = workspacesBeforeImport.find(
-      (candidate) => candidate.workspaceId === workspace.workspaceId && candidate.archivedAt,
-    );
     try {
       return {
         value: await operation(workspace),
         createdWorkspace,
       };
     } catch (error) {
-      if (createdWorkspace) {
-        await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
-      } else if (reopened) {
-        await restoreArchivedImportWorkspace(reopened);
+      const archivedAt = previousWorkspace?.archivedAt;
+      if (createdWorkspace || archivedAt) {
+        await rollbackFailedImportWorkspace({
+          workspaceId: workspace.workspaceId,
+          agentStorage: input.agentStorage,
+          archivedAt: archivedAt ?? null,
+          previousProject,
+        });
       }
       throw error;
     }
   }
 
-  async function restoreArchivedImportWorkspace(previous: PersistedWorkspaceRecord): Promise<void> {
-    try {
-      await workspaceRegistry.upsert(previous);
-    } catch (error) {
-      logger.error(
-        { err: error, workspaceId: previous.workspaceId },
-        "Failed to re-archive a workspace after a failed import",
-      );
-    }
-  }
+  async function rollbackFailedImportWorkspace(input: {
+    workspaceId: string;
+    agentStorage: ImportWorkspaceInput["agentStorage"];
+    archivedAt: string | null;
+    previousProject: PersistedProjectRecord | null;
+  }): Promise<void> {
+    const { workspaceId, agentStorage, archivedAt, previousProject } = input;
 
-  async function rollbackFailedImportWorkspace(
-    workspace: PersistedWorkspaceRecord,
-    previousProject: PersistedProjectRecord | null,
-  ): Promise<void> {
-    try {
-      await workspaceRegistry.remove(workspace.workspaceId);
-      const projectHasActiveWorkspace = (await workspaceRegistry.list()).some(
-        (candidate) => candidate.projectId === workspace.projectId && !candidate.archivedAt,
-      );
-      if (projectHasActiveWorkspace) {
+    async function rollbackUnlocked(): Promise<void> {
+      const current = await workspaceRegistry.get(workspaceId);
+      if (!current || current.archivedAt) return;
+      // Provider import has already cleaned up its own failed thread. Archived threads
+      // may still belong to a reopened workspace, but a new workspace had none.
+      const threads = await agentStorage.listByWorkspace(workspaceId);
+      if (threads.some((thread) => !archivedAt || !thread.archivedAt)) {
+        logger.info({ workspaceId }, "Keeping workspace with threads after a failed import");
         return;
       }
+      if (archivedAt) {
+        await workspaceRegistry.update(workspaceId, (workspace) => {
+          if (workspace.archivedAt || workspace.protected) return workspace;
+          return { ...workspace, archivedAt };
+        });
+        return;
+      }
+
+      await workspaceRegistry.remove(workspaceId);
+      const projectHasActiveWorkspace = (await workspaceRegistry.list()).some(
+        (candidate) => candidate.projectId === current.projectId && !candidate.archivedAt,
+      );
+      if (projectHasActiveWorkspace) return;
       if (previousProject?.archivedAt) {
         await projectRegistry.upsert(previousProject);
       } else if (!previousProject) {
-        await projectRegistry.remove(workspace.projectId);
+        await projectRegistry.remove(current.projectId);
+      }
+    }
+
+    try {
+      if (deps.workspaceLock) {
+        await deps.workspaceLock.withLock(workspaceId, rollbackUnlocked);
+      } else {
+        await rollbackUnlocked();
       }
     } catch (error) {
-      logger.error(
-        { err: error, workspaceId: workspace.workspaceId, projectId: workspace.projectId },
-        "Failed to restore workspace state after provider import failure",
-      );
+      logger.error({ err: error, workspaceId }, "Failed to restore workspace after import failure");
     }
   }
 
@@ -511,35 +528,33 @@ export function createWorkspaceProvisioningService(deps: {
       : workspace.autoArchivedChangeRequestUrl;
   }
 
-  async function ensureWorkspaceRecordUnarchived(
+  async function ensureWorkspaceRecordUnarchivedUnlocked(
     workspace: PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord> {
-    const project = await projectRegistry.get(workspace.projectId);
-    if (!project) throw new Error(`Unknown project: ${workspace.projectId}`);
+    const current = (await workspaceRegistry.get(workspace.workspaceId)) ?? workspace;
+    const project = await projectRegistry.get(current.projectId);
+    if (!project) throw new Error(`Unknown project: ${current.projectId}`);
     const timestamp = new Date().toISOString();
     const checkout =
-      workspace.archivedAt || project.archivedAt
-        ? await observeWorkspaceCheckout(workspace.cwd)
-        : null;
-    const autoArchivedChangeRequestUrl =
-      await resolveRestoredAutoArchiveChangeRequestUrl(workspace);
+      current.archivedAt || project.archivedAt ? await observeWorkspaceCheckout(current.cwd) : null;
+    const autoArchivedChangeRequestUrl = await resolveRestoredAutoArchiveChangeRequestUrl(current);
     let next: PersistedWorkspaceRecord | null = null;
-    if (workspace.archivedAt) {
+    if (current.archivedAt) {
       const placementUpdate = reconcileWorkspacePlacement({
-        workspace,
+        workspace: current,
         checkout,
         updatedAt: timestamp,
       });
       next = {
-        ...(placementUpdate?.workspace ?? workspace),
+        ...(placementUpdate?.workspace ?? current),
         archivedAt: null,
         autoArchivedChangeRequestUrl,
         updatedAt: timestamp,
       };
     }
-    if (project.archivedAt || workspace.archivedAt) {
+    if (project.archivedAt || current.archivedAt) {
       const projectCheckout =
-        checkout && areEquivalentPaths(project.rootPath, workspace.cwd)
+        checkout && areEquivalentPaths(project.rootPath, current.cwd)
           ? checkout
           : await workspaceGitService.getCheckout(project.rootPath);
       const kind = projectCheckout.isGit ? "git" : "non_git";
@@ -561,9 +576,21 @@ export function createWorkspaceProvisioningService(deps: {
         });
       }
     }
-    if (!next) return workspace;
+    if (!next) return current;
     await workspaceRegistry.upsert(next);
     return next;
+  }
+
+  async function ensureWorkspaceRecordUnarchived(
+    workspace: PersistedWorkspaceRecord,
+    options?: { lockHeld?: boolean },
+  ): Promise<PersistedWorkspaceRecord> {
+    if (deps.workspaceLock && !options?.lockHeld) {
+      return deps.workspaceLock.withLock(workspace.workspaceId, () =>
+        ensureWorkspaceRecordUnarchivedUnlocked(workspace),
+      );
+    }
+    return ensureWorkspaceRecordUnarchivedUnlocked(workspace);
   }
 
   async function refreshWorkspaceRecord(

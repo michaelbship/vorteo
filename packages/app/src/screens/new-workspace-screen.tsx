@@ -2232,7 +2232,7 @@ export function NewWorkspaceScreen({
       try {
         setErrorMessage(null);
         if (!composerState?.selectedProfileId) {
-          throw new Error("Select a configuration before starting a Vorteo chat.");
+          throw new Error("Select a configuration before starting a Vorteo thread.");
         }
         // Sending never waits on a suggestion. It only pauses when one already arrived, and the
         // draft is held here so the choice does not depend on what the composer kept. Pressing

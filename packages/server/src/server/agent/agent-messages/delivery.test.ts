@@ -2,6 +2,12 @@ import { expect, test } from "vitest";
 import { createAgentMessageDelivery, parseAgentMessages } from "./index.js";
 import { AGENT_MESSAGE_DEFER_RETRY_MS } from "./delivery.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
+import {
+  AgentArchivedError,
+  isAgentArchivedError,
+  isWorkspaceArchivedError,
+  WorkspaceArchivedError,
+} from "../../workspace-lifecycle/lock.js";
 
 function createClock() {
   let now = 0;
@@ -27,7 +33,7 @@ function createClock() {
 
 test("a queued child report and completion reach the recipient in one steer after two quiet seconds", async () => {
   const clock = createClock();
-  const sent: Array<{ recipientId: string; prompt: AgentPromptInput }> = [];
+  const sent: Array<{ recipientId: string; prompt: AgentPromptInput; unarchive: boolean }> = [];
   const delivery = createAgentMessageDelivery({
     schedule: clock.schedule,
     dispatch: async (batch) => {
@@ -57,6 +63,7 @@ test("a queued child report and completion reach the recipient in one steer afte
   expect(sent).toEqual([]);
   clock.advance(1);
   await delivery.close();
+  expect(sent[0]?.unarchive).toBe(false);
   expect(
     sent.map((batch) => ({
       recipientId: batch.recipientId,
@@ -964,5 +971,97 @@ test("a message that sets the recipient's mode is never deferred but still yield
   await settle();
   await expect(receipt.dispatched).resolves.toBe("steered");
   expect(requests).toEqual([{ ids: ["switch"], deferWhenBusy: false }]);
+  await delivery.close();
+});
+
+test("a recipient archived during the coalesce window refuses agent-message batches back to the sender while notification-only batches skip silently", async () => {
+  const clock = createClock();
+  const delivered: Array<{
+    recipientId: string;
+    hasAgentMessages: boolean;
+    prompt: AgentPromptInput;
+  }> = [];
+  let recipientArchived: "none" | "agent" | "workspace" = "none";
+
+  const delivery = createAgentMessageDelivery({
+    schedule: clock.schedule,
+    now: clock.now,
+    isRefusal: (error) => isWorkspaceArchivedError(error) || isAgentArchivedError(error),
+    dispatch: async (batch) => {
+      if (batch.recipientId === "worker" && recipientArchived !== "none") {
+        if (batch.hasAgentMessages) {
+          throw recipientArchived === "workspace"
+            ? new WorkspaceArchivedError("wks_archived", "worker")
+            : new AgentArchivedError("worker");
+        }
+        return "turn_started";
+      }
+      delivered.push({
+        recipientId: batch.recipientId,
+        hasAgentMessages: batch.hasAgentMessages,
+        prompt: batch.prompt,
+      });
+      return "steered";
+    },
+    onError: () => {},
+  });
+
+  // Case 1: agent-message enqueued while live; target thread archived before 2s window expires.
+  const agentMsgReceipt = delivery.enqueue({
+    recipientId: "worker",
+    messageId: "msg-1",
+    prompt: "Please continue",
+    source: { kind: "agent-message", agentId: "coordinator" },
+  });
+  const capturedAgentErr = agentMsgReceipt.dispatched.then(
+    () => null,
+    (err: unknown) => err,
+  );
+  recipientArchived = "agent";
+  clock.advance(2000);
+  await settle();
+  expect(await capturedAgentErr).toMatchObject({ code: "agent_archived" });
+
+  // Refusal notification is enqueued back to the sender after 2s.
+  clock.advance(2000);
+  await settle();
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]).toMatchObject({ recipientId: "coordinator", hasAgentMessages: false });
+  expect(String(delivered[0]?.prompt)).toContain("archived thread worker");
+
+  // Case 2: workspace archived during coalesce window also refuses and reports back.
+  const wsMsgReceipt = delivery.enqueue({
+    recipientId: "worker",
+    messageId: "msg-2",
+    prompt: "Retry after archive",
+    source: { kind: "agent-message", agentId: "coordinator" },
+  });
+  const capturedWsErr = wsMsgReceipt.dispatched.then(
+    () => null,
+    (err: unknown) => err,
+  );
+  recipientArchived = "workspace";
+  clock.advance(2000);
+  await settle();
+  expect(await capturedWsErr).toMatchObject({ code: "agent_workspace_archived" });
+  clock.advance(2000);
+  await settle();
+  expect(delivered).toHaveLength(2);
+  expect(String(delivered[1]?.prompt)).toContain("wks_archived");
+
+  // Case 3: notification-only batch to an archived recipient skips silently without refusal.
+  const notifReceipt = delivery.enqueue({
+    recipientId: "worker",
+    messageId: "notif-1",
+    prompt: "Child finished",
+    source: { kind: "agent-notification", agentId: "child", event: "finished" },
+  });
+  clock.advance(2000);
+  await settle();
+  await expect(notifReceipt.dispatched).resolves.toBe("turn_started");
+  clock.advance(2000);
+  await settle();
+  expect(delivered).toHaveLength(2);
+
   await delivery.close();
 });

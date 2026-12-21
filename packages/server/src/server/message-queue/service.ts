@@ -8,6 +8,10 @@ import { answerMessageId } from "../agent/questions/model.js";
 
 type QueueListener = (snapshot: QueueSnapshot) => void;
 
+interface QueueMutationHooks extends Pick<QueueMutationOptions, "afterCommit"> {
+  beforeCommit?: () => Promise<void>;
+}
+
 /** One instance belongs to the daemon. Subscriptions never own stored messages. */
 /**
  * It does not say the Host restarted: the installation may have been cancelled after the stop.
@@ -128,22 +132,36 @@ export class MessageQueueService {
   }
 
   /** A retried answer keeps its place behind earlier owner messages. */
-  async queueQuestionAnswer(agentId: string, questionId: string, text: string): Promise<void> {
-    await this.queueOwnerMessage(agentId, answerMessageId(questionId), text);
+  async queueQuestionAnswer(
+    agentId: string,
+    questionId: string,
+    text: string,
+    hooks?: Pick<QueueMutationHooks, "afterCommit">,
+  ): Promise<void> {
+    await this.queueOwnerMessage(agentId, answerMessageId(questionId), text, hooks);
   }
 
   /**
    * Queue a message from the owner that did not come through the composer, such as
    * preview feedback. The caller's stable ID makes a retry enqueue at most once.
    */
-  async queueOwnerMessage(agentId: string, messageId: string, text: string): Promise<void> {
-    await this.mutate(agentId, {
-      kind: "enqueue",
-      operationId: messageId,
-      messageId,
-      attachments: [],
-      text,
-    });
+  async queueOwnerMessage(
+    agentId: string,
+    messageId: string,
+    text: string,
+    hooks?: Pick<QueueMutationHooks, "afterCommit">,
+  ): Promise<void> {
+    await this.mutate(
+      agentId,
+      {
+        kind: "enqueue",
+        operationId: messageId,
+        messageId,
+        attachments: [],
+        text,
+      },
+      hooks,
+    );
   }
 
   /**
@@ -507,10 +525,10 @@ export class MessageQueueService {
   async mutate(
     agentId: string,
     operation: QueueOperation,
-    beforeCommit?: () => Promise<void>,
+    hooks?: QueueMutationHooks,
   ): Promise<QueueSnapshot> {
     return this.trackQueueMutation(agentId, () =>
-      this.mutateQueued(agentId, operation, beforeCommit),
+      this.mutateQueued(agentId, operation, hooks?.beforeCommit, hooks),
     );
   }
 

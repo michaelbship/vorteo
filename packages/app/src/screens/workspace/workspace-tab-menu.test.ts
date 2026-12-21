@@ -46,7 +46,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
 
     expect(entries.filter((entry) => entry.kind === "item").map((entry) => entry.label)).toEqual([
       "Copy resume command",
-      "Copy agent id",
+      "Copy thread id",
       "Rename",
       "Close to the left",
       "Close to the right",
@@ -77,7 +77,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
 
     expect(entries.filter((entry) => entry.kind === "item").map((entry) => entry.label)).toEqual([
       "Copy resume command",
-      "Copy agent id",
+      "Copy thread id",
       "Rename",
       "Close tabs above",
       "Close tabs below",
@@ -111,7 +111,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
       onCloseOtherTabs: vi.fn(),
     });
 
-    expect(entries.some((entry) => entry.kind === "item" && entry.label === "Copy agent id")).toBe(
+    expect(entries.some((entry) => entry.kind === "item" && entry.label === "Copy thread id")).toBe(
       false,
     );
     expect(entries.some((entry) => entry.kind === "item" && entry.label === "Reload agent")).toBe(
@@ -210,7 +210,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
     expect(labels[0]).toBe("Copy terminal id");
     expect(labels[1]).toBe("Rename");
     expect(labels).not.toContain("Copy resume command");
-    expect(labels).not.toContain("Copy agent id");
+    expect(labels).not.toContain("Copy thread id");
     expect(labels).not.toContain("Copy file path");
     expect(labels).not.toContain("Reload agent");
 
@@ -260,7 +260,7 @@ describe("buildWorkspaceTabMenuEntries", () => {
     const labels = entries.filter((entry) => entry.kind === "item").map((entry) => entry.label);
     expect(labels[0]).toBe("Copy file path");
     expect(labels).not.toContain("Copy resume command");
-    expect(labels).not.toContain("Copy agent id");
+    expect(labels).not.toContain("Copy thread id");
     expect(labels).not.toContain("Rename");
     expect(labels).not.toContain("Reload agent");
 

@@ -20,7 +20,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createStub } from "../test-utils/class-mocks.js";
-import type { AgentStorage } from "./agent-storage.js";
+import { AgentStorage } from "./agent-storage.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import {
@@ -1156,6 +1157,64 @@ test("an archived command delivery is skipped without provider acceptance", asyn
   });
   expect(result).toMatchObject({ skipped: true });
   expect(onDispatch).not.toHaveBeenCalled();
+});
+
+test("sendPreparedPromptToAgent refuses with agent_workspace_archived and preserves archivedAt when workspace is archived", async () => {
+  const home = mkdtempSync(join(tmpdir(), "prompt-archived-workspace-"));
+  const storage = new AgentStorage(join(home, "agents"), createTestLogger());
+  try {
+    await storage.initialize();
+    const archivedWorkspace = {
+      ...createPersistedWorkspaceRecord({
+        workspaceId: "wks_archived",
+        projectId: "prj_1",
+        cwd: home,
+        kind: "directory",
+        displayName: "Archived",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      }),
+      archivedAt: "2026-12-02T00:00:00.000Z",
+    };
+    const originalArchivedAt = "2026-12-02T00:00:00.000Z";
+    await storage.upsert({
+      id: "agent-in-archived-ws",
+      provider: "codex",
+      cwd: home,
+      workspaceId: archivedWorkspace.workspaceId,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+      lastActivityAt: "2026-12-02T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Archived thread",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: originalArchivedAt,
+    });
+    const manager = new AgentManager({
+      registry: storage,
+      logger: createTestLogger(),
+      workspaceLookup: async () => archivedWorkspace,
+    });
+
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: "agent-in-archived-ws",
+        prompt: "Try to revive",
+        logger: createTestLogger(),
+      }),
+    ).rejects.toMatchObject({ code: "agent_workspace_archived" });
+
+    expect((await storage.get("agent-in-archived-ws"))?.archivedAt).toBe(originalArchivedAt);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("a refused owner command key remains refused across a restart", async () => {

@@ -5,6 +5,7 @@ import type { Logger } from "pino";
 
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
+import { buildArchivedAgentRecord } from "./agent/agent-archive.js";
 import { classifyDirectoryForProjectMembership } from "./workspace-registry-bootstrap-legacy.js";
 import { generateWorkspaceId } from "./workspace-registry-model.js";
 import { backfillWorkspaceIdForLegacyAgents } from "./migrations/backfill-workspace-id.migration.js";
@@ -14,6 +15,7 @@ import type { WorkspaceGitService } from "./workspace-git-service.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
+  type PersistedWorkspaceRecord,
   type ProjectRegistry,
   type WorkspaceRegistry,
 } from "./workspace-registry.js";
@@ -45,6 +47,163 @@ function resolveAgentCreatedAt(record: StoredAgentRecord): string {
 
 function resolveAgentUpdatedAt(record: StoredAgentRecord): string {
   return record.lastActivityAt || record.updatedAt || record.createdAt || new Date(0).toISOString();
+}
+
+function isExistingDirectory(targetPath: string): boolean {
+  try {
+    return statSync(targetPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export interface OrphanedWorkspaceAgentsReconciliationResult {
+  cascadeArchivedAgentIds: string[];
+  restoredWorkspaceIds: string[];
+  missingWorkspaceAgentIds: string[];
+}
+
+/**
+ * Reconciles unarchived public agents whose workspace is archived or missing.
+ * Idle/closed orphans without open owner questions are non-destructively cascade-archived
+ * (preserving history, journal, tasks, and evidence on disk). Orphans that were running or
+ * hold open owner questions restore their archived workspace when recoverable on disk.
+ */
+function isOrphanRequiringRecoveryCheck(record: StoredAgentRecord): {
+  isRunning: boolean;
+  hasOpenQuestions: boolean;
+  needsRecovery: boolean;
+} {
+  const isRunning = record.lastStatus === "running" || record.lastStatus === "initializing";
+  const hasOpenQuestions = (record.questions ?? []).some((q) => q.status === "open");
+  return { isRunning, hasOpenQuestions, needsRecovery: isRunning || hasOpenQuestions };
+}
+
+async function cascadeArchiveWorkspaceOrphans(input: {
+  agentStorage: AgentStorage;
+  logger: Logger;
+  workspace: PersistedWorkspaceRecord;
+  orphans: readonly StoredAgentRecord[];
+  now: string;
+}): Promise<string[]> {
+  const archivedIds: string[] = [];
+  for (const record of input.orphans) {
+    const { hasOpenQuestions, needsRecovery } = isOrphanRequiringRecoveryCheck(record);
+    const archived = buildArchivedAgentRecord(record, {
+      archivedAt: input.now,
+      updatedAt: input.now,
+    });
+    await input.agentStorage.upsert(archived);
+    archivedIds.push(record.id);
+    input.logger.warn(
+      {
+        agentId: record.id,
+        workspaceId: input.workspace.workspaceId,
+        workspaceArchivedAt: input.workspace.archivedAt,
+        agentUpdatedAt: record.updatedAt,
+        lastStatus: record.lastStatus,
+        ...(needsRecovery ? { hasOpenQuestions } : {}),
+        action: needsRecovery ? "cascade_archived_unrecoverable" : "cascade_archived",
+      },
+      needsRecovery
+        ? "Cascade-archived orphan thread in an unrecoverable archived workspace during startup reconciliation"
+        : "Cascade-archived idle/closed orphan thread inside an archived workspace during startup reconciliation",
+    );
+  }
+  return archivedIds;
+}
+
+export async function reconcileOrphanedWorkspaceAgents(options: {
+  agentStorage: AgentStorage;
+  projectRegistry: ProjectRegistry;
+  workspaceRegistry: WorkspaceRegistry;
+  logger: Logger;
+  isDirectory?: (targetPath: string) => boolean;
+  now?: () => Date;
+}): Promise<OrphanedWorkspaceAgentsReconciliationResult> {
+  const checkDirectory = options.isDirectory ?? isExistingDirectory;
+  const now = (options.now?.() ?? new Date()).toISOString();
+  const [projects, workspaces, records] = await Promise.all([
+    options.projectRegistry.list(),
+    options.workspaceRegistry.list(),
+    options.agentStorage.list(),
+  ]);
+  const projectsById = new Map(projects.map((project) => [project.projectId, project]));
+  const workspacesById = new Map(workspaces.map((workspace) => [workspace.workspaceId, workspace]));
+
+  const cascadeArchivedAgentIds: string[] = [];
+  const restoredWorkspaceIds: string[] = [];
+  const missingWorkspaceAgentIds: string[] = [];
+  const orphansByWorkspaceId = new Map<string, StoredAgentRecord[]>();
+
+  // Group unarchived public orphans by workspace first so reconciliation is deterministic
+  // regardless of filesystem readdir order when an archived workspace holds mixed orphans.
+  for (const record of records) {
+    if (record.archivedAt || record.internal || !record.workspaceId) continue;
+    const workspace = workspacesById.get(record.workspaceId);
+    if (!workspace) {
+      missingWorkspaceAgentIds.push(record.id);
+      options.logger.error(
+        {
+          agentId: record.id,
+          workspaceId: record.workspaceId,
+          lastStatus: record.lastStatus,
+          agentUpdatedAt: record.updatedAt,
+          action: "missing_workspace_preserved",
+        },
+        "Unarchived agent references a missing workspace record; preserving record without deletion",
+      );
+      continue;
+    }
+    if (!workspace.archivedAt) continue;
+    const list = orphansByWorkspaceId.get(workspace.workspaceId) ?? [];
+    list.push(record);
+    orphansByWorkspaceId.set(workspace.workspaceId, list);
+  }
+
+  for (const [workspaceId, orphans] of orphansByWorkspaceId.entries()) {
+    const workspace = workspacesById.get(workspaceId)!;
+    const recoveryTriggers = orphans.filter(
+      (record) => isOrphanRequiringRecoveryCheck(record).needsRecovery,
+    );
+    const project = projectsById.get(workspace.projectId);
+    const shouldRestore =
+      recoveryTriggers.length > 0 &&
+      Boolean(project && !project.archivedAt && checkDirectory(workspace.cwd));
+    if (shouldRestore) {
+      const restored = await options.workspaceRegistry.update(workspaceId, (current) => ({
+        ...current,
+        archivedAt: null,
+        updatedAt: now,
+      }));
+      if (restored) {
+        workspacesById.set(workspaceId, restored);
+        restoredWorkspaceIds.push(workspaceId);
+        options.logger.warn(
+          {
+            agentIds: orphans.map((record) => record.id),
+            triggerAgentIds: recoveryTriggers.map((record) => record.id),
+            workspaceId,
+            workspaceArchivedAt: workspace.archivedAt,
+            action: "restored_workspace",
+          },
+          "Restored archived workspace during startup reconciliation for active or question-bearing orphan thread(s)",
+        );
+        continue;
+      }
+    }
+
+    const archivedIds = await cascadeArchiveWorkspaceOrphans({
+      agentStorage: options.agentStorage,
+      logger: options.logger,
+      workspace,
+      orphans,
+      now,
+    });
+    cascadeArchivedAgentIds.push(...archivedIds);
+  }
+
+  return { cascadeArchivedAgentIds, restoredWorkspaceIds, missingWorkspaceAgentIds };
 }
 
 export async function bootstrapWorkspaceRegistries(options: {
@@ -101,6 +260,7 @@ export async function bootstrapWorkspaceRegistries(options: {
 
   if (projectsExists && workspacesExists) {
     await backfillWorkspaceIdForLegacyAgents(options);
+    await reconcileOrphanedWorkspaceAgents(options);
     return;
   }
 
@@ -222,6 +382,7 @@ export async function bootstrapWorkspaceRegistries(options: {
   );
 
   await backfillWorkspaceIdForLegacyAgents(options);
+  await reconcileOrphanedWorkspaceAgents(options);
 
   options.logger.info(
     {

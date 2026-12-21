@@ -1915,6 +1915,40 @@ test.each([false, true])(
   },
 );
 
+test("a thread brought in from a folder keeps its hold and asking mode across a switch", async () => {
+  const { workdir, claude, manager, cleanup } = await fixture();
+  try {
+    const hold = { since: "2026-12-08T00:00:00.000Z", modeId: "default" };
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, modeId: "default", importHold: hold },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const switchTo = (modeId: string) =>
+      manager.switchAgentProfile(agent.id, {
+        config: { provider: "claude", cwd: workdir, modeId },
+        reason: "quota",
+        carriedContextChars: 0,
+      });
+    // Only the owner's own app may move it to another account, even one that can keep asking.
+    claude.catalog = { models: [], modes: [{ id: "default", label: "Always Ask" }] };
+    await expect(switchTo("default")).rejects.toThrow(/owner's own app/);
+    expect(manager.getAgent(agent.id)?.provider).toBe("codex");
+    // A target that cannot keep asking before it acts is refused, even for the owner.
+    claude.catalog = { models: [], modes: [{ id: "bypassPermissions", label: "Bypass" }] };
+    await expect(
+      manager.runAsOwnerApp(agent.id, () => switchTo("bypassPermissions")),
+    ).rejects.toThrow(/must keep asking/);
+    // Otherwise the hold and its mode go with the thread, whatever the target profile says.
+    claude.catalog = { models: [], modes: [{ id: "default", label: "Always Ask" }] };
+    const switched = await manager.runAsOwnerApp(agent.id, () => switchTo("bypassPermissions"));
+    expect(switched.config).toMatchObject({ importHold: hold, modeId: "default" });
+    expect(claude.created.at(-1)).toMatchObject({ importHold: hold, modeId: "default" });
+  } finally {
+    await cleanup();
+  }
+});
+
 test("a switch keeps the thread, carries recorded context and replays every segment", async () => {
   const { workdir, storage, codex, claude, manager, cleanup } = await fixture();
   try {
@@ -5429,6 +5463,31 @@ test("an idle owner send moves a connected account at 1% to the next with usage 
   const { workdir, logger, storage, home, studio, paid, model, manager, resetsAt } =
     await ownerSendFixture();
   try {
+    // A thread brought in from a folder stays on the account the owner chose for it until the
+    // hold is lifted: the order moves it nowhere, so its text goes to no other service. Every
+    // account offers Always Ask here, so the hold's own switch check would let a move through.
+    for (const client of [home, paid, studio]) {
+      client.catalog.modes = [{ id: "default", label: "Always Ask" }];
+    }
+    const held = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: workdir,
+        model,
+        modeId: "default",
+        importHold: { since: "2026-12-11T00:00:00.000Z", modeId: "default" },
+      },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    await manager.prepareAccountOrderTurn(held.id);
+    expect(manager.getAgent(held.id)?.provider).toBe("claude");
+    expect(studio.sessions).toHaveLength(0);
+    await manager.closeAgent(held.id);
+    await manager.flush();
+    for (const client of [home, paid, studio]) client.catalog.modes = [];
+
     const agent = await manager.createAgent(
       { provider: "claude", cwd: workdir, model },
       undefined,
@@ -5452,7 +5511,7 @@ test("an idle owner send moves a connected account at 1% to the next with usage 
       }),
     ).toEqual({ disposition: "deferred" });
     expect(studio.sessions).toHaveLength(0);
-    home.sessions[0]?.completeTurn("Original turn finished");
+    home.sessions.at(-1)?.completeTurn("Original turn finished");
     await manager.waitForAgentEvent(agent.id);
     await manager.flush();
 

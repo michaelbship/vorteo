@@ -79,7 +79,9 @@ export interface WorkspaceDirectoryDeps {
   workspaceRegistry: {
     list(): Promise<PersistedWorkspaceRecord[]>;
   };
-  listAgentPayloads(): Promise<AgentSnapshotPayload[]>;
+  listAgentPayloads(options?: {
+    workspaces?: readonly PersistedWorkspaceRecord[];
+  }): Promise<AgentSnapshotPayload[]>;
   workspaceLastUserMessageTimes(): Promise<ReadonlyMap<string, string>>;
   listProviderSubagentActivity(): Promise<ProviderSubagentWorkspaceActivity[]>;
   listTerminalActivityContributions(): Promise<
@@ -224,6 +226,7 @@ export class WorkspaceDirectory {
     includeGitData: boolean;
     workspaceIds?: Iterable<string>;
   }): Promise<Map<string, WorkspaceDescriptorPayload>> {
+    const persistedWorkspacesPromise = this.deps.workspaceRegistry.list();
     const [
       agents,
       lastUserMessageTimes,
@@ -232,10 +235,10 @@ export class WorkspaceDirectory {
       persistedProjects,
       terminalContributions,
     ] = await Promise.all([
-      this.deps.listAgentPayloads(),
+      persistedWorkspacesPromise.then((workspaces) => this.deps.listAgentPayloads({ workspaces })),
       this.deps.workspaceLastUserMessageTimes(),
       this.deps.listProviderSubagentActivity(),
-      this.deps.workspaceRegistry.list(),
+      persistedWorkspacesPromise,
       this.deps.projectRegistry.list(),
       this.deps.listTerminalActivityContributions(),
     ]);
@@ -827,8 +830,8 @@ export function resolveWorkspaceRootAgent(
       return null;
     }
     const parent = activeAgentsById.get(parentAgentId);
-    if (!parent) {
-      return null;
+    if (!parent || parent.archivedAt) {
+      return current;
     }
     if (parent.workspaceId !== current.workspaceId) {
       return current;

@@ -7,8 +7,12 @@ import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "./messages.js";
-import { WorkspaceDirectory } from "./workspace-directory.js";
-import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
+import { resolveWorkspaceRootAgent, WorkspaceDirectory } from "./workspace-directory.js";
+import {
+  createPersistedWorkspaceRecord,
+  type PersistedProjectRecord,
+  type PersistedWorkspaceRecord,
+} from "./workspace-registry.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type { ProviderSubagentWorkspaceActivity } from "./workspace-directory.js";
 
@@ -321,7 +325,7 @@ describe("WorkspaceDirectory", () => {
   test("uses root agent activity, not delegated child activity, for workspace status", async () => {
     const workspace = new WorkspaceStatus();
 
-    workspace.hasRootAgent({ id: "root-agent", status: "running" });
+    workspace.hasRootAgent({ id: "parent-agent", status: "running" });
     workspace.hasDelegatedAgent({
       id: "child-needs-input",
       status: "idle",
@@ -949,4 +953,130 @@ describe("WorkspaceDirectory quota-held pre-hydration parity", () => {
     expect(descriptor.quotaHold).toBeUndefined();
     expect(descriptor.statusEnteredAt).toBe(attentionAt);
   });
+});
+
+test("AgentDirectory.list excludes unarchived agents inside archived workspaces unless includeArchived is set", async () => {
+  const home = await mkdtemp(join(tmpdir(), "agent-directory-archived-ws-"));
+  const storage = new AgentStorage(home, createTestLogger());
+  try {
+    await storage.upsert({
+      id: "agent-active",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "wks_active",
+      createdAt: NOW,
+      updatedAt: NOW,
+      labels: {},
+      lastStatus: "idle",
+      archivedAt: null,
+    });
+    await storage.upsert({
+      id: "agent-orphan",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "wks_archived",
+      createdAt: NOW,
+      updatedAt: NOW,
+      labels: {},
+      lastStatus: "closed",
+      archivedAt: null,
+    });
+    const workspacesList = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_active",
+        projectId: "prj_1",
+        cwd: home,
+        kind: "directory",
+        displayName: "Active",
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+      {
+        ...createPersistedWorkspaceRecord({
+          workspaceId: "wks_archived",
+          projectId: "prj_1",
+          cwd: home,
+          kind: "directory",
+          displayName: "Archived",
+          createdAt: NOW,
+          updatedAt: NOW,
+        }),
+        archivedAt: NOW,
+      },
+    ];
+    const directory = new AgentDirectory({
+      storage,
+      manager: { listAgents: () => [] },
+      workspaces: {
+        get: async (id) => workspacesList.find((w) => w.workspaceId === id) ?? null,
+        list: async () => workspacesList,
+      },
+      projectLive: async () => {
+        throw new Error("unexpected live projection");
+      },
+      projectStored: (record) =>
+        ({
+          id: record.id,
+          provider: record.provider,
+          cwd: record.cwd,
+          workspaceId: record.workspaceId,
+          status: record.lastStatus,
+          createdAt: record.createdAt,
+          updatedAt: record.updatedAt,
+          labels: record.labels,
+          archivedAt: record.archivedAt,
+          requiresAttention: false,
+          pendingPermissions: [],
+        }) as AgentSnapshotPayload,
+      isProviderVisible: () => true,
+      isStoredProviderAvailable: () => true,
+    });
+
+    const activeList = await directory.list();
+    expect(activeList.map((agent) => agent.id)).toEqual(["agent-active"]);
+
+    const allList = await directory.list({ includeArchived: true });
+    expect(allList.map((agent) => agent.id).sort()).toEqual(["agent-active", "agent-orphan"]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("resolveWorkspaceRootAgent treats an agent whose parent is missing or archived as its own workspace root", () => {
+  const orphanChild = {
+    id: "child-orphan",
+    provider: "codex",
+    cwd: "/tmp/repo",
+    workspaceId: "wks_1",
+    status: "idle",
+    createdAt: NOW,
+    updatedAt: NOW,
+    labels: { "paseo.parent-agent-id": "missing-parent" },
+    archivedAt: null,
+    requiresAttention: false,
+    pendingPermissions: [],
+  } as unknown as AgentSnapshotPayload;
+
+  const archivedParent = {
+    ...orphanChild,
+    id: "archived-parent",
+    labels: {},
+    archivedAt: NOW,
+  } as unknown as AgentSnapshotPayload;
+  const childOfArchived = {
+    ...orphanChild,
+    id: "child-of-archived",
+    labels: { "paseo.parent-agent-id": "archived-parent" },
+  } as unknown as AgentSnapshotPayload;
+
+  const activeAgentsById = new Map<string, AgentSnapshotPayload>([
+    [orphanChild.id, orphanChild],
+    [archivedParent.id, archivedParent],
+    [childOfArchived.id, childOfArchived],
+  ]);
+
+  expect(resolveWorkspaceRootAgent(orphanChild, activeAgentsById)?.id).toBe("child-orphan");
+  expect(resolveWorkspaceRootAgent(childOfArchived, activeAgentsById)?.id).toBe(
+    "child-of-archived",
+  );
 });

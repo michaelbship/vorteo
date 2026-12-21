@@ -289,9 +289,9 @@ function OpenScheduleFormSheet({
       (entry) => entry.serverId === (state.selectedServerId ?? serverId) && entry.id === targetId,
     );
     if (!agent) {
-      return "Agent unavailable";
+      return "Thread unavailable";
     }
-    return agent.title?.trim() || "Untitled agent";
+    return agent.title?.trim() || "Untitled thread";
   }, [agents, agentId, schedule, serverId, state.selectedServerId]);
 
   const persistPreferences = useCallback(async () => {

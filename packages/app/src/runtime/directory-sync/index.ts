@@ -169,6 +169,8 @@ export class DirectorySync {
   private readonly fullDemandSources = new Set<object>();
   private readonly scriptStatusDemand = new Map<object, string>();
   private demandRefresh: Promise<void> | null = null;
+  private workspaceRetry: ReturnType<typeof setTimeout> | null = null;
+  private workspaceRetryDelay = 1000;
   private subscriptionGeneration = 0;
   private satisfiedDemandSource: DirectorySourceToken | null = null;
   private cursors: DirectoryCheckpoint = {};
@@ -281,6 +283,8 @@ export class DirectorySync {
   }
 
   private releaseSubscriptions(): void {
+    this.cancelWorkspaceRetry();
+    this.workspaceRetryDelay = 1000;
     this.subscriptionGeneration += 1;
     for (const subscription of [
       this.agentSubscription,
@@ -576,6 +580,23 @@ export class DirectorySync {
     }
   }
 
+  private cancelWorkspaceRetry(): void {
+    if (this.workspaceRetry !== null) clearTimeout(this.workspaceRetry);
+    this.workspaceRetry = null;
+  }
+
+  private retryInitialWorkspaceFetch(): void {
+    if (!this.hasDemand()) return;
+    if (useSessionStore.getState().sessions[this.serverId]?.hasHydratedWorkspaces) return;
+
+    // Retry only the failed directory. A healthy agent subscription can stay in place.
+    this.workspaceRetry = setTimeout(() => {
+      this.workspaceRetry = null;
+      void this.refreshWorkspacesInternal({ subscribe: true }, false).catch(() => undefined);
+    }, this.workspaceRetryDelay);
+    this.workspaceRetryDelay = Math.min(this.workspaceRetryDelay * 2, 30_000);
+  }
+
   async refreshWorkspaces(input?: { subscribe?: boolean }): Promise<void> {
     return this.refreshWorkspacesInternal(input, true);
   }
@@ -591,6 +612,7 @@ export class DirectorySync {
       return;
     }
     const { client, source } = onlineConnection;
+    this.cancelWorkspaceRetry();
     const transaction = this.workspaceTransactions.begin(source, () => {
       const baseline = this.workspaces.snapshot();
       return {
@@ -636,9 +658,13 @@ export class DirectorySync {
           transaction.snapshot.syncModes?.workspaces;
       }
       this.completeWorkspaceRefresh(client, source, transaction);
+      this.workspaceRetryDelay = 1000;
     } catch (error) {
       const deltas = this.workspaceTransactions.fail(transaction);
-      if (deltas) for (const delta of deltas) this.applyWorkspaceDelta(delta);
+      if (deltas) {
+        for (const delta of deltas) this.applyWorkspaceDelta(delta);
+        if (this.isCurrent(client, source)) this.retryInitialWorkspaceFetch();
+      }
       throw error;
     } finally {
       this.finishWorkspaceGenerationWait();

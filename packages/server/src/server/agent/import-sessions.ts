@@ -7,7 +7,7 @@ import type {
   ManagedImportableProviderSession,
 } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
-import type { AgentPersistenceHandle, AgentProvider } from "./agent-sdk-types.js";
+import type { AgentPersistenceHandle, AgentProvider, ImportHold } from "./agent-sdk-types.js";
 import { ensureAgentLoaded, type AgentLoaderManager } from "./agent-loading.js";
 import { unarchiveAgentState } from "./agent-prompt.js";
 import { toRecentProviderSessionDescriptorPayload } from "./agent-projections.js";
@@ -49,6 +49,13 @@ export interface NormalizedImportAgentRequest {
   workspaceId?: string;
   labels?: Record<string, string>;
   requestId: string;
+  /**
+   * Set by a folder import: the thread is created held, and an archived thread
+   * holding the same conversation is never reopened.
+   */
+  importHold?: ImportHold;
+  /** False to continue on the account's default model and level instead of the recorded ones. */
+  useRecordedSettings?: boolean;
 }
 
 export class ImportSessionsRequestError extends Error {
@@ -190,7 +197,7 @@ export async function importProviderSession(
   const key = await resolveProviderSessionImportMutationKey(input);
   return serializeProviderSessionImport(input.agentManager, key, async () => {
     const placement = await input.workspaceProvisioning.runInImportWorkspace(
-      { cwd, requestedWorkspaceId: input.request.workspaceId },
+      { cwd, requestedWorkspaceId: input.request.workspaceId, agentStorage: input.agentStorage },
       (workspace) => importProviderSessionNow(input, cwd, workspace.workspaceId),
     );
     return { ...placement.value, createdWorkspace: placement.createdWorkspace };
@@ -228,6 +235,9 @@ async function importProviderSessionNow(
     throw new Error(`Provider session is already imported: ${providerHandleId}`);
   }
   const archivedRecord = matchingRecords.find((record) => record.archivedAt);
+  if (archivedRecord && input.request.importHold) {
+    throw new Error(`Provider session is already imported: ${providerHandleId}`);
+  }
   if (archivedRecord?.persistence && archivedRecord.archivedAt) {
     if (!createRealpathAwarePathMatcher(cwd)(archivedRecord.cwd)) {
       throw new Error(`Provider session cwd does not match import cwd: ${providerHandleId}`);
@@ -267,6 +277,8 @@ async function importProviderSessionNow(
     cwd,
     workspaceId,
     labels,
+    ...(input.request.importHold ? { importHold: input.request.importHold } : {}),
+    ...(input.request.useRecordedSettings === false ? { useRecordedSettings: false } : {}),
   });
   await unarchiveAgentState(input.agentStorage, input.agentManager, snapshot.id);
 

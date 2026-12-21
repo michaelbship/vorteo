@@ -30,6 +30,15 @@ export function resolveAgentLabel(title: string | null | undefined): string | nu
   return normalized;
 }
 
+/** A running Rewind keeps the tab active, also when the thread was opened from its details. */
+function isTabTurnActive(
+  session: Parameters<typeof selectAgentTurnPresentation>[0],
+  agent: { rewind?: unknown } | null,
+  agentId: string,
+): boolean {
+  return Boolean(agent?.rewind) || selectAgentTurnPresentation(session, agentId).isActive;
+}
+
 export function useAgentDescriptor(
   target: { kind: "agent"; agentId: string },
   context: { serverId: string },
@@ -46,7 +55,7 @@ export function useAgentDescriptor(
         pendingPermissionCount: agent?.pendingPermissions.length ?? 0,
         requiresAttention: agent?.requiresAttention ?? false,
         attentionReason: agent?.attentionReason ?? null,
-        isTurnActive: selectAgentTurnPresentation(session, target.agentId).isActive,
+        isTurnActive: isTabTurnActive(session, agent, target.agentId),
         migratedFromDev: agent ? isMigratedFromDevAgent(agent) : false,
       };
     }),

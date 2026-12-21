@@ -1,4 +1,5 @@
 import { isPrivateAcceptanceNativeSession } from "../../private-acceptance-workspace.js";
+import { ImportHoldError } from "../../import-hold.js";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -1154,6 +1155,41 @@ describe("ClaudeAgentSession features", () => {
     await fs.rm(settingsDir, { recursive: true, force: true });
   });
 
+  test("keeps a thread brought in from a folder asking before it acts, with no file rewind", async () => {
+    const { queryFactory, queryMock } = createQueryMock();
+    const setPermissionMode = vi.fn(async () => undefined);
+    Object.assign(queryMock, { setPermissionMode });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "bypassPermissions",
+      importHold: { since: "2026-12-08T00:00:00.000Z", modeId: "default" },
+    });
+
+    await session.startTurn("hello");
+
+    // It launches in Always Ask whatever mode is stored, and refuses any other, including the
+    // switch the provider makes itself when a plan is approved.
+    expect(queryFactory.mock.calls[0]?.[0].options).toMatchObject({ permissionMode: "default" });
+    await expect(session.setMode("acceptEdits")).rejects.toThrow(ImportHoldError);
+    await expect(session.revertFiles?.({ messageId: "message-1" })).rejects.toThrow(
+      ImportHoldError,
+    );
+    // Lifting the hold reaches the live session without a reload; files stay unrewindable.
+    session.liftImportHold?.({ since: "2026-12-08T00:00:00.000Z", at: "2026-12-09T00:00:00.000Z" });
+    await session.setMode("acceptEdits");
+    expect(setPermissionMode).toHaveBeenCalledWith("acceptEdits");
+    await expect(session.revertFiles?.({ messageId: "message-1" })).rejects.toThrow(
+      ImportHoldError,
+    );
+    await session.close();
+  });
+
   test("launches a tool-less thread with no route to any tool", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
@@ -1199,6 +1235,47 @@ describe("ClaudeAgentSession features", () => {
     ).resolves.toMatchObject({ behavior: "deny" });
     await expect(session.setMode("bypassPermissions")).rejects.toThrow("without tools");
     await session.close();
+  });
+
+  test("a lean internal call sends only its own system prompt, unless the command adds arguments", async () => {
+    const launch = async (
+      runtimeSettings?: ConstructorParameters<typeof ClaudeAgentClient>[0]["runtimeSettings"],
+      requireNoTools = false,
+    ) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        runtimeSettings,
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        internal: true,
+        ...(requireNoTools ? { toolAccess: "none" as const } : { leanMetadata: true }),
+        systemPrompt: requireNoTools ? "Read only." : "Write titles.",
+      });
+      try {
+        await session.startTurn("hello");
+        return queryFactory.mock.calls[0]?.[0].options;
+      } finally {
+        await session.close();
+      }
+    };
+
+    // An explicit restriction must stop the query even for an internal session.
+    await expect(
+      launch({ command: { mode: "append", args: ["--profile", "work"] } }, true),
+    ).resolves.toBeUndefined();
+    expect(await launch()).toMatchObject({
+      systemPrompt: "Write titles.",
+      tools: [],
+      settingSources: [],
+    });
+    const fallback = await launch({ command: { mode: "append", args: ["--profile", "work"] } });
+    expect(fallback?.systemPrompt).toMatchObject({ type: "preset", preset: "claude_code" });
+    expect(fallback?.tools).toBeUndefined();
   });
 
   test("keeps inline extraArgs settings JSON for internal agents", async () => {

@@ -21,6 +21,7 @@ import {
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { FinishedReplyScope } from "@/composer/reply-command";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { FadedMessage } from "@/components/rewind/timeline";
 import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
 import { useRewindAgentMutation } from "@/components/rewind/use-rewind-agent-mutation";
 import { TaskListRow } from "@/components/task-list-row";
@@ -450,6 +451,7 @@ export const UserMessage = memo(function UserMessage({
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
+  const faded = useContext(FadedMessage);
   const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
 
   const getMessageContent = useCallback(() => message, [message]);
@@ -566,21 +568,24 @@ export const UserMessage = memo(function UserMessage({
             testID="user-message-trailing-row"
           >
             {/* The time stays flush with the bubble; hover reveals the actions beside it. */}
-            <View style={trailingActionsStyle}>
-              {capabilities && messageId ? (
-                <RewindMenu
-                  capabilities={capabilities}
-                  isPending={rewindMutation.isPending}
-                  rewoundText={message}
-                  onRewind={handleRewind}
+            {!faded && (
+              <View style={trailingActionsStyle}>
+                {capabilities && messageId ? (
+                  <RewindMenu
+                    messageId={messageId}
+                    capabilities={capabilities}
+                    isPending={rewindMutation.isPending}
+                    rewoundText={message}
+                    onRewind={handleRewind}
+                  />
+                ) : null}
+                <TurnCopyButton
+                  getContent={getMessageContent}
+                  containerStyle={userMessageStylesheet.copyButton}
+                  accessibilityLabel={t("message.actions.copyMessage")}
                 />
-              ) : null}
-              <TurnCopyButton
-                getContent={getMessageContent}
-                containerStyle={userMessageStylesheet.copyButton}
-                accessibilityLabel={t("message.actions.copyMessage")}
-              />
-            </View>
+              </View>
+            )}
             <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
               {formattedTimestamp}
             </Text>
@@ -657,11 +662,12 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
     },
     [onFork],
   );
-  const canFork = Boolean(onFork);
+  const faded = useContext(FadedMessage);
+  const canFork = !faded && Boolean(onFork);
 
   return (
     <View style={assistantTurnFooterStylesheet.container}>
-      {getContent ? (
+      {!faded && getContent ? (
         <TurnCopyButton
           getContent={getContent}
           containerStyle={assistantTurnFooterStylesheet.copyButton}

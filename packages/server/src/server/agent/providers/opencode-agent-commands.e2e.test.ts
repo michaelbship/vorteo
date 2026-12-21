@@ -37,7 +37,7 @@ describe("opencode agent commands E2E", () => {
     }
   }, 60_000);
 
-  test("listing commands resumes an explicitly closed agent", async () => {
+  test("listing commands for an explicitly closed agent serves commands passively without waking it", async () => {
     const agent = await ctx.client.createAgent({
       ...getFullAccessConfig("opencode"),
       cwd: "/tmp",
@@ -51,7 +51,7 @@ describe("opencode agent commands E2E", () => {
 
     expect(result.error).toBeNull();
     expect(result.commands.length).toBeGreaterThan(0);
-    expect(ctx.daemon.daemon.agentManager.getAgent(agent.id)?.id).toBe(agent.id);
+    expect(ctx.daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
   }, 60_000);
 
   test("sendMessage executes a slash command without arguments", async () => {

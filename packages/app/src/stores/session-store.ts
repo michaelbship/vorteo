@@ -70,6 +70,8 @@ export interface AgentRuntimeInfo {
 }
 
 export interface Agent {
+  rewind?: import("@getpaseo/protocol/messages").AgentSnapshotPayload["rewind"];
+  rewindNotice?: import("@getpaseo/protocol/messages").AgentSnapshotPayload["rewindNotice"];
   tasks?: TodoEntry[];
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
@@ -83,6 +85,8 @@ export interface Agent {
   profile?: { id: string; name: string };
   quotaPausedAt?: string;
   usageLimitHold?: import("@getpaseo/protocol/usage-limit").UsageLimitHold;
+  /** Brought in from a folder outside Vorteo; held in Always Ask while `liftedAt` is absent. */
+  importHold?: { since: string; liftedAt?: string; source?: string };
   /** The carried switch whose session had a turn fail before any turn completed on it. */
   failedCarrySwitchId?: string;
   /** What the session started by the latest switch may look up: all, this-provider or off. */
@@ -422,6 +426,12 @@ export function selectAgentSentMessages(
     messages.push(item.text);
   }
   return messages;
+}
+
+// COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+export function selectRewindAgent(session: SessionState | undefined, agentId: string) {
+  if (!session?.serverInfo?.features?.rewindProgress) return null;
+  return session.agents.get(agentId) ?? session.agentDetails.get(agentId);
 }
 
 export function selectAgentTurnPresentation(

@@ -1383,7 +1383,7 @@ export function processTimelineResponse(
         currentHead,
       }).filter((clientMessageId) => sendingClientMessageIds.includes(clientMessageId)),
     };
-  } else if (payload.mergeWindow === true) {
+  } else if (payload.mergeWindow === true && !replace) {
     timelineResult = mergeTimelineWindow({
       timelineUnits,
       payload,

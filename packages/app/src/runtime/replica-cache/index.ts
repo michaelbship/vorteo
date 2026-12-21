@@ -783,6 +783,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     quotaPausedAt: agent.quotaPausedAt,
     usageLimitHold: agent.usageLimitHold,
     ...serializeAgentNodeFields(agent),
+    importHold: agent.importHold,
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,

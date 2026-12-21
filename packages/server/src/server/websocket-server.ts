@@ -1,4 +1,11 @@
 import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
+import {
+  AgentArchivedError,
+  isAgentArchivedError,
+  isWorkspaceArchivedError,
+  WorkspaceArchivedError,
+  type WorkspaceLifecycleLock,
+} from "./workspace-lifecycle/lock.js";
 import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
@@ -53,6 +60,7 @@ import type {
   QuestionAskedCallback,
 } from "./agent/agent-manager.js";
 import { isQuotaAdmissionRefusal } from "./agent/agent-manager.js";
+import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "./agent/import-hold.js";
 import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 import { createTranscriptFileResolver } from "./agent/transcript-search/transcript-file-resolver.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -251,6 +259,7 @@ function ownerCommandLedgerFor(config: WebSocketServerConfig, paseoHome: string)
 interface WebSocketServerConfig {
   /** Loaded by the daemon before any thread is shown; a server built without one starts empty. */
   ownerCommandLedger?: OwnerCommandLedger;
+  workspaceLock?: WorkspaceLifecycleLock;
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   allowedOrigins?: Set<string>;
@@ -725,6 +734,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceAutoName: WorkspaceAutoName;
   private readonly downloadTokenStore: DownloadTokenStore;
   private readonly sidebarState: SidebarStateStore;
+  private readonly workspaceLock: WorkspaceLifecycleLock | undefined;
   private readonly paseoHome: string;
   private readonly connectedHosts: ConnectedHosts;
   readonly executionNodes: ExecutionNodeRegistry;
@@ -873,6 +883,7 @@ export class VoiceAssistantWebSocketServer {
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
+    this.workspaceLock = wsConfig.workspaceLock;
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
@@ -955,15 +966,53 @@ export class VoiceAssistantWebSocketServer {
         });
         // Only owner sends follow the account order, so only they are ever held into the queue.
         if (disposition === "queued") throw new Error("An agent message was held unexpectedly.");
+        if (skipped && batch.hasAgentMessages) {
+          const storedTarget = await agentStorage.get(batch.recipientId);
+          if (storedTarget?.archivedAt) {
+            if (storedTarget.workspaceId && workspaceRegistry) {
+              const targetWorkspace = await workspaceRegistry.get(storedTarget.workspaceId);
+              if (!targetWorkspace || targetWorkspace.archivedAt) {
+                throw new WorkspaceArchivedError(storedTarget.workspaceId, batch.recipientId);
+              }
+            }
+            throw new AgentArchivedError(batch.recipientId);
+          }
+        }
         if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
       },
-      admit: (recipientId) => {
+      admit: (recipientId, source) => {
+        // A held thread refuses another thread's message before anything is prepared; its owner
+        // sees who sent it and how often, never the message.
+        const held =
+          agentManager.getAgent(recipientId)?.config.importHold ??
+          agentStorage.getLoadedRecord(recipientId)?.config?.importHold;
+        if (held) {
+          if (source.kind === "agent-message") {
+            void agentManager
+              .noteHeldRefusal(recipientId, {
+                kind: "thread",
+                id: source.agentId,
+                from: source.title ?? "",
+              })
+              .catch((error: unknown) => {
+                this.logger.warn(
+                  { err: error, agentId: recipientId },
+                  "A held refusal was not counted",
+                );
+              });
+          }
+          throw new ImportHoldError(HELD_MESSAGE_REFUSAL);
+        }
         agentManager.assertNoQuotaLatch(recipientId);
         agentManager.assertAgentAccountSignedIn(recipientId);
       },
-      isRefusal: isQuotaAdmissionRefusal,
+      isRefusal: (error) =>
+        error instanceof ImportHoldError ||
+        isQuotaAdmissionRefusal(error) ||
+        isWorkspaceArchivedError(error) ||
+        isAgentArchivedError(error),
       onError: (err, batch) =>
         isRestartHoldError(err)
           ? this.logger.info(
@@ -2294,9 +2343,23 @@ export class VoiceAssistantWebSocketServer {
     return this.workspaceMatchSuggestionsInstance;
   }
 
+  async reconcileSidebarState(): Promise<void> {
+    if (!this.supportsSidebarState()) return;
+    const [projects, workspaces] = await Promise.all([
+      this.projectRegistry.list(),
+      this.workspaceRegistry.list(),
+    ]);
+    await this.sidebarState.reconcileWithRegistries({
+      serverId: this.serverId,
+      projects,
+      workspaces,
+    });
+  }
+
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
       sidebarState: this.supportsSidebarState() ? this.sidebarState : undefined,
+      workspaceLock: this.workspaceLock,
       coordinatorBootstrap: this.coordinatorBootstrap,
       maintenanceRestart: this.maintenanceRestart,
       connectedHosts: this.connectedHosts,
@@ -2819,6 +2882,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         // Advertise RPC support independently of catalog freshness.
         workspaceTitleSuggestions: true,
+        // COMPAT(agentTitleSuggestions): added 2026-12-19, remove gate after 2027-06-19.
+        agentTitleSuggestions: true,
         ...(leanAvailable ? { factoryLean: true } : {}),
         ...(this.pluginRuntime?.supportsLeanFactorySetup?.() ? { factoryLeanSetup: true } : {}),
         // COMPAT(workspaceMatchSuggestions): added in v26.11, remove gate after 2027-06-30.
@@ -2975,6 +3040,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceTerminals: true,
         // COMPAT(rewind): added in v0.1.X, drop the gate when floor >= v0.1.X.
         rewind: true,
+        // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+        rewindProgress: true,
         // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
         agentTimelinePromptIndex: true,
         // COMPAT(agentTimelinePromptIndexAfterSeq): added in v0.11.0, remove gate after 2027-04-29.
@@ -3116,6 +3183,12 @@ export class VoiceAssistantWebSocketServer {
         agentReplyModel: true,
         // COMPAT(agentDefaultModel): added 2026-12-08; retain until the client floor includes it, after 2027-06-08.
         agentDefaultModel: true,
+        // COMPAT(agentImportHold): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
+        agentImportHold: true,
+        // COMPAT(hostConversationSources): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
+        hostConversationSources: true,
+        // COMPAT(heldRefusalNotice): added 2026-12-19; retain until the client floor includes it, after 2027-06-19.
+        heldRefusalNotice: true,
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; retain until the client floor includes it.
         agentQuestions: true,
         // COMPAT(agentQuestionInputs): added November 2026; retain until the client floor includes it.

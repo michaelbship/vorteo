@@ -74,7 +74,9 @@ import type {
   AgentPermissionResponse,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
-import { useSessionStore } from "@/stores/session-store";
+import { RewindTimeline, RewindRow, useRewindTimeline } from "@/components/rewind/timeline";
+import { RewindNotice, RewindProgress } from "@/components/rewind/status";
+import { selectRewindAgent, useSessionStore } from "@/stores/session-store";
 import {
   conversationLanding,
   threadPermissions,
@@ -306,6 +308,20 @@ function renderPendingPermissionsNode(input: {
  * turn's last row. The rail runs through the gaps between them so the turn reads as one block.
  */
 type TurnIndent = "none" | "openedHost" | "nested" | "lastNested";
+
+function StreamMessageProviders({
+  timeline,
+  children,
+}: {
+  timeline: ReturnType<typeof useRewindTimeline>;
+  children: ReactNode;
+}) {
+  return (
+    <RewindTimeline.Provider value={timeline}>
+      <MessageOuterSpacingProvider disableOuterSpacing>{children}</MessageOuterSpacingProvider>
+    </RewindTimeline.Provider>
+  );
+}
 
 function renderStreamItemWithTurnFooter(input: {
   content: ReactNode;
@@ -1429,15 +1445,19 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderStreamItem = useCallback(
       (layoutItem: StreamLayoutItem) => {
         const content = renderStreamItemContent(layoutItem);
-        return renderStreamItemWithTurnFooter({
-          content,
-          layoutItem,
-          turnIndent: getTurnIndent(layoutItem),
-          strategy: streamRenderStrategy,
-          supportsTimelineCursor: supportsAgentForkContextCursor,
-          showReplyModel,
-          onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
-        });
+        return (
+          <RewindRow id={layoutItem.item.id}>
+            {renderStreamItemWithTurnFooter({
+              content,
+              layoutItem,
+              turnIndent: getTurnIndent(layoutItem),
+              strategy: streamRenderStrategy,
+              supportsTimelineCursor: supportsAgentForkContextCursor,
+              showReplyModel,
+              onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
+            })}
+          </RewindRow>
+        );
       },
       [
         getTurnIndent,
@@ -1494,16 +1514,37 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         supportsAgentForkContextCursor,
       ],
     );
+    // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+    const supportsProgress = useSessionStore(
+      (state) => state.sessions[resolvedServerId]?.serverInfo?.features?.rewindProgress === true,
+    );
+    const rewind = useSessionStore(
+      (state) => selectRewindAgent(state.sessions[resolvedServerId], agentId)?.rewind,
+    );
+    const notice = useSessionStore(
+      (state) => selectRewindAgent(state.sessions[resolvedServerId], agentId)?.rewindNotice,
+    );
+    const rewindFooter = useMemo(() => {
+      if (rewind) return <RewindProgress key={rewind.id} progress={rewind} />;
+      if (notice)
+        return (
+          <View>
+            {turnFooterNode}
+            <RewindNotice key={notice.id} notice={notice} agentId={agentId} client={client} />
+          </View>
+        );
+      return turnFooterNode;
+    }, [rewind, notice, turnFooterNode, agentId, client]);
     const renderModel = useMemo<AgentStreamRenderModel>(() => {
       return {
         ...baseRenderModel,
         boundary: baseRenderModel.boundary,
         auxiliary: {
           pendingPermissions: pendingPermissionsNode,
-          turnFooter: turnFooterNode,
+          turnFooter: rewindFooter,
         },
       };
-    }, [baseRenderModel, pendingPermissionsNode, turnFooterNode]);
+    }, [baseRenderModel, pendingPermissionsNode, rewindFooter]);
 
     const emptyStateStyle = useMemo(() => [stylesheet.emptyState, stylesheet.contentWrapper], []);
     const scrollToBottomContainerStyle = useMemo(
@@ -1713,6 +1754,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    const rewindTimeline = useRewindTimeline(
+      findItems,
+      isTimelineDetached,
+      supportsProgress,
+      rewind,
+    );
     const outline = useMemo(
       () => (
         <ChatOutlineRail
@@ -1740,7 +1787,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
               <QueueDragScrollContext.Provider value={queueDragScroll.onDragActive}>
-                <MessageOuterSpacingProvider disableOuterSpacing>
+                <StreamMessageProviders timeline={rewindTimeline}>
                   <ToolCallExpansionContext.Provider value={toolCallExpansion}>
                     {streamRenderStrategy.render({
                       readingRowReplacements: presentation.readingRowReplacements,
@@ -1769,7 +1816,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
                     })}
                   </ToolCallExpansionContext.Provider>
-                </MessageOuterSpacingProvider>
+                </StreamMessageProviders>
               </QueueDragScrollContext.Provider>
               {(!isNearBottom || isTimelineDetached) && (
                 <View style={scrollToBottomContainerStyle} pointerEvents="box-none">

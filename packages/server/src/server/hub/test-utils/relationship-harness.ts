@@ -21,6 +21,12 @@ import type {
   SessionOutboundMessage,
 } from "../../messages.js";
 import { createPaseoDaemon, type PaseoDaemon, type PaseoDaemonConfig } from "../../bootstrap.js";
+import {
+  FileBackedProjectRegistry,
+  FileBackedWorkspaceRegistry,
+  createPersistedProjectRecord,
+  createPersistedWorkspaceRecord,
+} from "../../workspace-registry.js";
 import type { WebSocketLike } from "../../websocket-server.js";
 import type {
   AgentClient,
@@ -1440,7 +1446,49 @@ export class HubRelationshipHarness {
     };
   }
 
+  private async seedTestWorkspaces(): Promise<void> {
+    const registryDir = path.join(this.paseoHome, "projects");
+    const seedLogger = pino({ level: "silent" });
+    const projects = new FileBackedProjectRegistry(
+      path.join(registryDir, "projects.json"),
+      seedLogger,
+    );
+    const workspaces = new FileBackedWorkspaceRegistry(
+      path.join(registryDir, "workspaces.json"),
+      seedLogger,
+    );
+    await Promise.all([projects.initialize(), workspaces.initialize()]);
+    const timestamp = new Date().toISOString();
+    if (!(await projects.get("prj_harness_root"))) {
+      await projects.upsert(
+        createPersistedProjectRecord({
+          projectId: "prj_harness_root",
+          rootPath: this.root,
+          kind: "non_git",
+          displayName: "harness",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+    for (const workspaceId of ["foreign-workspace", "local-workspace"]) {
+      if (await workspaces.get(workspaceId)) continue;
+      await workspaces.upsert(
+        createPersistedWorkspaceRecord({
+          workspaceId,
+          projectId: "prj_harness_root",
+          cwd: this.root,
+          kind: "directory",
+          displayName: workspaceId,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+  }
+
   private async startDaemon(): Promise<void> {
+    await this.seedTestWorkspaces();
     const destination = new Writable({
       write: (chunk, _encoding, done) => {
         this.logs.push(String(chunk));

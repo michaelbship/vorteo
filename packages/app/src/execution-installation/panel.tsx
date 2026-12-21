@@ -3345,7 +3345,7 @@ function RestartActivity({ job }: { job: RestartJob }) {
         <>
           <Text style={styles.text}>
             {job.impact.error ||
-              `${job.impact.agents.length} active tasks · ${job.impact.pendingStarts} starting`}
+              `${job.impact.agents.length} active threads · ${job.impact.pendingStarts} starting`}
           </Text>
           {!job.impact.error && job.impact.agents.length > 0 ? (
             <RestartHolders agents={job.impact.agents} />

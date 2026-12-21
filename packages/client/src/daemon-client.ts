@@ -319,6 +319,12 @@ type HelloAuth =
 
 export type DaemonAuthFailureReason = "password_required" | "incorrect_password";
 
+/** Suggested names, and the account and model that wrote them when the daemon says. */
+export interface TitleSuggestions {
+  titles: string[];
+  writer: { provider: string; model: string | null } | null;
+}
+
 export class DaemonAuthenticationError extends Error {
   readonly reason: DaemonAuthFailureReason;
 
@@ -1023,6 +1029,23 @@ export interface ImportConversationsOptions {
    */
   stopSignal?: AbortSignal;
 }
+export type HostSourceFound = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.host_source.find_conversations.response" }
+>["payload"];
+export type HostSourceImportInput = Omit<
+  Extract<SessionInboundMessage, { type: "agent.import.host_source.import_conversations.request" }>,
+  "type" | "requestId"
+>;
+export type HostSourceImportResult = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.host_source.import_conversations.response" }
+>["payload"];
+export type HostSourceImportItem = HostSourceImportResult["items"][number];
+export type ImportLiftHoldResult = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.lift_hold.response" }
+>["payload"];
 type FetchWorkspacesPayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_workspaces_response" }
@@ -3547,6 +3570,127 @@ export class DaemonClient {
     }
   }
 
+  supportsHostConversationSources(): boolean {
+    return this.lastServerInfoMessage?.features?.hostConversationSources === true;
+  }
+
+  supportsImportHold(): boolean {
+    return this.lastServerInfoMessage?.features?.agentImportHold === true;
+  }
+
+  /**
+   * Lists the Claude Code conversations in a folder the owner named on the host. Owner only; a
+   * refusal comes back as `code` with no listing.
+   */
+  async findHostSourceConversations(folder: string): Promise<HostSourceFound> {
+    if (!this.supportsHostConversationSources()) {
+      throw new Error("Update the host to bring in conversations from a folder.");
+    }
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.import.host_source.find_conversations.request",
+        requestId,
+        folder,
+      }),
+      timeout: FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.import.host_source.find_conversations.response" &&
+        msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+  }
+
+  /**
+   * Plans (`dryRun`) or runs a folder import. A real run reports each conversation as it ends and
+   * gives up only after the host has been quiet for a while.
+   */
+  async importHostSourceConversations(
+    input: HostSourceImportInput,
+    options: {
+      onItem?: (item: HostSourceImportItem, completed: number, total: number) => void;
+    } = {},
+  ): Promise<HostSourceImportResult> {
+    if (!this.supportsHostConversationSources()) {
+      throw new Error("Update the host to bring in conversations from a folder.");
+    }
+    const requestId = this.createRequestId();
+    const realRun = input.dryRun !== true;
+    const quiet = new AbortController();
+    let quietTimer: ReturnType<typeof setTimeout> | null = null;
+    const heardFromHost = () => {
+      if (!realRun) return;
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = setTimeout(
+        () =>
+          quiet.abort(
+            new DaemonConnectionError(
+              `The host sent nothing for ${IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS / 60_000} minutes`,
+              "DAEMON_REQUEST_TIMEOUT",
+            ),
+          ),
+        IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS,
+      );
+    };
+    let active = true;
+    const unsubscribe = this.subscribeRawMessages((message) => {
+      if (!active || message.type !== "agent.import.host_source.import_conversations.update")
+        return;
+      if (message.payload.requestId !== requestId) return;
+      heardFromHost();
+      options.onItem?.(message.payload.item, message.payload.completed, message.payload.total);
+    });
+    heardFromHost();
+    try {
+      return await this.sendRequest({
+        requestId,
+        message: SessionInboundMessageSchema.parse({
+          type: "agent.import.host_source.import_conversations.request",
+          requestId,
+          ...input,
+        }),
+        timeout: realRun ? 0 : FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS,
+        abortSignal: realRun ? quiet.signal : undefined,
+        options: { skipQueue: true },
+        select: (msg) =>
+          msg.type === "agent.import.host_source.import_conversations.response" &&
+          msg.payload.requestId === requestId
+            ? msg.payload
+            : null,
+      });
+    } finally {
+      active = false;
+      unsubscribe();
+      if (quietTimer) clearTimeout(quietTimer);
+    }
+  }
+
+  /**
+   * The owner lifts the hold on a thread brought in from a folder, having acknowledged that its
+   * earlier messages were not written in Vorteo.
+   */
+  async liftImportHold(agentId: string): Promise<ImportLiftHoldResult> {
+    if (!this.supportsImportHold()) throw new Error("Update the host to lift this hold.");
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.import.lift_hold.request",
+        requestId,
+        agentId,
+        acknowledged: true,
+      }),
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.import.lift_hold.response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+  }
+
   /** Asks a running batch to stop before its next conversation. False if the host has no such run. */
   async cancelImportConversations(importRequestId: string): Promise<boolean> {
     if (!this.supportsConversationImportCancel()) {
@@ -4507,13 +4651,32 @@ export class DaemonClient {
   }
 
   async suggestWorkspaceTitles(workspaceId: string, regenerate = false): Promise<string[]> {
+    return (await this.fetchWorkspaceTitleSuggestions(workspaceId, regenerate)).titles;
+  }
+
+  /** Suggested workspace titles and, from newer daemons, the account and model that wrote them. */
+  async fetchWorkspaceTitleSuggestions(
+    workspaceId: string,
+    regenerate = false,
+  ): Promise<TitleSuggestions> {
     const payload = await this.sendCorrelatedSessionRequest({
       message: { type: "workspace.title.suggest.request", workspaceId, regenerate },
       responseType: "workspace.title.suggest.response",
       timeout: 120_000,
     });
     if (payload.error) throw new Error(payload.error);
-    return payload.titles;
+    return { titles: payload.titles, writer: payload.writer ?? null };
+  }
+
+  /** Names for an agent's tab from its first message; requires `agentTitleSuggestions`. */
+  async fetchAgentTitleSuggestions(agentId: string, regenerate = false): Promise<TitleSuggestions> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "agent.title.suggest.request", agentId, regenerate },
+      responseType: "agent.title.suggest.response",
+      timeout: 120_000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return { titles: payload.titles, writer: payload.writer ?? null };
   }
 
   /**
@@ -5099,6 +5262,11 @@ export class DaemonClient {
     return this.sendAgentMessage(agentId, text, options);
   }
 
+  // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+  supportsRewindProgress(): boolean {
+    return this.lastServerInfoMessage?.features?.rewindProgress === true;
+  }
+
   async rewindAgent(
     agentId: string,
     messageId: string,
@@ -5115,6 +5283,7 @@ export class DaemonClient {
     const payload = await this.sendRequest({
       requestId,
       message,
+      timeout: this.supportsRewindProgress() ? 0 : DEFAULT_SESSION_RPC_TIMEOUT_MS,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "agent.rewind.response") {
@@ -5126,16 +5295,22 @@ export class DaemonClient {
         return msg.payload;
       },
     });
-    if (!payload.ok) {
+    if (!payload.ok && !payload.stopped) {
       throw new Error(payload.error ?? "Agent rewind failed");
     }
     return payload;
   }
 
-  async cancelAgent(agentId: string): Promise<void> {
+  async cancelAgent(
+    agentId: string,
+    control?: { rewindId: string } | { dismissRewindId: string },
+  ): Promise<void> {
+    if (control && !this.supportsRewindProgress())
+      throw new Error("Targeted Rewind controls unavailable");
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "cancel_agent_request",
+      ...control,
       agentId,
       requestId,
     });

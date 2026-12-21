@@ -1,3 +1,4 @@
+import { ImportHoldError } from "./agent/import-hold.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { SessionDelivery } from "./session/owned-subscriptions/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -242,6 +243,33 @@ function readAttentionRequiredMessage(ws: ReturnType<typeof createOpenSocket>) {
   expect(message.message.payload.event.type).toBe("attention_required");
   return message.message.payload.event;
 }
+
+test("a held thread records a refused agent message from an untitled sender", async () => {
+  const noteHeldRefusal = vi.fn(async () => {});
+  const { server } = createServer({
+    getAgent: () => ({
+      config: { importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" } },
+    }),
+    noteHeldRefusal,
+  });
+  try {
+    expect(() =>
+      server.agentMessages.enqueue({
+        recipientId: "held-thread",
+        prompt: "Continue",
+        source: { kind: "agent-message", agentId: "untitled-sender" },
+        activeTurnBehavior: "steer",
+      }),
+    ).toThrow(ImportHoldError);
+    expect(noteHeldRefusal).toHaveBeenCalledWith("held-thread", {
+      kind: "thread",
+      id: "untitled-sender",
+      from: "",
+    });
+  } finally {
+    await server.closeAgentDeliveries();
+  }
+});
 
 describe("VoiceAssistantWebSocketServer notification payloads", () => {
   afterEach(() => {

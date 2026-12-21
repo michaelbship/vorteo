@@ -99,12 +99,20 @@ async function scenario(
   const delivery = new Delivery();
   let active = true;
   let held = false;
+  let importHeld = false;
+  const refusedReports: Array<{ callerAgentId: string; worker: { id: string; title: string } }> =
+    [];
   const service = createFinishSubscriptions({
     store,
     messages: () => lane ?? delivery,
     open: observation.open.bind(observation),
     callerIsActive: async () => active,
     callerIsHeld: async () => held,
+    refuseReportToHeldCaller: async (callerAgentId, worker) => {
+      if (!importHeld) return false;
+      refusedReports.push({ callerAgentId, worker });
+      return true;
+    },
     serverId: "origin",
     logger: createTestLogger(),
     retryDelayMs,
@@ -124,6 +132,10 @@ async function scenario(
     hold: (value: boolean) => {
       held = value;
     },
+    importHold: () => {
+      importHeld = true;
+    },
+    refusedReports,
   };
 }
 const intent = { callerAgentId: "parent", childAgentId: "child" };
@@ -327,6 +339,20 @@ test("archived parent suppresses delivery and removes obsolete intent", async ()
   state.archive();
   state.observation.waits[0]!.result.resolve(outcome());
   await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  expect(state.delivery.prompts).toHaveLength(0);
+});
+
+test("a parent on import hold refuses a worker's report once, and it is not sent later", async () => {
+  const state = await scenario();
+  await state.service.register(intent);
+  await until(() => state.observation.waits.length === 1);
+  state.importHold();
+  state.observation.waits[0]!.result.resolve(outcome());
+  // Counted once for the owner, never offered to the parent, and the subscription ends.
+  await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  expect(state.refusedReports).toEqual([
+    { callerAgentId: "parent", worker: { id: "child", title: "Child" } },
+  ]);
   expect(state.delivery.prompts).toHaveLength(0);
 });
 

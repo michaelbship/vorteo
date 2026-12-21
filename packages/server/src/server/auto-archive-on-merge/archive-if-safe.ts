@@ -15,6 +15,7 @@ import type {
 import type { ForgeService } from "../../services/forge-service.js";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
+import type { WorkspaceLifecycleLock } from "../workspace-lifecycle/lock.js";
 import type { WorkspaceArchiveContext } from "../workspace-registry.js";
 
 export interface AutoArchiveArchiveOptions {
@@ -34,6 +35,7 @@ export interface AutoArchiveArchiveOptions {
   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
   emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
+  workspaceLock?: WorkspaceLifecycleLock;
 }
 
 export interface ArchiveIfSafeDependencies {
@@ -118,6 +120,7 @@ export async function archiveIfSafe(input: {
             },
             workspaceIdToKill,
           ),
+        workspaceLock: options.workspaceLock,
         sessionLogger: log,
       },
       {

@@ -160,8 +160,8 @@ export const ptBR: TranslationResources = {
       actions: "Ações",
       files: "Arquivos",
       workspaces: "Espaços de trabalho",
-      agents: "Agentes",
-      newAgent: "Novo agente",
+      agents: "Conversas",
+      newAgent: "Nova conversa",
       open: "Abrir {{name}}",
       openInSidePane: "Abrir {{name}} no painel lateral",
       openInFocusedPane: "Abrir {{name}} no painel em foco",
@@ -273,7 +273,7 @@ export const ptBR: TranslationResources = {
       failedToSend: "Falha ao enviar mensagem",
       connectionLostWhileSending:
         "Conexão perdida durante o envio. Verifique se a mensagem chegou antes de reenviar.",
-      failedToCreateAgent: "Falha ao criar agente",
+      failedToCreateAgent: "Falha ao criar conversa",
       noHostSelected: "Nenhum host selecionado",
       initialPromptRequired: "O prompt inicial é obrigatório",
       alreadyLoading: "Já está carregando",
@@ -283,8 +283,8 @@ export const ptBR: TranslationResources = {
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
     },
     clientCommands: {
-      archiveAgent: "Arquivar o agente atual",
-      freshDraft: "Arquivar este agente e iniciar um novo rascunho",
+      archiveAgent: "Arquivar a conversa atual",
+      freshDraft: "Arquivar esta conversa e iniciar um novo rascunho",
     },
     github: {
       searching: "Buscando...",
@@ -330,7 +330,7 @@ export const ptBR: TranslationResources = {
   agentStream: {
     empty: "Comece a conversar com este agente...",
     scrollToBottom: "Rolar para o fim",
-    historyLoadFailed: "Não foi possível carregar o histórico do agente",
+    historyLoadFailed: "Não foi possível carregar o histórico da conversa",
     messageCapped: "Esta mensagem foi truncada ({{bytes}} bytes).",
     permission: {
       rejectedPlan: "Plano rejeitado",
@@ -356,38 +356,38 @@ export const ptBR: TranslationResources = {
       providerRecovery: en.agentPanel.states.providerRecovery,
       recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      notFound: "Agente não encontrado",
-      failedToLoad: "Falha ao carregar agente",
+      notFound: "Conversa não encontrada",
+      failedToLoad: "Falha ao carregar conversa",
       reconnecting: "Reconectando ao host",
       updating: "Atualizando mensagens",
-      timelineSyncFailed: "Não foi possível atualizar o histórico do agente.",
+      timelineSyncFailed: "Não foi possível atualizar o histórico da conversa.",
       timelineSyncRetrying: "Tentando novamente…",
-      archivingTitle: "Arquivando agente...",
-      archivingSubtitle: "Aguarde enquanto arquivamos este agente.",
+      archivingTitle: "Arquivando conversa...",
+      archivingSubtitle: "Aguarde enquanto arquivamos esta conversa.",
     },
     unavailable: {
       selectedHost: "Host selecionado",
       unknownHost:
-        "Não é possível abrir este agente porque {{serverLabel}} não está configurado neste dispositivo.",
+        "Não é possível abrir esta conversa porque {{serverLabel}} não está configurado neste dispositivo.",
       addHost:
-        "Adicione o host nas Configurações ou abra um agente em um servidor configurado para continuar.",
+        "Adicione o host nas Configurações ou abra uma conversa em um servidor configurado para continuar.",
       preparingSession: "Preparando sessão de {{serverLabel}}...",
       connecting: "Conectando a {{serverLabel}}...",
-      showSoon: "Mostraremos este agente em instantes.",
-      showWhenOnline: "Mostraremos este agente quando o host estiver online.",
+      showSoon: "Mostraremos esta conversa em instantes.",
+      showWhenOnline: "Mostraremos esta conversa quando o host estiver online.",
       reconnectingTo: "Reconectando a {{serverLabel}}...",
       showAgainWhenReachable:
-        "Mostraremos este agente novamente assim que o host estiver acessível.",
+        "Mostraremos esta conversa novamente assim que o host estiver acessível.",
     },
     archived: {
-      callout: "Este agente está arquivado",
+      callout: "Esta conversa está arquivada",
       unarchive: "Desarquivar",
     },
   },
   sessions: {
     title: "Histórico de agentes",
-    empty: "Nenhuma sessão ainda",
-    noMatches: "Nenhuma sessão corresponde",
+    empty: "Nenhuma conversa ainda",
+    noMatches: "Nenhuma conversa corresponde",
     tooManyMatches: "Muitos resultados — refine a busca",
     messageSearchPartial_one: "Não foi possível buscar no texto de 1 sessão",
     messageSearchPartial_other: "Não foi possível buscar no texto de {{count}} sessões",
@@ -399,7 +399,7 @@ export const ptBR: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "Nova sessão",
+    fallbackTitle: "Nova conversa",
     messageMatch: {
       user: "Você:",
       assistant: "Resposta:",
@@ -427,7 +427,8 @@ export const ptBR: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "Host offline",
-      runningAgent: "Este agente ainda está em execução. Arquivá-lo interromperá o agente.",
+      runningAgent:
+        "O agente desta conversa ainda está em execução. Arquivar a conversa vai interrompê-lo.",
       archive: "Arquivar",
     },
   },
@@ -445,12 +446,12 @@ export const ptBR: TranslationResources = {
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
       copyMessage: "Copiar mensagem",
-      forkMenu: "Bifurcar mensagem",
+      forkMenu: "Bifurcar a conversa a partir daqui",
       forkInNewTab: "Bifurcar em uma nova aba",
       forkInNewWorkspace: "Bifurcar em um novo workspace",
       forkUnavailable: "Atualize o host para usar isto.",
       forkMissingWorkspace: "Este agente não está em um workspace.",
-      forkFailed: "Falha ao bifurcar o chat",
+      forkFailed: "Falha ao bifurcar a conversa",
       openFile: "Abrir arquivo",
       copied: "Copiado",
     },
@@ -805,6 +806,209 @@ export const ptBR: TranslationResources = {
     },
   },
   importSession: {
+    folder: {
+      title: "Importar de uma pasta · etapa {{step}} de 4",
+      actions: {
+        look: "Procurar na pasta",
+        lookAgain: "Procurar novamente",
+        check: "Revisar",
+        bringIn: "Importar {{count}}",
+        done: "Concluído",
+      },
+      name: {
+        title: "Informe a pasta",
+        lead: "Coloque uma cópia da pasta projects do Claude Code na pasta pessoal do host. O Vorteo apenas lê a cópia.",
+        folder: "Pasta no host",
+        copyOnlyProjects:
+          "Copie somente projects de ~/.claude no outro computador. Deixe de fora file-history e arquivos de login, configurações ou histórico.",
+      },
+      where: {
+        title: "Destino da importação",
+        lead: "Escolha uma pasta neste host e uma conta do Claude para cada projeto que deseja importar.",
+        signInFiles:
+          "A cópia contém arquivos de login ou configurações de outro computador. O Vorteo não os abriu. Remova-os da cópia.",
+        useRecorded: "Usar o modelo registrado em cada tópico",
+        recordedHint:
+          "Usa o modelo e o nível de esforço registrados quando a conta os oferece. A velocidade e o modo ficam de fora da cópia.",
+        defaultHint: "Cada tópico usa o modelo e o nível de esforço padrão da conta.",
+        noModel: "Modelo não registrado",
+        noLevel: "Esforço não registrado",
+        modelCount: "{{model}} · {{count}}",
+        threads: "Tópicos · {{count}}",
+        folder: "Pasta neste host",
+        emptyFolder: "Deixe em branco para pular este projeto",
+        useFolder: "Usar {{path}}",
+        account: "Conta do Claude",
+        chooseAccount: "Escolha uma conta",
+        noAccount: "Nenhuma conta do Claude neste host",
+      },
+      check: {
+        lead: "Nada mudou ainda.",
+        receiver:
+          "Tópicos que continuarão em {{account}} · {{count}}. Ao continuar um tópico, o texto completo vai para o serviço usado pela conta, como a Anthropic ou o gateway configurado.",
+        recorded:
+          "Cada tópico usa o modelo e o nível de esforço registrados quando a conta os oferece.",
+        contents:
+          "A cópia mantém suas mensagens, respostas, chamadas de ferramentas e resultados. Ela deixa de fora instruções salvas, configurações, raciocínio, imagens, a pasta auxiliar e pontos de retrocesso.",
+        omissions: "Conteúdo deixado de fora das cópias",
+        hold: "Cada tópico começa em espera no modo Sempre perguntar. O texto das mensagens antigas é mantido. O modo ainda permite ações autorizadas pela conta ou pelo projeto e leituras dentro da pasta escolhida.",
+        unknownVersion: "Versão desconhecida",
+        untested:
+          "Tópicos de versões do Claude Code não testadas · {{count}} ({{versions}}). Eles também começam em espera.",
+        tooLarge: "Grandes demais para importar",
+        notShown: "Tópicos antigos não lidos · {{count}}. A lista mostra até os 500 mais recentes.",
+      },
+      labelValue: "{{label}} · {{value}}",
+      leftOut: "Não importados",
+      run: {
+        title: "Importando tópicos",
+        progress: "{{completed}} de {{total}}",
+        starting: "Iniciando",
+      },
+      done: {
+        title: "Importados · {{count}}",
+        lead: "O host confirmou os tópicos contabilizados acima.",
+        unconfirmed: "Não foi possível confirmar {{thread}} · {{reasons}}",
+      },
+      hold: {
+        refused: {
+          thread:
+            "{{count}} mensagens de {{from}} foram recusadas enquanto este tópico estava em espera.",
+          thread_one:
+            "{{count}} mensagem de {{from}} foi recusada enquanto este tópico estava em espera.",
+          thread_other:
+            "{{count}} mensagens de {{from}} foram recusadas enquanto este tópico estava em espera.",
+          schedule:
+            "{{count}} mensagens do agendamento {{from}} foram recusadas enquanto este tópico estava em espera.",
+          schedule_one:
+            "{{count}} mensagem do agendamento {{from}} foi recusada enquanto este tópico estava em espera.",
+          schedule_other:
+            "{{count}} mensagens do agendamento {{from}} foram recusadas enquanto este tópico estava em espera.",
+          worker:
+            "{{count}} relatórios de {{from}} foram recusados enquanto este tópico estava em espera.",
+          worker_one:
+            "{{count}} relatório de {{from}} foi recusado enquanto este tópico estava em espera.",
+          worker_other:
+            "{{count}} relatórios de {{from}} foram recusados enquanto este tópico estava em espera.",
+          others:
+            "{{count}} mensagens de outros remetentes foram recusadas enquanto este tópico estava em espera.",
+          others_one:
+            "{{count}} mensagem de outros remetentes foi recusada enquanto este tópico estava em espera.",
+          others_other:
+            "{{count}} mensagens de outros remetentes foram recusadas enquanto este tópico estava em espera.",
+          untitledThread:
+            "{{count}} mensagens de um tópico sem título foram recusadas enquanto este tópico estava em espera.",
+          untitledThread_one:
+            "{{count}} mensagem de um tópico sem título foi recusada enquanto este tópico estava em espera.",
+          untitledThread_other:
+            "{{count}} mensagens de um tópico sem título foram recusadas enquanto este tópico estava em espera.",
+          untitledSchedule:
+            "{{count}} mensagens de um agendamento sem título foram recusadas enquanto este tópico estava em espera.",
+          untitledSchedule_one:
+            "{{count}} mensagem de um agendamento sem título foi recusada enquanto este tópico estava em espera.",
+          untitledSchedule_other:
+            "{{count}} mensagens de um agendamento sem título foram recusadas enquanto este tópico estava em espera.",
+          untitledWorker:
+            "{{count}} relatórios de um subagente sem título foram recusados enquanto este tópico estava em espera.",
+          untitledWorker_one:
+            "{{count}} relatório de um subagente sem título foi recusado enquanto este tópico estava em espera.",
+          untitledWorker_other:
+            "{{count}} relatórios de um subagente sem título foram recusados enquanto este tópico estava em espera.",
+        },
+        lift: "Suspender a espera",
+        liftAll: "Suspender a espera de todos ({{count}})",
+        liftAllTitle: "Suspender a espera destes tópicos ({{count}})?",
+        liftAllWarning:
+          "As mensagens anteriores vieram de fora do Vorteo. Quem podia editar a cópia pode tê-las alterado. Permitir que estes tópicos ajam sem perguntar?",
+        lifted: "Esperas suspensas · {{count}}",
+        stays:
+          "Os tópicos ficam no modo Sempre perguntar até que você suspenda a espera aqui ou no tópico.",
+        reconnect: "Reconecte-se ao host e tente novamente.",
+        liftFailed: "Não foi possível suspender a espera.",
+        liftTitle: "Suspender a espera?",
+        liftWarning:
+          "As mensagens anteriores deste tópico vieram de fora do Vorteo. Quem podia editar a cópia pode tê-las alterado. Permitir que este tópico aja sem perguntar?",
+        imported: "Importado em {{day}}.",
+        importedFrom: "Importado de {{source}} em {{day}}.",
+        notice:
+          "As mensagens anteriores vieram de fora do Vorteo. Enquanto este tópico estiver em espera, só você pode responder aos pedidos de permissão.",
+      },
+      refusal: {
+        owner_only: "Somente o aplicativo do proprietário pode importar tópicos de uma pasta.",
+        not_absolute: "Digite o caminho completo da pasta, começando com /.",
+        not_found: "O Vorteo não conseguiu encontrar ou ler a pasta.",
+        protected_folder:
+          "Esta pasta é usada pelo Vorteo, por uma conta ou por Projects. Coloque a cópia em outro local da pasta pessoal do host.",
+        outside_home: "Coloque a cópia na pasta pessoal da conta que executa o Vorteo.",
+        link: "A pasta projects é um link. Copie a própria pasta.",
+        no_projects_folder: "A cópia não contém uma pasta projects.",
+        not_owned: "A cópia pertence a outro usuário deste host.",
+        writable_by_others:
+          "Outros usuários podem editar a cópia. Torne-a privada e tente novamente.",
+        dev_container_present:
+          "A importação de pastas não está disponível em hosts com contêiner Dev.",
+        installation_unknown:
+          "O Vorteo não conseguiu verificar se este host permite importar de uma pasta.",
+        listing_expired: "A lista da pasta expirou. Procure novamente para atualizá-la.",
+        too_many: "Há tópicos demais nesta solicitação.",
+        failed:
+          "O host não conseguiu concluir a importação. Procure novamente para ver o que falta.",
+        searchFailed: "Não foi possível ler a pasta.",
+        checkFailed:
+          "O host não conseguiu revisar essas escolhas. Procure novamente para atualizar a lista.",
+        hostChanged: "A conexão com o host mudou. Procure novamente antes de importar tópicos.",
+        interrupted:
+          "O host não confirmou o resultado final. Alguns tópicos podem ter sido importados. Procure novamente para ver o que falta.",
+      },
+      reason: {
+        in_vorteo: "Já está no Vorteo",
+        archived_in_vorteo: "Arquivado no Vorteo",
+        other_service: "Criado com outro serviço",
+        unknown_service: "Nenhuma resposta identifica um modelo",
+        bad_folder_text: "Não foi possível ler o caminho do projeto",
+        folder_missing: "A pasta do projeto está ausente",
+        cannot_check: "O host não conseguiu verificar a pasta do projeto",
+        still_open: "Ainda aberto em outro lugar",
+        no_destination: "Nenhuma pasta ou conta escolhida para este projeto",
+        not_importable: "O host não conseguiu ler um registro com segurança",
+        copy_without_thread: "Já existe uma cópia na pasta de uma conta sem tópico associado",
+        destination_refused: "O host recusou a pasta escolhida",
+        account_refused: "O host recusou a conta escolhida",
+        too_large: "Grande demais",
+        not_found: "Não está mais na lista da pasta",
+        changed: "O arquivo de origem mudou",
+        long_line: "Um registro é grande demais",
+        broken_chain: "O histórico de mensagens está danificado",
+        no_conversation: "Não foi possível importar nenhuma mensagem",
+        no_space: "O host ficou sem espaço em disco",
+        already_there: "Já existe uma cópia no destino",
+        not_identical: "O host não conseguiu verificar a cópia",
+        time: "O tempo de cópia no host se esgotou",
+        import_failed: "O host não conseguiu importar este tópico",
+        not_verified: "O host não conseguiu confirmar o tópico importado",
+        unknown: "O host não informou um motivo que o aplicativo possa exibir",
+      },
+      omission: {
+        otherBranch: "Mensagens fora da cadeia final de respostas",
+        thinking: "Raciocínio do modelo",
+        images: "Imagens",
+        attachments: "Anexos",
+        hiddenMessages: "Mensagens ocultas ou ilegíveis",
+        toolDetails: "Detalhes de ferramentas ocultos",
+        settings: "Registros de configurações",
+        checkpoints: "Pontos de retrocesso",
+        other: "Outros registros",
+      },
+      verify: {
+        thread_exists: "Tópico indisponível",
+        same_conversation: "O tópico de origem não corresponde",
+        chosen_account: "A conta não corresponde",
+        chosen_folder: "A pasta não corresponde",
+        held: "Espera não confirmada",
+        history: "Nenhum histórico encontrado",
+        unknown: "Falha na verificação do host",
+      },
+    },
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "Importar sessão",
     searchPlaceholder: "Buscar sessões...",
@@ -1033,14 +1237,14 @@ export const ptBR: TranslationResources = {
     tabs: {
       loading: "Carregando...",
       modified: "Alterações não salvas",
-      loadingAgentTitle: "Carregando título do agente",
+      loadingAgentTitle: "Carregando título da conversa",
       fallback: {
-        newAgent: "Novo agente",
+        newAgent: "Nova conversa",
         setup: "Configuração",
         workspaceSetup: "Configuração do workspace",
         terminal: "Terminal",
         browser: "Navegador",
-        agent: "Agente",
+        agent: "Conversa",
         workspace: "Workspace",
       },
       switcher: {
@@ -1051,7 +1255,7 @@ export const ptBR: TranslationResources = {
       menu: {
         openFor: "Abrir menu de {{label}}",
         copyResumeCommand: "Copiar comando de retomada",
-        copyAgentId: "Copiar ID do agente",
+        copyAgentId: "Copiar ID da conversa",
         copyTerminalId: "Copiar ID do terminal",
         copyFilePath: "Copiar caminho do arquivo",
         rename: "Renomear",
@@ -1065,12 +1269,12 @@ export const ptBR: TranslationResources = {
         reloadAgentTooltip: "Recarregue o agente para atualizar skills, MCPs ou status de login.",
         close: "Fechar",
         renameTerminal: "Renomear terminal",
-        renameAgent: "Renomear agente",
+        renameAgent: "Renomear conversa",
       },
       actions: {
         exitFocusMode: "Sair do modo de foco",
         newTab: "Nova aba",
-        newAgent: "Novo agente",
+        newAgent: "Nova conversa",
         newTerminal: "Novo terminal",
         preparingTerminal: "Preparando aba de terminal",
         preparingTerminalTooltip: "Preparando terminal...",
@@ -1095,7 +1299,7 @@ export const ptBR: TranslationResources = {
       },
       toasts: {
         copyFailed: "Falha ao copiar",
-        agentIdCopiedLabel: "ID do agente",
+        agentIdCopiedLabel: "ID da conversa",
         terminalIdCopiedLabel: "ID do terminal",
         resumeCommandCopiedLabel: "comando de retomada",
         filePathCopiedLabel: "Caminho do arquivo",
@@ -1104,7 +1308,7 @@ export const ptBR: TranslationResources = {
         reloadingAgent: "Recarregando agente...",
         reloadedAgent: "Agente recarregado",
         failedToReloadAgent: "Falha ao recarregar agente",
-        failedToCloseAgent: "Falha ao fechar agente",
+        failedToCloseAgent: "Falha ao fechar conversa",
       },
       confirmations: {
         unsavedTitle: "Alterações não salvas",
@@ -1119,23 +1323,23 @@ export const ptBR: TranslationResources = {
         closeTerminalTitle: "Fechar terminal?",
         closeTerminalMessage:
           "Qualquer processo em execução neste terminal será interrompido imediatamente.",
-        archiveRunningAgentTitle: "Arquivar agente em execução?",
+        archiveRunningAgentTitle: "Arquivar conversa em execução?",
         archiveRunningAgentMessage:
-          "Este agente ainda está em execução. Arquivá-lo interromperá o agente e fechará a aba.",
+          "O agente desta conversa ainda está em execução. Arquivar a conversa vai interrompê-lo e fechar a aba.",
         closeTabsLeftTitle: "Fechar abas à esquerda?",
         closeTabsRightTitle: "Fechar abas à direita?",
         closeOtherTabsTitle: "Fechar outras abas?",
         bulk: {
-          all: "Isso vai arquivar {{agents}} agente(s), fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
+          all: "Isso vai arquivar {{agents}} conversa(s), fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
           agentsAndTerminals:
-            "Isso vai arquivar {{agents}} agente(s) e fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
+            "Isso vai arquivar {{agents}} conversa(s) e fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
           terminalsAndTabs:
             "Isso vai fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
-          agentsAndTabs: "Isso vai arquivar {{agents}} agente(s) e fechar {{tabs}} aba(s).",
+          agentsAndTabs: "Isso vai arquivar {{agents}} conversa(s) e fechar {{tabs}} aba(s).",
           terminals:
             "Isso vai fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
           tabs: "Isso vai fechar {{tabs}} aba(s).",
-          agents: "Isso vai arquivar {{agents}} agente(s).",
+          agents: "Isso vai arquivar {{agents}} conversa(s).",
         },
       },
     },
@@ -1143,7 +1347,7 @@ export const ptBR: TranslationResources = {
       actions: {
         workspaceActions: "Ações do workspace",
         workspaceActionsUnhealthy: "Ações do workspace, há um serviço com problema",
-        newAgent: "Novo agente",
+        newAgent: "Nova conversa",
         newTerminal: "Novo terminal",
         newBrowser: "Nova aba de navegador",
         importSession: "Importar sessão",
@@ -1854,7 +2058,7 @@ export const ptBR: TranslationResources = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "Conversa",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -2424,7 +2628,32 @@ export const ptBR: TranslationResources = {
     },
   },
   rewind: {
+    submit: "Voltar",
+    confirm: {
+      conversation: "Voltar a conversa?",
+      files: "Restaurar os arquivos?",
+      both: "Voltar a conversa e restaurar os arquivos?",
+    },
+    removeOne: "Esta mensagem sairá da conversa.",
+    removeTail: "Esta mensagem e as seguintes sairão da conversa.",
+    removeLater: "Esta mensagem e as {{number}} seguintes sairão da conversa.",
+    restoreFiles: "Os arquivos alterados desde esta mensagem serão restaurados.",
+    progress: {
+      conversation: "Voltando a conversa",
+      files: "Restaurando arquivos",
+      both: "Voltando a conversa e restaurando arquivos",
+    },
+    long: "Ainda em andamento. Pare se travar",
+    elapsed: "{{seconds}} s",
+    partial: "Operação interrompida no meio",
+    stopped: "Operação interrompida",
+    fileWarning:
+      "Talvez só alguns arquivos tenham sido restaurados. A conversa não mudou. Confira as alterações antes da próxima mensagem.",
+    unchanged: "A conversa não mudou.",
+    dismissError: "Não foi possível fechar o aviso.",
+    removePair: "Esta mensagem e a próxima sairão da conversa.",
     tooltip: "Voltar para esta mensagem",
+    confirmWarning: "Esta ação não pode ser desfeita.",
     warning: "Esta ação não pode ser desfeita",
     actions: {
       conversation: "Reverter conversa",
@@ -2432,7 +2661,7 @@ export const ptBR: TranslationResources = {
       both: "Reverter conversa e arquivos",
     },
     errors: {
-      failed: "Falha ao reverter agente",
+      failed: "Falha ao reverter conversa",
     },
   },
   diffViewer: {
@@ -2461,7 +2690,7 @@ export const ptBR: TranslationResources = {
     parent: {
       backToParent: "Voltar ao pai",
       backTo: "Voltar para {{label}}",
-      parentAgent: "Agente pai",
+      parentAgent: "Supervisor",
       openParent: "Abrir pai",
     },
     title: "Conversas",
@@ -2515,8 +2744,8 @@ export const ptBR: TranslationResources = {
   panels: {
     loadFailed: "Não foi possível carregar este painel. Verifique a conexão e tente novamente.",
     draft: {
-      newAgent: "Novo Agente",
-      creatingAgent: "Criando agente",
+      newAgent: "Nova Conversa",
+      creatingAgent: "Criando conversa",
     },
     file: {
       filePanels: {
@@ -2744,7 +2973,7 @@ export const ptBR: TranslationResources = {
     feedback: {
       send: "Enviar comentários ({{count}})",
       sending: "Enviando comentários ({{count}})",
-      chooseAgent: "Escolher um agente",
+      chooseAgent: "Escolher uma conversa",
       sent: "Comentários enviados para {{recipient}}",
       "no-agents": "Abra uma aba de agente neste espaço de trabalho para enviar comentários.",
       disconnected: "Conecte-se ao host para enviar comentários.",
@@ -2952,13 +3181,20 @@ export const ptBR: TranslationResources = {
       selection: "Seleção de modelo",
       automatic: "Automática",
       preferred: "Manual",
-      automaticHint: "O Vorteo escolhe um modelo rápido disponível",
-      preferredHint: "Escolha o modelo que o Vorteo usa",
+      automaticHint:
+        "O Haiku nomeia as threads do Claude com a conta da própria thread. As demais mantêm a primeira linha. O título do novo espaço de trabalho e o nome da branch usam a conta da primeira thread.",
+      preferredHint:
+        "Os modelos configurados geram nomes e metadados para threads de todas as contas. A nomeação automática de threads usa apenas modelos que podem funcionar sem ferramentas.",
       model: "Modelo",
       fallbackHint: "Se ele não estiver disponível, o Vorteo usa outro modelo disponível",
-      modelHint: "Somente este modelo é usado. Se ele falhar, o Vorteo não tenta outro modelo",
+      modelHint:
+        "O Vorteo tenta este modelo primeiro e depois os demais modelos configurados na ordem definida.",
       docs: "Documentação",
       saveError: "Não foi possível atualizar a geração de metadados",
+      writtenBy: "Escrito por {{model}} em {{account}}",
+      writtenByAccount: "Escrito por {{account}}",
+      namesSource: "Os nomes vêm do modelo definido em Geração de metadados",
+      change: "Alterar",
     },
     voice: {
       offline: "Conecte-se a este host para configurar a voz.",
@@ -3363,7 +3599,7 @@ export const ptBR: TranslationResources = {
       },
       commandLine: {
         title: "Linha de comando",
-        description: "Controle agentes e execute scripts pelo terminal",
+        description: "Controle conversas e execute scripts pelo terminal",
         accessibilityLabel: "Instalar a CLI do Vorteo",
       },
     },
@@ -3486,7 +3722,7 @@ export const ptBR: TranslationResources = {
         unavailable: "Conecte-se a este host para gerenciar a orquestração",
         enableTools: {
           title: "Ativar ferramentas do Vorteo",
-          hint: "Agentes poderão gerenciar worktrees, agentes e agendamentos",
+          hint: "Agentes poderão gerenciar worktrees, conversas e agendamentos",
           accessibilityLabel: "Injetar ferramentas do Vorteo",
           updateFailed: "Não foi possível atualizar as ferramentas do Vorteo.",
         },
@@ -3505,9 +3741,9 @@ export const ptBR: TranslationResources = {
       agents: {
         unavailable: "Conecte-se a este host para gerenciar agentes",
         resumeOnStartup: {
-          title: "Retomar agentes após reiniciar",
-          info: "Envia a mensagem de retomada apenas a sessões Codex elegíveis já carregadas. Sessões não carregadas e provedores sem suporte exigem retomada manual. As continuações de reinicialização rastreadas são separadas.",
-          hint: "Retomar automaticamente sessões carregadas elegíveis.",
+          title: "Retomar conversas após reiniciar",
+          info: "Envia a mensagem de retomada apenas a conversas elegíveis no Codex já carregadas. Conversas não carregadas e provedores sem suporte exigem retomada manual. As continuações de reinicialização rastreadas são separadas.",
+          hint: "Retomar automaticamente conversas carregadas elegíveis.",
           prompt: "Mensagem de retomada",
           edit: "Editar",
           editAccessibilityLabel: "Editar mensagem",
@@ -3556,7 +3792,7 @@ export const ptBR: TranslationResources = {
         unavailable: "Conecte-se a este host para gerenciar perfis de agente",
         unsupported: "Este host executa um daemon que ainda não é compatível com perfis de agente",
         emptyState:
-          "Nenhum perfil ainda. Adicione um para iniciar agentes a partir de um provedor e modelo salvos.",
+          "Nenhum perfil ainda. Adicione um para iniciar conversas a partir de um provedor e modelo salvos.",
         addProfileTitle: "Adicionar perfil de agente",
         newProfile: "Novo perfil",
         editProfile: "Editar perfil",
@@ -3579,7 +3815,7 @@ export const ptBR: TranslationResources = {
         featureCountOne: "{{count}} recurso",
         notesLabel: "Quando usar",
         notesPlaceholder: "Use para trabalho de UI — componentes, layout e tokens de design.",
-        notesHint: "Ajuda os agentes a escolher este perfil ao iniciar outro agente.",
+        notesHint: "Ajuda os agentes a escolher este perfil ao iniciar outra conversa.",
         save: "Salvar",
         saving: "Salvando...",
         remove: "Remover",

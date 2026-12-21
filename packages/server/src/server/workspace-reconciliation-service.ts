@@ -18,6 +18,7 @@ import {
 } from "./workspace-registry-model.js";
 import { workspaceIdsForProjects } from "./workspace-directory.js";
 import { activeFactoryMembership } from "./workspace-lifecycle/policy.js";
+import type { WorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 import { deriveProjectKey, retainedProjectKey } from "./project-key.js";
 
 const DEFAULT_RESCAN_INTERVAL_MS = 5 * 60_000;
@@ -94,8 +95,11 @@ export interface WorkspaceReconciliationServiceOptions {
   onChanges?: (changes: ReconciliationChange[]) => void;
   workspaceGitService?: Pick<WorkspaceGitService, "getCheckout">;
   onProjectUpdate?: (update: ProjectUpdate) => void;
+  /** Runs inside the workspace lock before sealing workspace.archivedAt; throwing aborts archival. */
+  beforeWorkspaceArchived?: (workspaceId: string) => Promise<void>;
   onWorkspaceArchived?: (workspaceId: string) => void | Promise<void>;
   onWorkspacesChanged?: (workspaceIds: string[]) => Promise<void>;
+  workspaceLock?: WorkspaceLifecycleLock;
   watchProjectRoot?: ProjectRootWatch;
   clock?: ReconciliationClock;
   rescanIntervalMs?: number;
@@ -135,8 +139,10 @@ export class WorkspaceReconciliationService {
   private readonly onChanges: ((changes: ReconciliationChange[]) => void) | null;
   private readonly workspaceGitService: Pick<WorkspaceGitService, "getCheckout"> | null;
   private readonly onProjectUpdate: ((update: ProjectUpdate) => void) | null;
+  private readonly beforeWorkspaceArchived: ((workspaceId: string) => Promise<void>) | null;
   private readonly onWorkspaceArchived: ((workspaceId: string) => void | Promise<void>) | null;
   private readonly onWorkspacesChanged: ((workspaceIds: string[]) => Promise<void>) | null;
+  private readonly workspaceLock: WorkspaceLifecycleLock | null;
   private readonly watchProjectRoot: ProjectRootWatch;
   private readonly clock: ReconciliationClock;
   private readonly rescanIntervalMs: number;
@@ -162,8 +168,10 @@ export class WorkspaceReconciliationService {
     this.onChanges = options.onChanges ?? null;
     this.workspaceGitService = options.workspaceGitService ?? null;
     this.onProjectUpdate = options.onProjectUpdate ?? null;
+    this.beforeWorkspaceArchived = options.beforeWorkspaceArchived ?? null;
     this.onWorkspaceArchived = options.onWorkspaceArchived ?? null;
     this.onWorkspacesChanged = options.onWorkspacesChanged ?? null;
+    this.workspaceLock = options.workspaceLock ?? null;
     this.watchProjectRoot = options.watchProjectRoot ?? watchProjectRoot;
     this.clock = options.clock ?? systemClock;
     this.rescanIntervalMs = options.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
@@ -296,35 +304,54 @@ export class WorkspaceReconciliationService {
       )
       .map(({ workspace }) => workspace);
     await mapBounded(missingWorkspaces, async (workspace) => {
-      const current = await this.workspaceRegistry.get(workspace.workspaceId);
-      const project = await this.projectRegistry.get(workspace.projectId);
-      if (
-        !current ||
-        current.archivedAt ||
-        current.cwd !== workspace.cwd ||
-        current.projectId !== workspace.projectId ||
-        !project ||
-        project.archivedAt ||
-        project.rootPath !== activeProjectsById.get(project.projectId)?.rootPath
-      )
-        return;
-      const timestamp = new Date().toISOString();
-      try {
-        if (!(await this.workspaceRegistry.archive(workspace.workspaceId, timestamp))) return;
-      } catch (error) {
-        this.logger.warn(
-          { err: error, workspaceId: workspace.workspaceId },
-          "Skipped archiving a protected workspace whose directory is missing",
-        );
-        return;
+      const archiveMissing = async (): Promise<void> => {
+        const current = await this.workspaceRegistry.get(workspace.workspaceId);
+        const project = await this.projectRegistry.get(workspace.projectId);
+        if (
+          !current ||
+          current.archivedAt ||
+          current.protected ||
+          current.systemMembership ||
+          activeFactoryMembership(current) ||
+          current.cwd !== workspace.cwd ||
+          current.projectId !== workspace.projectId ||
+          !project ||
+          project.archivedAt ||
+          project.rootPath !== activeProjectsById.get(project.projectId)?.rootPath
+        )
+          return;
+        try {
+          await this.beforeWorkspaceArchived?.(workspace.workspaceId);
+        } catch (error) {
+          this.logger.warn(
+            { err: error, workspaceId: workspace.workspaceId },
+            "Skipped archiving a workspace whose directory is missing because content teardown failed",
+          );
+          return;
+        }
+        const timestamp = new Date().toISOString();
+        try {
+          if (!(await this.workspaceRegistry.archive(workspace.workspaceId, timestamp))) return;
+        } catch (error) {
+          this.logger.warn(
+            { err: error, workspaceId: workspace.workspaceId },
+            "Skipped archiving a protected workspace whose directory is missing",
+          );
+          return;
+        }
+        await this.onWorkspaceArchived?.(workspace.workspaceId);
+        changes.push({
+          kind: "workspace_archived",
+          workspaceId: workspace.workspaceId,
+          directory: workspace.cwd,
+          reason: "directory_missing",
+        });
+      };
+      if (this.workspaceLock) {
+        await this.workspaceLock.withLock(workspace.workspaceId, archiveMissing);
+      } else {
+        await archiveMissing();
       }
-      await this.onWorkspaceArchived?.(workspace.workspaceId);
-      changes.push({
-        kind: "workspace_archived",
-        workspaceId: workspace.workspaceId,
-        directory: workspace.cwd,
-        reason: "directory_missing",
-      });
     });
 
     // 2. Reconcile mutable git metadata without changing identity or membership.

@@ -24,6 +24,11 @@ import {
   WorkspaceReconciliationService,
 } from "./workspace-reconciliation-service.js";
 import { deriveProjectKey } from "./project-key.js";
+import { AgentManager } from "./agent/agent-manager.js";
+import { AgentStorage } from "./agent/agent-storage.js";
+import { archiveWorkspaceContents } from "./workspace-archive-service.js";
+import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 
 let probeDirectory: string;
 let probePath: string;
@@ -998,6 +1003,194 @@ describe("WorkspaceReconciliationService", () => {
     ]);
     expect(archivedWorkspaceIds).toEqual(["w1"]);
     expect(workspaces.get("w1")?.archivedAt).toEqual(expect.any(String));
+  });
+
+  test("runs beforeWorkspaceArchived cascade before sealing missing-directory workspace and fails closed on cascade error", async () => {
+    const projectRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-cascade-")));
+    tempDirs.push(projectRoot);
+    const missingOk = path.join(projectRoot, "missing-ok");
+    const missingFail = path.join(projectRoot, "missing-fail");
+    const { projects, workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    const events: string[] = [];
+
+    projects.set(
+      "p1",
+      createPersistedProjectRecord({
+        projectId: "p1",
+        rootPath: projectRoot,
+        projectKey: canonicalLocalProjectKey(projectRoot),
+        kind: "non_git",
+        displayName: "cascade",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    workspaces.set(
+      "w-ok",
+      createPersistedWorkspaceRecord({
+        workspaceId: "w-ok",
+        projectId: "p1",
+        cwd: missingOk,
+        kind: "directory",
+        displayName: "missing ok",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    workspaces.set(
+      "w-fail",
+      createPersistedWorkspaceRecord({
+        workspaceId: "w-fail",
+        projectId: "p1",
+        cwd: missingFail,
+        kind: "directory",
+        displayName: "missing fail",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+
+    const originalArchive = workspaceRegistry.archive.bind(workspaceRegistry);
+    workspaceRegistry.archive = async (workspaceId, archivedAt, context) => {
+      events.push(`archive:${workspaceId}`);
+      return originalArchive(workspaceId, archivedAt, context);
+    };
+
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger: createTestLogger(),
+      beforeWorkspaceArchived: async (workspaceId) => {
+        events.push(`before:${workspaceId}`);
+        if (workspaceId === "w-fail") {
+          throw new Error("agent archive failed");
+        }
+      },
+      onWorkspaceArchived: (workspaceId) => {
+        events.push(`after:${workspaceId}`);
+      },
+    });
+
+    const result = await service.runOnce();
+
+    expect(result.changesApplied.map((change) => change.workspaceId)).toEqual(["w-ok"]);
+    expect(workspaces.get("w-ok")?.archivedAt).toEqual(expect.any(String));
+    expect(workspaces.get("w-fail")?.archivedAt).toBeNull();
+    expect(events.indexOf("before:w-ok")).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf("before:w-ok")).toBeLessThan(events.indexOf("archive:w-ok"));
+    expect(events.indexOf("archive:w-ok")).toBeLessThan(events.indexOf("after:w-ok"));
+    expect(events).not.toContain("archive:w-fail");
+    expect(events).not.toContain("after:w-fail");
+  });
+
+  test("end-to-end missing-directory reconciliation cascades real live and stored agents via archiveWorkspaceContents under workspaceLock", async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-e2e-cascade-")));
+    tempDirs.push(root);
+    const projectRoot = path.join(root, "project");
+    const ephemeralWorkspaceDir = path.join(projectRoot, "ephemeral");
+    mkdirSync(ephemeralWorkspaceDir, { recursive: true });
+
+    const { projects, workspaces, projectRegistry, workspaceRegistry } = createTestRegistries();
+    const logger = createTestLogger();
+    const storage = new AgentStorage(path.join(root, ".paseo", "agents"), logger);
+    await storage.initialize();
+    const workspaceLock = createWorkspaceLifecycleLock();
+    const manager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+      workspaceLookup: (id) => workspaceRegistry.get(id),
+      workspaceLock,
+    });
+
+    projects.set(
+      "p1",
+      createPersistedProjectRecord({
+        projectId: "p1",
+        rootPath: projectRoot,
+        projectKey: canonicalLocalProjectKey(projectRoot),
+        kind: "non_git",
+        displayName: "e2e-cascade",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+    workspaces.set(
+      "w-vanished",
+      createPersistedWorkspaceRecord({
+        workspaceId: "w-vanished",
+        projectId: "p1",
+        cwd: ephemeralWorkspaceDir,
+        kind: "directory",
+        displayName: "vanished",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+
+    const liveAgent = await manager.createAgent(
+      { provider: "codex", cwd: ephemeralWorkspaceDir, title: "Live thread" },
+      undefined,
+      { workspaceId: "w-vanished" },
+    );
+    await storage.upsert({
+      id: "agent-stored-vanished",
+      provider: "codex",
+      cwd: ephemeralWorkspaceDir,
+      workspaceId: "w-vanished",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      lastActivityAt: timestamp,
+      lastUserMessageAt: null,
+      title: "Stored thread",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: null,
+    });
+
+    // Simulate external deletion of the workspace directory before reconciliation runs.
+    rmSync(ephemeralWorkspaceDir, { recursive: true, force: true });
+
+    const killedTerminalWorkspaces: string[] = [];
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger,
+      workspaceLock,
+      beforeWorkspaceArchived: async (workspaceId) => {
+        await archiveWorkspaceContents(
+          {
+            agentManager: manager,
+            agentStorage: storage,
+            killTerminalsForWorkspace: async (id) => {
+              killedTerminalWorkspaces.push(id);
+            },
+            sessionLogger: logger,
+          },
+          workspaceId,
+        );
+      },
+    });
+
+    const result = await service.runOnce();
+
+    expect(result.changesApplied).toEqual([
+      {
+        kind: "workspace_archived",
+        workspaceId: "w-vanished",
+        directory: ephemeralWorkspaceDir,
+        reason: "directory_missing",
+      },
+    ]);
+    expect(workspaces.get("w-vanished")?.archivedAt).toEqual(expect.any(String));
+    expect(manager.listAgents({ includeInternal: true })).toHaveLength(0);
+    expect((await storage.get(liveAgent.id))?.archivedAt).toEqual(expect.any(String));
+    expect((await storage.get("agent-stored-vanished"))?.archivedAt).toEqual(expect.any(String));
+    expect(killedTerminalWorkspaces).toEqual(["w-vanished"]);
   });
 
   test("never archives protected or system workspaces whose directories are missing", async () => {
