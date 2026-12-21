@@ -105,3 +105,14 @@ export function threadIsDrawn(tree: FolderTree<FolderViewThread>, thread: Thread
 export function newFolderParentGone(parentId: string | null, tree: TreeState): boolean {
   return parentId !== null && tree.treeFolders[parentId] === undefined;
 }
+
+/** What choosing a folder on the collapsed rail does besides opening it. */
+export interface RailFolderChoice {
+  /** Switch back from By directory first, where the folder is not drawn. */
+  showFolders: boolean;
+}
+
+/** Choosing a folder on the rail opens it in the expanded sidebar, leaving By directory first. */
+export function railFolderChoice(input: { viewMode: "folders" | "directory" }): RailFolderChoice {
+  return { showFolders: input.viewMode === "directory" };
+}

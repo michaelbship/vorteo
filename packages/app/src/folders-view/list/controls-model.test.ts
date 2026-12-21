@@ -7,6 +7,7 @@ import {
   isTidyReady,
   newFolderParentGone,
   placeDirectories,
+  railFolderChoice,
   threadIsDrawn,
   tidyBlock,
   type PlaceSource,
@@ -100,4 +101,9 @@ it("H2: Settings' tidy is offered only while a folder dialog host is drawn, and 
   expect(isFolderDialogHostDrawn()).toBe(true);
   second();
   expect(isFolderDialogHostDrawn()).toBe(false);
+});
+
+it("M2: a rail folder leaves By directory first", () => {
+  expect(railFolderChoice({ viewMode: "directory" })).toEqual({ showFolders: true });
+  expect(railFolderChoice({ viewMode: "folders" })).toEqual({ showFolders: false });
 });

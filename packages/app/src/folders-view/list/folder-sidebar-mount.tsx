@@ -8,7 +8,7 @@ import { isDemoSession } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
 import { createDemoScenario, DEMO_SERVER_ID } from "@/demo/scenario";
 import { ByDirectoryList } from "@/folders-view/directories/by-directory-list";
-import { readSidebarViewMode } from "@/folders-view/directories/view-mode";
+import { readSidebarViewMode, setSidebarViewMode } from "@/folders-view/directories/view-mode";
 import { folderRailEntries } from "@/folders-view/model/rail";
 import type { SidebarStructure } from "@/folders-view/model/structure";
 import type {
@@ -30,10 +30,10 @@ import { toFolderSidebarThreads } from "../state/folder-view-threads";
 import { useFolderSetup } from "../state/use-folder-setup";
 import { useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRail } from "./folder-rail";
-import { useCloseFolderRequestsUnless } from "./folder-requests";
+import { railFolderChoice } from "./controls-model";
 import { useFolderDialogHost } from "./folder-sidebar-controls";
 import { registerFolderDialogHost } from "./folder-dialog-presence";
-import { useFolderSidebarRequest } from "./folder-requests";
+import { useCloseFolderRequestsUnless, useFolderSidebarRequest } from "./folder-requests";
 import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
 import { FolderThreadLine } from "./folder-thread-line";
 import { SidebarListSwitch } from "./sidebar-list-switch";
@@ -288,9 +288,26 @@ interface FolderRailSwitchProps {
 
 /** The collapsed sidebar: the folder rail where the folder sidebar is drawn, else today's rail. */
 export function FolderRailSwitch(props: FolderRailSwitchProps) {
-  const drawsFolders = props.structure === "folders" && props.groupMode === "project" && !isDemo();
-  return drawsFolders ? <MountedFolderRail {...props} /> : props.children;
+  const ours = props.groupMode === "project" && !isDemo();
+  if (ours && props.structure === "folders") return <MountedFolderRail {...props} />;
+  // While the sidebar learns which list it draws, an empty rail: today's would flash first.
+  if (ours && props.structure === "loading") {
+    return (
+      <FolderRail
+        header={props.header}
+        footer={props.footer}
+        entries={NO_RAIL_ENTRIES}
+        placeNames={NO_PLACE_NAMES}
+        onSelectFolder={ignoreRailChoice}
+      />
+    );
+  }
+  return props.children;
 }
+
+const NO_RAIL_ENTRIES: ReturnType<typeof folderRailEntries> = [];
+const NO_PLACE_NAMES: ReadonlyMap<string, string> = new Map();
+function ignoreRailChoice(): void {}
 
 function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: FolderRailSwitchProps) {
   const sidebar = useFolderSidebar({ workspaceEntries });
@@ -300,15 +317,18 @@ function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: Folde
     [sidebar.marks, sidebar.tree],
   );
   const { setFolderCollapsed } = sidebar.actions;
+  const viewMode = useSidebarFolderStore((state) => readSidebarViewMode(state.sidebarViewMode));
   const onSelectFolder = useMemo(
     () =>
       function openFolder(folderId: string) {
+        const choice = railFolderChoice({ viewMode });
         // A focused folder would hide the one asked for, so the rail shows the whole list again.
         useSidebarFocusStore.getState().setFocus(null);
+        if (choice.showFolders) setSidebarViewMode("folders");
         onExpand();
         setFolderCollapsed({ folderId, collapsed: false });
       },
-    [onExpand, setFolderCollapsed],
+    [onExpand, setFolderCollapsed, viewMode],
   );
   return (
     <FolderRail
