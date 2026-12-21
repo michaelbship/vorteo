@@ -20,6 +20,7 @@ import { useTidyUndoStore } from "@/folders-view/state/tidy-undo-store";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { usePanelStore } from "@/stores/panel-store";
 import { settingsStyles } from "@/styles/settings";
+import { showAfterPendingArchives } from "@/folders-view/list/toast-wait";
 
 /**
  * "Tidy folders" and "Undo last tidy" under Appearance › Sidebar. Tidy opens the sidebar first, so
@@ -42,7 +43,7 @@ export function FolderSidebarSettings() {
     setUndoing(true);
     void undoLastTidy()
       .then((result) => {
-        if (result === "done") toast.show(UNDO_LAST_TIDY_DONE);
+        if (result === "done") showAfterPendingArchives(() => toast.show(UNDO_LAST_TIDY_DONE));
         if (result === "failed") toast.error(t("common.errors.unableToSave"));
         return undefined;
       })
