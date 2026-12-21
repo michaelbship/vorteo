@@ -18,6 +18,7 @@ import { treeThreadEntry, type ThreadRef, type TreeState } from "@/folders-view/
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 import { newFolderParentGone, threadIsDrawn } from "./controls-model";
 import type { FolderSidebarRequest } from "./folder-requests";
+import { showAfterPendingArchives } from "./toast-wait";
 import {
   EDITS_PAUSED,
   TIDY_DONE,
@@ -302,9 +303,11 @@ export function showMoveUndo(toast: ToastApi, { undo }: { undo: () => Promise<bo
   function pressUndo(): void {
     void onUndo();
   }
-  dismiss = toast.show(createElement(UndoToast, { message: MOVE_DONE, onUndo: pressUndo }), {
-    durationMs: MOVE_UNDO_MS,
-  });
+  dismiss = showAfterPendingArchives(() =>
+    toast.show(createElement(UndoToast, { message: MOVE_DONE, onUndo: pressUndo }), {
+      durationMs: MOVE_UNDO_MS,
+    }),
+  );
 }
 
 export function tidyKeptMessage(kept: number): string {

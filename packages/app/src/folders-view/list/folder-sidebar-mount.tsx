@@ -1,0 +1,302 @@
+import { useMemo, type ReactNode } from "react";
+import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
+import { isDemoSession } from "@/demo/mode";
+import { isIsolatedDemoPreview } from "@/demo/preview";
+import { createDemoScenario, DEMO_SERVER_ID } from "@/demo/scenario";
+import { ByDirectoryList } from "@/folders-view/directories/by-directory-list";
+import { readSidebarViewMode } from "@/folders-view/directories/view-mode";
+import { folderRailEntries } from "@/folders-view/model/rail";
+import type { SidebarStructure } from "@/folders-view/model/structure";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
+import { advertisedProjectsRoot } from "@/projects/projects-root";
+import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { useSessionStore } from "@/stores/session-store";
+import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
+import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
+import { demoFolderSetupInput } from "../state/demo-setup";
+import { toFolderSidebarThreads } from "../state/folder-view-threads";
+import { useFolderSetupInFlight } from "../state/use-folder-setup";
+import { useFolderSidebar } from "../state/use-folder-sidebar";
+import { FolderRail } from "./folder-rail";
+import { useFolderDialogHost } from "./folder-sidebar-controls";
+import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
+import { FolderThreadLine } from "./folder-thread-line";
+import { SidebarListSwitch } from "./sidebar-list-switch";
+
+const isDemo = (): boolean => isDemoSession() || isIsolatedDemoPreview;
+
+function useProjectNames(projects: readonly SidebarProjectEntry[]): ReadonlyMap<string, string> {
+  return useMemo(
+    () => new Map(projects.map((project) => [project.viewKey, project.projectName])),
+    [projects],
+  );
+}
+
+interface FolderSidebarSwitchProps {
+  structure: SidebarStructure;
+  groupMode: SidebarGroupMode;
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projects: readonly SidebarProjectEntry[];
+  listTopComponent: ReactNode;
+  onBeforeNavigate?: () => void;
+  /** Today's list, drawn unchanged where the folder sidebar is not. */
+  children: ReactNode;
+}
+
+/**
+ * Where the sidebar draws its list: today's list, the folder sidebar, By directory, or the loading
+ * skeleton, by the sidebar's structure, its grouping and the stored view.
+ */
+export function FolderSidebarSwitch({
+  structure,
+  groupMode,
+  workspaceEntries,
+  projects,
+  listTopComponent,
+  onBeforeNavigate,
+  children,
+}: FolderSidebarSwitchProps) {
+  const viewMode = useSidebarFolderStore((state) => readSidebarViewMode(state.sidebarViewMode));
+  const projectNames = useProjectNames(projects);
+  const demo = isDemo();
+  const folders = useMemo(
+    () =>
+      demo ? (
+        <DemoFolderSidebar
+          workspaceEntries={workspaceEntries}
+          listTopComponent={listTopComponent}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      ) : (
+        <FolderSidebarList
+          workspaceEntries={workspaceEntries}
+          projectNames={projectNames}
+          listTopComponent={listTopComponent}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      ),
+    [demo, listTopComponent, onBeforeNavigate, projectNames, workspaceEntries],
+  );
+  const byDirectory = useMemo(
+    () => (
+      <DirectoryList
+        workspaceEntries={workspaceEntries}
+        listTopComponent={listTopComponent}
+        onBeforeNavigate={onBeforeNavigate}
+      />
+    ),
+    [listTopComponent, onBeforeNavigate, workspaceEntries],
+  );
+  const loading = useMemo(
+    () => (
+      <>
+        {listTopComponent}
+        <SidebarAgentListSkeleton />
+      </>
+    ),
+    [listTopComponent],
+  );
+  return (
+    <SidebarListSwitch
+      structure={structure}
+      groupMode={groupMode}
+      viewMode={viewMode}
+      today={children}
+      folders={folders}
+      byDirectory={byDirectory}
+      loading={loading}
+    />
+  );
+}
+
+/** By directory: the directory list, with each thread drawn as the folder list draws it. */
+function DirectoryList({
+  workspaceEntries,
+  listTopComponent,
+  onBeforeNavigate,
+}: {
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  listTopComponent: ReactNode;
+  onBeforeNavigate?: () => void;
+}) {
+  const serverIds = useMemo(
+    () => [...new Set(Array.from(workspaceEntries.values(), (entry) => entry.serverId))],
+    [workspaceEntries],
+  );
+  const renderThread = useMemo(
+    () =>
+      function renderDirectoryThread({ serverId, agentId }: { serverId: string; agentId: string }) {
+        return (
+          <DirectoryThread
+            key={agentId}
+            serverId={serverId}
+            agentId={agentId}
+            onBeforeNavigate={onBeforeNavigate}
+          />
+        );
+      },
+    [onBeforeNavigate],
+  );
+  return (
+    <>
+      {listTopComponent}
+      <ByDirectoryList serverIds={serverIds} renderThread={renderThread} />
+    </>
+  );
+}
+
+function DirectoryThread({
+  serverId,
+  agentId,
+  onBeforeNavigate,
+}: {
+  serverId: string;
+  agentId: string;
+  onBeforeNavigate?: () => void;
+}) {
+  const agents = useSessionStore((state) => state.sessions[serverId]?.agents);
+  const row = useMemo(() => {
+    const workspaceId = agents?.get(agentId)?.workspaceId;
+    if (!agents || !workspaceId) return null;
+    return buildWorkspaceThreadRows(agents, workspaceId).find((r) => r.agentId === agentId) ?? null;
+  }, [agentId, agents]);
+  if (row === null) return null;
+  return (
+    <FolderThreadLine
+      serverId={serverId}
+      row={row}
+      indentLevel={0}
+      placeKey={null}
+      placeName=""
+      onBeforeNavigate={onBeforeNavigate}
+    />
+  );
+}
+
+/** The Demo's folder sidebar, from its made-up Projects and Spaces; it has no Host to keep it. */
+function DemoFolderSidebar({
+  workspaceEntries,
+  listTopComponent,
+  onBeforeNavigate,
+}: {
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  listTopComponent: ReactNode;
+  onBeforeNavigate?: () => void;
+}) {
+  const serverInfo = useSessionStore((state) => state.sessions[DEMO_SERVER_ID]?.serverInfo);
+  const agents = useSessionStore((state) => state.sessions[DEMO_SERVER_ID]?.agents);
+  const projectsRoot = advertisedProjectsRoot(serverInfo);
+  const input = useMemo(() => {
+    const scenario = createDemoScenario();
+    return demoFolderSetupInput({
+      projects: scenario.projects,
+      workspaces: scenario.workspaces,
+      projectsRoot,
+    });
+  }, [projectsRoot]);
+  const threads = useMemo(
+    () =>
+      agents
+        ? toFolderSidebarThreads({
+            agentsByServer: new Map([[DEMO_SERVER_ID, agents]]),
+            workspaceEntries,
+          })
+        : [],
+    [agents, workspaceEntries],
+  );
+  return (
+    <FolderSidebarListForDemo
+      serverId={DEMO_SERVER_ID}
+      projects={input.projects}
+      spaces={input.spaces}
+      threads={threads}
+      listTopComponent={listTopComponent}
+      onBeforeNavigate={onBeforeNavigate}
+    />
+  );
+}
+
+interface FolderRailSwitchProps {
+  structure: SidebarStructure;
+  groupMode: SidebarGroupMode;
+  header: ReactNode;
+  footer: ReactNode;
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projects: readonly SidebarProjectEntry[];
+  onExpand: () => void;
+  /** Today's rail, drawn unchanged where the folder sidebar is not. */
+  children: ReactNode;
+}
+
+/** The collapsed sidebar: the folder rail where the folder sidebar is drawn, else today's rail. */
+export function FolderRailSwitch(props: FolderRailSwitchProps) {
+  const drawsFolders = props.structure === "folders" && props.groupMode === "project" && !isDemo();
+  return drawsFolders ? <MountedFolderRail {...props} /> : props.children;
+}
+
+function MountedFolderRail({
+  header,
+  footer,
+  workspaceEntries,
+  projects,
+  onExpand,
+}: FolderRailSwitchProps) {
+  const sidebar = useFolderSidebar({ workspaceEntries });
+  const placeNames = useProjectNames(projects);
+  const entries = useMemo(
+    () => folderRailEntries(sidebar.tree, sidebar.marks),
+    [sidebar.marks, sidebar.tree],
+  );
+  const { setFolderCollapsed } = sidebar.actions;
+  const onSelectFolder = useMemo(
+    () =>
+      function openFolder(folderId: string) {
+        onExpand();
+        setFolderCollapsed({ folderId, collapsed: false });
+      },
+    [onExpand, setFolderCollapsed],
+  );
+  return (
+    <FolderRail
+      header={header}
+      footer={footer}
+      entries={entries}
+      placeNames={placeNames}
+      onSelectFolder={onSelectFolder}
+    />
+  );
+}
+
+/**
+ * The folder sidebar's one dialog host, drawn once beside the sidebar, so one request opens one
+ * dialog whichever list asked, and a dialog outlives the list collapsing to the rail.
+ */
+export function FolderSidebarDialogs({
+  structure,
+  workspaceEntries,
+}: {
+  structure: SidebarStructure;
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}) {
+  if (structure !== "folders" || isDemo()) return null;
+  return <MountedFolderDialogs workspaceEntries={workspaceEntries} />;
+}
+
+function MountedFolderDialogs({
+  workspaceEntries,
+}: {
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}) {
+  const sidebar = useFolderSidebar({ workspaceEntries });
+  const setupInFlight = useFolderSetupInFlight();
+  return useFolderDialogHost({
+    treeState: sidebar.treeState,
+    tree: sidebar.tree,
+    actions: sidebar.actions,
+    workspaceEntries,
+    setupInFlight,
+  });
+}
