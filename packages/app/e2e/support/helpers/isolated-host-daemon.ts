@@ -6,7 +6,8 @@ import {
   type ChildProcess,
   type SpawnOptions,
 } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -118,6 +119,20 @@ function withMutableRelay(
   };
 }
 
+/**
+ * Writes `daemon.threadFolders: false` to the home's config unless a spec already set the line,
+ * so the folder sidebar stays off and `config.daemon.threadFolders: true` turns it on.
+ */
+async function defaultThreadFoldersOff(paseoHome: string): Promise<void> {
+  const configPath = path.join(paseoHome, "config.json");
+  const existing: NonNullable<IsolatedHostDaemonOptions["config"]> = existsSync(configPath)
+    ? JSON.parse(await readFile(configPath, "utf8"))
+    : { version: 1 };
+  if (existing.daemon?.threadFolders !== undefined) return;
+  const daemon = { ...existing.daemon, threadFolders: false };
+  await writeFile(configPath, `${JSON.stringify({ ...existing, daemon })}\n`);
+}
+
 export async function startIsolatedHostDaemon(
   serverId: string,
   options: IsolatedHostDaemonOptions = {},
@@ -172,6 +187,9 @@ export async function startIsolatedHostDaemon(
       `${JSON.stringify({ version: 1, ...config })}\n`,
     );
   }
+  // Specs address today's sidebar, so a Host files threads only where a spec's config says so.
+  // A published (older) daemon predates the line and is left as it is.
+  if (!options.publishedVersion) await defaultThreadFoldersOff(paseoHome);
   const serverDir = publishedPackageRoot
     ? path.join(publishedPackageRoot, "node_modules", "@getpaseo", "server")
     : path.resolve(__dirname, "../../../../server");
