@@ -2,6 +2,7 @@ import { router } from "expo-router";
 import { createElement, useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
 import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
@@ -28,8 +29,8 @@ import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 import { isDaemonFullyLoaded } from "../state/fully-loaded";
 import { waitForSidebarSynced } from "../state/sidebar-acknowledgement";
-import { keepTidyUndo } from "../state/tidy-undo-store";
-import { isFolderSetupInFlight } from "../state/use-folder-setup";
+import { keepTidyUndo, readLastTidyUndo } from "../state/tidy-undo-store";
+import { isFolderSetupInFlight, whenFolderSetupSettled } from "../state/use-folder-setup";
 import {
   FolderDialogHost,
   PausedEditsLine,
@@ -46,11 +47,11 @@ import {
 import { MoveThreadButton } from "./move-thread-button";
 import { placeDirectories } from "./place-directories";
 import {
-  commitTidyPatches,
-  finishTidy,
+  createTidyRunner,
   TIDY_UNDO_MS,
-  undoTidy,
   type TidyEffects,
+  type TidyRunPorts,
+  type TidyRuns,
 } from "./tidy-run";
 import { FOLDER_KEPT, TIDY_NAMES_FAILED } from "./words";
 
@@ -90,6 +91,15 @@ function readOnlineKey(): string {
 function subscribeRuntime(notify: () => void): () => void {
   return getHostRuntimeStore().subscribeAll(notify);
 }
+
+/** The tidies and Undos still settling, for the whole app: every runner shares this count. */
+const useTidyRunning = create<{ active: number }>(() => ({ active: 0 }));
+
+const tidyRuns: TidyRuns = {
+  active: () => useTidyRunning.getState().active,
+  begin: () => useTidyRunning.setState((state) => ({ active: state.active + 1 })),
+  end: () => useTidyRunning.setState((state) => ({ active: Math.max(0, state.active - 1) })),
+};
 
 function useTidyReady(setupInFlight: boolean): boolean {
   const filtersActive = useSidebarViewStore(
@@ -185,78 +195,53 @@ function isStoredFolder(folderId: string): boolean {
   return useSidebarFolderStore.getState().treeFolders?.[folderId] !== undefined;
 }
 
-/**
- * Applies a tidy and offers Undo for 30 seconds. Titles wait for the Host's answer and are written
- * only for the folds it took: a fold it refused keeps its folder and renames nothing, and is
- * reported as kept, not as an error. The record kept on the device holds the taken folds.
- */
-async function runTidy(plan: TidyPlan, toast: ToastApi): Promise<void> {
-  const shownAt = Date.now();
-  const latest = { undo: plan.undo, undone: false };
-  const answer = plan.patches.length > 0 ? waitForSidebarSynced() : null;
-  try {
-    commitTidyPatches(plan.patches, liveTidyEffects.commit);
-  } catch (error) {
-    answer?.stop();
-    console.error("[FolderSidebar] tidy failed", error);
-    toast.error(FOLDER_SAVE_FAILED);
-    return;
-  }
-  if (plan.undo.folders.length === 0 && plan.titles.length === 0) {
-    answer?.stop();
-    return;
-  }
-  keepTidyUndo(plan.undo);
-  useTidyKept.setState({ at: plan.undo.at, kept: 0, namesFailed: false });
-
-  let dismiss = () => {};
-  async function onUndo(): Promise<void> {
-    latest.undone = true;
-    dismiss();
-    try {
-      const undone = await undoTidy({
-        state: readTreeState(useSidebarFolderStore.getState()),
-        undo: latest.undo,
-        currentTitle,
-        editId: newEditId(),
-        effects: liveTidyEffects,
-      });
-      keepTidyUndo(null);
-      if (undone.titleFailures.length > 0) toast.error(TIDY_NAMES_FAILED);
-    } catch (error) {
-      console.error("[FolderSidebar] tidy undo failed", error);
-      toast.error(MOVE_UNDO_FAILED);
-    }
-  }
-  function pressUndo(): void {
-    void onUndo();
-  }
-  dismiss = toast.show(createElement(TidyDoneToast, { at: plan.undo.at, onUndo: pressUndo }), {
-    durationMs: TIDY_UNDO_MS,
-  });
-
-  const outcome = await finishTidy(
-    plan,
-    {
-      answered: answer ? answer.acknowledged.then(() => undefined) : Promise.resolve(),
-      isStored: isStoredFolder,
-      stillWanted: () => !latest.undone,
+function tidyRunPorts(toast: ToastApi): TidyRunPorts {
+  return {
+    effects: liveTidyEffects,
+    waitForAnswer: waitForSidebarSynced,
+    isStored: isStoredFolder,
+    currentTitle,
+    readState: () => readTreeState(useSidebarFolderStore.getState()),
+    newEditId,
+    whenSetupSettled: whenFolderSetupSettled,
+    keepUndo: keepTidyUndo,
+    dropUndo(at) {
+      if (readLastTidyUndo()?.at === at) keepTidyUndo(null);
     },
-    liveTidyEffects.setTitle,
-  );
-  if (latest.undone) return;
-  latest.undo = outcome.undo;
-  keepTidyUndo(outcome.undo);
-  const namesFailed = outcome.titleFailures.length > 0;
-  if (outcome.kept === 0 && !namesFailed) return;
-  if (Date.now() - shownAt < TIDY_UNDO_MS) {
-    useTidyKept.setState({ at: plan.undo.at, kept: outcome.kept, namesFailed });
-    return;
-  }
-  const report = tidyReportLines(outcome.kept, namesFailed);
-  if (report === null) return;
-  if (namesFailed) toast.error(report);
-  else toast.show(report);
+    showDone(at, onUndo) {
+      useTidyKept.setState({ at, kept: 0, namesFailed: false });
+      const dismiss = toast.show(createElement(TidyDoneToast, { at, onUndo }), {
+        durationMs: TIDY_UNDO_MS,
+      });
+      return {
+        dismiss,
+        isShown: () => useTidyKept.getState().shown === at,
+        report(kept, namesFailed) {
+          useTidyKept.setState({ at, kept, namesFailed });
+        },
+      };
+    },
+    notify(message) {
+      switch (message.kind) {
+        case "save-failed":
+          toast.error(FOLDER_SAVE_FAILED);
+          return;
+        case "undo-failed":
+          toast.error(MOVE_UNDO_FAILED);
+          return;
+        case "names-failed":
+          toast.error(TIDY_NAMES_FAILED);
+          return;
+        case "report": {
+          const report = tidyReportLines(message.kept, message.namesFailed);
+          if (report === null) return;
+          if (message.namesFailed) toast.error(report);
+          else toast.show(report);
+        }
+      }
+    },
+    runs: tidyRuns,
+  };
 }
 
 /** A removal is only sent: the Host keeps a folder that changed. Say so once it has answered. */
@@ -339,11 +324,12 @@ export function useFolderSidebarControls({
     (result: { undo: () => Promise<boolean> }) => showMoveUndo(toast, result),
     [toast],
   );
+  const tidyRunner = useMemo(() => createTidyRunner(tidyRunPorts(toast)), [toast]);
   const onTidyApply = useCallback(
     (plan: TidyPlan) => {
-      void runTidy(plan, toast);
+      void tidyRunner.run(plan);
     },
-    [toast],
+    [tidyRunner],
   );
   const directories = useMemo(
     () => placeDirectories(workspaceEntries.values()),
