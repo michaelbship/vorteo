@@ -572,7 +572,7 @@ A thread's folder is the reserved label `vorteo.folder-id` on the thread's own r
 whichever daemon runs it. Blank means the top level, by choice. Absent means nobody filed the
 thread: the folder sidebar then files it by rule, and the earlier sidebar shows it under its
 workspace as always. It is a label, not a sidebar field, because a daemon that is not the
-sidebar authority must be able to file the helpers it creates. A filed thread's position inside
+sidebar authority must be able to file the subagents it creates. A filed thread's position inside
 a folder is a `thread:<serverId>:<threadId>` entry in the folder sidebar's `treeOrder`, below.
 Thread entries are never written to `childOrder`: clients without thread support rewrite those
 lists from the workspaces and folders they know, and would erase them.
@@ -634,11 +634,12 @@ the earlier sidebar exactly as it was. The state gains seven more optional field
   could not read with a word it does not know. A reader treats a word it does not know as its
   default view. A patch replaces the word and cannot clear it.
 
-In patches the six records merge by key and a `null` removes the key. Applying a patch repairs
-the tree in the same pass as the scoped folders: a removed folder's folders and order move to
-its parent and it leaves a `folderForward` entry; a missing parent becomes the top level; a move
-that would form a cycle returns to its previous parent; and order, fold, pin and archive records
-of folders that are gone are dropped. A tree folder and a scoped folder may share an id, which
+In patches `treeCollapsed`, `treePinned`, `treeArchived` and `treeSetup` merge by key and a
+`null` removes the key. `treeFolders` and `treeOrder` follow the rules for structural edits and
+saved order below. After every patch the Host keeps the tree whole: every folder's parent is
+live or the top, with no loop; every live folder has exactly one `folder:` entry, in its
+parent's list; a thread entry is in at most one list; and the fold, pin and archive records of
+folders that are gone are dropped. A tree folder and a scoped folder may share an id, which
 is how a thread filed before the set-up shows in the same folder afterwards. A place lasts while
 a folder of either kind has its id. Once a tree exists, only its removals write forwards, and a
 forward ends when a tree folder has its id again.
@@ -648,9 +649,11 @@ The patch field `createIfAbsent` carries a set-up for each daemon, keyed by serv
 set-up only while `treeSetup` does not name that daemon, then records it. It adds a folder only
 when no tree folder and no forward has its id, so a rename stands and a folder folded away is
 not made again. A new folder whose planned parent is gone lands where that parent's forward
-leads. Pins and places apply to the folders it added, a container without a saved order takes
-the given one, and a container with one gains only the added folders, at the end. Sending the
-same set-up again, or from a second device, changes nothing. It writes nothing to any thread,
+leads. Pins and places apply to the folders it added. Its `treeOrder` is a position hint: each
+added folder goes just before the first entry that follows it in the planned list and is
+already saved, else at the end, and every saved entry keeps its place. So a later daemon's
+Project lands where the saved Project order of the earlier sidebar puts it. Sending the same
+set-up again, or from a second device, changes nothing. It writes nothing to any thread,
 workspace or project.
 
 `resolveThreadTreeFolder` is the one filing rule: a thread shows in the folder its label names,
@@ -672,87 +675,102 @@ project that is not archived. Without the field, or with no such workspace, it m
 before. Older Hosts ignore the field. Agent tools do not carry it.
 
 Order lists hold at most 10,000 entries. A client's own list over that is refused, as before.
-Lists the Host builds after that check (a removed folder's entries moved into its parent, a
-set-up's added folders, placement) are bounded to the first 10,000 before saving, and the whole
-repaired state is checked as a reader checks it, so nothing derived can be saved and then
-refused on the next load. An entry that loses its saved position still shows, in its default
-order. A stored file that already holds a longer list is read with the list bounded instead of
-being refused. Applying a patch that changes nothing leaves the stored text unchanged, so a
+Lists of the earlier sidebar that the Host builds after that check (a removed scoped folder's
+entries moved into its parent, placement) are bounded to the first 10,000 before saving. A
+folder-tree list is not cut either: a tree edit whose result would pass the limit is not taken,
+and the rest of its patch applies. Only an old stored file already over the limit is trimmed:
+reading it bounds the list, and settling it may leave a folder without its entry or drop a
+thread entry whose folder is gone, because a file that reads back (I9) comes first. The whole repaired state is checked as a reader checks it, so
+nothing derived can be saved and then refused on the next load. A stored file that already
+holds a longer list, of either kind, is read with the list bounded instead of being refused. Applying a patch that changes nothing leaves the stored text unchanged, so a
 set-up sent again writes nothing.
 
-Applying a patch that carries `createIfAbsent` is exactly applying `{ createIfAbsent }` alone
-and then the rest of the patch to the result, on the Host and in a client's own preview alike.
-So a folder the set-up makes and the same patch removes is removed as an existing folder is: it
-leaves a forward and loses its place, pin and order. A `treeSetup` edit beside a set-up comes
-after it. A folder created and removed again before either was sent reaches the Host only as a
-removal of an id it never knew, so no forward is written; a client that files a thread in a
-folder it has not yet saved must send the creation first.
+#### Structural edits
 
-Three more patch fields guard the tree against late and competing writes
-(`COMPAT(threadFolders)`, added 2026-12-19). They travel on a patch only, are never stored, and
-older Hosts strip them, so a client sends them only when the capability is advertised. Inside
-one patch the order is: the set-up; whole-record `treeFolders` writes and removals; field
-edits; then repair.
+Structural edits carry an identity (`COMPAT(threadFolders)`, added 2026-12-20). A set-up
+(`createIfAbsent`), a whole `treeFolders` record (create), `treeFolders[id]: null` with or
+without `removeExpecting` (remove), `restoreFolders` with records (restore) and a `parentId` in
+`treeFolderEdits` (move) are structural kinds: each is an action whose result depends on the
+tree when it runs. Two optional patch fields and one optional stored key serve them, all under
+`threadFolders`. They travel on a patch only, except `appliedEdits`, and older Hosts strip them,
+so a client sends them only when the capability is advertised.
 
-- `restoreFolders`: folder ids. A whole-record `treeFolders` write for an id that has a forward
-  is dropped, and the rest of the patch applies, unless the same patch names the id here. Only
-  then is the folder made again and its forward removed. This stops a late write from bringing
-  a removed folder back by accident. A record named here restores and does nothing else: while
-  the folder exists it is dropped, together with the order, pin, fold, archive and place the
-  patch carried for that folder, so an Undo sent again cannot overwrite what was changed since.
-  Naming an id without its record does nothing. It is owner-only on the Host, like
-  `createIfAbsent`.
-- `treeFolderEdits`: folder id to `{ name?, parentId? }`. For a folder that exists after the
-  whole-record writes, only the fields given are set; an entry for any other id is ignored and
-  creates nothing. A late rename therefore cannot undo a newer move. An edit obeys the same
-  repair as a whole-record move, and one that names the folder as its own parent is rejected.
-  Anyone who may write `treeFolders` may edit.
-- `removeExpecting`: folder id to `{ entries }`, beside `treeFolders[id]: null`. Removals are
-  judged last and deepest first: against the tree as the patch's own records and edits leave
-  it, and after any folder inside has been removed and has handed its contents up. The Host
-  works out what the folder then holds: `folder:<childId>` for each folder whose parent it is,
-  and each `thread:` entry of its order, taking the patch's own list for that folder when it
-  gives one. So a child or a thread the same patch moves out is not held, one it moves in is,
-  and a child and its parent removed together give the same answer however often the patch is
-  sent. If anything held is missing from `entries`, that one removal is dropped and the rest of
-  the patch applies. Naming more than the Host knows is fine. A removal without it behaves as
-  before.
+- `editId`: a string of 1 to 200 characters naming one structural patch.
+- `dropEntries`: `thread:` entries whose saved position is deleted from every `treeOrder` list.
+- `appliedEdits`: the Host's record of the last 256 structural patch ids it applied, oldest
+  first. The Host drops it from every client change, the owner's included, and
+  `applySidebarStatePatch` never takes it from a patch.
 
-  A refused removal changes nothing about its folder. The clean-up the patch carried for it
-  goes with the removal: a clear of the folder's order, pin, fold, place or archive, and any
-  order list that leaves the folder out of a container whose saved order has it. Sending the
-  same patch again is therefore refused again. The Host does that clean-up itself for a removal
-  it accepts: the folder's saved entries go to the parent it had after the patch's own edits,
-  where the folder stood, with nothing listed twice, and its forward points there. A clear of
-  the removed folder's order is ignored for that reason. A sender need carry no clean-up.
+A structural patch holds one kind, its `editId`, a `treeOrder` read only as a position hint,
+and for a restore the pin, fold, archive and place of the folders it restores. A patch that
+holds two kinds, or one kind beside any other key of the tree or of the earlier sidebar, or a
+name and a parent in one edit, is mixed. A Host refuses a mixed patch, and a structural patch
+without an `editId`, whole: nothing applies, nothing is recorded, and the answer is `rpc_error`
+code `sidebar_structural_patch_refused` (`SidebarStructuralPatchError`, reason `mixed` or
+`missing_edit_id`). Nothing else refuses a whole patch: an edit that cannot apply is dropped and
+the rest of its kind applies. A patch whose `editId` is in `appliedEdits` changes nothing. One
+whose every edit was dropped still records its id. A structural patch is never merged with
+another patch; a queue sends it alone. When the Host's owner check strips every structural key
+from a client's change, it drops that change's `treeOrder` too, so a hint never arranges.
 
-Two patches merge so that, wherever one patch can say it, the merged patch gives what its parts
-give when sent in order:
+The edits of one structural patch apply one after another, each against the tree the one before
+left. Removals run deepest first.
 
-- a later write or removal of a folder with no guard discards an earlier guard on it, and an
-  earlier removal with no guard discards a later guard;
-- an earlier removal stands against a later record for the same folder that is no restore;
-- a later whole record that is no restore discards an earlier edit of the folder; a later
-  removal or restore keeps it, since that write may not be taken;
-- an earlier whole record followed by a removal is kept as an edit beside the removal, so the
-  folder's last parent is known;
-- restores merge to those sent beside their own record, in order;
-- an earlier order list for a folder survives a later guarded removal that clears it, because
-  it is what the guard is judged on.
+- Create: only for an id that is neither a live folder nor a forward. A whole record never
+  updates a live folder; `treeFolderEdits` does.
+- Remove: of an id that is not live, ignored. With `removeExpecting` (folder id to
+  `{ entries }`), the removal is refused when the folder holds a child folder or a `thread:`
+  entry the guard does not name; naming more than the Host knows is fine, and a child removed
+  earlier in the same patch has handed its contents up first. A refused removal changes nothing.
+  A removal taken hands the folder's child folders and saved entries to its parent, where the
+  folder stood, with nothing listed twice, and leaves a forward to that parent. Every forward
+  that pointed at the folder is re-pointed there in the same step; readers still follow chains
+  for older files.
+- Restore: only for an id that is a forward now. Otherwise the record and the pin, fold,
+  archive and place it carried for that id are ignored, so an Undo sent again changes nothing.
+  It is owner-only on the Host, like `createIfAbsent`.
+- Move: refused when the folder or its new parent is not live, or when the move would make a
+  loop. Never repaired into something else.
+- A create or restore whose parent is not live goes where that parent's forward leads, else the
+  top. A created, restored or moved folder takes its place in its new parent's list by the hint:
+  just before the first entry that follows it in the hint and is already saved, else at the end.
 
-A merged patch no longer says which of its parts came first. `canMergeSidebarStatePatches`
-answers whether two patches, in the order they were made, may merge, and a queue sends the
-others one after the other, each after the answer to the one before. It says no when either
-carries a set-up, when the earlier carries a guarded removal, and when either carries a restore.
-One sequence remains that neither rule covers: a folder created and then removed before either
-was sent reaches the Host only as the removal of an id it never knew.
+#### Saved order
 
-One limit stays: an Undo sent again after the folder was removed a second time restores it
-again, because a restore names the folder and not the removal it reverses.
+A saved order is a list of positions. A folder's place is its `parentId`, and a thread's folder
+is its label, so no client write takes an entry out of a list. In an ordinary patch a
+`treeOrder` list is an arrangement: the result is the sent entries that belong there, in that
+order, then every saved entry the list did not mention, in saved order.
+
+- A `folder:<id>` entry belongs only in the list of that folder's parent; a list cannot move a
+  folder.
+- A `thread:` entry moves to the list that names it and leaves any other. One named in two lists
+  of the same patch moves in neither.
+- A list for a container that is not live is ignored whole, and so is a list whose result would
+  pass the limit. A `null` for a list is ignored. An entry that is neither `folder:` nor
+  `thread:` is dropped.
+- `dropEntries` is the one way a thread entry leaves saved order. The app sends it when a thread
+  is archived. Sending it again changes nothing.
+
+Names (`treeFolderEdits[id].name`), pins, folds, places, starting places and arrangements are not
+structural. They merge by key, names field by field.
+
+An `initialize` change carries a device's whole sidebar to a Host that has none. The Host drops
+every folder-tree key from it, and the tree is made only by a set-up and structural patches.
+
+Limits that stay:
+
+- A Host that lost its sidebar file does not get its folder tree back from a device. The set-up
+  runs again and makes the derived folders; folders the owner made by hand are not made again.
+- A Host remembers the last 256 structural ids. A patch repeated after 256 others is applied
+  again against the tree as it is then, which the rules above keep safe: a create finds the id
+  taken, a removal finds it gone, a restore finds it live.
+- Until the app sends `dropEntries` when a thread is archived, an archived thread's saved entry
+  stays, and a guarded removal of its folder is refused. That is the safe direction.
 
 The folder label needs the owner principal as well as the app's kind of client, the same as a
 place. Both read the client kind of the socket that sent the request, so a resumed session's
-first socket lends its kind to no other. A helper takes the folder its starter was last saved
+first socket lends its kind to no other. A subagent takes the folder its starter was last saved
 in, so a filing whose save failed is not handed on.
 
 The Host configuration line `daemon.threadFolders: false` stops the Host advertising

@@ -7,14 +7,17 @@ import {
   sidebarThreadEntry,
 } from "./sidebar-folders.js";
 import {
+  SIDEBAR_STRUCTURAL_PATCH_REFUSED,
+  SidebarStructuralPatchError,
   resolveThreadTreeFolder,
   sidebarPatchRunsTreeSetup,
   treeFolderIdForProject,
   treeFolderIdForSpace,
+  withoutSidebarTreeKeys,
 } from "./sidebar-tree.js";
 import {
+  SIDEBAR_APPLIED_EDITS_LIMIT,
   SIDEBAR_ORDER_LIMIT,
-  canMergeSidebarStatePatches,
   SidebarStatePatchSchema,
   SidebarStateSchema,
   parseStoredSidebarSnapshot,
@@ -24,6 +27,8 @@ import {
   type SidebarFolder,
   type SidebarFolderScope,
   type SidebarState,
+  type SidebarStatePatch,
+  type SidebarTreeFolder,
 } from "./sidebar-state.js";
 
 const ROOT: SidebarFolderScope = { kind: "root" };
@@ -324,20 +329,42 @@ describe("folders that hold threads", () => {
   });
 });
 
+const treeCreatedAt = "2026-12-19T00:00:00.000Z";
+
+function treeNode(id: string, parentId: string | null = null, name = id): SidebarTreeFolder {
+  return { id, name, parentId, createdAt: treeCreatedAt };
+}
+
+let editCount = 0;
+/** A structural patch with a fresh identity. */
+function edit<T extends SidebarStatePatch>(patch: T): T & { editId: string } {
+  editCount += 1;
+  return { editId: `edit-${editCount}`, ...patch };
+}
+
+/** A state as the tree sees it, without the Host's record of applied ids. */
+function withoutApplied(state: SidebarState): SidebarState {
+  const { appliedEdits: _applied, ...rest } = state;
+  return rest;
+}
+
+function treeOf(...folders: SidebarTreeFolder[]): SidebarState {
+  const records = Object.fromEntries(folders.map((entry) => [entry.id, entry]));
+  return applySidebarStatePatch(emptySidebarState(), edit({ treeFolders: records }));
+}
+
+function applyInOrder(state: SidebarState, ...patches: SidebarStatePatch[]): SidebarState {
+  return patches.reduce(applySidebarStatePatch, state);
+}
+
 describe("the folder sidebar's tree", () => {
-  const createdAt = "2026-12-19T00:00:00.000Z";
-  const node = (id: string, parentId: string | null = null, name = id) => ({
-    id,
-    name,
-    parentId,
-    createdAt,
-  });
+  const node = treeNode;
   const place = { serverId: "host", path: "/work/site" };
   const project = treeFolderIdForProject("host:/work/site");
   const space = treeFolderIdForSpace("host", "w1");
   const setup = {
     host: {
-      at: createdAt,
+      at: treeCreatedAt,
       treeFolders: {
         [project]: node(project, null, "Site"),
         [space]: node(space, project, "Roof"),
@@ -347,7 +374,8 @@ describe("the folder sidebar's tree", () => {
       folderPlaces: { [space]: place },
     },
   };
-  const afterSetup = () => applySidebarStatePatch(emptySidebarState(), { createIfAbsent: setup });
+  const setupPatch = edit({ createIfAbsent: setup });
+  const afterSetup = () => applySidebarStatePatch(emptySidebarState(), setupPatch);
 
   test("S1: a set-up sent twice, or from two devices at once, changes nothing the second time", () => {
     const first = afterSetup();
@@ -355,68 +383,116 @@ describe("the folder sidebar's tree", () => {
     expect(first.treeOrder).toEqual(setup.host.treeOrder);
     expect(first.treePinned).toEqual({ [space]: true });
     expect(first.folderPlaces).toEqual({ [space]: place });
-    expect(first.treeSetup).toEqual({ host: { at: createdAt } });
+    expect(first.treeSetup).toEqual({ host: { at: treeCreatedAt } });
+    expect(applySidebarStatePatch(first, setupPatch)).toEqual(first);
     // The owner works in the tree, then a second device sends its own copy of the set-up.
-    const used = applySidebarStatePatch(first, {
-      treeFolders: { mine: node("mine") },
-      treeOrder: { root: ["folder:mine", `folder:${project}`] },
-      treePinned: { [space]: null },
-      folderPlaces: { [space]: { serverId: "host", path: "/elsewhere" } },
-    });
-    const late = { host: { ...setup.host, at: "2026-12-20T00:00:00.000Z" } };
-    expect(applySidebarStatePatch(used, { createIfAbsent: late })).toEqual(used);
-    // Two set-ups merged in one device's outbox still apply once for each daemon.
-    const merged = mergeSidebarStatePatch({ createIfAbsent: setup }, { createIfAbsent: late });
-    expect(applySidebarStatePatch(emptySidebarState(), merged).treeSetup).toEqual({
-      host: { at: "2026-12-20T00:00:00.000Z" },
-    });
+    const used = applyInOrder(
+      first,
+      edit({
+        treeFolders: { mine: node("mine") },
+        treeOrder: { root: ["folder:mine", `folder:${project}`] },
+      }),
+      {
+        treePinned: { [space]: null },
+        folderPlaces: { [space]: { serverId: "host", path: "/x" } },
+      },
+    );
+    expect(used.treeOrder?.root).toEqual(["folder:mine", `folder:${project}`]);
+    const late = edit({ createIfAbsent: { host: { ...setup.host, at: "2026-12-20T00:00:00Z" } } });
+    expect(withoutApplied(applySidebarStatePatch(used, late))).toEqual(withoutApplied(used));
   });
 
-  test("S1: a daemon not yet covered gets its own set-up, added to what is there", () => {
+  test("S1: a later daemon's folder lands where the planned order puts it among saved entries", () => {
     const other = treeFolderIdForSpace("dev", "w9");
-    const next = applySidebarStatePatch(afterSetup(), {
-      createIfAbsent: {
-        dev: {
-          at: createdAt,
-          treeFolders: {
-            [project]: node(project, null, "Other name"),
-            [other]: node(other, project),
+    const next = applySidebarStatePatch(
+      afterSetup(),
+      edit({
+        createIfAbsent: {
+          dev: {
+            at: treeCreatedAt,
+            treeFolders: {
+              [project]: node(project, null, "Other name"),
+              [other]: node(other, project),
+            },
+            treeOrder: { [`folder:${project}`]: [`folder:${other}`, `folder:${space}`] },
           },
-          treeOrder: { [`folder:${project}`]: [`folder:${other}`, `folder:${space}`] },
         },
-      },
-    });
+      }),
+    );
     expect(next.treeFolders?.[project]?.name).toBe("Site");
     expect(next.treeFolders?.[other]?.parentId).toBe(project);
-    expect(next.treeOrder?.[`folder:${project}`]).toEqual([`folder:${space}`, `folder:${other}`]);
-    expect(next.treeSetup).toEqual({ host: { at: createdAt }, dev: { at: createdAt } });
+    expect(next.treeOrder?.[`folder:${project}`]).toEqual([`folder:${other}`, `folder:${space}`]);
+    expect(next.treeSetup).toEqual({ host: { at: treeCreatedAt }, dev: { at: treeCreatedAt } });
+  });
+
+  // Coordinator decision 4: a later daemon's Project follows the saved order of today's sidebar.
+  test("S6: a later daemon's Project sits between the saved Projects around it, or at the end", () => {
+    const [a, b, c] = ["host:/a", "host:/b", "host:/c"].map(treeFolderIdForProject);
+    const [between, last] = ["dev:/between", "dev:/last"].map(treeFolderIdForProject);
+    const first = applySidebarStatePatch(
+      emptySidebarState(),
+      edit({
+        createIfAbsent: {
+          host: {
+            at: treeCreatedAt,
+            treeFolders: { [a]: node(a!), [b]: node(b!), [c]: node(c!) },
+            treeOrder: { root: [`folder:${a}`, `folder:${b}`, `folder:${c}`] },
+          },
+        },
+      }),
+    );
+    // The owner put C first since; the plan still follows today's saved Project order.
+    const arranged = applySidebarStatePatch(first, { treeOrder: { root: [`folder:${c}`] } });
+    expect(arranged.treeOrder?.root).toEqual([`folder:${c}`, `folder:${a}`, `folder:${b}`]);
+    const next = applySidebarStatePatch(
+      arranged,
+      edit({
+        createIfAbsent: {
+          dev: {
+            at: treeCreatedAt,
+            treeFolders: { [between]: node(between!), [last]: node(last!) },
+            treeOrder: {
+              root: [`folder:${a}`, `folder:${between}`, `folder:${b}`, `folder:${last}`],
+            },
+          },
+        },
+      }),
+    );
+    expect(next.treeOrder?.root).toEqual([
+      `folder:${c}`,
+      `folder:${a}`,
+      `folder:${between}`,
+      `folder:${b}`,
+      `folder:${last}`,
+    ]);
   });
 
   test("S2: a set-up after tidy removed a Space's folder does not make it again", () => {
-    const tidied = applySidebarStatePatch(afterSetup(), { treeFolders: { [space]: null } });
+    const tidied = applySidebarStatePatch(afterSetup(), edit({ treeFolders: { [space]: null } }));
     expect(tidied.folderForward).toEqual({ [space]: project });
     expect(tidied.folderPlaces).toEqual({});
     expect(tidied.treePinned).toEqual({});
     const inside = treeFolderIdForSpace("dev", "w2");
-    const again = applySidebarStatePatch(tidied, {
-      createIfAbsent: {
-        dev: {
-          at: createdAt,
-          // A folder whose planned parent was folded away lands where the forward leads.
-          treeFolders: { [space]: node(space, project), [inside]: node(inside, space) },
+    const again = applySidebarStatePatch(
+      tidied,
+      edit({
+        createIfAbsent: {
+          dev: {
+            at: treeCreatedAt,
+            // A folder whose planned parent was folded away lands where the forward leads.
+            treeFolders: { [space]: node(space, project), [inside]: node(inside, space) },
+          },
         },
-      },
-    });
+      }),
+    );
     expect(Object.keys(again.treeFolders ?? {}).sort()).toEqual([project, inside].sort());
     expect(again.treeFolders?.[inside]?.parentId).toBe(project);
     expect(again.folderForward).toEqual({ [space]: project });
   });
 
   test("S3: a set-up does not undo a rename made a moment ago on another device", () => {
-    const renamed = applySidebarStatePatch(emptySidebarState(), {
-      treeFolders: { [project]: node(project, null, "Renamed") },
-    });
-    const next = applySidebarStatePatch(renamed, { createIfAbsent: setup });
+    const renamed = treeOf(node(project, null, "Renamed"));
+    const next = applySidebarStatePatch(renamed, setupPatch);
     expect(next.treeFolders?.[project]?.name).toBe("Renamed");
     expect(next.treeFolders?.[space]?.parentId).toBe(project);
   });
@@ -424,7 +500,7 @@ describe("the folder sidebar's tree", () => {
   test("S4: a patch from an older app with none of the new keys keeps every tree key", () => {
     const full = applySidebarStatePatch(afterSetup(), {
       treeCollapsed: { [project]: true },
-      treeArchived: { [space]: { at: createdAt, threads: ["thread:host:t1"] } },
+      treeArchived: { [space]: { at: treeCreatedAt, threads: ["thread:host:t1"] } },
       sidebarViewMode: "directory",
     });
     const legacy = SidebarStateSchema.pick({ projectOrder: true, workspaceOrderByProject: true });
@@ -442,26 +518,37 @@ describe("the folder sidebar's tree", () => {
       "treeSetup",
       "sidebarViewMode",
       "folderPlaces",
+      "appliedEdits",
     ] as const) {
       expect(Object.keys(full)).toContain(key);
       expect(next[key]).toEqual(full[key]);
     }
   });
 
-  test("S5: two moves that make a folder its own ancestor are cut, and nothing is lost", () => {
-    const state = applySidebarStatePatch(emptySidebarState(), {
-      treeFolders: { x: node("x"), y: node("y"), lost: node("lost", "missing") },
+  test("S5: of two moves that would make a loop the second is refused, and nothing is lost", () => {
+    const made = treeOf(node("x"), node("y"), node("lost", "missing"));
+    expect(made.treeFolders?.lost?.parentId).toBeNull();
+    const state = applySidebarStatePatch(made, {
       treeOrder: { "folder:x": ["thread:host:t1"], "folder:gone": ["thread:host:t2"] },
     });
-    expect(state.treeFolders?.lost?.parentId).toBeNull();
-    expect(state.treeOrder).toEqual({ "folder:x": ["thread:host:t1"] });
-    const first = applySidebarStatePatch(state, { treeFolders: { x: node("x", "y") } });
-    const second = applySidebarStatePatch(first, { treeFolders: { y: node("y", "x") } });
-    expect([second.treeFolders?.x?.parentId, second.treeFolders?.y?.parentId]).toEqual(["y", null]);
-    expect(second.treeOrder).toEqual({ "folder:x": ["thread:host:t1"] });
-    expect(() => applySidebarStatePatch(state, { treeFolders: { x: node("x", "x") } })).toThrow(
-      SidebarFolderPatchError,
+    expect(state.treeOrder).toEqual({
+      root: ["folder:lost", "folder:x", "folder:y"],
+      "folder:x": ["thread:host:t1"],
+    });
+    const second = applyInOrder(
+      state,
+      edit({ treeFolderEdits: { x: { parentId: "y" } } }),
+      edit({ treeFolderEdits: { y: { parentId: "x" } } }),
     );
+    expect([second.treeFolders?.x?.parentId, second.treeFolders?.y?.parentId]).toEqual(["y", null]);
+    expect(second.treeOrder).toEqual({
+      root: ["folder:lost", "folder:y"],
+      "folder:y": ["folder:x"],
+      "folder:x": ["thread:host:t1"],
+    });
+    expect(() =>
+      applySidebarStatePatch(state, edit({ treeFolders: { z: node("z", "z") } })),
+    ).toThrow(SidebarFolderPatchError);
   });
 
   test("removing a tree folder moves its contents up and leaves a forward", () => {
@@ -469,7 +556,7 @@ describe("the folder sidebar's tree", () => {
       treeOrder: { [`folder:${space}`]: ["thread:host:t1"] },
       treeCollapsed: { [space]: true },
     });
-    const next = applySidebarStatePatch(state, { treeFolders: { [project]: null } });
+    const next = applySidebarStatePatch(state, edit({ treeFolders: { [project]: null } }));
     expect(next.treeFolders?.[space]?.parentId).toBeNull();
     expect(next.treeOrder).toEqual({
       root: [`folder:${space}`],
@@ -480,16 +567,19 @@ describe("the folder sidebar's tree", () => {
   });
 
   test("a folder of today's sidebar and a tree folder may share an id", () => {
-    const shared = applySidebarStatePatch(stateWith([folder("f", null)]), {
-      treeFolders: { f: node("f") },
-      folderPlaces: { f: place },
-    });
+    const shared = applyInOrder(
+      stateWith([folder("f", null)]),
+      edit({ treeFolders: { f: node("f") } }),
+      {
+        folderPlaces: { f: place },
+      },
+    );
     // Today's folder goes: the tree folder keeps its place and needs no forward.
     const withoutOld = applySidebarStatePatch(shared, { sidebarFolders: { f: null } });
     expect(withoutOld.folderPlaces).toEqual({ f: place });
     expect(withoutOld.folderForward ?? {}).toEqual({});
     // The tree folder is folded away: today's folder keeps the place, and the forward stays.
-    const tidied = applySidebarStatePatch(shared, { treeFolders: { f: null } });
+    const tidied = applySidebarStatePatch(shared, edit({ treeFolders: { f: null } }));
     expect(tidied.folderPlaces).toEqual({ f: place });
     expect(tidied.folderForward).toEqual({ f: null });
   });
@@ -515,7 +605,7 @@ describe("the folder sidebar's tree", () => {
     // A folder nobody knows, or a loop of forwards, is no answer; the next rule decides.
     expect(where({ [THREAD_FOLDER_ID_LABEL]: "unknown" })).toBe(space);
     expect(where({ [THREAD_FOLDER_ID_LABEL]: "a" }, { a: "b", b: "a" })).toBe(space);
-    const tidied = applySidebarStatePatch(state, { treeFolders: { [space]: null } });
+    const tidied = applySidebarStatePatch(state, edit({ treeFolders: { [space]: null } }));
     expect(
       resolveThreadTreeFolder({
         labels: null,
@@ -550,13 +640,7 @@ describe("the folder sidebar's tree", () => {
 });
 
 describe("what the Host derives can always be read back", () => {
-  const createdAt = "2026-12-19T00:00:00.000Z";
-  const node = (id: string, parentId: string | null = null) => ({
-    id,
-    name: id,
-    parentId,
-    createdAt,
-  });
+  const node = treeNode;
   const threads = (count: number) =>
     Array.from({ length: count }, (_, index) => `thread:h:${index}`);
   const reads = (state: SidebarState) => SidebarStateSchema.safeParse(state).success;
@@ -566,19 +650,18 @@ describe("what the Host derives can always be read back", () => {
     expect(SidebarStatePatchSchema.safeParse(patch).success).toBe(false);
   });
 
-  test("O2: removing a folder into a full list keeps the list within the limit", () => {
-    const tree = applySidebarStatePatch(emptySidebarState(), {
-      treeFolders: { f: node("f") },
+  test("O2: a removal that would pass the limit in its parent's list is not taken", () => {
+    const tree = applySidebarStatePatch(treeOf(node("f")), {
       treeOrder: {
-        root: [...threads(SIDEBAR_ORDER_LIMIT - 1), "folder:f"],
+        root: threads(SIDEBAR_ORDER_LIMIT - 1),
         "folder:f": ["thread:h:x", "thread:h:y"],
       },
     });
-    const next = applySidebarStatePatch(tree, { treeFolders: { f: null } });
-    expect(next.treeOrder?.root).toHaveLength(SIDEBAR_ORDER_LIMIT);
-    expect(next.treeOrder?.root?.at(-1)).toBe("thread:h:x");
+    expect(tree.treeOrder?.root).toHaveLength(SIDEBAR_ORDER_LIMIT);
+    const next = applySidebarStatePatch(tree, edit({ treeFolders: { f: null } }));
+    expect(withoutApplied(next)).toEqual(withoutApplied(tree));
     expect(reads(next)).toBe(true);
-    // The earlier sidebar's folders are bounded the same way.
+    // The earlier sidebar's folders are still bounded by cutting.
     const scoped = applySidebarStatePatch(stateWith([folder("f", null)]), {
       childOrder: {
         root: [...threads(SIDEBAR_ORDER_LIMIT - 1), "folder:f"],
@@ -588,16 +671,24 @@ describe("what the Host derives can always be read back", () => {
     expect(reads(applySidebarStatePatch(scoped, { sidebarFolders: { f: null } }))).toBe(true);
   });
 
-  test("O3: a set-up that adds a folder to a full list keeps the list within the limit", () => {
+  test("O3: a set-up folder that would pass the limit in its parent's list is not made", () => {
     const full = applySidebarStatePatch(emptySidebarState(), {
       treeOrder: { root: threads(SIDEBAR_ORDER_LIMIT) },
     });
-    const next = applySidebarStatePatch(full, {
-      createIfAbsent: {
-        dev: { at: createdAt, treeFolders: { f: node("f") }, treeOrder: { root: ["folder:f"] } },
-      },
-    });
-    expect(next.treeFolders).toEqual({ f: node("f") });
+    const next = applySidebarStatePatch(
+      full,
+      edit({
+        createIfAbsent: {
+          dev: {
+            at: treeCreatedAt,
+            treeFolders: { f: node("f") },
+            treeOrder: { root: ["folder:f"] },
+          },
+        },
+      }),
+    );
+    expect(next.treeFolders).toEqual({});
+    expect(next.treeSetup).toEqual({ dev: { at: treeCreatedAt } });
     expect(next.treeOrder?.root).toHaveLength(SIDEBAR_ORDER_LIMIT);
     expect(reads(next)).toBe(true);
   });
@@ -631,39 +722,33 @@ describe("what the Host derives can always be read back", () => {
   });
 
   test("L1: an edit that changes nothing leaves the stored text unchanged", () => {
-    const setup = {
-      host: {
-        at: createdAt,
-        treeFolders: { f: node("f") },
-        folderPlaces: { f: { serverId: "host", path: "/work" } },
+    const setup = edit({
+      createIfAbsent: {
+        host: {
+          at: treeCreatedAt,
+          treeFolders: { f: node("f") },
+          folderPlaces: { f: { serverId: "host", path: "/work" } },
+        },
       },
-    };
-    const saved = applySidebarStatePatch(emptySidebarState(), { createIfAbsent: setup });
+    });
+    const saved = applySidebarStatePatch(emptySidebarState(), setup);
     const loaded = SidebarStateSchema.parse(JSON.parse(JSON.stringify(saved)));
-    const again = applySidebarStatePatch(loaded, { createIfAbsent: setup });
+    const again = applySidebarStatePatch(loaded, setup);
     expect(JSON.stringify(again)).toBe(JSON.stringify(loaded));
   });
 
-  test("L2: whether a set-up would run is judged as applying the patch judges it", () => {
-    const covered = applySidebarStatePatch(emptySidebarState(), {
-      createIfAbsent: { host: { at: createdAt, treeFolders: {} } },
-    });
-    const setup = { host: { at: createdAt, treeFolders: { f: node("f") } } };
+  test("L2: whether a set-up would run reads only the stored markers", () => {
+    const covered = applySidebarStatePatch(
+      emptySidebarState(),
+      edit({ createIfAbsent: { host: { at: treeCreatedAt, treeFolders: {} } } }),
+    );
+    const setup = { host: { at: treeCreatedAt, treeFolders: { f: node("f") } } };
     expect(sidebarPatchRunsTreeSetup(covered, { createIfAbsent: setup })).toBe(false);
-    // A set-up is applied before the rest of its patch, so a marker edit beside it comes after.
-    const cleared = { treeSetup: { host: null }, createIfAbsent: setup };
-    expect(sidebarPatchRunsTreeSetup(covered, cleared)).toBe(false);
-    const afterClear = applySidebarStatePatch(covered, cleared);
-    expect(afterClear.treeFolders).toEqual({});
-    expect(afterClear.treeSetup).toEqual({});
-    const marked = {
-      treeSetup: { host: { at: "2027-01-01T00:00:00.000Z" } },
-      createIfAbsent: setup,
-    };
-    expect(sidebarPatchRunsTreeSetup(emptySidebarState(), marked)).toBe(true);
-    const afterMark = applySidebarStatePatch(emptySidebarState(), marked);
-    expect(afterMark.treeFolders).toEqual({ f: node("f") });
-    expect(afterMark.treeSetup).toEqual({ host: { at: "2027-01-01T00:00:00.000Z" } });
+    expect(sidebarPatchRunsTreeSetup(emptySidebarState(), { createIfAbsent: setup })).toBe(true);
+    // A marker edit beside a set-up is a second kind of change, so the patch is refused whole.
+    expect(() =>
+      applySidebarStatePatch(covered, edit({ treeSetup: { host: null }, createIfAbsent: setup })),
+    ).toThrow(SidebarStructuralPatchError);
   });
 
   test("L3: a folder id made from a key with outer whitespace can still be named by a label", () => {
@@ -682,213 +767,319 @@ describe("what the Host derives can always be read back", () => {
 
   test("L4: a set-up's order for a parent that was folded away goes where that parent went", () => {
     const tidied = applySidebarStatePatch(
-      applySidebarStatePatch(emptySidebarState(), {
-        treeFolders: { top: node("top"), old: node("old", "top") },
-      }),
-      { treeFolders: { old: null } },
+      treeOf(node("top"), node("old", "top")),
+      edit({ treeFolders: { old: null } }),
     );
-    const next = applySidebarStatePatch(tidied, {
-      createIfAbsent: {
-        dev: {
-          at: createdAt,
-          treeFolders: { a: node("a", "old"), b: node("b", "old") },
-          treeOrder: { "folder:old": ["folder:b", "folder:a"] },
+    const next = applySidebarStatePatch(
+      tidied,
+      edit({
+        createIfAbsent: {
+          dev: {
+            at: treeCreatedAt,
+            treeFolders: { a: node("a", "old"), b: node("b", "old") },
+            treeOrder: { "folder:old": ["folder:b", "folder:a"] },
+          },
         },
-      },
-    });
+      }),
+    );
     expect(next.treeOrder?.["folder:top"]).toEqual(["folder:b", "folder:a"]);
   });
 
   test("L5: a folder called constructor is a folder like any other", () => {
-    const next = applySidebarStatePatch(emptySidebarState(), {
-      createIfAbsent: {
-        host: {
-          at: createdAt,
-          treeFolders: { constructor: node("constructor") },
-          folderPlaces: { constructor: { serverId: "host", path: "/work" } },
+    const next = applySidebarStatePatch(
+      emptySidebarState(),
+      edit({
+        createIfAbsent: {
+          host: {
+            at: treeCreatedAt,
+            treeFolders: { constructor: node("constructor") },
+            folderPlaces: { constructor: { serverId: "host", path: "/work" } },
+            treeOrder: { constructor: ["folder:constructor"], root: ["folder:constructor"] },
+          },
         },
-      },
-    });
+      }),
+    );
     expect(Object.keys(next.treeFolders ?? {})).toEqual(["constructor"]);
     expect(Object.keys(next.folderPlaces ?? {})).toEqual(["constructor"]);
-    const removed = applySidebarStatePatch(next, { treeFolders: { constructor: null } });
+    expect(next.treeOrder).toEqual({ root: ["folder:constructor"] });
+    const removed = applySidebarStatePatch(next, edit({ treeFolders: { constructor: null } }));
     expect(Object.keys(removed.folderForward ?? {})).toEqual(["constructor"]);
     expect(Object.keys(removed.folderPlaces ?? {})).toEqual([]);
-  });
-
-  test("M4: a set-up and the removal of one of its folders, sent as one patch, keep the removal", () => {
-    const setup = {
-      host: { at: createdAt, treeFolders: { p: node("p"), s: node("s", "p") } },
-    };
-    const queued = mergeSidebarStatePatch({ createIfAbsent: setup }, { treeFolders: { s: null } });
-    const next = applySidebarStatePatch(emptySidebarState(), queued);
-    expect(Object.keys(next.treeFolders ?? {})).toEqual(["p"]);
-    expect(next.folderForward).toEqual({ s: "p" });
-    // A later daemon's set-up does not bring it back either.
-    const later = applySidebarStatePatch(next, {
-      createIfAbsent: { dev: { at: createdAt, treeFolders: { s: node("s", "p") } } },
+    // R2a: keys an object inherits are absent keys for guards and forwards too.
+    const holding = applySidebarStatePatch(next, { treeOrder: { constructor: ["thread:h:1"] } });
+    expect(holding.treeOrder?.["folder:constructor"]).toBeUndefined();
+    const filed = applySidebarStatePatch(next, {
+      treeOrder: { "folder:constructor": ["thread:h:1"] },
     });
-    expect(Object.keys(later.treeFolders ?? {})).toEqual(["p"]);
+    const guarded = (entries: string[]) =>
+      applySidebarStatePatch(
+        filed,
+        edit({ treeFolders: { constructor: null }, removeExpecting: { constructor: { entries } } }),
+      );
+    expect(guarded([]).treeFolders?.constructor).toEqual(node("constructor"));
+    expect(guarded(["thread:h:1"]).treeFolders).toEqual({});
+    // A guard on another folder leaves this removal unguarded.
+    const unguarded = applySidebarStatePatch(
+      filed,
+      edit({ treeFolders: { constructor: null }, removeExpecting: { other: { entries: [] } } }),
+    );
+    expect(unguarded.treeFolders).toEqual({});
+    const restore = edit({
+      treeFolders: { constructor: node("constructor") },
+      restoreFolders: ["constructor"],
+    });
+    expect(applySidebarStatePatch(removed, restore).treeFolders).toEqual({
+      constructor: node("constructor"),
+    });
+    // Never removed, so it has no forward: a restore makes nothing.
+    const fresh = applySidebarStatePatch(emptySidebarState(), restore);
+    expect(fresh.treeFolders ?? {}).toEqual({});
   });
 });
 
-// The planner's contract for late and competing writes to the folder sidebar's tree.
-describe("late writes, restores and expected removals", () => {
-  const createdAt = "2026-12-19T00:00:00.000Z";
-  const node = (id: string, parentId: string | null = null, name = id) => ({
-    id,
-    name,
-    parentId,
-    createdAt,
-  });
+describe("structural edits: one kind, an identity, and the current tree", () => {
+  const node = treeNode;
   const place = { serverId: "host", path: "/work/site" };
+  const thread = "thread:host:t1";
   const setup = {
-    host: {
-      at: createdAt,
-      treeFolders: { p: node("p"), f: node("f", "p") },
-      folderPlaces: { f: place },
-      treePinned: { f: true },
-    },
+    host: { at: treeCreatedAt, treeFolders: { p: node("p"), f: node("f", "p") } },
   };
-  const tree = (...folders: ReturnType<typeof node>[]) =>
-    applySidebarStatePatch(emptySidebarState(), {
-      treeFolders: Object.fromEntries(folders.map((entry) => [entry.id, entry])),
-    });
 
-  test("M1a: a set-up and the removal of one of its folders in one patch remove it as an existing folder", () => {
-    const next = applySidebarStatePatch(emptySidebarState(), {
-      createIfAbsent: setup,
-      treeFolders: { f: null },
-    });
-    expect(Object.keys(next.treeFolders ?? {})).toEqual(["p"]);
-    expect(next.folderForward).toEqual({ f: "p" });
-    expect(next.folderPlaces).toEqual({});
-    expect(next.treePinned).toEqual({});
-  });
-
-  test("M1b: the same set-up and removal sent as two patches in order give the same state", () => {
-    const one = applySidebarStatePatch(emptySidebarState(), {
-      createIfAbsent: setup,
-      treeFolders: { f: null },
-    });
-    const two = applySidebarStatePatch(
-      applySidebarStatePatch(emptySidebarState(), { createIfAbsent: setup }),
-      { treeFolders: { f: null } },
+  // Rows R4a, R5a, R5b, S1a, S1b and S2a of the earlier merge table, and M1a and M4: what two
+  // kinds in one patch used to settle, the Host now refuses.
+  test.each([
+    ["a set-up and a removal", { createIfAbsent: setup, treeFolders: { f: null } }],
+    [
+      "a move and a removal",
+      { treeFolderEdits: { f: { parentId: null } }, treeFolders: { g: null } },
+    ],
+    [
+      "a create and a restore",
+      { treeFolders: { a: node("a"), b: node("b") }, restoreFolders: ["b"] },
+    ],
+    ["a rename beside a move", { treeFolderEdits: { f: { name: "F", parentId: null } } }],
+    ["a removal with an ordinary pin", { treeFolders: { f: null }, treePinned: { g: true } }],
+    ["a create with today's order", { treeFolders: { a: node("a") }, projectOrder: ["x"] }],
+    [
+      "a restore pinning another folder",
+      { treeFolders: { f: node("f") }, restoreFolders: ["f"], treePinned: { g: true } },
+    ],
+    ["a removal with dropEntries", { treeFolders: { f: null }, dropEntries: [thread] }],
+  ] as const)("the Host refuses a mixed patch whole: %s", (_name, patch) => {
+    const state = applySidebarStatePatch(emptySidebarState(), edit({ createIfAbsent: setup }));
+    expect(() => applySidebarStatePatch(state, edit(patch))).toThrow(
+      expect.objectContaining({ reason: "mixed", code: SIDEBAR_STRUCTURAL_PATCH_REFUSED }),
     );
-    expect(one).toEqual(two);
   });
 
-  test("M3a: a whole-record write for a forwarded id without restoreFolders is dropped", () => {
-    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
-      treeFolders: { f: null },
+  test("a structural patch without an editId is refused whole, and nothing is recorded", () => {
+    const state = treeOf(node("f"));
+    for (const patch of [
+      { treeFolders: { f: null } },
+      { treeFolders: { g: node("g") } },
+      { treeFolderEdits: { f: { parentId: null } } },
+      { createIfAbsent: setup },
+      { restoreFolders: ["f"], treeFolders: { f: node("f") } },
+    ]) {
+      expect(() => applySidebarStatePatch(state, patch)).toThrow(
+        expect.objectContaining({ reason: "missing_edit_id" }),
+      );
+    }
+    // Ordinary patches need none: a rename, pins, places and arrangements.
+    const renamed = applySidebarStatePatch(state, {
+      treeFolderEdits: { f: { name: "Kitchen" } },
+      treePinned: { f: true },
+      treeOrder: { "folder:f": [thread] },
     });
-    const late = applySidebarStatePatch(removed, {
-      treeFolders: { f: node("f", "p", "Renamed late"), other: node("other") },
-    });
+    expect(renamed.treeFolders?.f?.name).toBe("Kitchen");
+    expect(renamed.appliedEdits).toEqual(state.appliedEdits);
+  });
+
+  test("a repeat by editId changes nothing; the last 256 ids are kept", () => {
+    const removal = edit({ treeFolders: { f: null } });
+    const state = treeOf(node("p"), node("f", "p"));
+    const once = applySidebarStatePatch(state, removal);
+    expect(once.appliedEdits?.at(-1)).toBe(removal.editId);
+    // The folder is made again with the same id, then the old removal arrives late.
+    const remade = applySidebarStatePatch(
+      once,
+      edit({ treeFolders: { f: node("f", "p") }, restoreFolders: ["f"] }),
+    );
+    expect(applySidebarStatePatch(remade, removal)).toEqual(remade);
+    let many = state;
+    for (let index = 0; index < 300; index += 1)
+      many = applySidebarStatePatch(many, edit({ treeFolders: { [`n${index}`]: null } }));
+    expect(many.appliedEdits).toHaveLength(SIDEBAR_APPLIED_EDITS_LIMIT);
+    expect(SidebarStateSchema.safeParse(many).success).toBe(true);
+  });
+
+  test("a patch whose every edit was dropped records its id; appliedEdits is never taken from a patch", () => {
+    const state = treeOf(node("f"));
+    const nothing = edit({ treeFolders: { ghost: null } });
+    const next = applySidebarStatePatch(state, nothing);
+    expect(withoutApplied(next)).toEqual(withoutApplied(state));
+    expect(next.appliedEdits).toContain(nothing.editId);
+    const forged = applySidebarStatePatch(state, { appliedEdits: ["x"], treePinned: { f: true } });
+    expect(forged.appliedEdits).toEqual(state.appliedEdits);
+  });
+
+  test("M3a: a whole record for a removed id creates nothing without restoreFolders", () => {
+    const removed = applySidebarStatePatch(
+      treeOf(node("p"), node("f", "p")),
+      edit({ treeFolders: { f: null } }),
+    );
+    const late = applySidebarStatePatch(
+      removed,
+      edit({ treeFolders: { f: node("f", "p", "Renamed late"), other: node("other") } }),
+    );
     expect(Object.keys(late.treeFolders ?? {}).sort()).toEqual(["other", "p"]);
     expect(late.folderForward).toEqual({ f: "p" });
   });
 
-  test("M3b: with restoreFolders the folder is made again and its forward is gone", () => {
-    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
-      treeFolders: { f: null },
-    });
-    const restored = applySidebarStatePatch(removed, {
-      treeFolders: { f: node("f", "p") },
-      restoreFolders: ["f"],
-    });
+  test("a whole record never updates a live folder; field edits do", () => {
+    const state = treeOf(node("a"), node("f", "a"));
+    const stale = applySidebarStatePatch(
+      state,
+      edit({ treeFolders: { f: node("f", null, "Stale") } }),
+    );
+    expect(stale.treeFolders?.f).toEqual(node("f", "a"));
+  });
+
+  test("M3b: with restoreFolders the folder is made again under its parent, or where that went", () => {
+    const removed = applySidebarStatePatch(
+      treeOf(node("p"), node("f", "p")),
+      edit({ treeFolders: { f: null } }),
+    );
+    const restored = applySidebarStatePatch(
+      removed,
+      edit({ treeFolders: { f: node("f", "p") }, restoreFolders: ["f"] }),
+    );
     expect(restored.treeFolders?.f).toEqual(node("f", "p"));
     expect(restored.folderForward).toEqual({});
     expect(restored).not.toHaveProperty("restoreFolders");
+    // Settled point 8: a parent that is gone is followed through its forward, else the top.
+    const parentGone = applySidebarStatePatch(
+      applySidebarStatePatch(
+        treeOf(node("g"), node("p", "g"), node("f", "p")),
+        edit({ treeFolders: { f: null } }),
+      ),
+      edit({ treeFolders: { p: null } }),
+    );
+    expect(parentGone.folderForward).toEqual({ f: "g", p: "g" });
+    const back = applySidebarStatePatch(
+      parentGone,
+      edit({ treeFolders: { f: node("f", "p") }, restoreFolders: ["f"] }),
+    );
+    expect(back.treeFolders?.f?.parentId).toBe("g");
   });
 
-  test("M3c: restoreFolders stripped from a non-owner's patch leaves the write dropped", () => {
-    const removed = applySidebarStatePatch(tree(node("f")), { treeFolders: { f: null } });
-    // The Host strips the field for anyone but the owner's app; what is left is M3a.
-    const { restoreFolders: _stripped, ...asAdmitted } = {
-      treeFolders: { f: node("f") },
-      restoreFolders: ["f"],
-    };
-    const late = applySidebarStatePatch(removed, asAdmitted);
+  test("M3c: a restore stripped of restoreFolders creates nothing; naming an id alone restores nothing", () => {
+    const removed = applySidebarStatePatch(treeOf(node("f")), edit({ treeFolders: { f: null } }));
+    const late = applySidebarStatePatch(removed, edit({ treeFolders: { f: node("f") } }));
     expect(late.treeFolders).toEqual({});
     expect(late.folderForward).toEqual({ f: null });
-    // Naming an id restores nothing by itself.
-    expect(applySidebarStatePatch(removed, { restoreFolders: ["f"] })).toEqual(removed);
+    const bare = applySidebarStatePatch(removed, edit({ restoreFolders: ["f"] }));
+    expect(withoutApplied(bare)).toEqual(withoutApplied(removed));
   });
 
-  test("M3d: an edit of name only keeps a newer parentId", () => {
-    const moved = applySidebarStatePatch(tree(node("a"), node("b"), node("f", "a")), {
-      treeFolders: { f: node("f", "b") },
+  test("R3a: a restore sent again changes nothing, and carries nothing onto a live folder", () => {
+    const removed = applySidebarStatePatch(
+      treeOf(node("p"), node("f", "p")),
+      edit({ treeFolders: { f: null } }),
+    );
+    const undo = {
+      treeFolders: { f: node("f", "p") },
+      restoreFolders: ["f"],
+      treePinned: { f: true },
+      treeCollapsed: { f: true },
+      folderPlaces: { f: { serverId: "host", path: "/old" } },
+    };
+    const restored = applySidebarStatePatch(removed, edit(undo));
+    expect(restored.treePinned).toEqual({ f: true });
+    const newer = applySidebarStatePatch(restored, {
+      treeOrder: { "folder:f": [thread] },
+      treePinned: { f: null },
+      treeCollapsed: { f: null },
+      treeFolderEdits: { f: { name: "Newer" } },
+      folderPlaces: { f: { serverId: "host", path: "/new" } },
     });
-    const next = applySidebarStatePatch(moved, { treeFolderEdits: { f: { name: "Renamed" } } });
-    expect(next.treeFolders?.f).toEqual(node("f", "b", "Renamed"));
+    // The same Undo under a new id, as a second device would send it: the folder is live.
+    expect(withoutApplied(applySidebarStatePatch(newer, edit(undo)))).toEqual(
+      withoutApplied(newer),
+    );
   });
 
-  test("M3e: an edit of parentId only keeps a newer name", () => {
-    const renamed = applySidebarStatePatch(tree(node("a"), node("b"), node("f", "a")), {
-      treeFolders: { f: node("f", "a", "Newer name") },
-    });
-    const next = applySidebarStatePatch(renamed, { treeFolderEdits: { f: { parentId: "b" } } });
-    expect(next.treeFolders?.f).toEqual(node("f", "b", "Newer name"));
-    const top = applySidebarStatePatch(next, { treeFolderEdits: { f: { parentId: null } } });
-    expect(top.treeFolders?.f).toEqual(node("f", null, "Newer name"));
-    // An edit obeys the same repair as a whole-record move.
-    const loop = applySidebarStatePatch(tree(node("x"), node("y", "x")), {
-      treeFolderEdits: { x: { parentId: "y" } },
-    });
-    expect(loop.treeFolders?.x?.parentId).toBeNull();
+  test("R3a: an Undo sent again after a second removal does not revive the folder", () => {
+    const removal = edit({ treeFolders: { f: null } });
+    const undo = edit({ treeFolders: { f: node("f", "p") }, restoreFolders: ["f"] });
+    const state = treeOf(node("p"), node("f", "p"));
+    const twice = applyInOrder(state, removal, undo, edit({ treeFolders: { f: null } }));
+    expect(applySidebarStatePatch(twice, undo)).toEqual(twice);
+  });
+
+  test("M3d, M3e, M3f: edits set only their field, on live folders, and a name never travels with a move", () => {
+    const state = treeOf(node("a"), node("b"), node("f", "a"));
+    const moved = applySidebarStatePatch(
+      state,
+      edit({ treeFolderEdits: { f: { parentId: "b" } } }),
+    );
+    const renamed = applySidebarStatePatch(moved, { treeFolderEdits: { f: { name: "Renamed" } } });
+    expect(renamed.treeFolders?.f).toEqual(node("f", "b", "Renamed"));
+    const top = applySidebarStatePatch(
+      renamed,
+      edit({ treeFolderEdits: { f: { parentId: null } } }),
+    );
+    expect(top.treeFolders?.f).toEqual(node("f", null, "Renamed"));
+    expect(top.treeOrder?.root).toEqual(["folder:a", "folder:b", "folder:f"]);
+    const ghost = applySidebarStatePatch(state, { treeFolderEdits: { ghost: { name: "Ghost" } } });
+    expect(ghost).toEqual(state);
     expect(() =>
-      applySidebarStatePatch(tree(node("x")), { treeFolderEdits: { x: { parentId: "x" } } }),
+      applySidebarStatePatch(state, edit({ treeFolderEdits: { f: { parentId: "f" } } })),
     ).toThrow(SidebarFolderPatchError);
   });
 
-  test("M3f: an edit for an id that does not exist changes nothing and creates nothing", () => {
-    const state = tree(node("a"));
-    const next = applySidebarStatePatch(state, {
-      treeFolderEdits: { ghost: { name: "Ghost", parentId: "a" } },
-    });
-    expect(next).toEqual(state);
-    expect(next).not.toHaveProperty("treeFolderEdits");
+  test("a move is refused, never repaired, when its folder or new parent is not live or it would loop", () => {
+    const state = treeOf(node("x"), node("y", "x"));
+    for (const edits of [
+      { x: { parentId: "y" } },
+      { x: { parentId: "missing" } },
+      { missing: { parentId: null } },
+    ]) {
+      const next = applySidebarStatePatch(state, edit({ treeFolderEdits: edits }));
+      expect(withoutApplied(next)).toEqual(withoutApplied(state));
+    }
   });
 
-  test("M3g: two patches editing different fields of one id, merged, set both fields", () => {
-    const merged = mergeSidebarStatePatch(
-      { treeFolderEdits: { f: { name: "Renamed" } } },
-      { treeFolderEdits: { f: { parentId: "b" }, g: { name: "G" } } },
-    );
-    expect(merged.treeFolderEdits).toEqual({
-      f: { name: "Renamed", parentId: "b" },
-      g: { name: "G" },
+  test("a move's treeOrder is a position hint for the moved folder only", () => {
+    const state = applySidebarStatePatch(treeOf(node("a"), node("b"), node("c"), node("f", "c")), {
+      treeOrder: { root: ["folder:a", "folder:b", "folder:c", thread] },
     });
-    // Restores merge to the union, order kept, of those sent beside their record.
-    const restores = mergeSidebarStatePatch(
-      { treeFolders: { r1: node("r1") }, restoreFolders: ["r1", "bare"] },
-      { treeFolders: { r2: node("r2"), r1: node("r1") }, restoreFolders: ["r2", "r1"] },
+    const next = applySidebarStatePatch(
+      state,
+      edit({
+        treeFolderEdits: { f: { parentId: null } },
+        // The hint also leaves out the thread and reorders the others; neither is taken.
+        treeOrder: { root: ["folder:b", "folder:f", "folder:a"] },
+      }),
     );
-    expect(restores.restoreFolders).toEqual(["r1", "r2"]);
-    const next = applySidebarStatePatch(tree(node("a"), node("b"), node("f", "a")), merged);
-    expect(next.treeFolders?.f).toEqual(node("f", "b", "Renamed"));
-    // A later whole-record write decides every field, so an earlier edit must not run after it.
-    const overwritten = mergeSidebarStatePatch(
-      { treeFolderEdits: { f: { name: "Earlier" } } },
-      { treeFolders: { f: node("f", "a", "Later") } },
-    );
-    expect(overwritten.treeFolderEdits).toEqual({});
+    expect(next.treeOrder?.root).toEqual(["folder:f", "folder:a", "folder:b", "folder:c", thread]);
   });
 
   describe("a removal that names what the folder is expected to hold", () => {
-    const thread = "thread:host:t1";
     const holding = () =>
-      applySidebarStatePatch(tree(node("f"), node("child", "f")), {
+      applySidebarStatePatch(treeOf(node("f"), node("child", "f"), node("extra")), {
         treeOrder: { "folder:f": ["folder:child", thread] },
         folderPlaces: { f: place },
         treePinned: { f: true },
       });
     const remove = (state: SidebarState, entries?: string[]) =>
-      applySidebarStatePatch(state, {
-        treeFolders: { f: null, extra: node("extra") },
-        ...(entries ? { removeExpecting: { f: { entries } } } : {}),
-      });
+      applySidebarStatePatch(
+        state,
+        edit({
+          treeFolders: { f: null },
+          ...(entries ? { removeExpecting: { f: { entries } } } : {}),
+        }),
+      );
 
     test("H1a: with matching entries the folder is removed", () => {
       const next = remove(holding(), ["folder:child", thread]);
@@ -897,448 +1088,595 @@ describe("late writes, restores and expected removals", () => {
       expect(next).not.toHaveProperty("removeExpecting");
     });
 
-    test("H1b: the folder gained a child folder not in entries, so it is kept", () => {
-      const next = remove(holding(), [thread]);
-      expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra", "f"]);
-      expect(next.treeOrder?.["folder:f"]).toEqual(["folder:child", thread]);
-      expect(next.folderPlaces).toEqual({ f: place });
-      expect(next.treePinned).toEqual({ f: true });
-      expect(next.folderForward ?? {}).toEqual({});
+    test("H1b, H1f: a child folder the guard does not name keeps the folder, and nothing of it changes", () => {
+      const state = holding();
+      const next = remove(state, [thread]);
+      expect(withoutApplied(next)).toEqual(withoutApplied(state));
+      expect(withoutApplied(remove(next, [thread]))).toEqual(withoutApplied(state));
     });
 
-    test("H1c: the folder's saved order gained a thread entry not in entries, so it is kept", () => {
+    test("H1c: a saved thread entry the guard does not name keeps the folder", () => {
       const next = remove(holding(), ["folder:child"]);
       expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra", "f"]);
     });
 
-    test("H1f: a refused removal keeps the folder's saved order and its place in its parent", () => {
-      const state = applySidebarStatePatch(holding(), {
-        treeFolders: { before: node("before"), after: node("after") },
-        treeOrder: { root: ["folder:before", "folder:f", "folder:after"] },
-      });
-      // A tidy from a device that did not know of the thread: remove the folder, delete its
-      // order, and put its one known child where the folder stood in its parent.
-      const next = applySidebarStatePatch(state, {
-        treeFolders: { f: null },
-        removeExpecting: { f: { entries: ["folder:child"] } },
-        treeOrder: {
-          "folder:f": null,
-          root: ["folder:before", "folder:child", "folder:after"],
-          "folder:after": ["thread:host:other"],
-        },
-      });
-      expect(next.treeFolders?.f).toEqual(node("f"));
-      expect(next.treeOrder?.["folder:f"]).toEqual(["folder:child", thread]);
-      expect(next.treeOrder?.root).toEqual(["folder:before", "folder:f", "folder:after"]);
-      // An order edit that has nothing to do with the refused folder still applies.
-      expect(next.treeOrder?.["folder:after"]).toEqual(["thread:host:other"]);
-    });
-
-    test("H1d: entries names more than the Host knows, and the folder is removed", () => {
+    test("H1d: the guard names more than the Host knows, and the folder is removed", () => {
       const next = remove(holding(), ["folder:child", thread, "thread:host:gone", "folder:gone"]);
       expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra"]);
     });
 
-    test("H1e: without removeExpecting the folder is removed as before", () => {
-      const next = remove(holding());
+    test("H1e: without a guard the folder is removed, and its contents take its place", () => {
+      const state = applySidebarStatePatch(holding(), {
+        treeOrder: { root: ["folder:extra", "folder:f"] },
+      });
+      const next = remove(state);
       expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra"]);
-      expect(next.treeOrder?.root).toEqual(["folder:child", thread]);
+      expect(next.treeOrder?.root).toEqual(["folder:extra", "folder:child", thread]);
+      expect(next.treePinned).toEqual({});
+      expect(next.folderPlaces).toEqual({});
     });
   });
 
-  test("an older app's patch with none of the new fields behaves exactly as before", () => {
-    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
-      treeFolders: { f: null },
+  test("R4a, R5a: nested removals in one patch run deepest first, each against the tree the last left", () => {
+    const state = applySidebarStatePatch(treeOf(node("p"), node("f", "p"), node("c", "f")), {
+      treeOrder: { "folder:c": [thread] },
     });
-    expect(removed.treeFolders).toEqual({ p: node("p") });
-    expect(removed.folderForward).toEqual({ f: "p" });
-    const renamed = applySidebarStatePatch(removed, {
-      projectOrder: ["a"],
-      treeFolders: { p: node("p", null, "Renamed") },
-    });
-    expect(renamed.treeFolders).toEqual({ p: node("p", null, "Renamed") });
-    expect(renamed.projectOrder).toEqual(["a"]);
-    for (const field of ["restoreFolders", "treeFolderEdits", "removeExpecting"])
-      expect(Object.keys(renamed)).not.toContain(field);
-  });
-});
-
-// The edge-case replay on the late-write rules. A merged patch must give what its parts give
-// when sent in order, and a refused removal must change nothing about its folder.
-describe("guarded removals, restores and merges, replayed", () => {
-  const createdAt = "2026-12-19T00:00:00.000Z";
-  const node = (id: string, parentId: string | null = null, name = id) => ({
-    id,
-    name,
-    parentId,
-    createdAt,
-  });
-  const place = { serverId: "host", path: "/work/site" };
-  const thread = "thread:host:t1";
-  const tree = (...folders: ReturnType<typeof node>[]) =>
-    applySidebarStatePatch(emptySidebarState(), {
-      treeFolders: Object.fromEntries(folders.map((entry) => [entry.id, entry])),
-    });
-  /** F holds a thread another device saved; it is pinned, folded and has a place. */
-  const held = () =>
-    applySidebarStatePatch(tree(node("f"), node("other")), {
-      treeOrder: { root: ["folder:f", "folder:other"], "folder:f": [thread] },
-      treePinned: { f: true },
-      treeCollapsed: { f: true },
-      folderPlaces: { f: place },
-    });
-  /** A tidy from a device that believed F empty, with every clean-up edit it could carry. */
-  const tidy = {
-    treeFolders: { f: null },
-    removeExpecting: { f: { entries: [] } },
-    treeOrder: { "folder:f": null, root: ["folder:other"] },
-    treePinned: { f: null },
-    treeCollapsed: { f: null },
-    folderPlaces: { f: null },
-  };
-  const inOrder = (
-    state: SidebarState,
-    ...patches: Parameters<typeof applySidebarStatePatch>[1][]
-  ) => patches.reduce(applySidebarStatePatch, state);
-  const merged = (...patches: Parameters<typeof applySidebarStatePatch>[1][]) =>
-    patches.reduce(mergeSidebarStatePatch);
-
-  test("a refused removal changes nothing about its folder, however often it is sent", () => {
-    const state = held();
-    const once = applySidebarStatePatch(state, tidy);
-    expect(once).toEqual(state);
-    expect(applySidebarStatePatch(once, tidy)).toEqual(state);
-  });
-
-  test("an accepted guarded removal is cleaned up by the Host, with no entry twice", () => {
-    const state = applySidebarStatePatch(tree(node("f"), node("child", "f"), node("other")), {
-      treeOrder: { root: ["folder:f", "folder:other"], "folder:f": ["folder:child", thread] },
-      treePinned: { f: true },
-      folderPlaces: { f: place },
-    });
-    // The sender placed the contents itself and cleared everything; the Host must not add them again.
-    const next = applySidebarStatePatch(state, {
-      ...tidy,
-      removeExpecting: { f: { entries: ["folder:child", thread] } },
-      treeOrder: { "folder:f": null, root: ["folder:child", thread, "folder:other"] },
-    });
-    expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "other"]);
-    expect(next.treeOrder).toEqual({ root: ["folder:child", thread, "folder:other"] });
-    expect(next.treePinned).toEqual({});
-    expect(next.folderPlaces).toEqual({});
-    expect(next.folderForward).toEqual({ f: null });
-  });
-
-  test("a child moved out in the same patch does not stop the fold", () => {
-    const state = tree(node("f"), node("child", "f"), node("other"));
-    const moveOut = { treeFolderEdits: { child: { parentId: "other" } } };
-    const fold = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
-    const sequential = inOrder(state, moveOut, fold);
-    expect(Object.keys(sequential.treeFolders ?? {}).sort()).toEqual(["child", "other"]);
-    expect(applySidebarStatePatch(state, merged(moveOut, fold))).toEqual(sequential);
-    // The same when the move was a whole record.
-    const byRecord = { treeFolders: { child: node("child", "other") } };
-    expect(applySidebarStatePatch(state, merged(byRecord, fold))).toEqual(
-      inOrder(state, byRecord, fold),
-    );
-  });
-
-  test("a thread moved out in the same patch does not stop the fold", () => {
-    const state = applySidebarStatePatch(tree(node("f"), node("other")), {
-      treeOrder: { "folder:f": [thread] },
-    });
-    const moveOut = { treeOrder: { "folder:f": [], "folder:other": [thread] } };
-    const fold = {
-      treeFolders: { f: null },
-      removeExpecting: { f: { entries: [] } },
-      treeOrder: { "folder:f": null },
-    };
-    const sequential = inOrder(state, moveOut, fold);
-    expect(Object.keys(sequential.treeFolders ?? {})).toEqual(["other"]);
-    expect(applySidebarStatePatch(state, merged(moveOut, fold))).toEqual(sequential);
-  });
-
-  test("a child or a saved thread that arrives in the same patch stops the fold", () => {
-    const state = tree(node("f"), node("other", null));
-    const fold = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
-    for (const arrival of [
-      { treeFolderEdits: { other: { parentId: "f" } } },
-      { treeFolders: { fresh: node("fresh", "f") } },
-      { treeOrder: { "folder:f": [thread] } },
-    ]) {
-      const sequential = inOrder(state, arrival, fold);
-      expect(Object.keys(sequential.treeFolders ?? {})).toContain("f");
-      expect(applySidebarStatePatch(state, merged(arrival, fold))).toEqual(sequential);
-    }
-  });
-
-  test("sending an Undo again does not overwrite a rename made since", () => {
-    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
-      treeFolders: { f: null },
-    });
-    const undo = { treeFolders: { f: node("f", "p") }, restoreFolders: ["f"] };
-    const renamed = inOrder(removed, undo, { treeFolderEdits: { f: { name: "Newer" } } });
-    expect(renamed.treeFolders?.f).toEqual(node("f", "p", "Newer"));
-    expect(applySidebarStatePatch(renamed, undo)).toEqual(renamed);
-    // A restore of an id nobody ever held still makes the folder.
-    expect(
-      applySidebarStatePatch(tree(node("p")), {
-        treeFolders: { fresh: node("fresh", "p") },
-        restoreFolders: ["fresh"],
-      }).treeFolders?.fresh,
-    ).toEqual(node("fresh", "p"));
-  });
-
-  test("a later plain removal is not held back by an earlier guard on the same folder", () => {
-    const state = held();
-    const guarded = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
-    const plain = { treeFolders: { f: null } };
-    const sequential = inOrder(state, guarded, plain);
-    expect(Object.keys(sequential.treeFolders ?? {})).toEqual(["other"]);
-    expect(applySidebarStatePatch(state, merged(guarded, plain))).toEqual(sequential);
-  });
-
-  test("a rename queued before a removal that is refused is not lost", () => {
-    const state = held();
-    const guarded = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
-    for (const rename of [
-      { treeFolderEdits: { f: { name: "Renamed" } } },
-      { treeFolders: { f: node("f", null, "Renamed") } },
-    ]) {
-      const sequential = inOrder(state, rename, guarded);
-      expect(sequential.treeFolders?.f?.name).toBe("Renamed");
-      expect(applySidebarStatePatch(state, merged(rename, guarded))).toEqual(sequential);
-    }
-  });
-
-  test("a restore that named no record does not lend its name to a later stale write", () => {
-    const removed = applySidebarStatePatch(tree(node("f")), { treeFolders: { f: null } });
-    const bare = { restoreFolders: ["f"] };
-    const stale = { treeFolders: { f: node("f", null, "Stale") } };
-    const sequential = inOrder(removed, bare, stale);
-    expect(sequential).toEqual(removed);
-    expect(applySidebarStatePatch(removed, merged(bare, stale))).toEqual(removed);
-    // A restore with its record still restores, alone or merged with a later edit.
-    const undo = { treeFolders: { f: node("f") }, restoreFolders: ["f"] };
-    const rename = { treeFolderEdits: { f: { name: "After" } } };
-    expect(applySidebarStatePatch(removed, merged(undo, rename))).toEqual(
-      inOrder(removed, undo, rename),
-    );
-  });
-
-  test("a set-up's order under a container called constructor is an order like any other", () => {
-    const next = applySidebarStatePatch(emptySidebarState(), {
-      createIfAbsent: {
-        host: {
-          at: createdAt,
-          treeFolders: { f: node("f") },
-          treeOrder: { constructor: ["folder:f"], root: ["folder:f"] },
-        },
-      },
-    });
-    expect(next.treeFolders).toEqual({ f: node("f") });
-    expect(next.treeOrder?.root).toEqual(["folder:f"]);
-  });
-});
-
-// The second replay. What the Host can settle inside one patch it settles; what depends on the
-// order two patches were made in is refused a merge, so the queue sends them one after the other.
-describe("the second replay: moves, nested removals, stale Undo and merge boundaries", () => {
-  const createdAt = "2026-12-19T00:00:00.000Z";
-  const node = (id: string, parentId: string | null = null, name = id) => ({
-    id,
-    name,
-    parentId,
-    createdAt,
-  });
-  const thread = "thread:host:t1";
-  type Patch = Parameters<typeof applySidebarStatePatch>[1];
-  const tree = (...folders: ReturnType<typeof node>[]) =>
-    applySidebarStatePatch(emptySidebarState(), {
-      treeFolders: Object.fromEntries(folders.map((entry) => [entry.id, entry])),
-    });
-  const inOrder = (state: SidebarState, ...patches: Patch[]) =>
-    patches.reduce(applySidebarStatePatch, state);
-  const merged = (...patches: Patch[]) => patches.reduce(mergeSidebarStatePatch);
-  /** F under P, holding child C and a saved thread. */
-  const nested = () =>
-    applySidebarStatePatch(tree(node("p"), node("f", "p"), node("c", "f")), {
-      treeOrder: { "folder:p": ["folder:f"], "folder:f": ["folder:c", thread] },
-    });
-  const removeF = {
-    treeFolders: { f: null },
-    removeExpecting: { f: { entries: ["folder:c", thread] } },
-  };
-
-  test("R4a: a folder moved and then removed hands its contents to the parent it was moved to", () => {
-    const state = nested();
-    for (const move of [
-      { treeFolderEdits: { f: { parentId: null } }, treeOrder: { root: ["folder:p", "folder:f"] } },
-      { treeFolders: { f: node("f", null) }, treeOrder: { root: ["folder:p", "folder:f"] } },
-    ]) {
-      const sequential = inOrder(state, move, removeF);
-      expect(sequential.treeFolders?.c?.parentId).toBeNull();
-      expect(sequential.folderForward).toEqual({ f: null });
-      expect(sequential.treeOrder?.root).toEqual(["folder:p", "folder:c", thread]);
-      expect(applySidebarStatePatch(state, merged(move, removeF))).toEqual(sequential);
-    }
-  });
-
-  test("R5a: a child and its parent removed in one patch are judged child first", () => {
-    const state = applySidebarStatePatch(tree(node("p"), node("f", "p"), node("c", "f")), {
-      treeOrder: { "folder:f": ["folder:c"], "folder:c": [thread] },
-    });
-    // The child is expected to hold the thread; once it is gone the parent holds the thread.
-    const both = {
+    const both = edit({
       treeFolders: { f: null, c: null },
-      removeExpecting: { c: { entries: [thread] }, f: { entries: ["folder:c", thread] } },
-    };
+      removeExpecting: { c: { entries: [thread] }, f: { entries: [thread] } },
+    });
     const once = applySidebarStatePatch(state, both);
     expect(Object.keys(once.treeFolders ?? {})).toEqual(["p"]);
     expect(once.treeOrder?.["folder:p"]).toEqual([thread]);
-    expect(applySidebarStatePatch(once, both)).toEqual(once);
-    // The parent's guard still sees what the child hands up when it does not name it.
-    const unaware = {
+    expect(once.folderForward).toEqual({ c: "p", f: "p" });
+    // The parent's guard sees what the child handed up when it does not name it.
+    const unaware = edit({
       treeFolders: { f: null, c: null },
-      removeExpecting: { c: { entries: [thread] }, f: { entries: ["folder:c"] } },
-    };
+      removeExpecting: { c: { entries: [thread] }, f: { entries: [] } },
+    });
     const kept = applySidebarStatePatch(state, unaware);
     expect(Object.keys(kept.treeFolders ?? {}).sort()).toEqual(["f", "p"]);
-    expect(applySidebarStatePatch(kept, unaware)).toEqual(kept);
+    expect(kept.treeOrder?.["folder:f"]).toEqual([thread]);
   });
 
-  test("R5a: a plain removal that came first is not put behind a later guard", () => {
-    const state = nested();
-    const plain = { treeFolders: { f: null } };
-    const guarded = { treeFolders: { f: null }, removeExpecting: { f: { entries: [] } } };
-    expect(applySidebarStatePatch(state, merged(plain, guarded))).toEqual(
-      inOrder(state, plain, guarded),
+  test("a removal re-points every forward that led to the folder (settled point 10)", () => {
+    const state = treeOf(node("g"), node("p", "g"), node("f", "p"));
+    const next = applyInOrder(
+      state,
+      edit({ treeFolders: { f: null } }),
+      edit({ treeFolders: { p: null } }),
     );
+    expect(next.folderForward).toEqual({ f: "g", p: "g" });
   });
 
-  test("R3a: an Undo sent again does not put back the order, pin, fold or place it carried", () => {
-    const removed = applySidebarStatePatch(tree(node("p"), node("f", "p")), {
-      treeFolders: { f: null },
+  test("a structural patch's own clears are hints only: a removal still hands its contents up", () => {
+    const state = applySidebarStatePatch(treeOf(node("p"), node("f", "p"), node("c", "f")), {
+      treeOrder: { "folder:f": ["folder:c", thread] },
     });
-    const undo = {
-      treeFolders: { f: node("f", "p") },
-      restoreFolders: ["f"],
-      treeOrder: { "folder:f": [] },
-      treePinned: { f: true },
-      treeCollapsed: { f: true },
-      folderPlaces: { f: { serverId: "host", path: "/old" } },
+    const next = applySidebarStatePatch(
+      state,
+      edit({ treeFolders: { f: null }, treeOrder: { "folder:f": null, "folder:p": [] } }),
+    );
+    expect(next.treeOrder?.["folder:p"]).toEqual(["folder:c", thread]);
+  });
+
+  test("a create lands under a forwarded parent's surviving folder, at its hint", () => {
+    const state = applySidebarStatePatch(
+      treeOf(node("top"), node("gone", "top"), node("a", "top"), node("b", "top")),
+      edit({ treeFolders: { gone: null } }),
+    );
+    const next = applySidebarStatePatch(
+      state,
+      edit({
+        treeFolders: { fresh: node("fresh", "gone") },
+        treeOrder: { "folder:gone": ["folder:a", "folder:fresh", "folder:b"] },
+      }),
+    );
+    expect(next.treeFolders?.fresh?.parentId).toBe("top");
+    expect(next.treeOrder?.["folder:top"]).toEqual(["folder:a", "folder:fresh", "folder:b"]);
+  });
+});
+
+describe("saved order: a client arranges, the Host keeps what each list holds", () => {
+  const node = treeNode;
+  const [t1, t2, t3] = ["thread:h:1", "thread:h:2", "thread:h:3"];
+  const state = () =>
+    applySidebarStatePatch(treeOf(node("a"), node("b"), node("c", "a")), {
+      treeOrder: { root: [t1, t2], "folder:a": [t3] },
+    });
+
+  test("a list is an arrangement: never fewer entries, unmentioned entries kept in saved order", () => {
+    const next = applySidebarStatePatch(state(), { treeOrder: { root: [t2, "folder:b"] } });
+    expect(next.treeOrder?.root).toEqual([t2, "folder:b", t1, "folder:a"]);
+  });
+
+  test("a folder entry moves nothing; a thread entry moves to the list that names it", () => {
+    const next = applySidebarStatePatch(state(), {
+      treeOrder: { "folder:b": ["folder:a", "folder:c", t1, "workspace:x"] },
+    });
+    expect(next.treeFolders?.a?.parentId).toBeNull();
+    expect(next.treeOrder?.["folder:b"]).toEqual([t1]);
+    expect(next.treeOrder?.root).toEqual([t2, "folder:a", "folder:b"]);
+    expect(next.treeOrder?.["folder:a"]).toEqual([t3, "folder:c"]);
+  });
+
+  test("a null list, a list for a container that is not live, and a thread named twice move nothing", () => {
+    const before = state();
+    const next = applySidebarStatePatch(before, {
+      treeOrder: { root: null, "folder:gone": [t1], "folder:b": [t3], "folder:c": [t3] },
+    });
+    expect(next).toEqual(before);
+  });
+
+  test("dropEntries is the one way a thread entry leaves saved order, and repeats safely", () => {
+    const patch = { dropEntries: [t1, t3, "folder:a"] };
+    const once = applySidebarStatePatch(state(), patch);
+    expect(once.treeOrder?.root).toEqual([t2, "folder:a", "folder:b"]);
+    expect(once.treeOrder?.["folder:a"]).toEqual(["folder:c"]);
+    expect(applySidebarStatePatch(once, patch)).toEqual(once);
+  });
+
+  test("withoutSidebarTreeKeys leaves an initialize with today's sidebar only", () => {
+    const sent = { ...state(), projectOrder: ["a"] };
+    const kept = withoutSidebarTreeKeys(sent);
+    expect(kept.projectOrder).toEqual(["a"]);
+    for (const key of ["treeFolders", "treeOrder", "treeSetup", "appliedEdits", "folderForward"])
+      expect(Object.keys(kept)).not.toContain(key);
+  });
+
+  // Tidy is an arrangement, then one structural removal.
+  test("tidy: a thread filed by rule takes its folder's place in the parent", () => {
+    const start = applySidebarStatePatch(treeOf(node("p"), node("x", "p"), node("y", "p")), {
+      treeOrder: { "folder:p": ["folder:x", "folder:y"] },
+    });
+    const next = applyInOrder(
+      start,
+      { treeOrder: { "folder:x": [t1] } },
+      edit({ treeFolders: { x: null }, removeExpecting: { x: { entries: [t1] } } }),
+    );
+    expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["p", "y"]);
+    expect(next.treeOrder?.["folder:p"]).toEqual([t1, "folder:y"]);
+  });
+
+  test("tidy: when the removal is refused, the arrangement alone stands", () => {
+    const start = treeOf(node("p"), node("x", "p"), node("late", "x"));
+    const next = applyInOrder(
+      start,
+      { treeOrder: { "folder:x": [t1] } },
+      edit({ treeFolders: { x: null }, removeExpecting: { x: { entries: [t1] } } }),
+    );
+    expect(next.treeFolders?.x).toEqual(node("x", "p"));
+    expect(next.treeOrder?.["folder:x"]).toEqual([t1, "folder:late"]);
+  });
+});
+
+/*
+ * Sequences, not cases. Each run starts empty and applies 1 to 30 patches
+ * drawn from every structural kind and every ordinary tree edit. Each step has a 1 in 4 chance
+ * of repeating an earlier patch exactly, and a 1 in 4 chance of being built from a stale copy
+ * of the state. I1 to I10 are checked after every step; a failure names its seed.
+ */
+describe("any sequence of folder-tree patches keeps the invariants", () => {
+  const FOLDER_IDS = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7"];
+  const THREADS = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"].map((id) => `thread:h:${id}`);
+  const PLACE = { serverId: "s0", path: "/work/site" };
+  const TODAY_KEYS = [
+    "projectOrder",
+    "pinnedWorkspaceOrder",
+    "workspaceOrderByProject",
+    "collapsedProjects",
+    "collapsedWorkspaceGroups",
+    "collapsedPinned",
+    "groupMode",
+    "hostFilters",
+    "projectFilters",
+    "labelFilters",
+    "sidebarFolders",
+    "itemFolder",
+    "childOrder",
+    "collapsedFolders",
+  ] as const;
+
+  /** A small seeded generator (mulberry32), so a failure can be replayed from its seed. */
+  function seeded(seed: number): () => number {
+    let value = seed >>> 0;
+    return function next(): number {
+      value = (value + 0x6d2b79f5) >>> 0;
+      let mixed = value;
+      mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
+      mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
     };
-    const restored = applySidebarStatePatch(removed, undo);
-    expect(restored.treePinned).toEqual({ f: true });
-    const newer = applySidebarStatePatch(restored, {
-      treeOrder: { "folder:f": [thread] },
-      treePinned: { f: null },
-      treeCollapsed: { f: null },
-      folderPlaces: { f: { serverId: "host", path: "/new" } },
-    });
-    expect(applySidebarStatePatch(newer, undo)).toEqual(newer);
-  });
+  }
 
-  test("R5b: a rename is not lost to a later Undo that turns out to be stale", () => {
-    const state = tree(node("f"));
-    const rename = { treeFolderEdits: { f: { name: "Renamed" } } };
-    const staleUndo = { treeFolders: { f: node("f") }, restoreFolders: ["f"] };
-    expect(applySidebarStatePatch(state, merged(rename, staleUndo))).toEqual(
-      inOrder(state, rename, staleUndo),
+  interface Draw {
+    random: () => number;
+    pick<T>(items: readonly T[]): T;
+    chance(oneIn: number): boolean;
+    some<T>(items: readonly T[], most: number): T[];
+    editId(): string;
+  }
+
+  function drawFrom(random: () => number, seed: number): Draw {
+    let ids = 0;
+    function pick<T>(items: readonly T[]): T {
+      return items[Math.floor(random() * items.length)]!;
+    }
+    return {
+      random,
+      pick,
+      chance: (oneIn) => random() < 1 / oneIn,
+      some(items, most) {
+        const count = 1 + Math.floor(random() * most);
+        return [...new Set(Array.from({ length: count }, () => pick(items)))];
+      },
+      editId() {
+        ids += 1;
+        return `s${seed}-e${ids}`;
+      },
+    };
+  }
+
+  const live = (state: SidebarState) => Object.keys(state.treeFolders ?? {});
+  const lists = (state: SidebarState) => Object.entries(state.treeOrder ?? {});
+  /** Any parent but the folder itself, which validation refuses before any rule runs. */
+  const parentChoices = (state: SidebarState, id: string) =>
+    [null, ...live(state), ...FOLDER_IDS].filter((parentId) => parentId !== id);
+
+  /** Ordinary record edits: pins, folds, places and starting places. */
+  function recordEdits(known: readonly string[], draw: Draw): SidebarStatePatch {
+    const place = draw.chance(2) ? PLACE : null;
+    return {
+      treePinned: { [draw.pick(known)]: draw.chance(2) ? true : null },
+      treeCollapsed: { [draw.pick(known)]: true },
+      folderPlaces: { [draw.pick(known)]: place },
+      startingPlaces: { [draw.pick(["s0", "s1"])]: { path: "/work" } },
+    };
+  }
+
+  /** What a device holding `view` would send: one patch of one kind, or now and then a mixed one. */
+  function buildPatch(view: SidebarState, draw: Draw): SidebarStatePatch {
+    const folders = live(view);
+    const known = folders.length > 0 ? folders : FOLDER_IDS;
+    const forwards = Object.keys(view.folderForward ?? {});
+    const hint = () => ({
+      [draw.pick(["root", ...folders.map((id) => `folder:${id}`)])]: [] as string[],
+    });
+    const ordered = (ids: string[]) =>
+      draw.chance(2)
+        ? {
+            treeOrder: {
+              root: draw.some(
+                [...ids, ...folders].map((id) => `folder:${id}`),
+                4,
+              ),
+            },
+          }
+        : {};
+    switch (
+      draw.pick([
+        "create",
+        "remove",
+        "restore",
+        "move",
+        "set-up",
+        "rename",
+        "pin",
+        "arrange",
+        "drop",
+        "mixed",
+      ] as const)
+    ) {
+      case "create": {
+        const ids = draw.some(FOLDER_IDS, 2);
+        const records = Object.fromEntries(
+          ids.map((id) => [id, treeNode(id, draw.pick(parentChoices(view, id)))]),
+        );
+        return { editId: draw.editId(), treeFolders: records, ...ordered(ids) };
+      }
+      case "remove": {
+        const ids = draw.some(known, 2);
+        const guards = Object.fromEntries(
+          ids.map((id) => {
+            const children = Object.values(view.treeFolders ?? {}).filter(
+              (record) => record.parentId === id,
+            );
+            const held = [
+              ...children.map((child) => `folder:${child.id}`),
+              ...(view.treeOrder?.[`folder:${id}`] ?? []),
+            ];
+            return [id, { entries: draw.chance(3) ? held.slice(1) : held }];
+          }),
+        );
+        return {
+          editId: draw.editId(),
+          treeFolders: Object.fromEntries(ids.map((id) => [id, null])),
+          ...(draw.chance(2) ? { removeExpecting: guards } : {}),
+        };
+      }
+      case "restore": {
+        const ids = draw.some(forwards.length > 0 ? forwards : FOLDER_IDS, 2);
+        const first = ids[0]!;
+        const carried = draw.chance(2)
+          ? { treePinned: { [first]: draw.chance(2) }, folderPlaces: { [first]: PLACE } }
+          : {};
+        return {
+          editId: draw.editId(),
+          treeFolders: Object.fromEntries(
+            ids.map((id) => [id, treeNode(id, draw.pick(parentChoices(view, id)))]),
+          ),
+          restoreFolders: ids,
+          ...carried,
+          ...ordered(ids),
+        };
+      }
+      case "move": {
+        const ids = draw.some(known, 2);
+        const edits = Object.fromEntries(
+          ids.map((id) => [id, { parentId: draw.pick(parentChoices(view, id)) }]),
+        );
+        return { editId: draw.editId(), treeFolderEdits: edits, ...ordered(ids) };
+      }
+      case "set-up": {
+        const ids = draw.some(FOLDER_IDS, 3);
+        const records = Object.fromEntries(
+          ids.map((id) => [
+            id,
+            treeNode(
+              id,
+              draw.pick([null, ...ids, ...FOLDER_IDS].filter((parentId) => parentId !== id)),
+            ),
+          ]),
+        );
+        const plan = {
+          root: draw.some(
+            [...ids, ...folders].map((id) => `folder:${id}`),
+            5,
+          ),
+        };
+        return {
+          editId: draw.editId(),
+          createIfAbsent: {
+            [draw.pick(["s0", "s1", "s2"])]: {
+              at: treeCreatedAt,
+              treeFolders: records,
+              treeOrder: plan,
+            },
+          },
+        };
+      }
+      case "rename":
+        return {
+          treeFolderEdits: { [draw.pick(known)]: { name: `n${Math.floor(draw.random() * 9)}` } },
+        };
+      case "pin":
+        return recordEdits(known, draw);
+      case "arrange": {
+        const container = draw.pick(["root", ...known.map((id) => `folder:${id}`), "elsewhere"]);
+        const entries = draw.some(
+          [...THREADS, ...known.map((id) => `folder:${id}`), "workspace:w"],
+          5,
+        );
+        return {
+          treeOrder: {
+            [container]: draw.chance(8) ? null : entries,
+            ...(draw.chance(4) ? hint() : {}),
+          },
+        };
+      }
+      case "drop":
+        return { dropEntries: draw.some([...THREADS, "folder:f0"], 2) };
+      case "mixed":
+        return draw.chance(2)
+          ? {
+              editId: draw.editId(),
+              treeFolders: { [draw.pick(known)]: null },
+              treePinned: { f0: true },
+            }
+          : { treeFolders: { [draw.pick(known)]: null } };
+    }
+  }
+
+  function threadEntries(state: SidebarState): string[] {
+    return lists(state).flatMap(([, entries]) =>
+      entries.filter((entry) => entry.startsWith("thread:")),
     );
-  });
+  }
 
-  test("R5b: a removal is not undone by a later stale record for the same folder", () => {
-    const state = tree(node("p"), node("f", "p"));
-    const remove = { treeFolders: { f: null } };
-    const stale = { treeFolders: { f: node("f", "p", "Stale") } };
-    const sequential = inOrder(state, remove, stale);
-    expect(sequential.folderForward).toEqual({ f: "p" });
-    expect(applySidebarStatePatch(state, merged(remove, stale))).toEqual(sequential);
-    // A removal followed by its own Undo still restores.
-    const undo = { treeFolders: { f: node("f", "p") }, restoreFolders: ["f"] };
-    expect(merged(remove, undo).treeFolders).toEqual({ f: node("f", "p") });
-  });
+  /** Where a removed parent's contents went, by the forwards of the state after. */
+  function followed(state: SidebarState, id: string | null): string | null {
+    let current = id;
+    const seen = new Set<string>();
+    while (current !== null && !state.treeFolders?.[current] && !seen.has(current)) {
+      seen.add(current);
+      current = state.folderForward?.[current] ?? null;
+    }
+    return current;
+  }
 
-  test("R4b: an accepted removal that only clears the folder's order still hands its contents up", () => {
-    const state = nested();
-    const bare = applySidebarStatePatch(state, removeF);
-    const cleared = applySidebarStatePatch(state, {
-      ...removeF,
-      treeOrder: { "folder:f": null },
+  /** What a guarded folder held when it ran: removed children hand their contents up first. */
+  function heldWhenRun(before: SidebarState, id: string, removed: ReadonlySet<string>): string[] {
+    const children = Object.values(before.treeFolders ?? {}).filter(
+      (record) => record.parentId === id,
+    );
+    const own = (before.treeOrder?.[`folder:${id}`] ?? []).filter((entry) =>
+      entry.startsWith("thread:"),
+    );
+    return [
+      ...own,
+      ...children.flatMap((child) =>
+        removed.has(child.id) ? heldWhenRun(before, child.id, removed) : [`folder:${child.id}`],
+      ),
+    ];
+  }
+
+  interface Step {
+    before: SidebarState;
+    patch: SidebarStatePatch;
+    after: SidebarState;
+  }
+
+  function parentListOf(state: SidebarState, id: string): string {
+    const parentId = state.treeFolders?.[id]?.parentId ?? null;
+    return parentId === null ? "root" : `folder:${parentId}`;
+  }
+
+  function loopsBack(state: SidebarState, id: string): boolean {
+    const seen = new Set([id]);
+    let current = state.treeFolders?.[id]?.parentId ?? null;
+    while (current !== null) {
+      if (seen.has(current)) return true;
+      seen.add(current);
+      current = state.treeFolders?.[current]?.parentId ?? null;
+    }
+    return false;
+  }
+
+  function i1({ after }: Step): string[] {
+    const folders = after.treeFolders ?? {};
+    return Object.values(folders).flatMap((entry) => {
+      const missing = entry.parentId !== null && !folders[entry.parentId];
+      if (missing) return [`I1: the parent of ${entry.id} is not live`];
+      return loopsBack(after, entry.id) ? [`I1: ${entry.id} is in a loop`] : [];
     });
-    expect(bare.treeOrder?.["folder:p"]).toEqual(["folder:c", thread]);
-    expect(cleared).toEqual(bare);
-  });
+  }
 
-  test("R4b: a refused child keeps its place when the patch empties its refused parent's order", () => {
-    const state = applySidebarStatePatch(nested(), { treeOrder: { "folder:c": [thread] } });
-    const next = applySidebarStatePatch(state, {
-      treeFolders: { f: null, c: null },
-      removeExpecting: { f: { entries: [] }, c: { entries: [] } },
-      treeOrder: { "folder:f": [] },
+  function i2({ after }: Step): string[] {
+    const folders = after.treeFolders ?? {};
+    const found: string[] = [];
+    const counts = new Map<string, number>();
+    for (const [container, entries] of lists(after))
+      for (const entry of entries.filter((listed) => listed.startsWith("folder:"))) {
+        const id = entry.slice("folder:".length);
+        if (!folders[id]) found.push(`I2: ${entry} names no live folder`);
+        else if (parentListOf(after, id) !== container)
+          found.push(`I2: ${entry} is in ${container}`);
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    for (const id of Object.keys(folders))
+      if (counts.get(id) !== 1) found.push(`I2: ${id} is listed ${counts.get(id) ?? 0} times`);
+    return found;
+  }
+
+  function i3({ after }: Step): string[] {
+    const listed = threadEntries(after);
+    const twice = listed.length !== new Set(listed).size;
+    const repeated = lists(after).some(([, entries]) => entries.length !== new Set(entries).size);
+    return twice || repeated ? ["I3: an entry is listed twice"] : [];
+  }
+
+  function i4({ before, patch, after }: Step): string[] {
+    const dropped = new Set(patch.dropEntries ?? []);
+    const listed = new Set(threadEntries(after));
+    return threadEntries(before)
+      .filter((entry) => !dropped.has(entry) && !listed.has(entry))
+      .map((entry) => `I4: ${entry} left saved order`);
+  }
+
+  function i5i6({ before, patch, after }: Step): string[] {
+    const found: string[] = [];
+    const folders = after.treeFolders ?? {};
+    for (const [id, target] of Object.entries(after.folderForward ?? {})) {
+      if (folders[id]) found.push(`I5: ${id} is live and forwarded`);
+      if (target !== null && !folders[target])
+        found.push(`I5: ${id} forwards to a folder not live`);
+    }
+    const removed = new Set(live(before).filter((id) => !folders[id]));
+    for (const id of removed) {
+      const expected = followed(after, before.treeFolders![id]!.parentId);
+      if (after.folderForward?.[id] !== expected) found.push(`I5: ${id} forwards elsewhere`);
+      const guard = patch.removeExpecting?.[id];
+      const unnamed = guard
+        ? heldWhenRun(before, id, removed).filter((entry) => !guard.entries.includes(entry))
+        : [];
+      if (unnamed.length > 0) found.push(`I6: ${id} was taken holding ${unnamed.join(", ")}`);
+    }
+    return found;
+  }
+
+  /** A folder's own list stays when nothing inside it was removed into it in the same step. */
+  function ownListStays({ before, after }: Step, id: string): boolean {
+    const children = Object.values(before.treeFolders ?? {}).filter(
+      (record) => record.parentId === id,
+    );
+    if (children.some((child) => !after.treeFolders?.[child.id])) return true;
+    const own = (state: SidebarState) => JSON.stringify(state.treeOrder?.[`folder:${id}`] ?? []);
+    return own(after) === own(before);
+  }
+
+  function i8(step: Step): string[] {
+    const { before, patch, after } = step;
+    const folders = after.treeFolders ?? {};
+    return Object.entries(patch.treeFolders ?? {}).flatMap(([id, record]) => {
+      const refusedRemoval = record === null && Boolean(before.treeFolders?.[id] && folders[id]);
+      const refusedRestore = record !== null && !folders[id];
+      if (!refusedRemoval && !refusedRestore) return [];
+      const same =
+        after.treePinned?.[id] === before.treePinned?.[id] &&
+        after.treeCollapsed?.[id] === before.treeCollapsed?.[id] &&
+        after.folderForward?.[id] === before.folderForward?.[id] &&
+        JSON.stringify(after.folderPlaces?.[id]) === JSON.stringify(before.folderPlaces?.[id]) &&
+        ownListStays(step, id);
+      return same ? [] : [`I8: a refused edit of ${id} left a trace`];
     });
-    expect(next).toEqual(state);
-  });
+  }
 
-  test("R2a: keys an object inherits are absent keys for refusals and for restores", () => {
-    const state = applySidebarStatePatch(tree(node("f"), node("c", "f")), {});
-    const refused = applySidebarStatePatch(state, {
-      treeFolders: { f: null },
-      removeExpecting: { f: { entries: [] } },
-      treeOrder: { constructor: ["folder:c"] },
-    });
-    expect(refused.treeFolders).toEqual(state.treeFolders);
-    const bare = mergeSidebarStatePatch({ restoreFolders: ["constructor"], treeFolders: {} }, {});
-    expect(bare.restoreFolders).toEqual([]);
-  });
+  function i9i10({ before, after }: Step): string[] {
+    const found: string[] = [];
+    const reread = SidebarStateSchema.safeParse(JSON.parse(JSON.stringify(after)));
+    if (!reread.success || JSON.stringify(reread.data) !== JSON.stringify(after))
+      found.push("I9: the state does not read back");
+    for (const key of TODAY_KEYS)
+      if (JSON.stringify(after[key]) !== JSON.stringify(before[key]))
+        found.push(`I10: ${key} changed`);
+    return found;
+  }
 
-  // What depends on which of two patches was made first cannot survive a merge. The queue asks
-  // before merging and sends such patches one after the other.
-  test.each([
-    [
-      "R5a: anything after a guarded removal",
-      removeF,
-      { treeFolderEdits: { c: { parentId: null } } },
-    ],
-    ["R5a: a second guard after a guarded removal", removeF, removeF],
-    [
-      "R5b: anything after a restore",
-      { treeFolders: { f: node("f") }, restoreFolders: ["f"] },
-      { treeFolders: { f: node("f", null, "Later") } },
-    ],
-    [
-      "R5b: a restore after an edit",
-      { treeFolderEdits: { f: { name: "x" } } },
-      { treeFolders: { f: node("f") }, restoreFolders: ["f"] },
-    ],
-    [
-      "a set-up on either side",
-      { createIfAbsent: { host: { at: createdAt, treeFolders: {} } } },
-      { projectOrder: ["a"] },
-    ],
-    [
-      "a set-up on either side, later",
-      { projectOrder: ["a"] },
-      { createIfAbsent: { host: { at: createdAt, treeFolders: {} } } },
-    ],
-  ] as const)("patches that must be sent one after the other: %s", (_name, earlier, later) => {
-    expect(canMergeSidebarStatePatches(earlier, later)).toBe(false);
-  });
+  function violations(step: Step): string[] {
+    return [i1, i2, i3, i4, i5i6, i8, i9i10].flatMap((check) => check(step));
+  }
 
-  test.each([
-    ["ordinary edits", { projectOrder: ["a"] }, { treeCollapsed: { f: true } }],
-    [
-      "a move and then the guarded removal it leads to",
-      { treeFolderEdits: { c: { parentId: null } } },
-      removeF,
-    ],
-    [
-      "a rename and then a plain removal",
-      { treeFolderEdits: { f: { name: "x" } } },
-      { treeFolders: { f: null } },
-    ],
-  ] as const)("patches that may merge: %s", (_name, earlier, later) => {
-    expect(canMergeSidebarStatePatches(earlier, later)).toBe(true);
+  function runSequence(seed: number): void {
+    const draw = drawFrom(seeded(seed), seed);
+    const history: SidebarState[] = [emptySidebarState()];
+    const sent: SidebarStatePatch[] = [];
+    const steps = 1 + Math.floor(draw.random() * 30);
+    for (let step = 0; step < steps; step += 1) {
+      const state = history.at(-1)!;
+      const roll = draw.random();
+      const patch =
+        roll < 0.25 && sent.length > 0
+          ? draw.pick(sent)
+          : buildPatch(roll < 0.5 ? draw.pick(history) : state, draw);
+      sent.push(patch);
+      let next: SidebarState;
+      try {
+        next = applySidebarStatePatch(state, patch);
+      } catch (error) {
+        if (!(error instanceof SidebarStructuralPatchError)) throw error;
+        history.push(state);
+        continue;
+      }
+      const found = violations({ before: state, patch, after: next });
+      const repeated = patch.editId !== undefined && state.appliedEdits?.includes(patch.editId);
+      if (repeated && JSON.stringify(next) !== JSON.stringify(state))
+        found.push("I7: a repeated editId changed the state");
+      const again = applySidebarStatePatch(next, patch);
+      if (JSON.stringify(again) !== JSON.stringify(next)) found.push("I7: applying twice differs");
+      if (found.length > 0)
+        throw new Error(`step ${step}, patch ${JSON.stringify(patch)}: ${found.join("; ")}`);
+      history.push(next);
+    }
+  }
+
+  test("I1 to I10 hold after every step of 2,000 seeded sequences", { timeout: 60_000 }, () => {
+    for (let seed = 1; seed <= 2000; seed += 1) {
+      try {
+        runSequence(seed);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Sequence seed ${seed} failed: ${message}`, { cause: error });
+      }
+    }
   });
 });

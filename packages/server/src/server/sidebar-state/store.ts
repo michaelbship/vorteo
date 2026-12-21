@@ -11,7 +11,7 @@ import {
   type SidebarStateSnapshot,
 } from "@getpaseo/protocol/sidebar-state";
 import { normalizeSidebarFolders } from "@getpaseo/protocol/sidebar-folders";
-import { sidebarPatchRunsTreeSetup } from "@getpaseo/protocol/sidebar-tree";
+import { sidebarPatchRunsTreeSetup, withoutSidebarTreeKeys } from "@getpaseo/protocol/sidebar-tree";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 import { toLogicalProjectKey, type ProjectsFolderConfig } from "../projects-folder.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -487,7 +487,10 @@ export class SidebarStateStore {
   private async commitChange(change: SidebarStateChange): Promise<SidebarStateSnapshot> {
     const previous = await this.load();
     if (change.type === "initialize" && previous.state !== null) return previous;
-    const patch = change.type === "initialize" ? change.state : change.patch;
+    // An initialize carries a device's whole sidebar to a Host that has none. The folder tree is
+    // made only by a set-up and structural patches, so it is not taken from a device.
+    const patch =
+      change.type === "initialize" ? withoutSidebarTreeKeys(change.state) : change.patch;
     const state = applySidebarStatePatch(previous.state ?? emptySidebarState(), patch);
     if (JSON.stringify(state) === JSON.stringify(previous.state)) return previous;
     if (previous.state !== null && isFirstTreeSetup(previous.state, patch))

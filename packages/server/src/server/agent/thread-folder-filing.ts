@@ -8,7 +8,7 @@ import {
   type SidebarStateChange,
   type SidebarStatePatch,
 } from "@getpaseo/protocol/sidebar-state";
-import { isDerivedTreeFolderId } from "@getpaseo/protocol/sidebar-tree";
+import { isDerivedTreeFolderId, isStructuralSidebarPatch } from "@getpaseo/protocol/sidebar-tree";
 import { assertNoReservedLabels, isOwnerAppClient } from "./lead-launch/fence.js";
 
 /*
@@ -162,8 +162,11 @@ export function assertMayWriteFolderLabel(
     assertNoReservedLabels(labels);
 }
 
-/** Row F15. Written only by the Host's own repair when a folder is removed. */
-const HOST_ONLY_SIDEBAR_KEYS = ["folderForward"] as const;
+/**
+ * Row F15. Written only by the Host: a removed folder's forward by its repair, and the ids of
+ * the structural edits it applied, which make a repeat change nothing.
+ */
+const HOST_ONLY_SIDEBAR_KEYS = ["folderForward", "appliedEdits"] as const;
 
 /**
  * Rows F12 and F15: what of a client's sidebar change the Host takes. Host-only keys are dropped
@@ -179,11 +182,22 @@ export function admitSidebarChange(
     : [...HOST_ONLY_SIDEBAR_KEYS, ...OWNER_ONLY_SIDEBAR_KEYS];
   function admitted(body: SidebarStatePatch): SidebarStatePatch {
     const kept = withoutKeys(body, dropped);
-    return sender.ownerApp ? kept : withoutDerivedFolderRecords(kept);
+    return withoutOrphanedHint(body, sender.ownerApp ? kept : withoutDerivedFolderRecords(kept));
   }
   return change.type === "initialize"
     ? { type: "initialize", state: admitted(change.state) }
     : { type: "patch", patch: admitted(change.patch) };
+}
+
+/**
+ * A structural patch's `treeOrder` is only a position hint. When the owner check took every
+ * structural key, the hint goes too, so it can never act as an arrangement of saved order.
+ */
+function withoutOrphanedHint(sent: SidebarStatePatch, kept: SidebarStatePatch): SidebarStatePatch {
+  if (!kept.treeOrder || !isStructuralSidebarPatch(sent) || isStructuralSidebarPatch(kept))
+    return kept;
+  const { treeOrder: _hint, ...rest } = kept;
+  return rest;
 }
 
 /**
