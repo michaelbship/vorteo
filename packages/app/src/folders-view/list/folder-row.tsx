@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { ProjectIconView } from "@/components/project-icon-view";
@@ -80,6 +80,7 @@ export function FolderRow({
     () => [
       sidebarContainerRowStyles.row,
       density,
+      styles.main,
       styles.leadingHoverGroup,
       sidebarIndentStyle(depth),
     ],
@@ -96,34 +97,35 @@ export function FolderRow({
   const rowFocus = useSidebarRowFocus({ target: focusTarget, isHovered });
   const state = rollup?.state ?? null;
   const count = rollup?.threadCount ?? 0;
+  // The row's controls sit beside its button, never inside it, so pressing one never folds it.
   return (
-    <PressHighlight
-      accessibilityRole="button"
-      accessibilityState={accessibilityState}
-      testID={`folder-sidebar-folder-${node.folder.id}`}
-      style={style}
-      onPress={onToggle}
-      onPointerEnter={hover}
-      onPointerLeave={leave}
-    >
-      <SidebarLeadingSlot chevron={node.collapsed ? "expand" : "collapse"} cssHover>
-        {placeKey === null ? (
-          <SidebarFolderIcon cssHover />
-        ) : (
-          <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={16} />
+    <View style={styles.row} onPointerEnter={hover} onPointerLeave={leave}>
+      <PressHighlight
+        accessibilityRole="button"
+        accessibilityState={accessibilityState}
+        testID={`folder-sidebar-folder-${node.folder.id}`}
+        style={style}
+        onPress={onToggle}
+      >
+        <SidebarLeadingSlot chevron={node.collapsed ? "expand" : "collapse"} cssHover>
+          {placeKey === null ? (
+            <SidebarFolderIcon cssHover />
+          ) : (
+            <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={16} />
+          )}
+        </SidebarLeadingSlot>
+        <Text style={sidebarContainerRowStyles.title} numberOfLines={1}>
+          {node.folder.name}
+        </Text>
+        {state === null ? null : (
+          <StatusHint state={state} label={agentStateWord(state, t)}>
+            <StatusMark state={state} />
+          </StatusHint>
         )}
-      </SidebarLeadingSlot>
-      <Text style={sidebarContainerRowStyles.title} numberOfLines={1}>
-        {node.folder.name}
-      </Text>
-      {state === null ? null : (
-        <StatusHint state={state} label={agentStateWord(state, t)}>
-          <StatusMark state={state} />
-        </StatusHint>
-      )}
-      {count > 0 ? (
-        <SidebarCountBadge label={String(count)} accessibilityLabel={String(count)} />
-      ) : null}
+        {count > 0 ? (
+          <SidebarCountBadge label={String(count)} accessibilityLabel={String(count)} />
+        ) : null}
+      </PressHighlight>
       {rowFocus.buttonAction ? (
         <SidebarFocusButton
           name={node.folder.name}
@@ -133,10 +135,12 @@ export function FolderRow({
       ) : null}
       {newButton}
       {menu}
-    </PressHighlight>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "center" },
+  main: { flex: 1, minWidth: 0 },
   leadingHoverGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
 });
