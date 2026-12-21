@@ -238,7 +238,7 @@ async function runTidy(plan: TidyPlan, toast: ToastApi): Promise<void> {
   const outcome = await finishTidy(
     plan,
     {
-      answered: answer?.acknowledged ?? Promise.resolve(),
+      answered: answer ? answer.acknowledged.then(() => undefined) : Promise.resolve(),
       isStored: isStoredFolder,
       stillWanted: () => !latest.undone,
     },
@@ -271,8 +271,8 @@ function removeAndReport(
     answer.stop();
     return false;
   }
-  void answer.acknowledged.then(() => {
-    if (isStoredFolder(folderId)) toast.show(FOLDER_KEPT);
+  void answer.acknowledged.then((answered) => {
+    if (answered && isStoredFolder(folderId)) toast.show(FOLDER_KEPT);
     return undefined;
   });
   return true;

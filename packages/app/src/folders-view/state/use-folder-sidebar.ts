@@ -142,12 +142,21 @@ export function useFolderSidebar({
       },
       commit: (patch) => commitSidebarPatch(patch),
       fileThread(ref, folderId) {
-        const thread = latest.current.threads.find(
-          (candidate) => candidate.serverId === ref.serverId && candidate.id === ref.threadId,
-        );
-        if (!thread) return null;
-        return folderCreations.fileThread(folderId, () =>
-          fileThreadInFolder({
+        // Read when the label is written, which may be after a folder made here is sent: a
+        // thread archived or relabelled meanwhile is filed from what it is then, or not at all.
+        function liveThread() {
+          return latest.current.threads.find(
+            (candidate) =>
+              candidate.serverId === ref.serverId &&
+              candidate.id === ref.threadId &&
+              !candidate.archived,
+          );
+        }
+        if (!liveThread()) return null;
+        return folderCreations.fileThread(folderId, () => {
+          const thread = liveThread();
+          if (!thread) return null;
+          return fileThreadInFolder({
             thread: {
               serverId: ref.serverId,
               id: ref.threadId,
@@ -156,8 +165,8 @@ export function useFolderSidebar({
               projectKey: thread.projectKey,
             },
             folderId,
-          }),
-        );
+          });
+        });
       },
       newId: () =>
         typeof globalThis.crypto?.randomUUID === "function"
