@@ -16,6 +16,7 @@ import { folderTreeEntries, type FolderTree } from "@/folders-view/model/rows";
 import type { TidyPlan } from "@/folders-view/model/tidy";
 import { treeThreadEntry, type ThreadRef, type TreeState } from "@/folders-view/model/tree-wire";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
+import { newFolderParentGone, threadIsDrawn } from "./controls-model";
 import type { FolderSidebarRequest } from "./folder-requests";
 import {
   EDITS_PAUSED,
@@ -23,6 +24,7 @@ import {
   TIDY_NAMES_FAILED,
   TIDY_SOME_KEPT_MANY,
   TIDY_SOME_KEPT_ONE,
+  TIDY_WAITS_FOR,
 } from "./words";
 
 interface MovedResult {
@@ -54,7 +56,14 @@ export function FolderDialogHost(props: FolderDialogHostProps) {
   if (request === null) return null;
   switch (request.kind) {
     case "new-folder":
-      return <NewFolderDialog parentId={request.parentId} actions={actions} onClose={onClose} />;
+      return (
+        <NewFolderHost
+          parentId={request.parentId}
+          treeState={treeState}
+          actions={actions}
+          onClose={onClose}
+        />
+      );
     case "rename":
       return (
         <RenameHost
@@ -117,6 +126,19 @@ function useCloseWhenGone(gone: boolean, onClose: () => void): void {
   useEffect(() => {
     if (gone) onClose();
   }, [gone, onClose]);
+}
+
+/** A new folder asked for inside a folder another device removed has nowhere to go. */
+function NewFolderHost({
+  parentId,
+  treeState,
+  actions,
+  onClose,
+}: Pick<DialogContext, "treeState" | "actions" | "onClose"> & { parentId: string | null }) {
+  const gone = newFolderParentGone(parentId, treeState);
+  useCloseWhenGone(gone, onClose);
+  if (gone) return null;
+  return <NewFolderDialog parentId={parentId} actions={actions} onClose={onClose} />;
 }
 
 function RenameHost({
@@ -189,6 +211,10 @@ function MoveThreadHost({
   onMoved: (result: MovedResult) => void;
 }) {
   const order = useOrder(tree);
+  // A thread archived or gone while the dialog is open has nothing left to move.
+  const drawn = threadIsDrawn(tree, thread);
+  useCloseWhenGone(!drawn, onClose);
+  if (!drawn) return null;
   const from = tree.folderOfThread.get(treeThreadEntry(thread.serverId, thread.threadId)) ?? null;
   return (
     <MoveToFolderDialog
@@ -312,6 +338,15 @@ export function UndoToast({ message, detail = null, onUndo }: UndoToastProps) {
         <Text style={styles.undoLabel}>{MOVE_UNDO}</Text>
       </PressHighlight>
     </View>
+  );
+}
+
+/** Says which daemons tidy waits for, when it would otherwise have folders to offer. */
+export function TidyWaitsLine({ names }: { names: readonly string[] }) {
+  return (
+    <Text role="status" style={styles.paused} testID="folder-sidebar-tidy-waits">
+      {TIDY_WAITS_FOR.replace("{names}", names.join(", "))}
+    </Text>
   );
 }
 

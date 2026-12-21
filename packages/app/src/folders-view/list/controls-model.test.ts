@@ -1,0 +1,80 @@
+import { expect, it } from "vitest";
+import { buildFolderTree, type FolderViewThread } from "@/folders-view/model/rows";
+import { EMPTY_TREE_STATE } from "@/folders-view/model/tree-wire";
+import {
+  isTidyReady,
+  newFolderParentGone,
+  placeDirectories,
+  threadIsDrawn,
+  tidyBlock,
+  type PlaceSource,
+} from "./controls-model";
+
+const READY: Parameters<typeof isTidyReady>[0] = {
+  filtersActive: false,
+  setupInFlight: false,
+  tidyRunning: false,
+  authorityReady: true,
+  configured: ["host", "dev"],
+  setUp: ["host", "dev"],
+  online: new Set(["host", "dev"]),
+  loaded: { host: true, dev: true },
+};
+
+it("tidy waits for every configured daemon, the sidebar's Host and a set-up tree", () => {
+  expect(isTidyReady(READY)).toBe(true);
+  // A configured daemon that holds threads but was never set up is offline, and is named.
+  expect(isTidyReady({ ...READY, setUp: ["host"], online: new Set(["host"]) })).toBe(false);
+  expect(tidyBlock({ ...READY, setUp: ["host"], online: new Set(["host"]) })).toEqual({
+    kind: "daemons-offline",
+    serverIds: ["dev"],
+  });
+  // The sidebar's Host is offline, so it could neither take nor answer a fold.
+  expect(isTidyReady({ ...READY, authorityReady: false })).toBe(false);
+  // No daemon is set up yet: there is no whole list to decide from.
+  expect(isTidyReady({ ...READY, configured: [], setUp: [], online: new Set() })).toBe(false);
+  // A tidy still settling holds the next one.
+  expect(isTidyReady({ ...READY, tidyRunning: true })).toBe(false);
+});
+
+function entry(serverId: string, path: string, label: string): PlaceSource {
+  return { serverId, workspaceDirectory: path, workspaceDirectoryLabel: label };
+}
+
+it("places skip a blank directory and name the daemon when two share a label", () => {
+  const entries = new Map([
+    ["a", entry("host", "/work/vorteo", "vorteo")],
+    ["b", entry("dev", "/srv/vorteo", "vorteo")],
+    ["c", entry("host", "", "")],
+    ["d", entry("host", "/work/homes", "homes")],
+  ]);
+  const labels: Record<string, string> = { host: "Studio", dev: "Lab" };
+  expect(placeDirectories(entries, (serverId) => labels[serverId] ?? serverId)).toEqual([
+    { serverId: "host", path: "/work/homes", label: "homes" },
+    { serverId: "dev", path: "/srv/vorteo", label: "vorteo (Lab)" },
+    { serverId: "host", path: "/work/vorteo", label: "vorteo (Studio)" },
+  ]);
+});
+
+function thread(id: string): FolderViewThread {
+  return {
+    serverId: "host",
+    id,
+    title: id,
+    labels: {},
+    spaceId: null,
+    projectKey: null,
+    directoryKey: null,
+    worktree: false,
+    starterId: null,
+    archived: false,
+  };
+}
+
+it("a dialog's thread or parent folder that is gone closes the dialog", () => {
+  const tree = buildFolderTree({ tree: EMPTY_TREE_STATE, threads: [thread("t1")] });
+  expect(threadIsDrawn(tree, { serverId: "host", threadId: "t1" })).toBe(true);
+  expect(threadIsDrawn(tree, { serverId: "host", threadId: "archived" })).toBe(false);
+  expect(newFolderParentGone(null, EMPTY_TREE_STATE)).toBe(false);
+  expect(newFolderParentGone("removed", EMPTY_TREE_STATE)).toBe(true);
+});
