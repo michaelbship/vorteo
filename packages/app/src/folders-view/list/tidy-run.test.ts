@@ -416,3 +416,28 @@ it("S1: Settings' Undo last tidy keeps the record while the Host refuses the res
   expect(await retried).toBe("done");
   expect(h.kept()).toBeNull();
 });
+
+it("H5: Undo last tidy keeps the record while a name could not be put back, so a retry can finish it", async () => {
+  const h = runnerHarness();
+  h.ports.keepUndo(TITLED_PLAN.undo);
+  h.shown.set("cabinets", KITCHEN_TITLE.tidied).set("grout", BATHROOM_TITLE.tidied);
+  const ports = { ...h.ports, readKept: h.kept };
+  const first = undoLastTidy(ports);
+  await settle();
+  // The kitchen's thread is on a daemon that refuses the name; the bathroom's is put back.
+  h.titleWrite(0).reject(new Error("Daemon offline"));
+  await settle();
+  h.titleWrite(1).resolve();
+  h.shown.set("grout", BATHROOM_TITLE.previous);
+  await settle();
+  h.answer(0).resolve(true);
+  expect(await first).toBe("failed");
+  expect(h.kept()).toBe(TITLED_PLAN.undo);
+
+  const retry = undoLastTidy(ports);
+  await settle();
+  h.answer(1).resolve(true);
+  await h.releaseTitles();
+  expect(await retry).toBe("done");
+  expect(h.kept()).toBeNull();
+});

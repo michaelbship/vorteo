@@ -20,8 +20,9 @@ export interface UndoLastTidyPorts extends Pick<
 /**
  * Settings' "Undo last tidy", by the runner's own Undo rule: once nothing else is settling and no
  * set-up holds edits, it puts the kept record back, waits for the Host's answer, and drops the
- * record only while it is still this one and every folder is stored again. A refused or partial
- * restore keeps the record, so the owner can try again.
+ * record only while it is still this one, every folder is stored again and every name is back. A
+ * refused or partial restore, or a name a daemon would not take, keeps the record, so the owner can
+ * try again: folders already back are left as they are, and only what is missing is redone.
  */
 export async function undoLastTidy(
   ports: UndoLastTidyPorts,
@@ -49,15 +50,17 @@ export async function undoLastTidy(
     const namesBack = undone.titleFailures.length === 0;
     if (undone.restored === 0) {
       answer.stop();
+      if (!namesBack) return "failed";
       ports.dropUndo(record.at);
-      return namesBack ? "done" : "failed";
+      return "done";
     }
     const answered = await answer.acknowledged;
     if (!answered || !record.folders.every(({ folder }) => ports.isStored(folder.id))) {
       return "failed";
     }
+    if (!namesBack) return "failed";
     ports.dropUndo(record.at);
-    return namesBack ? "done" : "failed";
+    return "done";
   } finally {
     ports.runs.end();
   }
