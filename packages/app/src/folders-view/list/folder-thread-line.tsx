@@ -6,6 +6,7 @@ import { resolveAgentLabel } from "@/agent-presentation";
 import { WorkspaceThreadLine } from "@/components/sidebar/workspace-thread-rows";
 import type { WorkspaceThreadRow } from "@/utils/workspace-agent-activity";
 import { FolderPlaceIcon } from "./folder-row";
+import { ThreadChecklistMark } from "./thread-checklist-mark";
 
 interface FolderThreadLineProps {
   serverId: string;
@@ -19,8 +20,8 @@ interface FolderThreadLineProps {
 }
 
 /**
- * A thread in the folder sidebar: the existing sidebar's thread line, with its place and menu
- * beside it. They sit outside the line's button, so pressing a control never opens the thread.
+ * A thread in the folder sidebar: the existing sidebar's thread line, with its checklist progress,
+ * place and menu beside it. They sit outside the line's button, so pressing a control never opens the thread.
  */
 export function FolderThreadLine({
   serverId,
@@ -43,6 +44,7 @@ export function FolderThreadLine({
           onBeforeNavigate={onBeforeNavigate}
         />
       </View>
+      <ThreadChecklistMark serverId={serverId} agentId={row.agentId} />
       {placeKey === null ? null : (
         <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={12} />
       )}

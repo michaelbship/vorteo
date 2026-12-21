@@ -4,14 +4,17 @@ test("demo task edits persist and reset at 1800px", async ({ page }, info) => {
   const width = 1800;
   await page.setViewportSize({ width, height: 1000 });
   await page.goto("/?demo=1");
-  // The folder sidebar's thread line opens the workspace. Its checklist progress is the fixme below.
+  // The folder sidebar's thread line opens the workspace; its checklist progress sits beside it.
   const workspace = page.getByTestId("sidebar-workspace-thread-demo-agent-1");
+  const progress = page.getByTestId("folder-thread-progress-vorteo-demo-demo-agent-1");
+  await expect(progress).toHaveAttribute("aria-label", /2\/4 tasks/);
   await workspace.click();
   await page.getByTestId("checklist-edit-mode").click();
   await page.getByRole("checkbox", { name: "Complete Approve release copy", exact: true }).click();
   await expect(
     page.getByRole("checkbox", { name: "Reopen Approve release copy", exact: true }),
   ).toBeChecked();
+  await expect(progress).toHaveAttribute("aria-label", /3\/4 tasks/);
   await page.getByRole("button", { name: "Details for Approve release copy", exact: true }).click();
   await page.getByTestId("checklist-title").fill("Approve simulated release copy");
   await page.getByRole("button", { name: "Save task", exact: true }).click();
@@ -23,6 +26,7 @@ test("demo task edits persist and reset at 1800px", async ({ page }, info) => {
   await expect(
     page.getByRole("checkbox", { name: "Reopen Approve simulated release copy", exact: true }),
   ).toBeChecked();
+  await expect(progress).toHaveAttribute("aria-label", /3\/4 tasks/);
   // 2cf5e0cbb made desktop card rows 32px tall to match the sidebar.
   await expect
     .poll(
@@ -37,22 +41,6 @@ test("demo task edits persist and reset at 1800px", async ({ page }, info) => {
   await expect(
     page.getByRole("checkbox", { name: "Complete Approve release copy", exact: true }),
   ).toBeVisible();
-});
-
-// Gap: the folder sidebar's thread line draws no checklist progress yet, though today's workspace
-// row does. Remove this fixme when the folder sidebar draws a thread's checklist progress.
-test.fixme("folder sidebar: a task edit shows in its thread's checklist progress (gap)", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1800, height: 1000 });
-  await page.goto("/?demo=1");
-  const workspace = page.getByTestId("sidebar-workspace-thread-demo-agent-1");
-  await workspace.click();
-  await page.getByTestId("checklist-edit-mode").click();
-  await page.getByRole("checkbox", { name: "Complete Approve release copy", exact: true }).click();
-  await expect(workspace.getByRole("progressbar")).toHaveAttribute("aria-label", /3\/4 tasks/);
-  await page.reload();
-  await expect(workspace.getByRole("progressbar")).toHaveAttribute("aria-label", /3\/4 tasks/);
 });
 
 test.describe("compact theme surfaces", () => {
