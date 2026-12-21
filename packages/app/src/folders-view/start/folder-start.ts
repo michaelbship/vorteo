@@ -176,3 +176,18 @@ export function retainedThreadLabels(
 ): Record<string, string> | undefined {
   return pending ?? retained;
 }
+
+/**
+ * Where the sheet's composer browses files: the folder's place while the thread starts there, else
+ * the project the sheet shows (also for a new worktree, which is made from that project).
+ */
+export function sheetComposerDirectory(input: {
+  folderPlace: string | null;
+  isolation: "local" | "worktree";
+  multiplicity: boolean;
+  selectedSourceDirectory: string | null;
+}): string {
+  const createsWorktree = !input.multiplicity || input.isolation === "worktree";
+  if (!createsWorktree && input.folderPlace !== null) return input.folderPlace;
+  return input.selectedSourceDirectory ?? "";
+}

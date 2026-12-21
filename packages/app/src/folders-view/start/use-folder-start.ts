@@ -95,6 +95,8 @@ export function useStartSheetFolderMode(input: {
 }): {
   folderStart: FolderStart | null;
   folderModeLost: boolean;
+  /** The resolved folder place, or null outside folder mode or when none resolves. */
+  folderPlace: string | null;
   /** The folder the thread goes into was made on this device and has not reached the Host yet. */
   sidebarSaving: boolean;
   title: string;
@@ -132,6 +134,7 @@ export function useStartSheetFolderMode(input: {
   return {
     folderStart,
     folderModeLost,
+    folderPlace: folderStart?.start.place.place?.path ?? null,
     sidebarSaving,
     title: folderStart || folderModeLost ? NEW_THREAD_TITLE : input.defaultTitle,
     notePickedProject,
