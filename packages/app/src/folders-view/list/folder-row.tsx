@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -17,6 +17,9 @@ import { StatusMark } from "@/components/status-mark";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { FolderRollup } from "@/folders-view/model/rollup";
 import type { FolderTreeFolderNode } from "@/folders-view/model/rows";
+import { useSidebarRowFocus } from "@/sidebar-focus/context";
+import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
+import type { SidebarFocusTarget } from "@/sidebar-focus/model";
 import { hoverGroup } from "@/styles/hover";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
@@ -83,6 +86,14 @@ export function FolderRow({
     [density, depth],
   );
   const accessibilityState = useMemo(() => ({ expanded: !node.collapsed }), [node.collapsed]);
+  const [isHovered, setIsHovered] = useState(false);
+  const hover = useCallback(() => setIsHovered(true), []);
+  const leave = useCallback(() => setIsHovered(false), []);
+  const focusTarget = useMemo<SidebarFocusTarget>(
+    () => ({ kind: "folder", folderId: node.folder.id }),
+    [node.folder.id],
+  );
+  const rowFocus = useSidebarRowFocus({ target: focusTarget, isHovered });
   const state = rollup?.state ?? null;
   const count = rollup?.threadCount ?? 0;
   return (
@@ -92,6 +103,8 @@ export function FolderRow({
       testID={`folder-sidebar-folder-${node.folder.id}`}
       style={style}
       onPress={onToggle}
+      onPointerEnter={hover}
+      onPointerLeave={leave}
     >
       <SidebarLeadingSlot chevron={node.collapsed ? "expand" : "collapse"} cssHover>
         {placeKey === null ? (
@@ -110,6 +123,13 @@ export function FolderRow({
       )}
       {count > 0 ? (
         <SidebarCountBadge label={String(count)} accessibilityLabel={String(count)} />
+      ) : null}
+      {rowFocus.buttonAction ? (
+        <SidebarFocusButton
+          name={node.folder.name}
+          onPress={rowFocus.buttonAction}
+          testID={`folder-sidebar-focus-${node.folder.id}`}
+        />
       ) : null}
       {newButton}
       {menu}

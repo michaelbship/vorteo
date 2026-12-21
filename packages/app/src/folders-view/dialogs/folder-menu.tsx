@@ -14,10 +14,12 @@ import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/componen
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { FolderTreeFolderNode, FolderViewThread } from "@/folders-view/model/rows";
 import type { Theme } from "@/styles/theme";
+import { useSidebarFocusAction } from "@/sidebar-focus/context";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { folderMenuItems, guardFolderRemoval, type FolderMenuItemId } from "./folder-menu-model";
 import {
   CLEAR_PREFERRED_PLACE_LABEL,
+  FOCUS_LABEL,
   PIN_LABEL,
   SET_PREFERRED_PLACE_LABEL,
   UNPIN_LABEL,
@@ -45,7 +47,10 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
   const actionSize = useSidebarActionSize();
   const { id, name } = node.folder;
   const menuLabel = t("sidebar.folders.actions.menu");
+  const focusTarget = useMemo(() => ({ kind: "folder" as const, folderId: id }), [id]);
+  const focus = useSidebarFocusAction(focusTarget);
   const labels: Record<FolderMenuItemId, string> = {
+    focus: FOCUS_LABEL,
     rename: t("sidebar.folders.dialogs.rename"),
     move: t("sidebar.folders.actions.moveToFolder"),
     pin: PIN_LABEL,
@@ -78,6 +83,9 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
   const select = useCallback(
     (kind: FolderMenuItemId) => {
       switch (kind) {
+        case "focus":
+          focus?.();
+          break;
         case "pin":
         case "unpin":
           if (!actions.setFolderPinned({ folderId: id, pinned: kind === "pin" })) onFailed?.(kind);
@@ -92,7 +100,7 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
           onRequest({ kind, folderId: id });
       }
     },
-    [actions, id, onFailed, onRequest, removeFolder],
+    [actions, focus, id, onFailed, onRequest, removeFolder],
   );
 
   return (
@@ -113,15 +121,17 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
         </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" width={220} sheetTitle={menuLabel}>
-        {folderMenuItems({ pinned: node.pinned, hasPlace }).map((kind) => (
-          <FolderMenuRow
-            key={kind}
-            kind={kind}
-            select={select}
-            folderId={id}
-            label={labels[kind]}
-          />
-        ))}
+        {folderMenuItems({ pinned: node.pinned, hasPlace, canFocus: focus !== null }).map(
+          (kind) => (
+            <FolderMenuRow
+              key={kind}
+              kind={kind}
+              select={select}
+              folderId={id}
+              label={labels[kind]}
+            />
+          ),
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

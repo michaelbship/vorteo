@@ -27,6 +27,8 @@ interface FolderTreeDropInput<T extends FolderViewThread> {
   rows: readonly FolderViewRow<T>[];
   /** The tree the rows were drawn from; read when a row lands, so a drop is judged against it then. */
   tree: FolderTree<T>;
+  /** The focused folder the list's top level stands for, or null for the top. */
+  topFolderId: string | null;
   actions: Pick<FolderSidebarActions, "moveThread" | "moveFolder">;
   /** Hierarchy level of the list's depth-0 rows. */
   baseLevel: number;
@@ -70,12 +72,13 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
       onDrop: (activeKey, placement) => {
         const dragged = byKey.get(activeKey);
         if (!dragged) return;
-        const { tree, actions, onRefused } = latest.current;
+        const { tree, topFolderId, actions, onRefused } = latest.current;
         const drop = planFolderDrop({
           dragged,
           placement,
           parents: tree.parents,
           entries: (folderId) => folderTreeEntries(tree, folderId),
+          topFolderId,
         });
         if (drop === null) return;
         const ports: FolderDropPorts = {

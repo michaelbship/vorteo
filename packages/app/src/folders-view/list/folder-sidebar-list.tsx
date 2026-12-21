@@ -22,6 +22,8 @@ import {
 } from "@/folders-view/model/rows";
 import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
+import { SidebarFocusProvider } from "@/sidebar-focus/context";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 import { useFolderSetup } from "../state/use-folder-setup";
 import { useRevealOnOpen } from "../state/use-reveal-on-open";
@@ -30,6 +32,7 @@ import { FolderRow } from "./folder-row";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
 import { FolderThreadLine } from "./folder-thread-line";
 import { useFolderTreeDrop } from "./folder-tree-drop";
+import { useFolderFocus, type FolderFocus } from "./use-folder-focus";
 
 type SidebarRow = FolderViewRow<FolderSidebarThread>;
 
@@ -50,6 +53,8 @@ interface FolderSidebarListProps {
 
 interface FolderSidebarRowsProps extends FolderSidebarRenderers {
   presentation: ReturnType<typeof presentFolderSidebar>;
+  /** The focused folder, if any: which rows show, how far in, and the breadcrumb. */
+  focus: FolderFocus<FolderSidebarThread>;
   /** Drop by position on the web; without it the rows are a plain list (native, the Demo). */
   treeDrop?: DraggableListTreeDrop<SidebarRow, SidebarDropPlacement>;
   projectNames: ReadonlyMap<string, string>;
@@ -66,7 +71,8 @@ function rowKey(row: SidebarRow): string {
 function ignoreReorder(): void {}
 
 function FolderSidebarRows({
-  presentation: { rows, marks, rollups },
+  presentation: { marks, rollups },
+  focus,
   projectNames,
   listTopComponent,
   renderFolderMenu,
@@ -77,10 +83,13 @@ function FolderSidebarRows({
   setFolderCollapsed,
   treeDrop,
 }: FolderSidebarRowsProps) {
+  const { rows, levelOffset, trail } = focus;
+  const focused = focus.folder;
   const renderRow = useCallback(
     (item: SidebarRow): ReactElement => {
       if (item.kind === "folder") {
-        const { node, depth } = item;
+        const { node } = item;
+        const depth = item.depth + levelOffset;
         const { id } = node.folder;
         const placeKey = marks.folders.get(id) ?? null;
         const placeName = placeKey === null ? "" : (projectNames.get(placeKey) ?? "");
@@ -102,7 +111,7 @@ function FolderSidebarRows({
       return createElement(FolderThreadLine, {
         serverId: thread.serverId,
         row: thread.row,
-        indentLevel: item.depth,
+        indentLevel: item.depth + levelOffset,
         placeKey,
         placeName,
         onBeforeNavigate,
@@ -112,6 +121,7 @@ function FolderSidebarRows({
       });
     },
     [
+      levelOffset,
       marks,
       onBeforeNavigate,
       projectNames,
@@ -131,16 +141,29 @@ function FolderSidebarRows({
     [renderRow],
   );
   const newButton = renderNewButton?.(null) ?? null;
+  // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
+  const breadcrumb =
+    trail === null ? null : (
+      <SidebarFocusBreadcrumb
+        trail={trail}
+        actions={focused ? renderFolderMenu?.(focused) : undefined}
+        persistentActions={focused ? renderNewButton?.(focused.folder.id) : undefined}
+      />
+    );
   const header =
-    listTopComponent == null && newButton === null && headerNotices == null ? null : (
+    listTopComponent == null &&
+    newButton === null &&
+    headerNotices == null &&
+    breadcrumb === null ? null : (
       <>
         {listTopComponent}
         {newButton}
         {headerNotices}
+        {breadcrumb}
       </>
     );
-  if (isWeb && treeDrop) {
-    return (
+  const list =
+    isWeb && treeDrop ? (
       <DraggableList
         testID="folder-sidebar-list"
         treeDrop={treeDrop}
@@ -150,16 +173,15 @@ function FolderSidebarRows({
         onDragEnd={ignoreReorder}
         ListHeaderComponent={header}
       />
+    ) : (
+      <FlatList
+        data={rows}
+        renderItem={renderItem}
+        keyExtractor={rowKey}
+        ListHeaderComponent={header}
+      />
     );
-  }
-  return (
-    <FlatList
-      data={rows}
-      renderItem={renderItem}
-      keyExtractor={rowKey}
-      ListHeaderComponent={header}
-    />
-  );
+  return <SidebarFocusProvider value={focus.controller}>{list}</SidebarFocusProvider>;
 }
 
 export function FolderSidebarList({
@@ -171,12 +193,14 @@ export function FolderSidebarList({
   const setupInFlight = useFolderSetup({ structure: "folders" });
   const sidebar = useFolderSidebar({ workspaceEntries });
   useRevealOnOpen({ tree: sidebar.tree, treeState: sidebar.treeState, setupInFlight });
+  const focus = useFolderFocus({ tree: sidebar.tree, projectNames, rows: sidebar.rows });
   const toast = useToast();
   const treeDrop = useFolderTreeDrop({
-    rows: sidebar.rows,
+    rows: focus.rows,
     tree: sidebar.tree,
+    topFolderId: focus.folder?.folder.id ?? null,
     actions: sidebar.actions,
-    baseLevel: 0,
+    baseLevel: focus.levelOffset,
     onRefused: (words) => toast.error(words),
   });
   const controls = useFolderRequestControls({
@@ -189,6 +213,7 @@ export function FolderSidebarList({
   return (
     <FolderSidebarRows
       presentation={sidebar}
+      focus={focus}
       treeDrop={treeDrop}
       projectNames={projectNames}
       listTopComponent={listTopComponent}
@@ -230,8 +255,11 @@ export function FolderSidebarListForDemo({
     () => new Map(projects.map(({ key, name }) => [key, name])),
     [projects],
   );
+  const tree = useMemo(
+    () => buildFolderTree({ tree: { ...treeState, treeCollapsed }, threads }),
+    [threads, treeCollapsed, treeState],
+  );
   const presentation = useMemo(() => {
-    const tree = buildFolderTree({ tree: { ...treeState, treeCollapsed }, threads });
     return presentFolderSidebar(tree, (folderId) => {
       const place = treeState.folderPlaces[folderId];
       if (!place || place.serverId !== serverId) return null;
@@ -239,12 +267,14 @@ export function FolderSidebarListForDemo({
       if (space) return space.projectKey;
       return projects.find(({ directory }) => directory === place.path)?.key ?? null;
     });
-  }, [projects, serverId, spaces, threads, treeCollapsed, treeState]);
+  }, [projects, serverId, spaces, tree, treeState]);
+  const focus = useFolderFocus({ tree, projectNames, rows: presentation.rows });
 
   return (
     <FolderSidebarRows
       {...renderers}
       presentation={presentation}
+      focus={focus}
       projectNames={projectNames}
       setFolderCollapsed={setFolderCollapsed}
     />

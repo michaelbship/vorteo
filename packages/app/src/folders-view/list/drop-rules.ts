@@ -112,9 +112,12 @@ const REFUSAL_WORDS = {
   "into-itself": MOVE_INTO_ITSELF,
 } as const;
 
-/** The folder a placement lands in: null for the top, undefined for anything that is neither. */
-function landingFolder(container: string | null): string | null | undefined {
-  if (container === null || container === FOLDER_SIDEBAR_TOP) return null;
+/** The folder a placement lands in: the list top stands for `topFolderId`; undefined for anything else. */
+function landingFolder(
+  container: string | null,
+  topFolderId: string | null,
+): string | null | undefined {
+  if (container === null || container === FOLDER_SIDEBAR_TOP) return topFolderId;
   return parseTreeFolderEntry(container) ?? undefined;
 }
 
@@ -140,9 +143,11 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
   parents: ReadonlyMap<string, string | null>;
   /** A container's entries as drawn now (`folderTreeEntries`). */
   entries: (folderId: string | null) => readonly string[];
+  /** The folder the list's top level stands for: the focused folder, or null for the top. */
+  topFolderId: string | null;
 }): FolderDrop | null {
   const { dragged, placement, parents } = input;
-  const to = landingFolder(placement.container);
+  const to = landingFolder(placement.container, input.topFolderId);
   if (to === undefined) return { kind: "refused", words: MOVE_TARGET_GONE };
   const position = { before: placement.beforeKey };
   if (dragged.kind === "thread") {
