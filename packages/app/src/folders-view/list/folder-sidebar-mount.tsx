@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
@@ -32,6 +32,7 @@ import { useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRail } from "./folder-rail";
 import { useCloseFolderRequestsUnless } from "./folder-requests";
 import { useFolderDialogHost } from "./folder-sidebar-controls";
+import { registerFolderDialogHost } from "./folder-dialog-presence";
 import { useFolderSidebarRequest } from "./folder-requests";
 import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
 import { FolderThreadLine } from "./folder-thread-line";
@@ -346,6 +347,7 @@ function MountedFolderDialogs({
   // The one set-up for the folder sidebar. This host is drawn whenever the folder sidebar is, so
   // set-up runs whether the sidebar is collapsed to its rail, in By directory or open.
   const setupInFlight = useFolderSetup({ structure: "folders" });
+  useEffect(registerFolderDialogHost, []);
   return useFolderDialogHost({
     treeState: sidebar.treeState,
     tree: sidebar.tree,

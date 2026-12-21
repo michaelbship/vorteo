@@ -8,6 +8,7 @@ import { useToast } from "@/contexts/toast-context";
 import {
   FOLDERS_SETTINGS_TITLE,
   TIDY_FOLDERS_HINT,
+  TIDY_FOLDERS_NEEDS_SIDEBAR,
   TIDY_TITLE,
   UNDO_LAST_TIDY,
   UNDO_LAST_TIDY_DONE,
@@ -15,6 +16,7 @@ import {
   UNDO_LAST_TIDY_NONE,
 } from "@/folders-view/dialogs/words";
 import { undoLastTidy, useTidySettling } from "@/folders-view/list/folder-sidebar-controls";
+import { useFolderDialogHostDrawn } from "@/folders-view/list/folder-dialog-presence";
 import { useFolderSidebarRequest } from "@/folders-view/list/folder-requests";
 import { useTidyUndoStore } from "@/folders-view/state/tidy-undo-store";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
@@ -23,8 +25,8 @@ import { settingsStyles } from "@/styles/settings";
 import { archiveAwareToasts, showAfterPendingArchives } from "@/folders-view/list/toast-wait";
 
 /**
- * "Tidy folders" and "Undo last tidy" under Appearance › Sidebar. Tidy opens the sidebar first, so
- * its dialog host is there; Undo needs no dialog. Shown only when the sidebar's Host files threads.
+ * "Tidy folders" and "Undo last tidy" under Appearance › Sidebar. Tidy opens the sidebar first, and
+ * is offered only while the sidebar's dialog host is drawn; Undo needs no dialog. Shown only when the sidebar's Host files threads.
  */
 export function FolderSidebarSettings() {
   const { t } = useTranslation();
@@ -34,6 +36,9 @@ export function FolderSidebarSettings() {
   const hasUndo = useTidyUndoStore((state) => state.last !== null);
   const settling = useTidySettling();
   const [undoing, setUndoing] = useState(false);
+  // Tidy's dialog lives beside the sidebar; where the sidebar is not drawn (a phone's Settings, or
+  // Settings opened before any workspace) there is nothing to open it in.
+  const hostDrawn = useFolderDialogHostDrawn();
 
   const tidy = useCallback(() => {
     usePanelStore.getState().openAgentListForLayout({ isCompact });
@@ -57,9 +62,17 @@ export function FolderSidebarSettings() {
         <View style={settingsStyles.row}>
           <View style={settingsStyles.rowContent}>
             <Text style={settingsStyles.rowTitle}>{TIDY_TITLE}</Text>
-            <Text style={settingsStyles.rowHint}>{TIDY_FOLDERS_HINT}</Text>
+            <Text style={settingsStyles.rowHint}>
+              {hostDrawn ? TIDY_FOLDERS_HINT : TIDY_FOLDERS_NEEDS_SIDEBAR}
+            </Text>
           </View>
-          <Button variant="secondary" size="sm" onPress={tidy} testID="folder-settings-tidy">
+          <Button
+            variant="secondary"
+            size="sm"
+            onPress={tidy}
+            disabled={!hostDrawn}
+            testID="folder-settings-tidy"
+          >
             {TIDY_TITLE}
           </Button>
         </View>

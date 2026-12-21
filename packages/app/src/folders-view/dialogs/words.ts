@@ -57,6 +57,7 @@ export const START_FOLDERS_SAVING = "Your folders are still being saved. Send ag
 export const FOLDERS_SETTINGS_TITLE = "Folders";
 export const TIDY_FOLDERS_HINT = "Fold folders that hold one thread into that thread.";
 export const UNDO_LAST_TIDY = "Undo last tidy";
+export const TIDY_FOLDERS_NEEDS_SIDEBAR = "Close Settings to tidy from the sidebar.";
 export const UNDO_LAST_TIDY_HINT = "Put back the folders the last tidy folded.";
 export const UNDO_LAST_TIDY_NONE = "Nothing to undo.";
 export const UNDO_LAST_TIDY_DONE = "Last tidy undone";
