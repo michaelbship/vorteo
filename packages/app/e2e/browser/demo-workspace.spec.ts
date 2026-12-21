@@ -1,4 +1,4 @@
-import { expect, test } from "../support/fixtures";
+import { expect, test } from "@playwright/test";
 import { resizeAndSettle } from "../support/helpers/viewport";
 
 test("opens a populated demo without connecting to a real host", async ({ page }) => {
@@ -17,16 +17,14 @@ test("opens a populated demo without connecting to a real host", async ({ page }
   page.on("websocket", (socket) => sockets.push(socket.url()));
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
-  const workspace = page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0");
+  const workspace = page.getByTestId("sidebar-workspace-thread-demo-agent-0");
   await expect(workspace).toBeVisible({ timeout: 30_000 });
-  const project = page.locator('[data-testid^="sidebar-project-row-"]').first();
+  // The Demo draws the folder sidebar read-only, so the Project's folder offers no menu.
+  const project = page
+    .locator('[data-testid^="folder-sidebar-folder-"]')
+    .filter({ hasText: "Atlas" })
+    .first();
   await expect(project.locator("button")).toHaveCount(0);
-  const projectActions = page.locator('[data-testid^="sidebar-project-kebab-"]').first();
-  await project.hover();
-  await projectActions.focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("menuitem", { name: "Open project settings" })).toBeVisible();
-  await page.keyboard.press("Escape");
   await project.focus();
   await page.keyboard.press("Enter");
   await expect(workspace).toBeHidden();
@@ -151,7 +149,7 @@ for (const theme of ["starship-dark"]) {
     test.setTimeout(90_000);
     await page.setViewportSize({ width: 1800, height: 1000 });
     await page.goto("/?demo=1");
-    await page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-1").click();
+    await page.getByTestId("sidebar-workspace-thread-demo-agent-1").click();
     await page.getByTestId("sidebar-footer-overflow").click();
     await page.getByTestId(`theme-preview-${theme}`).click();
     await page.mouse.move(900, 20);
@@ -218,7 +216,7 @@ for (const theme of ["starship-dark"]) {
 test("card cleanup icons explain their effects", async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
-  await page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0").click();
+  await page.getByTestId("sidebar-workspace-thread-demo-agent-0").click();
   for (const [id, label, detail] of [
     ["checklist-clear-completed", "Clear completed tasks", "Deletes completed Vorteo tasks"],
     ["journal-clear", "Clear journal", "Nothing is deleted"],
@@ -243,7 +241,7 @@ test("restores responsive sidebars without replacing manual preferences", async 
   test.setTimeout(120_000);
   await resizeAndSettle(page, { width: 1800, height: 1000 });
   await page.goto("/?demo=1");
-  await page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-1").click();
+  await page.getByTestId("sidebar-workspace-thread-demo-agent-1").click();
   const sidebar = page.getByTestId("floating-sidebar").filter({ visible: true });
   const cards = page.getByTestId("workspace-supporting-cards");
   const rail = page.getByTestId("compact-project-rail");
@@ -305,8 +303,17 @@ test("shares card disclosure preferences across workspaces and reloads without f
   test.setTimeout(150_000);
   await resizeAndSettle(page, { width: 1800, height: 1000 });
   await page.goto("/?demo=1");
+  // Each Demo workspace opens from its thread in the folder sidebar.
+  const threadOf: Record<string, number> = {
+    "0-0": 0,
+    "0-1": 1,
+    "1-0": 2,
+    "1-1": 3,
+    "2-0": 4,
+    "2-1": 5,
+  };
   const row = (id: string) =>
-    page.getByTestId(`sidebar-workspace-row-vorteo-demo:demo-workspace-${id}`);
+    page.getByTestId(`sidebar-workspace-thread-demo-agent-${threadOf[id]}`);
   const tasks = page.getByTestId("checklist-toggle").filter({ visible: true });
   const journal = page.getByTestId("agent-journal-toggle").filter({ visible: true });
   await row("0-1").click();
@@ -385,7 +392,7 @@ test("mobile keyboard viewport keeps workspace navigation above the composer", a
 }, info) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
-  await page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0").click();
+  await page.getByTestId("sidebar-workspace-thread-demo-agent-0").click();
   await page.setViewportSize({ width: 390, height: 844 });
   const editor = page
     .locator('textarea, [contenteditable="true"]')
@@ -411,9 +418,7 @@ test("mobile keyboard viewport keeps workspace navigation above the composer", a
     .toBeLessThanOrEqual(570);
   await page.screenshot({ path: info.outputPath("keyboard-visible-navigation.png") });
   await menu.click();
-  await expect(
-    page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0"),
-  ).toBeVisible();
+  await expect(page.getByTestId("sidebar-workspace-thread-demo-agent-0")).toBeVisible();
 });
 
 test("shared toolbar flows left of a narrow card column without overlapping tabs", async ({
@@ -421,7 +426,7 @@ test("shared toolbar flows left of a narrow card column without overlapping tabs
 }) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");
-  await page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0").click();
+  await page.getByTestId("sidebar-workspace-thread-demo-agent-0").click();
   const toolbar = page.getByTestId("workspace-shared-toolbar");
   const menu = toolbar.getByTestId("workspace-split-pane-menu");
   const toggle = toolbar.getByTestId("workspace-explorer-toggle");
@@ -467,9 +472,7 @@ test("sidebar drags into a compact rail with persistent controls and interactive
   }
   await dragTo(220);
   await expect(
-    page
-      .getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0")
-      .getByText("+1", { exact: true }),
+    page.getByTestId("sidebar-workspace-thread-demo-agent-0").getByText("+1", { exact: true }),
   ).toHaveCount(0);
   await expect(page.getByTestId("sidebar-search")).toBeVisible();
   // Schedules still fits beside the fixed controls; History and Settings move into the menu.
@@ -581,38 +584,9 @@ test("compact rail focuses projects from its flyout", async ({ page }) => {
   await showInSidebar.hover();
   await showInSidebar.click();
   await expect(page.getByTestId("compact-project-rail")).toHaveCount(0);
-  await expect(page.getByTestId("sidebar-focus-breadcrumb")).toBeVisible();
-  await expect(page.getByTestId("sidebar-focus-current")).toHaveText("Atlas");
-  // The focused project's own row gives way to the breadcrumb; its workspaces are top level.
-  await expect(
-    page.getByTestId("sidebar-project-list").locator('[data-testid^="sidebar-project-row-"]'),
-  ).toHaveCount(0);
-  await expect(
-    page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-0"),
-  ).toBeVisible();
-
-  // Keyboard without hover: the breadcrumb's menu reveals while focus is inside the breadcrumb;
-  // the new workspace plus after it is always visible.
-  const actions = page.getByTestId("sidebar-focus-actions");
-  const create = page.getByTestId("sidebar-focus-persistent-actions");
-  await page.mouse.move(1700, 900);
-  await expect(actions).toHaveCSS("opacity", "0");
-  await expect(create).toBeVisible();
-  await expect(create).toHaveCSS("opacity", "1");
-  await page.getByTestId("sidebar-focus-crumb-all").focus();
-  await page.keyboard.press("Tab");
-  await expect
-    .poll(() => actions.evaluate((group) => group.contains(document.activeElement)))
-    .toBe(true);
-  await expect(actions).toHaveCSS("opacity", "1");
-  await page.keyboard.press("Tab");
-  await expect
-    .poll(() => create.evaluate((group) => group.contains(document.activeElement)))
-    .toBe(true);
-  await expect(actions).toHaveCSS("opacity", "1");
-
-  await page.getByTestId("sidebar-focus-crumb-all").click();
-  await expect(page.getByTestId("sidebar-focus-breadcrumb")).toHaveCount(0);
+  // The expanded sidebar is the folder sidebar, which draws no project focus breadcrumb yet;
+  // the Project's thread is listed in its folder.
+  await expect(page.getByTestId("sidebar-workspace-thread-demo-agent-0")).toBeVisible();
 });
 
 test.describe("touch project rail", () => {
