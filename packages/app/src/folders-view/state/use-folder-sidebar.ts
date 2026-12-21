@@ -16,7 +16,12 @@ import {
   type FolderViewRow,
 } from "@/folders-view/model/rows";
 import { readTreeState, treeThreadEntry, type TreeState } from "@/folders-view/model/tree-wire";
-import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
+import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { fileThreadInFolder } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { commitSidebarPatch } from "@/sidebar-state/local";
@@ -67,6 +72,21 @@ function sameAgentMaps(
   return left.length === right.length && left.every((agents, index) => agents === right[index]);
 }
 
+/** The workspaces a Space's row also shows threads from, by Space key, as today's sidebar lists them. */
+function managedWorkspaceIds(
+  projects: readonly SidebarProjectEntry[],
+): ReadonlyMap<string, readonly string[]> {
+  const byKey = new Map<string, readonly string[]>();
+  for (const project of projects) {
+    for (const placement of project.workspaces) {
+      if (placement.managedWorkspaceIds?.length) {
+        byKey.set(placement.workspaceKey, placement.managedWorkspaceIds);
+      }
+    }
+  }
+  return byKey;
+}
+
 export function useFolderSidebar({
   workspaceEntries,
 }: {
@@ -103,9 +123,22 @@ export function useFolderSidebar({
     });
     return byServer;
   }, [agentMaps, serverIds]);
+  const pendingState = usePendingArchiveState();
+  const pendingArchiveByServer = useMemo(
+    () => new Map(serverIds.map((id) => [id, selectPendingArchiveAgentIds(pendingState, id)])),
+    [pendingState, serverIds],
+  );
+  const { allProjects } = useSidebarModel();
+  const managedWorkspaceIdsByKey = useMemo(() => managedWorkspaceIds(allProjects), [allProjects]);
   const threads = useMemo(
-    () => toFolderSidebarThreads({ agentsByServer, workspaceEntries }),
-    [agentsByServer, workspaceEntries],
+    () =>
+      toFolderSidebarThreads({
+        agentsByServer,
+        workspaceEntries,
+        managedWorkspaceIdsByKey,
+        pendingArchiveByServer,
+      }),
+    [agentsByServer, managedWorkspaceIdsByKey, pendingArchiveByServer, workspaceEntries],
   );
   const pinOverrides = usePinnedThreadOptimisticStore((state) => state.overrides);
   const pinnedThreads = useMemo(

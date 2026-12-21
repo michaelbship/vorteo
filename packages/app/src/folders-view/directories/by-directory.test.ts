@@ -7,6 +7,8 @@ import {
   type DirectoryNode,
   type DirectoryRecordInput,
 } from "./by-directory";
+import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
+import { buildDirectories } from "./use-directories";
 
 function record(overrides: Partial<DirectoryRecordInput> = {}): DirectoryRecordInput {
   return {
@@ -283,4 +285,62 @@ describe("daemonSections", () => {
       { serverId: "host-b", label: "Laptop" },
     ]);
   });
+});
+
+function agentIn(id: string, parentAgentId: string | null = null): Agent {
+  const at = new Date("2026-01-01T00:00:00.000Z");
+  return {
+    serverId: "host-a",
+    id,
+    workspaceId: "redwood",
+    provider: "codex",
+    status: "idle",
+    turn: { phase: "idle", cancellationRequestId: null },
+    createdAt: at,
+    updatedAt: at,
+    lastUserMessageAt: null,
+    lastActivityAt: at,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: id,
+    cwd: "/work/redwood-homes",
+    model: null,
+    parentAgentId,
+    labels: {},
+  };
+}
+
+it("M5 and H3: lists and counts only the threads today's sidebar lists, without a subagent or a pending archive", () => {
+  const workspace = {
+    ...record(),
+    workspaceKind: "local_checkout",
+    name: "Redwood Homes",
+  } as unknown as WorkspaceDescriptor;
+  const agents = new Map(
+    [
+      agentIn("framing"),
+      agentIn("framing-check", "framing"),
+      agentIn("windows"),
+      agentIn("permits"),
+    ].map((agent) => [agent.id, agent]),
+  );
+  const nodes = buildDirectories({
+    serverId: "host-a",
+    workspaces: new Map([[workspace.id, workspace]]),
+    agents,
+    pendingArchive: new Set(["permits"]),
+  });
+  const listed = (list: DirectoryNode[]): string[] =>
+    list.flatMap((node) => [...node.threadIds, ...listed(node.children)]);
+  expect(listed(nodes).sort()).toEqual(["framing", "windows"]);
 });

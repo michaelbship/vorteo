@@ -58,3 +58,19 @@ function orderLikeToday(projects: SetupProject[], order: readonly string[]): Set
     .sort((left, right) => left.rank - right.rank || left.index - right.index)
     .map(({ project }) => project);
 }
+
+/**
+ * What the Demo's folder list draws: only the Projects today's Demo list shows (it follows the
+ * sidebar's project filters), and only Spaces that hold a thread, so the Demo draws no empty
+ * folders for its quiet Projects. A Project left with no Space is left out.
+ */
+export function demoFolderView(
+  input: DemoFolderSetupInput,
+  shown: { projects: ReadonlySet<string>; spacesWithThreads: ReadonlySet<string> },
+): DemoFolderSetupInput {
+  const spaces = input.spaces.filter(
+    (space) => shown.projects.has(space.projectKey) && shown.spacesWithThreads.has(space.id),
+  );
+  const withSpaces = new Set(spaces.map((space) => space.projectKey));
+  return { projects: input.projects.filter(({ key }) => withSpaces.has(key)), spaces };
+}

@@ -1548,7 +1548,6 @@ function DesktopSidebar({
                   header={toolbar}
                   footer={railFooter}
                   workspaceEntries={workspaceEntriesByKey}
-                  projects={projects}
                   onExpand={expandSidebar}
                 >
                   <CompactProjectRail
