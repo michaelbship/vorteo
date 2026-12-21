@@ -14,6 +14,7 @@ import type { FolderSidebarThread } from "../state/folder-view-threads";
 import { useFolderSetup } from "../state/use-folder-setup";
 import { presentFolderSidebar, useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRow } from "./folder-row";
+import { useFolderSidebarControls } from "./folder-sidebar-controls";
 import { FolderThreadLine } from "./folder-thread-line";
 
 type SidebarRow = FolderViewRow<FolderSidebarThread>;
@@ -21,9 +22,12 @@ type SidebarRow = FolderViewRow<FolderSidebarThread>;
 interface FolderSidebarRenderers {
   renderFolderMenu?: (node: FolderTreeFolderNode<FolderSidebarThread>) => ReactNode;
   renderNewButton?: (parentId: string | null) => ReactNode;
+  renderThreadMenu?: (thread: FolderSidebarThread, title: string) => ReactNode;
+  /** Drawn under the top New button: the tidy notice and the paused-edits line. */
+  headerNotices?: ReactNode;
 }
 
-interface FolderSidebarListProps extends FolderSidebarRenderers {
+interface FolderSidebarListProps {
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNames: ReadonlyMap<string, string>;
   listTopComponent?: ReactNode;
@@ -48,6 +52,8 @@ function FolderSidebarRows({
   listTopComponent,
   renderFolderMenu,
   renderNewButton,
+  renderThreadMenu,
+  headerNotices,
   onBeforeNavigate,
   setFolderCollapsed,
 }: FolderSidebarRowsProps) {
@@ -80,6 +86,9 @@ function FolderSidebarRows({
         placeKey,
         placeName,
         onBeforeNavigate,
+        renderMenu: renderThreadMenu
+          ? (title: string) => renderThreadMenu(thread, title)
+          : undefined,
       });
     },
     [
@@ -88,16 +97,18 @@ function FolderSidebarRows({
       projectNames,
       renderFolderMenu,
       renderNewButton,
+      renderThreadMenu,
       rollups,
       setFolderCollapsed,
     ],
   );
   const newButton = renderNewButton?.(null) ?? null;
   const header =
-    listTopComponent == null && newButton === null ? null : (
+    listTopComponent == null && newButton === null && headerNotices == null ? null : (
       <>
         {listTopComponent}
         {newButton}
+        {headerNotices}
       </>
     );
   return (
@@ -115,30 +126,40 @@ export function FolderSidebarList({
   projectNames,
   listTopComponent,
   onBeforeNavigate,
-  renderFolderMenu,
-  renderNewButton,
 }: FolderSidebarListProps) {
-  useFolderSetup({ structure: "folders" });
+  const setupInFlight = useFolderSetup({ structure: "folders" });
   const sidebar = useFolderSidebar({ workspaceEntries });
+  const controls = useFolderSidebarControls({
+    treeState: sidebar.treeState,
+    tree: sidebar.tree,
+    actions: sidebar.actions,
+    workspaceEntries,
+    setupInFlight,
+    onBeforeNavigate,
+  });
   return (
-    <FolderSidebarRows
-      presentation={sidebar}
-      projectNames={projectNames}
-      listTopComponent={listTopComponent}
-      onBeforeNavigate={onBeforeNavigate}
-      renderFolderMenu={renderFolderMenu}
-      renderNewButton={renderNewButton}
-      setFolderCollapsed={sidebar.actions.setFolderCollapsed}
-    />
+    <>
+      <FolderSidebarRows
+        presentation={sidebar}
+        projectNames={projectNames}
+        listTopComponent={listTopComponent}
+        onBeforeNavigate={onBeforeNavigate}
+        renderFolderMenu={controls.renderFolderMenu}
+        renderNewButton={controls.renderNewButton}
+        renderThreadMenu={controls.renderThreadMenu}
+        headerNotices={controls.notices}
+        setFolderCollapsed={sidebar.actions.setFolderCollapsed}
+      />
+      {controls.dialogs}
+    </>
   );
 }
 
-interface FolderSidebarDemoProps {
+interface FolderSidebarDemoProps extends FolderSidebarRenderers {
   serverId: string;
   projects: SetupProject[];
   spaces: SetupSpace[];
   threads: FolderSidebarThread[];
-  renderNewButton?: FolderSidebarRenderers["renderNewButton"];
 }
 
 export function FolderSidebarListForDemo({
@@ -146,7 +167,7 @@ export function FolderSidebarListForDemo({
   projects,
   spaces,
   threads,
-  renderNewButton,
+  ...renderers
 }: FolderSidebarDemoProps) {
   const [treeCollapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const setFolderCollapsed = useCallback(({ folderId, collapsed }: FolderCollapseInput) => {
@@ -173,9 +194,9 @@ export function FolderSidebarListForDemo({
 
   return (
     <FolderSidebarRows
+      {...renderers}
       presentation={presentation}
       projectNames={projectNames}
-      renderNewButton={renderNewButton}
       setFolderCollapsed={setFolderCollapsed}
     />
   );
