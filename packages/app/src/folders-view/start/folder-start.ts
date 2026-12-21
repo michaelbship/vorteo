@@ -81,7 +81,7 @@ export function planFolderStart(input: {
   attempt?: number;
   /** The sheet opened in folder mode and folder mode no longer holds. */
   folderModeLost?: boolean;
-  /** The sidebar has edits it has not sent to its Host yet. */
+  /** The thread's folder was made on this device and has not reached the Host yet. */
   sidebarSaving?: boolean;
 }): FolderStartRequest {
   const { start, launch } = input;

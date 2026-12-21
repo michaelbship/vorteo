@@ -8,6 +8,7 @@ import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSessionStore } from "@/stores/session-store";
+import { folderCreations } from "../state/create-before-file";
 import { useSidebarStructure } from "../state/use-sidebar-structure";
 import { hasOwnerDirectory } from "./owner-directories";
 import { folderStartFolder, sheetPickedPlace, type SheetPick } from "./folder-start";
@@ -94,7 +95,7 @@ export function useStartSheetFolderMode(input: {
 }): {
   folderStart: FolderStart | null;
   folderModeLost: boolean;
-  /** The sidebar has edits it has not sent yet; a folder-mode send waits for them. */
+  /** The folder the thread goes into was made on this device and has not reached the Host yet. */
   sidebarSaving: boolean;
   title: string;
   notePickedProject: (viewKey: string) => void;
@@ -117,7 +118,13 @@ export function useStartSheetFolderMode(input: {
     if (inFolderMode) setOpenedInFolderMode(true);
   }, [inFolderMode]);
   const folderModeLost = openedInFolderMode && !inFolderMode;
-  const sidebarSaving = useSidebarSyncStatus((state) => state.status !== "synced");
+  // Only the folder the thread goes into holds the send: one made on this device waits until the
+  // Host has it, as a filing waits in folderCreations.fileThread. Other unsent edits do not.
+  const heldFolderId = folderStart?.folderId ?? null;
+  const sidebarSaving = useSidebarSyncStatus(
+    (state) =>
+      state.status !== "synced" && heldFolderId !== null && folderCreations.holds(heldFolderId),
+  );
   const notePickedProject = useCallback(
     (viewKey: string) => setPick({ serverId, viewKey }),
     [serverId],

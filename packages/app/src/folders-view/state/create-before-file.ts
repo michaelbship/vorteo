@@ -30,6 +30,8 @@ export interface FolderCreations {
    * send. A wait the queue cannot finish rejects with `FolderFilingRefusedError`.
    */
   fileThread: (folderId: string | null, write: () => Promise<void> | null) => Promise<void> | null;
+  /** True while a folder made on this device has not reached the Host, so filing in it waits. */
+  holds: (folderId: string) => boolean;
 }
 
 interface Waiter {
@@ -80,6 +82,9 @@ export function createFolderCreations(
         if (written === null) throw new FolderFilingRefusedError(folderId);
         return written;
       });
+    },
+    holds(folderId) {
+      return unsent.has(folderId);
     },
   };
 }
