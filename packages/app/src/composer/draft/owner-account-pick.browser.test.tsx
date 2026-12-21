@@ -63,6 +63,7 @@ const fakeClient = vi.hoisted(
       get(_target, key) {
         if (key === "then") return undefined;
         if (key === "listNodes") return async () => [];
+        if (key === "supportsAgentProfileNodeAccess") return () => true;
         if (key === "createAgent")
           return async (options: { config: { provider: string; profileId?: string } }) => {
             env.created.push(options);
