@@ -18,11 +18,7 @@ interface DemoFolderSetupInput {
  * Space yet, as its own sidebar lists it, under its root directory.
  */
 export function demoFolderSetupInput(
-  scenario: Pick<DemoScenario, "projects" | "workspaces"> & {
-    projectsRoot: string | null;
-    /** Today's Demo list's Project keys, in its order; the folders follow it. */
-    order?: readonly string[];
-  },
+  scenario: Pick<DemoScenario, "projects" | "workspaces"> & { projectsRoot: string | null },
 ): DemoFolderSetupInput {
   const daemon: RawDaemon = {
     serverId: DEMO_SERVER_ID,
@@ -45,32 +41,31 @@ export function demoFolderSetupInput(
     const directory = project.projectKey === null ? null : (rootOf.get(project.projectKey) ?? null);
     empty.push({ key: project.viewKey, name: project.projectName, directory });
   }
-  const projects = [...input.projects, ...empty];
-  return { projects: orderLikeToday(projects, scenario.order ?? []), spaces: input.spaces };
-}
-
-/** Projects in today's list's order; any it does not name keep their place after it. */
-function orderLikeToday(projects: SetupProject[], order: readonly string[]): SetupProject[] {
-  const rank = new Map(order.map((key, index) => [key, index]));
-  const last = order.length;
-  return projects
-    .map((project, index) => ({ project, index, rank: rank.get(project.key) ?? last }))
-    .sort((left, right) => left.rank - right.rank || left.index - right.index)
-    .map(({ project }) => project);
+  return { projects: [...input.projects, ...empty], spaces: input.spaces };
 }
 
 /**
- * What the Demo's folder list draws: only the Projects today's Demo list shows (it follows the
- * sidebar's project filters), and only Spaces that hold a thread, so the Demo draws no empty
- * folders for its quiet Projects. A Project left with no Space is left out.
+ * What the Demo's folder list draws, matched to today's Demo list by Space: only Spaces today's
+ * list shows (it follows the sidebar's project filters) that hold a thread, so the Demo draws no
+ * empty folders for its quiet Projects, and the Projects in today's order. `spaceRank` gives each
+ * Space today's list shows the place of its Project there.
  */
 export function demoFolderView(
   input: DemoFolderSetupInput,
-  shown: { projects: ReadonlySet<string>; spacesWithThreads: ReadonlySet<string> },
+  shown: { spaceRank: ReadonlyMap<string, number>; spacesWithThreads: ReadonlySet<string> },
 ): DemoFolderSetupInput {
   const spaces = input.spaces.filter(
-    (space) => shown.projects.has(space.projectKey) && shown.spacesWithThreads.has(space.id),
+    (space) => shown.spaceRank.has(space.id) && shown.spacesWithThreads.has(space.id),
   );
-  const withSpaces = new Set(spaces.map((space) => space.projectKey));
-  return { projects: input.projects.filter(({ key }) => withSpaces.has(key)), spaces };
+  const rank = new Map<string, number>();
+  for (const space of spaces) {
+    const place = shown.spaceRank.get(space.id) ?? Number.MAX_SAFE_INTEGER;
+    rank.set(space.projectKey, Math.min(rank.get(space.projectKey) ?? place, place));
+  }
+  const projects = input.projects
+    .filter(({ key }) => rank.has(key))
+    .map((project, index) => ({ project, index, place: rank.get(project.key) ?? 0 }))
+    .sort((left, right) => left.place - right.place || left.index - right.index)
+    .map(({ project }) => project);
+  return { projects, spaces };
 }

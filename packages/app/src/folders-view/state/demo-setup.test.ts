@@ -39,41 +39,30 @@ test("M1 the Demo's Projects, one with no Spaces included, and its Spaces are se
   expect(spaces.filter((space) => space.pinned)).toEqual([]);
 });
 
-test("N2 the Demo's folders follow today's Demo list's Project order", () => {
-  const scenario = createDemoScenario();
-  const unordered = demoFolderSetupInput({ ...scenario, projectsRoot: null });
-  const byName = [...unordered.projects].sort((left, right) => left.name.localeCompare(right.name));
-  const { projects } = demoFolderSetupInput({
-    ...scenario,
-    projectsRoot: null,
-    order: byName.slice(0, -1).map(({ key }) => key),
-  });
-  // The Project today's list does not name keeps its place after the named ones.
-  expect(projects.map(({ name }) => name)).toEqual([
-    "Atlas",
-    "Field Notes",
-    "Harbor",
-    "Lexicon",
-    "Observatory",
-    "Relay Board",
-  ]);
-});
-
-test("M7 the Demo's folders follow today's project filter and draw no Space without a thread", () => {
+test("N2 and M7: the Demo's folders follow today's list by Space: its filter, its order, and no Space without a thread", () => {
   const scenario = createDemoScenario();
   const input = demoFolderSetupInput({ ...scenario, projectsRoot: null });
-  const key = (name: string) => input.projects.find((project) => project.name === name)!.key;
-  const atlasFirst = input.spaces.find((space) => space.projectKey === key("Atlas"))!;
-  const harborSpaces = input.spaces.filter((space) => space.projectKey === key("Harbor"));
+  const spacesOf = (name: string) => {
+    const key = input.projects.find((project) => project.name === name)!.key;
+    return input.spaces.filter((space) => space.projectKey === key).map(({ id }) => id);
+  };
+  // Today's list, filtered, shows Observatory before Atlas, and Harbor; Field Notes is filtered
+  // out. Harbor's Space holds no thread.
+  const spaceRank = new Map([
+    ...spacesOf("Observatory").map((id) => [id, 0] as const),
+    ...spacesOf("Atlas").map((id) => [id, 1] as const),
+    ...spacesOf("Harbor").map((id) => [id, 2] as const),
+  ]);
   const view = demoFolderView(input, {
-    // Today's list shows Atlas and Harbor; only Atlas's first Space and Observatory's hold threads.
-    projects: new Set([key("Atlas"), key("Harbor")]),
+    spaceRank,
     spacesWithThreads: new Set([
-      atlasFirst.id,
-      ...input.spaces.filter((space) => space.projectKey === key("Observatory")).map((s) => s.id),
+      ...spacesOf("Atlas"),
+      ...spacesOf("Observatory"),
+      ...spacesOf("Field Notes"),
     ]),
   });
-  expect(view.projects.map(({ name }) => name)).toEqual(["Atlas"]);
-  expect(view.spaces.map(({ id }) => id)).toEqual([atlasFirst.id]);
-  expect(harborSpaces.length).toBeGreaterThan(0);
+  expect(view.projects.map(({ name }) => name)).toEqual(["Observatory", "Atlas"]);
+  expect(new Set(view.spaces.map(({ id }) => id))).toEqual(
+    new Set([...spacesOf("Observatory"), ...spacesOf("Atlas")]),
+  );
 });
