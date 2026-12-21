@@ -1250,6 +1250,164 @@ describe("saved order: a client arranges, the Host keeps what each list holds", 
   });
 });
 
+describe("edge cases of structural edits", () => {
+  const node = treeNode;
+  const t1 = "thread:s:t1";
+  const t2 = "thread:s:t2";
+  const threads = (count: number) =>
+    Array.from({ length: count }, (_, index) => `thread:h:${index}`);
+
+  test.each([
+    ["projectOrder"],
+    ["pinnedWorkspaceOrder"],
+    ["hostFilters"],
+    ["projectFilters"],
+    ["labelFilters"],
+  ] as const)("E2: a structural patch with an empty %s clear is mixed", (key) => {
+    expect(() =>
+      applySidebarStatePatch(
+        emptySidebarState(),
+        edit({ treeFolders: { f: node("f") }, [key]: [] }),
+      ),
+    ).toThrow(expect.objectContaining({ reason: "mixed", otherKeys: [key] }));
+  });
+
+  test("E3: a tree edit that changes nothing leaves a state without a tree as it was", () => {
+    const scoped = stateWith([folder("f1", null), folder("f2", null)]);
+    for (const patch of [
+      { treeOrder: { root: null } },
+      { treeOrder: { "folder:missing": [t1] } },
+      { dropEntries: [t1] },
+      { treeFolderEdits: { missing: { name: "x" } } },
+    ]) {
+      const next = applySidebarStatePatch(scoped, patch);
+      expect(next.treeFolders, JSON.stringify(patch)).toBeUndefined();
+      // The earlier sidebar still writes its forwards.
+      const removed = applySidebarStatePatch(next, { sidebarFolders: { f1: null } });
+      expect(removed.folderForward, JSON.stringify(patch)).toEqual({ f1: null });
+    }
+    const dropped = applySidebarStatePatch(scoped, edit({ treeFolders: { missing: null } }));
+    expect(dropped.treeFolders).toBeUndefined();
+    expect(dropped.appliedEdits).toHaveLength(1);
+  });
+
+  test("E4: removing both folders of a stored loop keeps their threads and forwards to the top", () => {
+    const looped: SidebarState = {
+      ...emptySidebarState(),
+      treeFolders: { a: node("a", "b"), b: node("b", "a") },
+      treeOrder: { "folder:a": [t1], "folder:b": [t2] },
+    };
+    const next = applySidebarStatePatch(looped, edit({ treeFolders: { a: null, b: null } }));
+    expect(next.treeFolders).toEqual({});
+    expect(next.treeOrder?.root?.sort()).toEqual([t1, t2]);
+    for (const target of Object.values(next.folderForward ?? {})) expect(target).toBeNull();
+  });
+
+  test("E5: a malformed thread entry is dropped on write and holds nothing", () => {
+    const state = applySidebarStatePatch(treeOf(node("x")), {
+      treeOrder: { "folder:x": ["thread:", "thread:nocolon", "thread::tid", "thread:srv:", t1] },
+    });
+    expect(state.treeOrder?.["folder:x"]).toEqual([t1]);
+    const next = applySidebarStatePatch(
+      state,
+      edit({ treeFolders: { x: null }, removeExpecting: { x: { entries: [t1] } } }),
+    );
+    expect(next.treeFolders).toEqual({});
+  });
+
+  test("E6: a list for a missing container does not stop a thread moving; a thread named twice keeps its place", () => {
+    const state = applySidebarStatePatch(treeOf(node("a"), node("b"), node("live")), {
+      treeOrder: { "folder:a": [t1, t2] },
+    });
+    const moved = applySidebarStatePatch(state, {
+      treeOrder: { "folder:live": [t1], "folder:dead": [t1] },
+    });
+    expect(moved.treeOrder?.["folder:live"]).toEqual([t1]);
+    const kept = applySidebarStatePatch(state, {
+      treeOrder: { "folder:a": [t1, t2], "folder:b": [t1] },
+    });
+    expect(kept.treeOrder?.["folder:a"]).toEqual([t1, t2]);
+    expect(kept.treeOrder?.["folder:b"]).toBeUndefined();
+  });
+
+  test("E7: a removal counts unlisted child folders, and not junk entries, against the limit", () => {
+    const base = {
+      ...emptySidebarState(),
+      treeOrder: { root: [...threads(SIDEBAR_ORDER_LIMIT - 1), "folder:x"] },
+    };
+    const unlisted: SidebarState = {
+      ...base,
+      treeFolders: { x: node("x"), c1: node("c1", "x"), c2: node("c2", "x") },
+    };
+    const kept = applySidebarStatePatch(unlisted, edit({ treeFolders: { x: null } }));
+    expect(Object.keys(kept.treeFolders ?? {}).sort()).toEqual(["c1", "c2", "x"]);
+    const junk: SidebarState = {
+      ...base,
+      treeFolders: { x: node("x") },
+      treeOrder: { ...base.treeOrder, "folder:x": ["junk:entry", t1] },
+    };
+    const taken = applySidebarStatePatch(junk, edit({ treeFolders: { x: null } }));
+    expect(taken.treeFolders).toEqual({});
+    expect(taken.treeOrder?.root).toHaveLength(SIDEBAR_ORDER_LIMIT);
+  });
+
+  test("E8: a child whose parent in the same batch had no room is not made at the top", () => {
+    const full = applySidebarStatePatch(treeOf(node("full")), {
+      treeOrder: { "folder:full": threads(SIDEBAR_ORDER_LIMIT) },
+    });
+    const created = applySidebarStatePatch(
+      full,
+      edit({ treeFolders: { p: node("p", "full"), c: node("c", "p") } }),
+    );
+    expect(Object.keys(created.treeFolders ?? {})).toEqual(["full"]);
+    const setUp = applySidebarStatePatch(
+      full,
+      edit({
+        createIfAbsent: {
+          dev: { at: treeCreatedAt, treeFolders: { p: node("p", "full"), c: node("c", "p") } },
+        },
+      }),
+    );
+    expect(Object.keys(setUp.treeFolders ?? {})).toEqual(["full"]);
+  });
+
+  test("E9: moves in one patch run in folder id order, each against the tree the last left", () => {
+    // "a" runs first: under "z" it would make a loop while "z" is still inside "a", so it is
+    // refused; then "z" goes to the top. Sent as two patches, both would be taken.
+    const state = treeOf(node("a"), node("z", "a"));
+    const next = applySidebarStatePatch(
+      state,
+      edit({ treeFolderEdits: { z: { parentId: null }, a: { parentId: "z" } } }),
+    );
+    expect([next.treeFolders?.a?.parentId, next.treeFolders?.z?.parentId]).toEqual([null, null]);
+    const apart = applyInOrder(
+      state,
+      edit({ treeFolderEdits: { z: { parentId: null } } }),
+      edit({ treeFolderEdits: { a: { parentId: "z" } } }),
+    );
+    expect([apart.treeFolders?.a?.parentId, apart.treeFolders?.z?.parentId]).toEqual(["z", null]);
+  });
+
+  test("E10: the preview, like the Host, never takes a forward from a patch", () => {
+    const next = applySidebarStatePatch(
+      emptySidebarState(),
+      edit({ treeFolders: { f1: node("f1") }, folderForward: { ghost: null } }),
+    );
+    expect(next.treeFolders?.f1).toEqual(node("f1"));
+    expect(next.folderForward ?? {}).toEqual({});
+  });
+
+  test("E11: a set-up already applied by its id is not reported as one that would run", () => {
+    const setup = edit({
+      createIfAbsent: { srv: { at: treeCreatedAt, treeFolders: { p: node("p") } } },
+    });
+    const done = applySidebarStatePatch(emptySidebarState(), setup);
+    const cleared = applySidebarStatePatch(done, { treeSetup: { srv: null } });
+    expect(sidebarPatchRunsTreeSetup(cleared, setup)).toBe(false);
+    expect(applySidebarStatePatch(cleared, setup)).toEqual(cleared);
+  });
+});
+
 /*
  * Sequences, not cases. Each run starts empty and applies 1 to 30 patches
  * drawn from every structural kind and every ordinary tree edit. Each step has a 1 in 4 chance

@@ -3525,27 +3525,32 @@ export class Session {
       case "sidebar.state.change.request": {
         if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
         // Places, the folder set-up and folder archives are the owner's (thread-folder-filing.ts).
-        const change = admitSidebarChange(msg.change, { ownerApp: this.isOwnerAppAsOwner() });
-        return this.sidebarState.change(change).then(
-          (snapshot) =>
-            this.emit({
-              type: "sidebar.state.change.response",
-              payload: { requestId: msg.requestId, snapshot },
-            }),
-          (error: unknown) => {
-            if (!(error instanceof SidebarStructuralPatchError)) throw error;
-            // A mixed structural patch, or one without an editId, is refused whole and typed.
-            this.emit({
-              type: "rpc_error",
-              payload: {
-                requestId: msg.requestId,
-                requestType: msg.type,
-                error: error.message,
-                code: error.code,
-              },
-            });
-          },
-        );
+        const sidebarState = this.sidebarState;
+        // A mixed structural patch, or one without an editId, is refused whole and typed, whether
+        // the Host's admission or the store finds it.
+        const refuse = (error: unknown): void => {
+          if (!(error instanceof SidebarStructuralPatchError)) throw error;
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId: msg.requestId,
+              requestType: msg.type,
+              error: error.message,
+              code: error.code,
+            },
+          });
+        };
+        return Promise.resolve()
+          .then(() => admitSidebarChange(msg.change, { ownerApp: this.isOwnerAppAsOwner() }))
+          .then((change) => sidebarState.change(change))
+          .then(
+            (snapshot) =>
+              this.emit({
+                type: "sidebar.state.change.response",
+                payload: { requestId: msg.requestId, snapshot },
+              }),
+            refuse,
+          );
       }
       default:
         return undefined;

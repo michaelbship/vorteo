@@ -7680,11 +7680,11 @@ test.each([
 });
 
 // Rows F12 and F15: only the owner's app, as the owner, sets where threads start, runs the
-// folder sidebar's set-up, marks it run or archives a folder. Each of those keys is sent on its
-// own, so no key hides behind another, once as a patch and once as an initialize. Anyone else's
-// change loses the key and the rest of it still applies. Nobody's change keeps a removed
-// folder's forward or the record of applied structural edits: the Host writes those. A service
-// cannot change the sidebar at all.
+// folder sidebar's set-up, marks it run, archives a folder or brings one back. Each ordinary
+// owner-only key is sent on its own beside an ordinary edit, once as a patch and once as an
+// initialize. Anyone else's change loses the key and the rest of it still applies. Nobody's
+// change keeps a removed folder's forward or the record of applied structural edits: the Host
+// writes those. A service cannot change the sidebar at all.
 const SIDEBAR_AT = "2026-12-19T00:00:00.000Z";
 const SIDEBAR_SETUP = {
   at: SIDEBAR_AT,
@@ -7692,58 +7692,66 @@ const SIDEBAR_SETUP = {
   // A place inside a set-up is still a place.
   folderPlaces: { "p:site": { serverId: "srv", path: "/elsewhere" } },
 };
-const OWNER_ONLY_SIDEBAR_WRITES = [
+const SITE_FOLDER = { id: "f1", name: "Site", parentId: null, createdAt: SIDEBAR_AT };
+const ORDINARY_OWNER_ONLY_WRITES = [
   ["folderPlaces", { folderPlaces: { f1: { serverId: "srv", path: "/work/site" } } }],
   ["startingPlaces", { startingPlaces: { srv: { path: "/work" } } }],
   ["treeArchived", { treeArchived: { f1: { at: SIDEBAR_AT, threads: [] } } }],
   ["treeSetup", { treeSetup: { srv: { at: SIDEBAR_AT } } }],
+] as const;
+// A structural patch travels alone (rule 1), so these two are checked beside an ordinary edit
+// only in an initialize, which never carries the tree to the store anyway.
+const STRUCTURAL_OWNER_ONLY_WRITES = [
   ["createIfAbsent", { createIfAbsent: { srv: SIDEBAR_SETUP } }],
   ["restoreFolders", { restoreFolders: ["f1"] }],
 ] as const;
-const ANYONES_SIDEBAR_WRITE = {
-  projectOrder: ["a"],
-  treeFolders: { f1: { id: "f1", name: "Site", parentId: null, createdAt: SIDEBAR_AT } },
-};
+const ANYONES_SIDEBAR_WRITE = { projectOrder: ["a"], treeCollapsed: { f1: true } };
 const SIDEBAR_CHANGE_KINDS = ["patch", "initialize"] as const;
+const HOST_ONLY_SIDEBAR_WRITES = {
+  folderForward: { "p:site": null },
+  appliedEdits: ["forged-edit"],
+};
 
-/** Sends one owner-only key, with an ordinary edit and the Host-only keys beside it, and returns what reached the store. */
+/** Sends a change with the Host-only keys beside it, and returns what reached the store. */
 async function sendSidebarChange(
   sender: Pick<SessionForTestOptions, "clientType" | "principalId">,
   kind: (typeof SIDEBAR_CHANGE_KINDS)[number],
-  ownerOnly: object,
+  body: object,
 ) {
   const change = vi.fn(async () => ({ revision: 1, state: null }));
-  const session = createSessionForTest({ ...sender, sidebarState: { change } });
-  const sent = {
-    ...ANYONES_SIDEBAR_WRITE,
-    ...ownerOnly,
-    folderForward: { "p:site": null },
-    appliedEdits: ["forged-edit"],
-  };
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({ ...sender, messages, sidebarState: { change } });
+  const sent = { ...body, ...HOST_ONLY_SIDEBAR_WRITES };
   await session.handleMessage({
     type: "sidebar.state.change.request",
     requestId: "owner-only",
     change: kind === "patch" ? { type: kind, patch: sent } : { type: kind, state: sent },
   } as SessionInboundMessage);
-  return change;
+  return Object.assign(change, { messages });
 }
 
 function sidebarChangeOf(kind: (typeof SIDEBAR_CHANGE_KINDS)[number], body: object) {
   return kind === "patch" ? { type: kind, patch: body } : { type: kind, state: body };
 }
 
-const SIDEBAR_KEY_CASES = OWNER_ONLY_SIDEBAR_WRITES.flatMap(([key, write]) =>
-  SIDEBAR_CHANGE_KINDS.map((kind) => [key, kind, write] as const),
-);
+const SIDEBAR_KEY_CASES = [
+  ...ORDINARY_OWNER_ONLY_WRITES.flatMap(([key, write]) =>
+    SIDEBAR_CHANGE_KINDS.map((kind) => [key, kind, write] as const),
+  ),
+  ...STRUCTURAL_OWNER_ONLY_WRITES.map(([key, write]) => [key, "initialize", write] as const),
+];
+const NON_OWNER_SIDEBAR_WRITERS = [
+  ["the command line", "cli", "owner"],
+  ["a plugin session", "browser", null],
+] as const;
 
 test.each(SIDEBAR_KEY_CASES)(
   "F12: the owner's app sends %s in a %s and it is kept, without the Host-only keys (F15)",
   async (_key, kind, write) => {
-    const change = await sendSidebarChange(
-      { clientType: "browser", principalId: "owner" },
-      kind,
-      write,
-    );
+    const change = await sendSidebarChange({ clientType: "browser", principalId: "owner" }, kind, {
+      ...ANYONES_SIDEBAR_WRITE,
+      ...write,
+    });
     expect(change).toHaveBeenCalledExactlyOnceWith(
       sidebarChangeOf(kind, { ...ANYONES_SIDEBAR_WRITE, ...write }),
     );
@@ -7751,12 +7759,7 @@ test.each(SIDEBAR_KEY_CASES)(
 );
 
 test.each(
-  (
-    [
-      ["the command line", "cli", "owner"],
-      ["a plugin session", "browser", null],
-    ] as const
-  ).flatMap(([writer, clientType, principalId]) =>
+  NON_OWNER_SIDEBAR_WRITERS.flatMap(([writer, clientType, principalId]) =>
     SIDEBAR_KEY_CASES.map(
       ([key, kind, write]) => [writer, key, kind, clientType, principalId, write] as const,
     ),
@@ -7764,7 +7767,10 @@ test.each(
 )(
   "F12: %s sends %s in a %s and only the rest of the change applies",
   async (_writer, _key, kind, clientType, principalId, write) => {
-    const change = await sendSidebarChange({ clientType, principalId }, kind, write);
+    const change = await sendSidebarChange({ clientType, principalId }, kind, {
+      ...ANYONES_SIDEBAR_WRITE,
+      ...write,
+    });
     expect(change).toHaveBeenCalledExactlyOnceWith(sidebarChangeOf(kind, ANYONES_SIDEBAR_WRITE));
   },
 );
@@ -7775,40 +7781,92 @@ test.each(SIDEBAR_KEY_CASES)(
     const change = await sendSidebarChange(
       { clientType: "browser", principalId: "service:svc_1" },
       kind,
-      write,
+      { ...ANYONES_SIDEBAR_WRITE, ...write },
     );
     expect(change).not.toHaveBeenCalled();
   },
 );
 
-// A structural patch that loses its structural keys to the owner check loses its position hint
-// too, so the hint can never act as an arrangement of saved order.
-test.each([
-  ["a set-up", { createIfAbsent: { srv: SIDEBAR_SETUP } }, {}],
+// Structural patches are judged as the client sent them. An owner-only kind (set-up, restore)
+// from anyone else is dropped whole, with its position hint and what it carried, so it can never
+// turn into a different kind, a refusal, or an arrangement. A create loses only its records at
+// derived ids (F17), and goes whole when none is left.
+const HINT = { treeOrder: { root: ["thread:srv:t1", "folder:p:site", "folder:f1"] } };
+const STRUCTURAL_SIDEBAR_WRITES = [
+  ["a set-up", { editId: "e1", createIfAbsent: { srv: SIDEBAR_SETUP }, ...HINT }, {}],
   [
-    "a folder record at a derived id (F17)",
-    { treeFolders: { "p:site": SIDEBAR_SETUP.treeFolders["p:site"] } },
-    { treeFolders: {} },
+    "a restore with what it carried",
+    {
+      editId: "e2",
+      treeFolders: { f1: SITE_FOLDER },
+      restoreFolders: ["f1"],
+      treePinned: { f1: true },
+      ...HINT,
+    },
+    {},
   ],
+  [
+    "a create at a derived id only (F17)",
+    { editId: "e3", treeFolders: { "p:site": SIDEBAR_SETUP.treeFolders["p:site"] }, ...HINT },
+    {},
+  ],
+  [
+    "a create at a derived and an ordinary id (F17)",
+    {
+      editId: "e4",
+      treeFolders: { "p:site": SIDEBAR_SETUP.treeFolders["p:site"], f1: SITE_FOLDER },
+      ...HINT,
+    },
+    { editId: "e4", treeFolders: { f1: SITE_FOLDER }, ...HINT },
+  ],
+] as const;
+
+test.each(STRUCTURAL_SIDEBAR_WRITES)(
+  "F12: the owner's app sends %s and it reaches the store as sent",
+  async (_name, sent) => {
+    const change = await sendSidebarChange(
+      { clientType: "browser", principalId: "owner" },
+      "patch",
+      sent,
+    );
+    expect(change).toHaveBeenCalledExactlyOnceWith({ type: "patch", patch: sent });
+  },
+);
+
+test.each(
+  NON_OWNER_SIDEBAR_WRITERS.flatMap(([writer, clientType, principalId]) =>
+    STRUCTURAL_SIDEBAR_WRITES.map(
+      ([name, sent, left]) => [writer, name, clientType, principalId, sent, left] as const,
+    ),
+  ),
+)(
+  "F12: %s sends %s and no other kind of edit is left",
+  async (_writer, _name, clientType, principalId, sent, left) => {
+    const change = await sendSidebarChange({ clientType, principalId }, "patch", sent);
+    expect(change).toHaveBeenCalledExactlyOnceWith({ type: "patch", patch: left });
+    expect(change.messages.filter((message) => message.type === "rpc_error")).toEqual([]);
+  },
+);
+
+test.each([
+  ["the owner's app", "browser", "owner"],
+  ["the command line", "cli", "owner"],
 ] as const)(
-  "F12: the command line sends %s with a position hint, and the hint goes with it",
-  async (_name, structural, left) => {
-    const change = vi.fn(async () => ({ revision: 1, state: null }));
-    const session = createSessionForTest({
-      clientType: "cli",
-      principalId: "owner",
-      sidebarState: { change },
+  "a mixed structural patch from %s is refused whole before the store, with the typed code",
+  async (_writer, clientType, principalId) => {
+    const change = await sendSidebarChange({ clientType, principalId }, "patch", {
+      editId: "e5",
+      restoreFolders: ["f1"],
+      treeFolders: { f1: SITE_FOLDER },
+      projectOrder: ["a"],
     });
-    const hint = { treeOrder: { root: ["folder:p:site", "thread:srv:t1"] } };
-    await session.handleMessage({
-      type: "sidebar.state.change.request",
-      requestId: "hint",
-      change: { type: "patch", patch: { editId: "e1", ...structural, ...hint } },
-    } as SessionInboundMessage);
-    expect(change).toHaveBeenCalledExactlyOnceWith({
-      type: "patch",
-      patch: { editId: "e1", ...left },
-    });
+    expect(change).not.toHaveBeenCalled();
+    expect(change.messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ code: SIDEBAR_STRUCTURAL_PATCH_REFUSED }),
+      }),
+    );
   },
 );
 
@@ -7842,10 +7900,11 @@ test("a structural sidebar patch the Host refuses whole answers with its typed r
   );
 });
 
-// Row F17: a whole folder record at an id the set-up derives from a workspace or a project.
+// Row F17: a whole folder record at an id the set-up derives from a workspace or a project,
+// here in an initialize; the create rows above cover a patch.
 const DERIVED_FOLDER_WRITE = {
   treeFolders: {
-    ...ANYONES_SIDEBAR_WRITE.treeFolders,
+    f1: SITE_FOLDER,
     "p:site": { id: "p:site", name: "Planted", parentId: null, createdAt: SIDEBAR_AT },
     "s:srv:w1": { id: "s:srv:w1", name: "Planted", parentId: null, createdAt: SIDEBAR_AT },
     gone: null,
@@ -7853,37 +7912,28 @@ const DERIVED_FOLDER_WRITE = {
   treeFolderEdits: { "p:site": { name: "Renamed" } },
 };
 
-test.each(SIDEBAR_CHANGE_KINDS)(
-  "F17: the owner's app writes folder records at derived ids in a %s and they are kept",
-  async (kind) => {
-    const change = await sendSidebarChange(
-      { clientType: "browser", principalId: "owner" },
-      kind,
-      DERIVED_FOLDER_WRITE,
-    );
-    expect(change).toHaveBeenCalledExactlyOnceWith(
-      sidebarChangeOf(kind, { ...ANYONES_SIDEBAR_WRITE, ...DERIVED_FOLDER_WRITE }),
-    );
-  },
-);
+test("F17: the owner's app writes folder records at derived ids in an initialize and they are kept", async () => {
+  const change = await sendSidebarChange(
+    { clientType: "browser", principalId: "owner" },
+    "initialize",
+    { ...ANYONES_SIDEBAR_WRITE, ...DERIVED_FOLDER_WRITE },
+  );
+  expect(change).toHaveBeenCalledExactlyOnceWith(
+    sidebarChangeOf("initialize", { ...ANYONES_SIDEBAR_WRITE, ...DERIVED_FOLDER_WRITE }),
+  );
+});
 
-test.each(
-  (
-    [
-      ["the command line", "cli", "owner"],
-      ["a plugin session", "browser", null],
-    ] as const
-  ).flatMap(([writer, clientType, principalId]) =>
-    SIDEBAR_CHANGE_KINDS.map((kind) => [writer, kind, clientType, principalId] as const),
-  ),
-)(
-  "F17: %s writes folder records at derived ids in a %s and only those records are dropped",
-  async (_writer, kind, clientType, principalId) => {
-    const change = await sendSidebarChange({ clientType, principalId }, kind, DERIVED_FOLDER_WRITE);
+test.each(NON_OWNER_SIDEBAR_WRITERS)(
+  "F17: %s writes folder records at derived ids in an initialize and only those records are dropped",
+  async (_writer, clientType, principalId) => {
+    const change = await sendSidebarChange({ clientType, principalId }, "initialize", {
+      ...ANYONES_SIDEBAR_WRITE,
+      ...DERIVED_FOLDER_WRITE,
+    });
     expect(change).toHaveBeenCalledExactlyOnceWith(
-      sidebarChangeOf(kind, {
+      sidebarChangeOf("initialize", {
         ...ANYONES_SIDEBAR_WRITE,
-        treeFolders: { ...ANYONES_SIDEBAR_WRITE.treeFolders, gone: null },
+        treeFolders: { f1: SITE_FOLDER, gone: null },
         treeFolderEdits: DERIVED_FOLDER_WRITE.treeFolderEdits,
       }),
     );
