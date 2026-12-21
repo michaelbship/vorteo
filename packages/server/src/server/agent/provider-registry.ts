@@ -598,6 +598,10 @@ function forwardPromptFits(inner: AgentSession): AgentSession["assertPromptFits"
   return inner.assertPromptFits?.bind(inner);
 }
 
+function forwardSkillRefresh(inner: AgentSession): AgentSession["refreshSkills"] {
+  return inner.refreshSkills?.bind(inner);
+}
+
 // Every session member must cross this boundary, including optional capabilities.
 type ForwardedAgentSession = { [K in keyof Required<AgentSession>]: AgentSession[K] };
 
@@ -659,6 +663,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     revertConversation: inner.revertConversation?.bind(inner),
     revertFiles: inner.revertFiles?.bind(inner),
     revertBoth: inner.revertBoth?.bind(inner),
+    refreshSkills: forwardSkillRefresh(inner),
     tryHandleOutOfBand: inner.tryHandleOutOfBand?.bind(inner),
   } satisfies ForwardedAgentSession;
 }

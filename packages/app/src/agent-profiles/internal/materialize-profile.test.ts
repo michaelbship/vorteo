@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import {
   materializeAgentProfile,
+  profilePickerAccounts,
   reconcileMaterializedProfileMode,
   toAgentConfigApply,
 } from "./materialize-profile";
@@ -15,7 +16,35 @@ function profile(overrides: Partial<AgentProfile> = {}): AgentProfile {
   };
 }
 
+it("offers a later model line when the routed profile has no primary-family account", () => {
+  const input = {
+    profile: profile({
+      id: "shared-profile/any/review",
+      models: [
+        { provider: "claude", model: "opus" },
+        { provider: "codex", model: "astra" },
+      ],
+    }),
+    providers: { "codex-work": { extends: "codex" } },
+  };
+  expect(
+    profilePickerAccounts({ ...input, available: ["codex-work"], useAccountOrder: true }),
+  ).toEqual(["codex-work"]);
+  expect(
+    profilePickerAccounts({ ...input, available: ["codex-work", "claude"], useAccountOrder: true }),
+  ).toEqual(["claude"]);
+  expect(profilePickerAccounts({ ...input, available: ["codex-work"] })).toEqual([]);
+});
+
 describe("materializeAgentProfile", () => {
+  it("refuses a restricted draft before an older Host fallback removes its profile id", () => {
+    const olderHost = { supportsLaunch: false, supportsNodeAccess: false };
+    const restricted = profile({ nodeAccess: { mode: "selected", includeMainHost: true } });
+
+    expect(() => materializeAgentProfile(restricted, olderHost)).toThrow();
+    expect(materializeAgentProfile(profile(), olderHost)).not.toHaveProperty("profileId");
+  });
+
   it("resolves every field a full profile names", () => {
     expect(
       materializeAgentProfile(

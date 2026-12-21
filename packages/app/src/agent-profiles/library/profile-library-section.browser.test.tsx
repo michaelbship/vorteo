@@ -26,9 +26,6 @@ vi.mock("expo-router", () => ({
   usePathname: () => "/settings/profiles",
   useLocalSearchParams: () => ({}),
 }));
-// The reused per-profile page and the per-provider fallback are driven in
-// profile-library-details.browser.test.tsx; this walkthrough opens neither, so plain stand-ins.
-vi.mock("../settings/agent-profile-page", () => ({ AgentProfilePage: () => null }));
 vi.mock("../settings/agent-profiles-section", () => ({ AgentProfilesSection: () => null }));
 vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({
@@ -223,11 +220,11 @@ test("wide: one list, a multi-model profile's models, save, default and a confli
   fake.saves = 0;
   await mount(1280, 900);
   await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
-  await expect.element(page.getByText("Multi-model profile")).toBeVisible();
   await page.screenshot({ path: `${CAPTURES}-1-wide-planner.png` });
 
   // Astra first, then save: the stored list changes and older readers' fields follow.
-  await page.getByTestId("profile-model-1").getByRole("button", { name: "Move up" }).click();
+  await page.getByTestId("profile-model-1-move").click();
+  await page.getByTestId("profile-model-1-up").click();
   await page.screenshot({ path: `${CAPTURES}-2-reordered.png` });
   await page.getByTestId("profile-library-save").click();
   await expect.poll(() => fake.saves).toBe(1);
@@ -239,9 +236,11 @@ test("wide: one list, a multi-model profile's models, save, default and a confli
   ]);
   expect(planner.model).toBe("astra");
 
-  // Copy a model from another profile.
+  // Add a gateway model to the draft.
   await page.getByTestId("profile-library-add-model").click();
-  await page.getByTestId("profile-library-add-copy:shared-profile/codex/fast-worker").click();
+  await page.getByTestId("flow-provider-gateway-account-studio").click();
+  await page.getByTestId("flow-model-fable-5.2").click();
+  await page.getByTestId("flow-model-done").click();
   await expect.element(page.getByTestId("profile-model-3")).toBeVisible();
   await page.screenshot({ path: `${CAPTURES}-3-copied-model.png` });
 
@@ -256,9 +255,7 @@ test("wide: one list, a multi-model profile's models, save, default and a confli
     fake.revision += 1;
   });
   await page.getByTestId("profile-library-save").click();
-  await expect
-    .element(page.getByTestId("profile-library-message"))
-    .toHaveTextContent(/changed elsewhere/i);
+  await expect.element(page.getByRole("alert")).toHaveTextContent(/changed elsewhere/i);
   expect(profileModels(stored().profiles[0]!)).toHaveLength(3);
   await expect.element(page.getByTestId("profile-model-3")).toBeVisible();
   await page.screenshot({ path: `${CAPTURES}-4-changed-elsewhere.png` });
@@ -274,7 +271,7 @@ test("wide: one list, a multi-model profile's models, save, default and a confli
     "astra",
     "fable-5.2",
     "neon",
-    "astra",
+    "fable-5.2",
   ]);
   expect(merged.profiles.find((p) => p.id === "shared-profile/codex/fast-worker")?.name).toBe(
     "Fast worker (renamed elsewhere)",
@@ -286,10 +283,11 @@ test("wide: one list, a multi-model profile's models, save, default and a confli
   // The coordinator marked the profile as the default; the open editor does not count that as a
   // change made elsewhere, and the next edit saves.
   expect(page.getByTestId("profile-library-load-latest").query()).toBeNull();
-  await page.getByTestId("profile-model-1").getByRole("button", { name: "Move up" }).click();
+  await page.getByTestId("profile-model-1-move").click();
+  await page.getByTestId("profile-model-1-up").click();
   await page.getByTestId("profile-library-save").click();
   await expect.poll(() => fake.saves).toBe(4);
-  expect(page.getByTestId("profile-library-message").query()).toBeNull();
+  expect(page.getByRole("alert").query()).toBeNull();
 });
 
 test("phone: the list first, then one profile", async () => {
@@ -311,18 +309,16 @@ test("a new Claude model names the provider type, so the account order decides t
   await page.getByTestId("profile-library-row-shared-profile/codex/fast-worker").click();
   await page.getByTestId("profile-library-add-model").click();
   // One choice for every Claude account, and the gateway by its own name.
-  await expect.element(page.getByTestId("profile-library-add-provider:claude")).toBeVisible();
-  await expect
-    .element(page.getByTestId("profile-library-add-provider:gateway-account-studio"))
-    .toBeVisible();
-  await expect
-    .element(page.getByTestId("profile-library-add-provider:claude-work"))
-    .not.toBeInTheDocument();
-  await page.getByTestId("profile-library-add-provider:claude").click();
+  await expect.element(page.getByTestId("flow-provider-claude")).toBeVisible();
+  await expect.element(page.getByTestId("flow-provider-gateway-account-studio")).toBeVisible();
+  await expect.element(page.getByTestId("flow-provider-claude-work")).not.toBeInTheDocument();
+  await page.getByTestId("flow-provider-claude").click();
+  await page.getByTestId("flow-model-fable-5.2").click();
+  await page.getByTestId("flow-model-done").click();
   await page.getByTestId("profile-library-save").click();
   await expect.poll(() => fake.saves).toBe(1);
   const worker = stored().profiles.find((p) => p.id === "shared-profile/codex/fast-worker")!;
-  expect(profileModels(worker).at(-1)).toEqual({ provider: "claude" });
+  expect(profileModels(worker).at(-1)).toEqual({ provider: "claude", model: "fable-5.2" });
   await page.screenshot({ path: `${CAPTURES}-8-new-claude-model.png` });
 });
 
@@ -368,30 +364,32 @@ async function mountTwo(width: number, height: number) {
 async function sameProfileEditedTwice(label: string) {
   const tabA = page.getByTestId("tab-a");
   const tabB = page.getByTestId("tab-b");
-  // Tab B moves Astra first on Planner and saves.
-  await tabB.getByTestId("profile-model-1").getByRole("button", { name: "Move up" }).click();
+  // Tab A has a local edit when Tab B saves a different ordering.
+  await tabA.getByTestId("profile-model-2-move").click();
+  await tabA.getByTestId("profile-model-2-up").click();
+  await tabB.getByTestId("profile-model-1-move").click();
+  await tabB.getByTestId("profile-model-1-up").click();
   await tabB.getByTestId("profile-library-save").click();
   await expect.poll(() => fake.saves).toBe(1);
   const savedByB = structuredClone(stored().profiles[0]!);
   expect(profileModels(savedByB)[0]?.model).toBe("astra");
-  // Tab A sees no edit of its own: nothing to save, but it knows Planner changed elsewhere.
   await expect.element(tabA.getByTestId("profile-library-save")).toBeDisabled();
   await expect.element(tabA.getByTestId("profile-library-load-latest")).toBeVisible();
-  // Tab A edits its stale copy and tries to save: refused, nothing written.
-  await tabA.getByTestId("profile-model-2").getByRole("button", { name: "Move up" }).click();
-  await tabA.getByTestId("profile-library-save").click();
-  await expect
-    .element(tabA.getByTestId("profile-library-message"))
-    .toHaveTextContent(/changed elsewhere since you opened it/i);
-  expect(fake.saves).toBe(1);
-  expect(stored().profiles[0]).toEqual(savedByB);
   // Wide: both tabs side by side. Phone: tab A alone, the refused editor as a phone shows it.
   const picture = { path: `${CAPTURES}-${label}-changed-elsewhere.png` };
   await (label.endsWith("phone") ? tabA.screenshot(picture) : page.screenshot(picture));
   // Tab A loads the latest version and makes its change again on top: both changes survive.
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal("confirm", confirm);
   await tabA.getByTestId("profile-library-load-latest").click();
+  expect(confirm).toHaveBeenCalledTimes(1);
+  await expect.element(tabA.getByTestId("profile-library-load-latest")).toBeVisible();
+  expect(stored().profiles[0]).toEqual(savedByB);
+  await tabA.getByTestId("profile-library-load-latest").click();
+  await expect.element(tabA.getByTestId("profile-library-load-latest")).not.toBeInTheDocument();
   await expect.element(tabA.getByTestId("profile-library-save")).toBeDisabled();
-  await tabA.getByTestId("profile-model-2").getByRole("button", { name: "Move up" }).click();
+  await tabA.getByTestId("profile-model-2-move").click();
+  await tabA.getByTestId("profile-model-2-up").click();
   await tabA.getByTestId("profile-library-save").click();
   await expect.poll(() => fake.saves).toBe(2);
   expect(profileModels(stored().profiles[0]!).map((entry) => entry.model)).toEqual([

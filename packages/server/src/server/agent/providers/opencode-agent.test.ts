@@ -2747,6 +2747,26 @@ describe("OpenCode adapter startTurn error handling", () => {
       } finally {
         await session.close();
       }
+      // A profile with delegation off also denies OpenCode's own helper agents, last so it wins.
+      runtime.enqueueClient(openCode);
+      const solo = await client.createSession({
+        provider: "opencode",
+        cwd,
+        providerOptions: { permission: { task: "allow" } },
+        profileLaunch: { profile: { id: "solo", name: "Solo", provider: "opencode" }, workers: [] },
+      });
+      try {
+        const created = openCode.calls.sessionCreate[1] as {
+          permission?: Array<{ permission: string; pattern: string; action: string }>;
+        };
+        expect(created.permission?.at(-1)).toEqual({
+          permission: "task",
+          pattern: "*",
+          action: "deny",
+        });
+      } finally {
+        await solo.close();
+      }
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

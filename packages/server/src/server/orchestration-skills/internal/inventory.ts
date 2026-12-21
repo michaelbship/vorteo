@@ -94,14 +94,24 @@ export function skillMetadata(bytes: Buffer) {
  * `codexHome` is the CODEX_HOME the session runs with. Codex lists personal, system and plugin
  * skills from that folder, so an account session must be inventoried from its own home: the
  * daemon user's ~/.codex is rewritten by whichever Codex build last ran there.
+ *
+ * `antigravityHome` is the HOME an Antigravity session runs with; Antigravity reads shared skills
+ * from `<HOME>/.agents/skills` and bundled provider skills from
+ * `<HOME>/.gemini/antigravity-cli/builtin/skills`.
  */
 export async function skillRoots(
   home: string,
   cwd?: string,
   codexHome = path.join(home, ".codex"),
+  antigravityHome = home,
 ): Promise<SkillRoot[]> {
   const roots: SkillRoot[] = [
-    { path: path.join(home, ".agents/skills"), owner: "personal", providers: ["codex"], depth: 2 },
+    {
+      path: path.join(home, ".agents/skills"),
+      owner: "personal",
+      providers: ["codex", "antigravity"],
+      depth: 2,
+    },
     { path: path.join(home, ".claude/skills"), owner: "personal", providers: ["claude"], depth: 2 },
     { path: path.join(codexHome, "skills"), owner: "personal", providers: ["codex"], depth: 2 },
     {
@@ -115,6 +125,12 @@ export async function skillRoots(
       owner: "plugin",
       providers: ["claude"],
       depth: 7,
+    },
+    {
+      path: path.join(antigravityHome, ".gemini/antigravity-cli/builtin/skills"),
+      owner: "provider",
+      providers: ["antigravity"],
+      depth: 2,
     },
     {
       path: path.join(home, ".local/share/vorteo-host/skills"),
@@ -132,7 +148,7 @@ export async function skillRoots(
         roots.push({
           path: path.join(current, `.${provider}/skills`),
           owner: "project",
-          providers: [provider === "agents" ? "codex" : provider],
+          providers: provider === "agents" ? ["codex", "antigravity"] : [provider],
           depth: 2,
         });
       }
@@ -288,15 +304,36 @@ export async function inventorySkills(
     cwd?: string;
     claudeConfigDir?: string;
     codexHome?: string;
+    antigravityHome?: string;
     provider?: string;
     cache?: SkillInventoryCache;
   } = {},
 ): Promise<SkillInventory> {
   const home = options.home ?? os.homedir();
-  const roots = await skillRoots(home, options.cwd, options.codexHome);
+  const roots = await skillRoots(home, options.cwd, options.codexHome, options.antigravityHome);
   if (options.claudeConfigDir)
     for (const root of claudeConfigRoots(options.claudeConfigDir))
       if (!roots.some((existing) => existing.path === root.path)) roots.push(root);
+  let accountAntigravityAgentsRoot: string | null = null;
+  if (options.antigravityHome) {
+    const accountAgents = path.join(path.resolve(options.antigravityHome), ".agents/skills");
+    const daemonAgents = path.join(home, ".agents/skills");
+    const [accountReal, daemonReal] = await Promise.all([
+      fs.realpath(accountAgents).catch(() => null),
+      fs.realpath(daemonAgents).catch(() => null),
+    ]);
+    const sameDirectory =
+      accountAgents === daemonAgents || (accountReal !== null && accountReal === daemonReal);
+    if (!sameDirectory && !roots.some((existing) => existing.path === accountAgents)) {
+      accountAntigravityAgentsRoot = accountAgents;
+      roots.push({
+        path: accountAgents,
+        owner: "personal",
+        providers: ["antigravity"],
+        depth: 2,
+      });
+    }
+  }
   const inventory: SkillInventory = {
     observedAt: new Date().toISOString(),
     skills: [],
@@ -329,6 +366,20 @@ export async function inventorySkills(
       const skill = options.cache
         ? await options.cache.inspect(directory, root)
         : await inspectSkill(directory, root);
+      // Avoid double-listing daemon skills symlinked from `~/.agents/skills` into an isolated
+      // Antigravity account's real `.agents/skills` directory.
+      if (
+        accountAntigravityAgentsRoot !== null &&
+        root.path === accountAntigravityAgentsRoot &&
+        skill.resolvedPath !== null &&
+        inventory.skills.some(
+          (existing) =>
+            existing.resolvedPath === skill.resolvedPath &&
+            existing.providers.includes("antigravity"),
+        )
+      ) {
+        return;
+      }
       inventory.skills.push(skill);
       return;
     }

@@ -1,0 +1,7 @@
+### Fixes
+
+- Fixed stored-thread profile switch and update ordering, ran switch access-ceiling admission before launch skill-catalog probing, allowed v2 shared profiles to remove the last model of their legacy ID provider, blocked unattended modes on unverifiable providers under narrower permission levels, fixed relative symlink resolution in skill link cleanup, and tightened Codex chat-only feature denials against Codex 0.179.0.
+
+## Maintenance review
+
+Wave 2 (`mega/profiles`, PR #1122, including unified composer selector and deferring private skills repository groundwork) unstacked onto Wave 1 without Theme PR #1115. Replaces `registry.get` with `readQueuedStoredRecord` in `profileSwitchCeilingRefusal` and `applyProfileUpdateToStoredThread`, admits target profile switch access ceilings before `captureLaunchPolicy` can spawn a draft skill-catalog session on the target provider, removes the stale provider lock in `removeModelBlocker`, rejects known unattended mode IDs for unverifiable providers under non-`full-access` permission levels when `offeredModes` is omitted, resolves symlink targets relative to `path.dirname(link)` in `account-links.ts` and `plugins/antigravity-provider/server/accounts.ts`, and adds five `stable: true` Codex 0.179.0 tool/browser/memory flags (`image_generation`, `sleep_tool`, `browser_annotation_api`, `unified_exec_tty`, `external_agent_memory_import`) verified against real `codex-cli 0.179.0`.

@@ -107,6 +107,7 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
       .optional(),
     nodePolicy: z.object({ independent: z.boolean(), shareWithWorkers: z.boolean() }).optional(),
+    nodeSelectionAtCreate: z.literal(true).optional(),
     attachedNodeIds: z.array(z.string().min(1)).optional(),
     attachedNodeFingerprints: z.record(z.string(), z.string().min(1)).optional(),
     primaryNodeId: z.string().min(1).optional(),
@@ -249,6 +250,7 @@ export type SerializableAgentConfig = Pick<
   | "factoryReviewHead"
   | "factoryCodexBoundary"
   | "nodePolicy"
+  | "nodeSelectionAtCreate"
   | "attachedNodeIds"
   | "attachedNodeFingerprints"
   | "primaryNodeId"
@@ -290,7 +292,11 @@ export class AgentStorage {
   private loadPromise: Promise<StoredAgentRecord[]> | null = null;
   private logger: Logger;
 
-  constructor(baseDir: string, logger: Logger) {
+  constructor(
+    baseDir: string,
+    logger: Logger,
+    private readonly writeRecordFile: typeof writeFileAtomic = writeFileAtomic,
+  ) {
     this.baseDir = baseDir;
     this.logger = logger.child({ module: "agent", component: "agent-storage" });
     this.switchHistory = new SwitchHistoryStore({
@@ -314,6 +320,16 @@ export class AgentStorage {
   async get(agentId: string): Promise<StoredAgentRecord | null> {
     await this.load();
     return this.getLoadedRecord(agentId);
+  }
+
+  /** Read a snapshot after operations already queued for this thread. */
+  async readQueued(agentId: string): Promise<StoredAgentRecord | null> {
+    await this.load();
+    return this.enqueueAgentOperation(agentId, () => {
+      if (this.deleting.has(agentId)) return null;
+      const record = this.getLoadedRecord(agentId);
+      return record ? structuredClone(record) : null;
+    });
   }
 
   // Synchronous admission must consult the initialized store without yielding
@@ -1218,33 +1234,37 @@ export class AgentStorage {
     );
   }
 
+  private enqueueAgentOperation<T>(agentId: string, run: () => T | Promise<T>): Promise<T> {
+    const previous = this.pendingWrites.get(agentId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(run);
+    // The operation's caller receives its error. The queue stays available to later operations.
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    const tracked = tail.finally(() => {
+      if (this.pendingWrites.get(agentId) === tracked) {
+        this.pendingWrites.delete(agentId);
+      }
+    });
+    this.pendingWrites.set(agentId, tracked);
+    return next;
+  }
+
   private queueRecordMutation(
     agentId: string,
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
     options: RecordMutationOptions = {},
   ): Promise<void> {
-    const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
-    const next = prev.then(async () => {
-      if (this.deleting.has(agentId)) {
-        return undefined;
-      }
+    return this.enqueueAgentOperation(agentId, async () => {
+      if (this.deleting.has(agentId)) return;
 
       const existing = this.cache.get(agentId) ?? null;
       const record = mutate(existing);
-      if (!record) return undefined;
+      if (!record) return;
       completeRecordWrite({ record, existing, options });
       await this.writeRecord(record);
-      return undefined;
     });
-
-    const tracked = next.finally(() => {
-      if (this.pendingWrites.get(agentId) === tracked) {
-        this.pendingWrites.delete(agentId);
-      }
-    });
-
-    this.pendingWrites.set(agentId, tracked);
-    return tracked;
   }
 
   /**
@@ -1269,7 +1289,7 @@ export class AgentStorage {
     const writeMainRecord = (value: object): Promise<void> => {
       const text = JSON.stringify(value, null, 2);
       digest = storedRecordDigest(withoutJournal);
-      return writeFileAtomic(nextPath, text);
+      return this.writeRecordFile(nextPath, text);
     };
     if (this.unavailableJournals.has(agentId)) {
       // Migration is blocked; keep the inline journal exactly as it was loaded.

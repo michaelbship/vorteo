@@ -3063,6 +3063,9 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   agentId: z.string(),
   provider: z.string(),
   profileId: z.string().optional(),
+  // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+  routeProfile: z.boolean().optional(),
+  accountChosenByOwner: z.boolean().optional(),
   model: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   reason: z.enum(["manual", "quota"]).optional(),
@@ -3128,6 +3131,60 @@ export const AgentProfileSwitchResponseMessageSchema = z.object({
   type: z.literal("agent.profile.switch.response"),
   payload: AgentActionResponsePayloadSchema.extend({
     result: AgentProfileSwitchResultSchema.optional(),
+  }),
+});
+
+/**
+ * Inspects or applies updated saved-profile lossless rules (custom instructions, skill selections,
+ * helper caps, quota reserve, and default effort/permissions for the thread's current model) to
+ * one or more existing threads on their next message without popups, model swaps, or losing
+ * conversation history. Node access changes always require recreating the thread and are reported
+ * honestly via `nodeAccessRequiresRecreate`. Gated on `server_info.features.agentProfileApplyUpdates`.
+ */
+export const AgentProfileApplyUpdatesRequestMessageSchema = z.object({
+  type: z.literal("agent.profile.apply_updates.request"),
+  profileId: z.string().optional(),
+  agentIds: z.array(z.string()).optional(),
+  dryRun: z.boolean().optional(),
+  applyInstructions: z.boolean().optional(),
+  applySkills: z.boolean().optional(),
+  applyHelperCaps: z.boolean().optional(),
+  applyQuotaReserve: z.boolean().optional(),
+  applyEffortAndPermissions: z.boolean().optional(),
+  requestId: z.string(),
+});
+
+export const AgentProfileThreadSkillChangeSchema = z.object({
+  change: z.enum(["added", "updated", "removed"]),
+  name: z.string(),
+  version: z.string(),
+});
+export type AgentProfileThreadSkillChange = z.infer<typeof AgentProfileThreadSkillChangeSchema>;
+
+export const AgentProfileThreadUpdateItemSchema = z.object({
+  agentId: z.string(),
+  profileId: z.string(),
+  outcome: z.enum(["updated", "up-to-date", "would-update", "skipped", "error"]),
+  instructionsChanged: z.boolean(),
+  skillsChanged: z.boolean(),
+  skillChanges: z.array(AgentProfileThreadSkillChangeSchema),
+  helperCapsChanged: z.boolean().optional(),
+  quotaReserveChanged: z.boolean().optional(),
+  effortAndPermissionsChanged: z.boolean().optional(),
+  nodeAccessRequiresRecreate: z.boolean(),
+  /** The change is saved but a busy or still-running session only takes it after it restarts. */
+  appliesAfterRestart: z.boolean().optional(),
+  error: z.string().optional(),
+});
+export type AgentProfileThreadUpdateItem = z.infer<typeof AgentProfileThreadUpdateItemSchema>;
+
+export const AgentProfileApplyUpdatesResponseMessageSchema = z.object({
+  type: z.literal("agent.profile.apply_updates.response"),
+  payload: z.object({
+    requestId: z.string(),
+    dryRun: z.boolean(),
+    items: z.array(AgentProfileThreadUpdateItemSchema),
+    error: z.string().nullable().optional(),
   }),
 });
 
@@ -4659,6 +4716,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureRequestMessageSchema,
   AgentConfigApplyRequestMessageSchema,
   AgentProfileSwitchRequestMessageSchema,
+  AgentProfileApplyUpdatesRequestMessageSchema,
   AgentDetachRequestMessageSchema,
   AgentNativeSessionContinueInCopyRequestMessageSchema,
   AgentMoveRequestMessageSchema,
@@ -4986,6 +5044,8 @@ export const ServerInfoStatusPayloadSchema = z
         scheduleConfigurationRevision: z.boolean().optional(),
         // COMPAT(scheduleQuotaPolicy): added in v0.7.2; retain while policy-unaware hosts are supported.
         scheduleQuotaPolicy: z.boolean().optional(),
+        // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+        scheduleProfileId: z.boolean().optional(),
         estimatedHourlyQuota: z.boolean().optional(),
         prepaidQuotaAuthorization: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
@@ -4996,6 +5056,9 @@ export const ServerInfoStatusPayloadSchema = z
         executionNodesLiveAttach: z.boolean().optional(),
         // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
         workerNodeSharing: z.boolean().optional(),
+        // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
+        // The daemon applies a profile's optional `nodeAccess` (chat-only, or a starting Node selection) to new threads.
+        agentProfileNodeAccess: z.boolean().optional(),
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Per-session indicator of whether this socket may mutate a running thread's nodes.
         executionNodesLiveAttachAllowed: z.boolean().optional(),
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Distinguishes passwordless daemons from ineligible sessions when live attach is disallowed.
@@ -5450,6 +5513,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(agentProfileSwitch): added in Vorteo 2026-10, remove gate after 2027-04-22.
         agentProfileSwitch: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchRoute): added 2026-12-19, remove gate after 2027-06-19.
+        agentProfileSwitchRoute: z.boolean().optional(),
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: z.boolean().optional(),
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
@@ -5462,6 +5527,11 @@ export const ServerInfoStatusPayloadSchema = z
         // proves nothing: some daemons build that record without advertising it, and older ones
         // copy recent messages only.
         agentProfileSwitchFullerRecord: z.boolean().optional(),
+        // COMPAT(agentProfileApplyUpdates): added 2026-12-19; retain gate through 2027-06-19.
+        // The daemon accepts `agent.profile.apply_updates.request` to inspect (`dryRun`) or apply
+        // updated saved-profile custom instructions and skill policy/library changes to existing
+        // threads (node access changes always require recreate).
+        agentProfileApplyUpdates: z.boolean().optional(),
         // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06. The
         // history tool, the switch's `historyLookups` answer, the snapshot's `historyLookup` and
         // the disable request.
@@ -9354,6 +9424,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureResponseMessageSchema,
   AgentConfigApplyResponseMessageSchema,
   AgentProfileSwitchResponseMessageSchema,
+  AgentProfileApplyUpdatesResponseMessageSchema,
   AgentDetachResponseMessageSchema,
   AgentNativeSessionContinueInCopyResponseMessageSchema,
   AgentMoveResponseMessageSchema,
@@ -9616,6 +9687,9 @@ export type AgentConfigApplyResponseMessage = z.infer<typeof AgentConfigApplyRes
 export type AgentProfileSwitchResponseMessage = z.infer<
   typeof AgentProfileSwitchResponseMessageSchema
 >;
+export type AgentProfileApplyUpdatesResponseMessage = z.infer<
+  typeof AgentProfileApplyUpdatesResponseMessageSchema
+>;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
 export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyResponseMessageSchema
@@ -9831,6 +9905,9 @@ export type SetAgentFeatureRequestMessage = z.infer<typeof SetAgentFeatureReques
 export type AgentConfigApplyRequestMessage = z.infer<typeof AgentConfigApplyRequestMessageSchema>;
 export type AgentProfileSwitchRequestMessage = z.infer<
   typeof AgentProfileSwitchRequestMessageSchema
+>;
+export type AgentProfileApplyUpdatesRequestMessage = z.infer<
+  typeof AgentProfileApplyUpdatesRequestMessageSchema
 >;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
 export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<

@@ -31,6 +31,7 @@ interface Dependencies {
   legacyWorkspace: (
     input: CreateWorkspaceRequestOptions,
   ) => Promise<WorkspaceCreateResponse["payload"]>;
+  beforeReplay?: (kind: Kind, input: Record<string, unknown>) => void | Promise<void>;
 }
 interface Operation {
   kind: Kind;
@@ -205,11 +206,15 @@ export class CreationClient {
         operation.kind,
         operation.key,
         (snapshot) => {
-          if (!snapshot) void this.submit(operation);
-          else {
+          if (snapshot) {
             // Re-subscription is authoritative even if its revision matches the last live event.
             this.receive(snapshot);
+            return;
           }
+          void Promise.resolve()
+            .then(() => this.deps.beforeReplay?.(operation.kind, operation.input))
+            .then(() => (operation.settled ? undefined : this.submit(operation)))
+            .catch((error: unknown) => this.fail(operation, error));
         },
         (error) => this.fail(operation, error),
       );

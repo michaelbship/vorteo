@@ -194,6 +194,8 @@ import { isLeanFactoryMethod, type LeanHandlers } from "../../factory/lean/handl
 export interface PaseoToolHostDependencies {
   agentMessages?: () => AgentMessageDelivery;
   pickTeamWorkerAccount?: CreateAgentCommandDependencies["pickTeamWorkerAccount"];
+  /** Routes a helper launched on a saved profile by the owner's account order. */
+  readProfileRouteFacts?: CreateAgentCommandDependencies["readProfileRouteFacts"];
   finishSubscriptions?: () => FinishSubscriptions;
   serverId?: string;
   hosts?: () => ToolHosts;
@@ -849,6 +851,12 @@ function resolveToolCallerContext(
 
 /** Account ids and model names are short; anything longer is not a target. */
 const SWITCH_PROVIDER_MAX_LENGTH = 256;
+
+/** The account a create_agent call names; an agent's bare provider (with a profile) has no model. */
+function createAgentAccount(provider: string | undefined): string | undefined {
+  if (!provider) return undefined;
+  return provider.includes("/") ? resolveRequiredProviderModel(provider).provider : provider;
+}
 
 /** create_agent names targets as account/model; an unsplit value matches no account. */
 function parseSwitchTarget(provider: string): { provider: string; model?: string } {
@@ -1573,7 +1581,7 @@ function createToolCatalog(
     profileId: z
       .string()
       .optional()
-      .describe("Saved preset, or a frozen worker preset for supervisors."),
+      .describe("Saved profile ID, or a frozen worker preset. Preferred; omit provider."),
     title: z
       .string()
       .trim()
@@ -1605,8 +1613,8 @@ function createToolCatalog(
   };
   const agentToAgentInputSchema = {
     ...canonicalCreateAgentFields,
-    provider: ProviderModelInputSchema.optional().describe(
-      "provider/model. Supervisors may omit for quota-aware selection.",
+    provider: ProviderOrProviderModelInputSchema.optional().describe(
+      "Omit to follow the profile, or your default profile when you name neither. provider/model only for a manual choice.",
     ),
     notifyOnFinish: z
       .boolean()
@@ -1616,6 +1624,9 @@ function createToolCatalog(
   };
   const canonicalTopLevelInputSchema = {
     ...canonicalCreateAgentFields,
+    provider: ProviderOrProviderModelInputSchema.optional().describe(
+      "provider/model pair, for example codex/gpt-5.4. Optional with profileId, which then decides; a bare provider may repeat the profile's.",
+    ),
     notifyOnFinish: z
       .boolean()
       .optional()
@@ -1632,6 +1643,7 @@ function createToolCatalog(
   };
   const legacyTopLevelCreateAgentInputSchema = {
     ...commonCreateAgentFields,
+    provider: canonicalTopLevelInputSchema.provider,
     relationship: legacyCreateAgentPlacementFields.relationship.optional(),
     workspace: legacyCreateAgentPlacementFields.workspace.optional(),
     notifyOnFinish: canonicalTopLevelInputSchema.notifyOnFinish,
@@ -1676,15 +1688,58 @@ function createToolCatalog(
       .optional()
       .describe("Legacy GitHub PR number. Prefer workspace.source.target.githubPrNumber."),
   };
-  const createAgentInputSchema = z
-    .object(scope === "agent" ? agentToAgentInputSchema : canonicalTopLevelInputSchema)
-    .passthrough();
-  const agentToAgentCreateAgentArgsSchema = z.object(agentToAgentInputSchema).strict();
-  const legacyAgentToAgentCreateAgentArgsSchema = z.object(legacyAgentToAgentInputSchema).strict();
-  const canonicalTopLevelCreateAgentArgsSchema = z.object(canonicalTopLevelInputSchema).strict();
+  // An agent's bare provider repeats its profile's own (the owner's order picks the account); with
+  // no profile it still needs a model (rows D4, 50b).
+  function requireModelWithoutProfile(
+    value: { profileId?: string; provider?: string },
+    ctx: z.RefinementCtx,
+  ): void {
+    if (value.provider && !value.provider.includes("/") && !value.profileId)
+      ctx.addIssue({
+        code: "custom",
+        path: ["provider"],
+        message:
+          "provider must be provider/model, for example codex/gpt-5.4, unless you pass profileId",
+      });
+  }
+  // A top-level call names a saved profile, or a provider/model pair; a bare provider is accepted
+  // only beside a profile, as for an agent.
+  function requireProviderWithoutProfile(
+    value: { profileId?: string; provider?: string },
+    ctx: z.RefinementCtx,
+  ): void {
+    if (!value.provider && !value.profileId)
+      ctx.addIssue({
+        code: "custom",
+        path: ["provider"],
+        message:
+          "provider is required as provider/model, for example codex/gpt-5.4, unless you pass profileId",
+      });
+    requireModelWithoutProfile(value, ctx);
+  }
+  const createAgentInputSchema =
+    scope === "agent"
+      ? z.object(agentToAgentInputSchema).passthrough().superRefine(requireModelWithoutProfile)
+      : z
+          .object(canonicalTopLevelInputSchema)
+          .passthrough()
+          .superRefine(requireProviderWithoutProfile);
+  const agentToAgentCreateAgentArgsSchema = z
+    .object(agentToAgentInputSchema)
+    .strict()
+    .superRefine(requireModelWithoutProfile);
+  const legacyAgentToAgentCreateAgentArgsSchema = z
+    .object(legacyAgentToAgentInputSchema)
+    .strict()
+    .superRefine(requireModelWithoutProfile);
+  const canonicalTopLevelCreateAgentArgsSchema = z
+    .object(canonicalTopLevelInputSchema)
+    .strict()
+    .superRefine(requireProviderWithoutProfile);
   const legacyTopLevelCreateAgentArgsSchema = z
     .object(legacyTopLevelCreateAgentInputSchema)
-    .strict();
+    .strict()
+    .superRefine(requireProviderWithoutProfile);
   const commonSendAgentPromptInputSchema = {
     activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
       "Steer joins the turn and may queue for agents. Interrupt replaces it. Agents default to steer, others to interrupt.",
@@ -2273,6 +2328,7 @@ function createToolCatalog(
               {
                 includeResult: true,
                 actor: { kind: "agent", id: caller.id },
+                serverId: options.serverId,
                 validateScope: async (source) => {
                   if (
                     source.cwd !== record.cwd ||
@@ -2386,9 +2442,7 @@ function createToolCatalog(
       const notifyOnFinish = resolveNotifyOnFinish();
       assertAgentCanSetFeatures(parsedArgs.settings?.features);
       if (callerAgentId) assertNoReservedLabels(parsedArgs.labels);
-      const selectedProvider = parsedArgs.provider
-        ? resolveRequiredProviderModel(parsedArgs.provider).provider
-        : undefined;
+      const selectedProvider = createAgentAccount(parsedArgs.provider);
       const inheritedConfig = selectedProvider
         ? resolveInheritedProviderConfig(selectedProvider)
         : undefined;
@@ -2606,6 +2660,7 @@ function createToolCatalog(
       agentManager,
       agentStorage,
       pickTeamWorkerAccount: options.pickTeamWorkerAccount,
+      readProfileRouteFacts: options.readProfileRouteFacts,
       finishSubscriptions: options.finishSubscriptions?.(),
       logger: childLogger,
       paseoHome: options.paseoHome,
@@ -2653,16 +2708,12 @@ function createToolCatalog(
       throw new PaseoToolInputError("workspaceId cannot be combined with legacy placement fields");
     }
     if (callerAgentId) {
-      const assertProvider = (provider: string | undefined): void => {
-        if (!provider && resolveCallerAgent()?.config.profileLaunch?.workers === undefined) {
-          throw new PaseoToolInputError("provider/model is required outside worker team launches");
-        }
-      };
+      // An agent may name a saved profile with no provider (routed by the owner's account
+      // order), or neither (the owner's default profile); the create command decides and refuses.
       if (hasLegacyCreateAgentPlacement(args)) {
         // COMPAT(nestedCreateAgentPlacement): accept the old relationship/workspace shape without
         // advertising it to models. Added in v0.2.0; remove after 2027-01-17.
         const parsed = parseToolArguments(legacyAgentToAgentCreateAgentArgsSchema, args);
-        assertProvider(parsed.provider);
         const { cwd, workspaceId, worktree } = await resolveCreateAgentWorkspace(parsed.workspace, {
           prompt: parsed.initialPrompt,
         });
@@ -2676,7 +2727,6 @@ function createToolCatalog(
         };
       }
       const parsed = parseToolArguments(agentToAgentCreateAgentArgsSchema, args);
-      assertProvider(parsed.provider);
       const { cwd, workspaceId } = await resolveCanonicalCreateAgentWorkspace(parsed.workspaceId, {
         prompt: parsed.initialPrompt,
       });
@@ -3816,6 +3866,14 @@ function createToolCatalog(
           provider: (scope === "agent" ? AgentProviderEnum.optional() : AgentProviderEnum).describe(
             "Provider, or provider/model (for example: codex or codex/gpt-5.4). Defaults to the caller's provider in an agent-scoped session.",
           ),
+          profileId: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe(
+              "Saved profile ID: each run follows its models and the owner's account order.",
+            ),
           cwd: z.string().optional(),
           isolation: z.enum(["local", "worktree"]).optional(),
           maxRuns: z.number().int().positive().optional(),
@@ -3824,21 +3882,34 @@ function createToolCatalog(
         .superRefine(addScheduleCadenceIssue),
       outputSchema: ScheduleSummarySchema.shape,
     },
-    async ({ prompt, cron, timezone, name, provider, cwd, isolation, maxRuns, expiresIn }) => {
+    async ({
+      prompt,
+      cron,
+      timezone,
+      name,
+      provider,
+      profileId,
+      cwd,
+      isolation,
+      maxRuns,
+      expiresIn,
+    }) => {
       if (!scheduleService) {
         throw new Error("Schedule service is not configured");
       }
 
       const expiresAt = buildScheduleExpiry(expiresIn);
-      // Agent-created schedules carry no preset, so each run would leave the worker preset.
+      // Each run starts with no supervisor, so it would leave the worker preset even when the
+      // schedule names one: the fence judges it as a launch without a preset.
       await presetFence("create_schedule", { kind: "launch", profileId: null });
+      const target = resolveNewAgentScheduleTarget({ provider, cwd, isolation });
       const schedule = await scheduleService.createOrReplace({
         prompt: prompt.trim(),
         cadence: buildCronScheduleCadence({
           cron,
           ...(timezone !== undefined ? { timezone } : {}),
         }),
-        target: resolveNewAgentScheduleTarget({ provider, cwd, isolation }),
+        target: profileId ? { ...target, config: { ...target.config, profileId } } : target,
         ...(name?.trim() ? { name: name.trim() } : {}),
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),

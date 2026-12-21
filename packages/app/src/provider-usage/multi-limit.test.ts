@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import type { QuotaAccount } from "./global-quota";
-import { deriveAccountMultiLimit } from "./multi-limit";
+import { deriveAccountMultiLimit, deriveProfileRouteSummary } from "./multi-limit";
 import { accountRunway } from "./runway";
 
 const NOW = Date.parse("2026-12-15T20:00:00Z");
@@ -275,5 +276,145 @@ describe("deriveAccountMultiLimit", () => {
     });
     expect(result.kind).toBe("out");
     expect(result.tooltipDescription).toMatch(/^Out until /);
+  });
+});
+
+describe("deriveProfileRouteSummary", () => {
+  const shop = makeAccount({
+    providerId: "claude-shop",
+    name: "Shop",
+    remaining: 12,
+    windows: [
+      {
+        id: "five_hour",
+        label: "5-hour",
+        remaining: 12,
+        resetsAt: IN_2H,
+        runsOutAt: null,
+        pace: 0,
+        separate: false,
+        limiting: true,
+        tone: null,
+        history: [],
+      },
+      {
+        id: "seven_day",
+        label: "Weekly",
+        remaining: 82,
+        resetsAt: IN_4D,
+        runsOutAt: null,
+        pace: 0,
+        separate: false,
+        limiting: false,
+        tone: null,
+        history: [],
+      },
+    ],
+  });
+  const jobsite = makeAccount({
+    providerId: "claude-jobsite",
+    name: "Jobsite",
+    remaining: 91,
+    windows: [
+      {
+        id: "seven_day",
+        label: "Weekly",
+        remaining: 91,
+        resetsAt: IN_4D,
+        runsOutAt: null,
+        pace: 0,
+        separate: false,
+        limiting: true,
+        tone: null,
+        history: [],
+      },
+    ],
+  });
+
+  it("pairs this profile's active account with the next rollover account when moves are on", () => {
+    const orderStatus: AccountOrderStatus = {
+      enabled: true,
+      model: "fixture-model",
+      now: null,
+      next: null,
+      rows: [
+        {
+          account: "claude-shop",
+          providerId: "claude-shop",
+          movable: true,
+          eligible: true,
+          threads: 2,
+          heldOff: 0,
+          remainingPct: 12,
+          reason: "ok",
+          resetsAt: null,
+        },
+        {
+          account: "claude-jobsite",
+          providerId: "claude-jobsite",
+          movable: true,
+          eligible: true,
+          threads: 0,
+          heldOff: 0,
+          remainingPct: 91,
+          reason: "ok",
+          resetsAt: null,
+        },
+      ],
+    };
+    const route = deriveProfileRouteSummary({
+      accounts: [shop, jobsite],
+      currentProviderId: "claude-shop",
+      orderStatus,
+      now: NOW,
+      timeZone: "UTC",
+    });
+    expect(route?.activeAccountName).toBe("Shop");
+    expect(route?.multiLimit?.kind).toBe("dual");
+    expect(route?.next).toMatchObject({ kind: "account", name: "Jobsite" });
+    expect(route?.orderFamilyId).toBe("claude");
+  });
+
+  it("shows waiting with earliest return time when every account in the order is out", () => {
+    const orderStatus: AccountOrderStatus = {
+      enabled: true,
+      model: "fixture-model",
+      now: null,
+      next: null,
+      rows: [
+        {
+          account: "claude-shop",
+          providerId: "claude-shop",
+          movable: true,
+          eligible: false,
+          threads: 2,
+          heldOff: 0,
+          remainingPct: 0,
+          reason: "out",
+          resetsAt: IN_2H,
+        },
+        {
+          account: "claude-jobsite",
+          providerId: "claude-jobsite",
+          movable: true,
+          eligible: false,
+          threads: 0,
+          heldOff: 0,
+          remainingPct: 0,
+          reason: "out",
+          resetsAt: IN_4D,
+        },
+      ],
+    };
+    const route = deriveProfileRouteSummary({
+      accounts: [shop, jobsite],
+      currentProviderId: "claude-shop",
+      orderStatus,
+      quotaPaused: true,
+      now: NOW,
+      timeZone: "UTC",
+    });
+    expect(route?.next?.kind).toBe("waiting");
+    expect(route?.next && "until" in route.next ? route.next.until : null).toBeTruthy();
   });
 });

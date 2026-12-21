@@ -115,8 +115,10 @@ import type { ManagedProcessRegistry } from "../../managed-processes/managed-pro
 import {
   buildOpenCodePermissionRules,
   OpenCodeProviderOptionsSchema,
+  type OpenCodePermissionRule,
   type OpenCodeProviderOptions,
 } from "./opencode/options.js";
+import { delegationDisabled, OPENCODE_HELPER_PERMISSION } from "../program-helpers.js";
 
 function formatOpenCodeEventStreamDiagnostics(diagnostics: OpenCodeEventStreamDiagnostics): string {
   return [
@@ -1406,6 +1408,15 @@ function createSdkOpenCodeClient(options: { baseUrl: string; directory: string }
   return createOpencodeClient(options satisfies OpencodeClientConfig & { directory: string });
 }
 
+function sessionPermissionRules(config: OpenCodeAgentConfig): OpenCodePermissionRule[] | undefined {
+  const base = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy) ?? [];
+  if (!delegationDisabled(config)) {
+    return base.length > 0 ? base : undefined;
+  }
+  const filtered = base.filter((rule) => rule.permission !== OPENCODE_HELPER_PERMISSION);
+  return [...filtered, { permission: OPENCODE_HELPER_PERMISSION, pattern: "*", action: "deny" }];
+}
+
 export class OpenCodeAgentClient implements AgentClient {
   readonly provider = "opencode" as const;
   readonly capabilities: AgentCapabilityFlags;
@@ -1465,10 +1476,7 @@ export class OpenCodeAgentClient implements AgentClient {
 
     // OpenCode stores permission rules on the session, so they are set here and on resume
     // rather than sent with each prompt, which drops them.
-    const permission = buildOpenCodePermissionRules(
-      openCodeConfig.providerOptions,
-      openCodeConfig.toolPolicy,
-    );
+    const permission = sessionPermissionRules(openCodeConfig);
 
     try {
       // A cold bridge loads OpenCode's plugin dependencies before session.create can
@@ -1580,7 +1588,7 @@ export class OpenCodeAgentClient implements AgentClient {
     config: OpenCodeAgentConfig,
     sessionId: string,
   ): Promise<void> {
-    const permission = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
+    const permission = sessionPermissionRules(config);
     if (!permission) return;
     const response = readOpenCodeRecord(
       await client.session.update({ sessionID: sessionId, directory: config.cwd, permission }),

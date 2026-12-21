@@ -24,8 +24,13 @@ export function validateProviderPreferences(input: {
   preferences: SharedProviderPreferences;
   providers: MutableDaemonConfig["providers"];
   legacyProfiles: readonly AgentProfile[];
+  /** Version 2 profile library entries (including library-only / moved profiles). */
+  libraryProfiles?: readonly AgentProfile[];
 }): void {
   const { preferences, providers } = input;
+  const libraryById = new Map(
+    (input.libraryProfiles ?? []).map((profile) => [profile.id, profile]),
+  );
   for (const [providerType, group] of Object.entries(preferences.providers)) {
     const ids = new Set<string>();
     for (const workflow of group.workflows) {
@@ -54,7 +59,11 @@ export function validateProviderPreferences(input: {
   }
   for (const [id, binding] of Object.entries(preferences.legacyProfiles)) {
     const workflows = preferences.providers[binding.providerType]?.workflows ?? [];
-    if (!workflows.some((workflow) => workflow.id === binding.workflowId)) {
+    const canonical = `shared-profile/${encodeURIComponent(binding.providerType)}/${encodeURIComponent(binding.workflowId)}`;
+    if (
+      !workflows.some((workflow) => workflow.id === binding.workflowId) &&
+      !libraryById.has(canonical)
+    ) {
       throw new ProviderPreferencesValidationError(
         id,
         "Keep workflows referenced by legacy profiles or workers.",
@@ -62,12 +71,16 @@ export function validateProviderPreferences(input: {
     }
   }
   const sharedProfiles = sharedProfileDefinitions(preferences, providers);
-  const profiles = [
+  const byId = new Map<string, AgentProfile>();
+  for (const profile of [
     ...materializeLegacyProfiles(preferences, providers),
     ...input.legacyProfiles,
     ...sharedProfiles,
-  ];
-  validateWorkerReferences(sharedProfiles, profiles, preferences, providers);
+    ...(input.libraryProfiles ?? []),
+  ]) {
+    byId.set(profile.id, profile);
+  }
+  validateWorkerReferences(sharedProfiles, [...byId.values()], preferences, providers);
 }
 
 function validateWorkerReferences(

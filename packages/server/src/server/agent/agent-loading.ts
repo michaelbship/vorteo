@@ -22,11 +22,19 @@ export class AgentNotFoundError extends Error {
 }
 
 interface PendingAgentInitialization {
+  manager: AgentLoaderManager;
   promise: Promise<ManagedAgent | null>;
   options: { broadcastTimeline: boolean; allowCreateWithoutHistory: boolean };
 }
 
 const pendingAgentInitializations = new Map<string, PendingAgentInitialization>();
+
+export function isAgentInitializationPending(
+  manager: AgentLoaderManager,
+  agentId: string,
+): boolean {
+  return pendingAgentInitializations.get(agentId)?.manager === manager;
+}
 
 export type AgentLoaderManager = Pick<
   AgentManager,
@@ -191,7 +199,8 @@ async function loadAgent(
   }
 
   return trackInitialization(agentId, deps, allowCreateWithoutHistory, async (pendingOptions) => {
-    const record = await deps.agentStorage.get(agentId);
+    const storage = deps.agentStorage;
+    const record = await (storage.readQueued?.(agentId) ?? storage.get(agentId));
     if (!record) {
       throw new AgentNotFoundError(agentId);
     }
@@ -261,6 +270,6 @@ function trackInitialization(
         pendingAgentInitializations.delete(agentId);
       }
     });
-  pendingAgentInitializations.set(agentId, { promise, options });
+  pendingAgentInitializations.set(agentId, { manager: deps.agentManager, promise, options });
   return promise;
 }

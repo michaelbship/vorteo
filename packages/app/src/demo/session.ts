@@ -166,6 +166,8 @@ export class DemoSession {
               providersSnapshot: true,
               // Agent profiles read and save through the demo daemon config.
               agentProfiles: true,
+              // The demo daemon config stores a profile's Node access, as a current Host does.
+              agentProfileNodeAccess: true,
               agentConfigApply: true,
               // The demo diff already covers every change, so the Changes card's All mode works.
               checkoutDiffAll: true,

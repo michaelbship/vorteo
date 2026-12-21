@@ -1,3 +1,5 @@
+import type { QueryClient } from "@tanstack/react-query";
+import type { InstallationProfilesSnapshot } from "@getpaseo/protocol/execution-installation";
 import {
   readDestinationWorkspaces,
   type DestinationWorkspaceClient,
@@ -5,11 +7,14 @@ import {
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProfile, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { assertProfileNodeAccessSupported } from "./capabilities";
+import { assertDestinationProfileLaunchSupported } from "./draft-node-access-guard";
 
 type HandoffClient = Pick<
   DaemonClient,
   "fetchAgentTimeline" | "fetchAgent" | "fetchAgents" | "createAgent"
->;
+> &
+  Partial<Pick<DaemonClient, "supportsAgentProfileNodeAccess" | "getDaemonConfig">>;
 
 export async function readProfileHandoff(client: HandoffClient, source: AgentSnapshotPayload) {
   if (source.activeTurn || source.status === "running") {
@@ -32,8 +37,24 @@ export async function createProfileSuccessor(
   source: AgentSnapshotPayload,
   profile: AgentProfile,
   reviewedContext: string,
+  options?: {
+    serverId?: string;
+    queryClient?: QueryClient;
+    readInstallationProfiles?: () => Promise<InstallationProfilesSnapshot>;
+  },
 ) {
+  assertProfileNodeAccessSupported(profile, client.supportsAgentProfileNodeAccess?.() === true);
   await validateTaskHandoff(client, source, reviewedContext);
+  // Refresh destination policy immediately before dispatch so edits made while reviewing
+  // handoff context cannot bypass node-access enforcement on an older daemon.
+  await assertDestinationProfileLaunchSupported({
+    serverId: options?.serverId ?? "",
+    profileId: profile.id,
+    knownProfile: profile,
+    queryClient: options?.queryClient,
+    client,
+    readInstallationProfiles: options?.readInstallationProfiles,
+  });
   // A successor never gets more nodes than its source, including legacy threads where
   // source.attachedNodeIds was undefined.
   const sourceAttachedNodeIds = [...(source.attachedNodeIds ?? [])];
@@ -90,19 +111,36 @@ export async function validateTaskHandoff(
 
 export async function createEnvironmentProfileSuccessor(input: {
   sourceClient: HandoffClient;
-  destinationClient: Pick<DaemonClient, "createAgent"> & DestinationWorkspaceClient;
+  destinationClient: Pick<DaemonClient, "createAgent"> &
+    Partial<Pick<DaemonClient, "supportsAgentProfileNodeAccess" | "getDaemonConfig">> &
+    DestinationWorkspaceClient;
   source: AgentSnapshotPayload;
   sourceServerId: string;
+  destinationServerId?: string;
+  queryClient?: QueryClient;
+  readInstallationProfiles?: () => Promise<InstallationProfilesSnapshot>;
   profile: AgentProfile;
   reviewedContext: string;
   workspaceId: string;
   idempotencyKey?: string;
 }) {
+  assertProfileNodeAccessSupported(
+    input.profile,
+    input.destinationClient.supportsAgentProfileNodeAccess?.() === true,
+  );
   await validateTaskHandoff(input.sourceClient, input.source, input.reviewedContext);
   const destination = await readDestinationWorkspaces(input.destinationClient);
   const workspace = destination.find((item) => item.id === input.workspaceId && !item.archivingAt);
   if (!workspace)
     throw new Error("The destination workspace is no longer available. Select another workspace.");
+  await assertDestinationProfileLaunchSupported({
+    serverId: input.destinationServerId ?? "",
+    profileId: input.profile.id,
+    knownProfile: input.profile,
+    queryClient: input.queryClient,
+    client: input.destinationClient,
+    readInstallationProfiles: input.readInstallationProfiles,
+  });
   const cwd = workspace.workspaceDirectory ?? workspace.projectRootPath;
   // Cross-environment successors never widen beyond the source thread's node scope and
   // never inherit destination draft defaults.

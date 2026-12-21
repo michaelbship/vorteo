@@ -214,6 +214,7 @@ import type {
   AgentConfigApply,
   AgentProfileSwitchRequestMessage,
   AgentProfileSwitchResult,
+  AgentProfileThreadUpdateItem,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
 } from "@getpaseo/protocol/messages";
@@ -523,6 +524,8 @@ export interface DaemonClientConfig {
   clientId: string;
   /** Create one cache for the confirmed daemon identity, retained for this client lifetime. */
   createPluginClientBundleStore?: (serverId: string) => PluginClientBundleStore;
+  /** Verify live profile policy on replay when the Host cannot enforce profile Node access. */
+  verifyReplayProfileNodeAccess?: (profileId: string, client: DaemonClient) => Promise<void>;
   clientType?: "mobile" | "browser" | "cli" | "mcp" | "hub";
   appVersion?: string;
   runtimeGeneration?: number | null;
@@ -1088,6 +1091,8 @@ export interface CreateScheduleOptions {
         type: "new-agent";
         config: {
           provider: AgentProvider;
+          /** COMPAT(scheduleProfileId): needs the Host's `scheduleProfileId` feature. */
+          profileId?: string;
           cwd: string;
           modeId?: string;
           model?: string;
@@ -1376,6 +1381,19 @@ export type AgentProfileSwitchTarget = Omit<
   AgentProfileSwitchRequestMessage,
   "type" | "agentId" | "requestId"
 >;
+
+function profileSwitchRouteFields(
+  target: Pick<AgentProfileSwitchTarget, "routeProfile" | "accountChosenByOwner">,
+  supported: boolean,
+): Partial<typeof target> {
+  if ((target.routeProfile || target.accountChosenByOwner) && !supported) {
+    throw new Error("Update the host to switch profiles using account order.");
+  }
+  return {
+    ...(target.routeProfile ? { routeProfile: true } : {}),
+    ...(target.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
+  };
+}
 
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
 // A batch imports one conversation after another and streams each result, so it may run long.
@@ -2200,6 +2218,11 @@ export class DaemonClient {
   // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
   supportsWorkerNodeSharing(): boolean {
     return this.lastServerInfoMessage?.features?.workerNodeSharing === true;
+  }
+
+  // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
+  supportsAgentProfileNodeAccess(): boolean {
+    return this.lastServerInfoMessage?.features?.agentProfileNodeAccess === true;
   }
 
   canMutateExecutionNodesLive(): boolean {
@@ -4114,7 +4137,50 @@ export class DaemonClient {
     },
     legacyAgent: (input) => this.createLegacyAgent(input),
     legacyWorkspace: (input) => this.createLegacyWorkspace(input, input.requestId),
+    beforeReplay: async (kind, input) => {
+      const config =
+        kind === "workspace"
+          ? (input.agent as CreateWorkspaceRequestOptions["agent"])?.config
+          : (input.config as AgentSessionConfig | undefined);
+      if (!config) return;
+      this.requireWorkflowLaunchSupport(config.profileId);
+      if (
+        config.toolAccess !== undefined &&
+        this.lastServerInfoMessage?.features?.agentToolAccess !== true
+      ) {
+        throw new Error("Update the Paseo host to create agents without tools.");
+      }
+      if (config.profileId && !this.supportsAgentProfileNodeAccess())
+        await this.verifyReplayProfileNodeAccess(config.profileId);
+    },
   });
+
+  private async verifyReplayProfileNodeAccess(profileId: string): Promise<void> {
+    const serverInfo = this.lastServerInfoMessage;
+    const verify = this.config.verifyReplayProfileNodeAccess;
+    if (verify) {
+      await verify(profileId, this);
+    } else {
+      // Loaded only on this fallback (an older Host and no verifier supplied): the profile
+      // schemas must stay out of the client's startup graph.
+      const [{ findMatchingProfilesInConfig }, { profileRequiresNodeAccessEnforcement }] =
+        await Promise.all([
+          import("@getpaseo/protocol/provider-preferences"),
+          import("@getpaseo/protocol/agent-profile"),
+        ]);
+      const { config } = await this.getDaemonConfig();
+      const profiles = findMatchingProfilesInConfig(profileId, config);
+      // The Host configuration cannot confirm the live installation library.
+      if (config.sharedProviderPreferences?.installation || profiles.length === 0)
+        throw new Error("Could not verify this profile's Node access. Retry the launch.");
+      if (profiles.some(profileRequiresNodeAccessEnforcement))
+        throw new Error("Update the Paseo host to launch profiles with Node access restrictions.");
+    }
+    if (serverInfo !== this.lastServerInfoMessage)
+      throw new Error(
+        "Connection changed before launch completed. Retry to verify this profile's Node access.",
+      );
+  }
 
   // Background workspaces are gated once at the transport boundary.
   private requireBackgroundWorkspaces(): void {
@@ -5941,6 +6007,10 @@ export class DaemonClient {
   ): Promise<AgentProfileSwitchResult | undefined> {
     const features = this.lastServerInfoMessage?.features;
     this.assertProfileSwitchTiming(target);
+    const routeFields = profileSwitchRouteFields(
+      target,
+      features?.agentProfileSwitchRoute === true,
+    );
     const requiresPreview =
       target.dryRun !== undefined ||
       target.explanation !== undefined ||
@@ -5954,7 +6024,7 @@ export class DaemonClient {
     }
     // An older host has no history lookups to allow, so the owner's answer is only sent where
     // it means something.
-    const { historyLookups, ...rest } = target;
+    const { historyLookups, routeProfile: _route, accountChosenByOwner: _picked, ...rest } = target;
     const answered = historyLookups !== undefined && features?.agentHistoryLookup === true;
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -5962,6 +6032,7 @@ export class DaemonClient {
       agentId,
       ...rest,
       ...(answered ? { historyLookups } : {}),
+      ...routeFields,
       requestId,
     });
     const payload = await this.sendRequest({
@@ -5981,6 +6052,60 @@ export class DaemonClient {
       throw new Error(payload.error ?? "switchAgentProfile rejected");
     }
     return payload.result;
+  }
+
+  /**
+   * Inspects (`dryRun: true`) or applies updated saved-profile lossless rules (instructions,
+   * skills, helper caps, quota reserve, and default effort/permissions) to existing threads on
+   * their next message. Gated on `server_info.features.agentProfileApplyUpdates`.
+   */
+  async applyProfileUpdates(input: {
+    profileId?: string;
+    agentIds?: readonly string[];
+    dryRun?: boolean;
+    applyInstructions?: boolean;
+    applySkills?: boolean;
+    applyHelperCaps?: boolean;
+    applyQuotaReserve?: boolean;
+    applyEffortAndPermissions?: boolean;
+  }): Promise<{ dryRun: boolean; items: AgentProfileThreadUpdateItem[] }> {
+    if (this.lastServerInfoMessage?.features?.agentProfileApplyUpdates !== true) {
+      throw new Error("Update the host to apply profile updates to existing threads.");
+    }
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.profile.apply_updates.request",
+      ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+      ...(input.agentIds !== undefined ? { agentIds: [...input.agentIds] } : {}),
+      ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
+      ...(input.applyInstructions !== undefined
+        ? { applyInstructions: input.applyInstructions }
+        : {}),
+      ...(input.applySkills !== undefined ? { applySkills: input.applySkills } : {}),
+      ...(input.applyHelperCaps !== undefined ? { applyHelperCaps: input.applyHelperCaps } : {}),
+      ...(input.applyQuotaReserve !== undefined
+        ? { applyQuotaReserve: input.applyQuotaReserve }
+        : {}),
+      ...(input.applyEffortAndPermissions !== undefined
+        ? { applyEffortAndPermissions: input.applyEffortAndPermissions }
+        : {}),
+      requestId,
+    });
+    const payload = await this.sendRequest({
+      requestId,
+      message,
+      timeout: PROFILE_SWITCH_TIMEOUT_MS,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "agent.profile.apply_updates.response") return null;
+        if (msg.payload.requestId !== requestId) return null;
+        return msg.payload;
+      },
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return { dryRun: payload.dryRun, items: payload.items };
   }
 
   private requireHeldRestart(options: RestartServerOptions | undefined): HeldRestart | undefined {
@@ -6941,7 +7066,16 @@ export class DaemonClient {
         "Update this environment before creating a workspace in the selected project.",
       );
     const resolvedRequestId = this.createRequestId(requestId ?? input.requestId);
-    if (input.agent) this.requireWorkflowLaunchSupport(resolveAgentConfig(input.agent).profileId);
+    if (input.agent) {
+      const agentConfig = resolveAgentConfig(input.agent);
+      this.requireWorkflowLaunchSupport(agentConfig.profileId);
+      // An older daemon would drop toolAccess and start the workspace's agent with every tool.
+      if (
+        agentConfig.toolAccess !== undefined &&
+        this.lastServerInfoMessage?.features?.agentToolAccess !== true
+      )
+        throw new Error("Update the Paseo host to create agents without tools.");
+    }
     if (input.background !== undefined || input.callerAgentId) this.requireBackgroundWorkspaces();
     if (input.agent?.background !== undefined)
       throw new Error("Configure background on the workspace, not its initial agent.");
@@ -9148,6 +9282,16 @@ export class DaemonClient {
   }
 
   async scheduleCreate(options: CreateScheduleOptions): Promise<ScheduleCreatePayload> {
+    // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+    // An older Host strips the unknown field and would run the schedule's stored account. Checked
+    // against the connected Host's server_info, which is cleared while reconnecting, so a create is
+    // refused rather than queued for a Host not yet known.
+    if (
+      options.target.type === "new-agent" &&
+      options.target.config.profileId !== undefined &&
+      this.lastServerInfoMessage?.features?.scheduleProfileId !== true
+    )
+      throw new Error("Update the host before scheduling a saved profile.");
     if (options.target.type === "new-agent" && options.target.config.quotaPolicy !== undefined)
       this.assertScheduleQuotaPolicySupport(
         Boolean(options.target.config.quotaPolicy?.estimatedHourly),

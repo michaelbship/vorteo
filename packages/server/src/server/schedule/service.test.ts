@@ -1328,6 +1328,85 @@ describe("ScheduleService", () => {
     });
   });
 
+  test("a run of a schedule with a saved profile is placed by it, then checked on the account it got", async () => {
+    const createdInputs: Array<Parameters<ScheduleServiceOptions["createAgent"]>[0]> = [];
+    const quotaChecks: string[] = [];
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    manager.runAgent = async () => ({
+      sessionId: "scheduled-profile-run",
+      finalText: "done",
+      timeline: [{ type: "assistant_message", text: "done" }],
+    });
+    manager.waitForAgentEvent = async () => ({
+      status: "idle",
+      permission: null,
+      lastMessage: "done",
+    });
+    manager.archiveAgent = async () => {};
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      // The account the schedule stored is out; the profile places the run on another.
+      checkAccountQuota: async ({ provider }) => {
+        quotaChecks.push(provider);
+        return provider === "claude-work" ? { allowed: false, resetsAt: null } : { allowed: true };
+      },
+      createAgent: async (input) => {
+        createdInputs.push(input);
+        const snapshot = {
+          id: "00000000-0000-0000-0000-000000000323",
+          provider: "claude-home",
+          cwd: input.cwd ?? tempDir,
+          workspaceId: input.workspaceId,
+          status: "idle",
+          lifecycle: "idle",
+          config: { provider: "claude-home", model: "claude-opus-4-6" },
+        };
+        return {
+          snapshot: snapshot as Awaited<
+            ReturnType<ScheduleServiceOptions["createAgent"]>
+          >["snapshot"],
+          liveSnapshot: snapshot as Awaited<
+            ReturnType<ScheduleServiceOptions["createAgent"]>
+          >["liveSnapshot"],
+          initialPromptStarted: false,
+          initialPromptError: null,
+        };
+      },
+      now: () => now,
+    });
+
+    const created = await service.create({
+      prompt: "Plan the week",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude-work",
+          cwd: tempDir,
+          profileId: "shared-profile/claude/planner",
+        },
+      },
+      maxRuns: 1,
+    });
+    await service.tick();
+
+    expect(createdInputs).toHaveLength(1);
+    expect(createdInputs[0]).toMatchObject({
+      profileId: "shared-profile/claude/planner",
+      scheduledProfile: true,
+    });
+    expect(quotaChecks).toEqual(["claude-home"]);
+    expect((await service.inspect(created.id)).runs[0]).toMatchObject({ status: "succeeded" });
+  });
+
   test("scheduled new-agent run output falls back to final text and curated timeline", async () => {
     let runCount = 0;
     const manager = new AgentManager({

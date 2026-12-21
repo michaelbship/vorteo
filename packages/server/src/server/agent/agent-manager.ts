@@ -4,7 +4,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { RestartHoldError } from "./restart-hold.js";
 import { workerHold, type WorkerFinishFacts } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
-import type { HeldRestart } from "@getpaseo/protocol/messages";
+import type { AgentProfileThreadUpdateItem, HeldRestart } from "@getpaseo/protocol/messages";
+import type { AdmittedProfileConfig } from "../execution-installation/profiles/admission.js";
+import type { InstallationSkillScope } from "../orchestration-skills/internal/policy.js";
+import {
+  applyEvaluatedProfileUpdateToConfig,
+  describeThreadProfileUpdateNotice,
+  evaluateThreadProfileUpdate,
+  resolveSavedProfileForUpdate,
+  threadMatchesProfileId,
+} from "./profile-updates/apply.js";
 import {
   type ChecklistWakeAvailability,
   blockedReviewDue,
@@ -30,6 +39,9 @@ import {
   resolveStoredProviderFamily as resolveStoredFamily,
   type CrossProviderRescueContext,
 } from "./profile-switch/cross-provider.js";
+import { snapshotRecord, type CeilingAgentRecord } from "./access-ceiling/admit.js";
+import { profileUpdateCeilingRefusal } from "./profile-updates/ceiling.js";
+import { FEATURE_TABLE } from "./access-ceiling/levels.js";
 import { editThreadGoal, type ThreadGoalEdit } from "./agent-goal.js";
 import {
   LEAD_LAUNCH_EXPIRY_ACTOR,
@@ -82,7 +94,7 @@ import type {
 } from "../plugins/agent-tools.js";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
-import { ensureAgentLoaded } from "./agent-loading.js";
+import { ensureAgentLoaded, isAgentInitializationPending } from "./agent-loading.js";
 import { nativeCopyRefusal } from "./native-session-busy.js";
 import { projectTimelineRows, type ProjectedTimelineRow } from "./timeline-projection.js";
 import { SYSTEM_ERROR_ROW_ID_PREFIX, SYSTEM_ERROR_ROW_PREFIX } from "./system-error-row.js";
@@ -204,6 +216,14 @@ import {
   toStoredAgentRecord,
 } from "./agent-projections.js";
 import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
+import {
+  replaceSessionSkillSnapshot,
+  sessionSkillSnapshot,
+} from "../orchestration-skills/internal/policy.js";
+import {
+  describeSkillChanges,
+  type SkillRefresher,
+} from "../orchestration-skills/internal/refresh.js";
 import type {
   StoredAgentRecord,
   AgentStorage,
@@ -420,6 +440,14 @@ interface ProfileSwitchPlan {
   record: ProfileSwitchRecord;
 }
 
+interface ProfileSwitchSettings extends Pick<
+  AgentSessionConfig,
+  "modeId" | "thinkingOptionId" | "featureValues"
+> {
+  /** The switch resolved a named profile in the same provider family. */
+  fromNamedProfile?: true;
+}
+
 export interface AgentProfileSwitchInput {
   /** Fully resolved launch configuration for the target account and profile. */
   config: AgentSessionConfig;
@@ -427,8 +455,8 @@ export interface AgentProfileSwitchInput {
   /** Server-local cooldown for automatic moves. */
   accountOrderReturnAfter?: string | null;
   carriedContextChars: number;
-  /** Effective source settings captured before profile resolution. */
-  preservedSettings?: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+  /** Effective settings the target must retain through session preparation. */
+  preservedSettings?: ProfileSwitchSettings;
   /** Stored source metadata used to admit fail-closed cross-provider quota/unavailable rescues. */
   crossProviderRescue?: CrossProviderRescueContext;
   /** Live settings captured by the command before any asynchronous target resolution. */
@@ -646,6 +674,9 @@ function restoreNodeBinding(
   stored: NonNullable<StoredAgentRecord["config"]>,
 ): void {
   if (stored.nodePolicy) config.nodePolicy = { ...stored.nodePolicy };
+  // A thread without tools has nothing to run on a Node, so it never restores Node fields.
+  if (stored.toolAccess === "none" || config.toolAccess === "none") return;
+  if (stored.nodeSelectionAtCreate) config.nodeSelectionAtCreate = true;
   if (stored.attachedNodeIds !== undefined) {
     config.attachedNodeIds = [...stored.attachedNodeIds];
   }
@@ -735,8 +766,11 @@ type FactoryHostRunnerLookup = (
   projectId: string,
 ) => Promise<FactoryHostRunnerBinding | null>;
 
-/** Only the Claude provider disables every built-in tool, so tool-less agents run only there. */
-const TOOL_LESS_PROVIDER_FAMILY = "claude";
+/** Local Claude Factory runner family. */
+const CLAUDE_PROVIDER_FAMILY = "claude";
+
+/** Provider families that disable every built-in, shell and MCP tool for `toolAccess: "none"`. */
+const TOOL_LESS_PROVIDER_FAMILIES = new Set<AgentProvider>(["claude", "codex"]);
 
 /** Refusal to create, launch or reconfigure an agent against its tool access setting. */
 export class ToolAccessError extends Error {
@@ -746,11 +780,17 @@ export class ToolAccessError extends Error {
   }
 }
 
-/** A tool-less config keeps no MCP servers or tool preapprovals to launch with. */
+/** A tool-less config keeps no MCP servers, tool preapprovals, skill snapshot or Nodes. */
 function withoutToolGrants(config: AgentSessionConfig): AgentSessionConfig {
   const next: AgentSessionConfig = { ...config, toolAccess: "none" };
   delete next.mcpServers;
   delete next.toolPolicy;
+  delete next.skillSnapshot;
+  delete next.nodeSelectionAtCreate;
+  delete next.attachedNodeIds;
+  delete next.attachedNodeFingerprints;
+  delete next.primaryNodeId;
+  delete next.hostExcluded;
   return next;
 }
 
@@ -891,6 +931,16 @@ export interface CreateAgentOptions {
   workspaceId: string | undefined;
   owner?: AgentOwner;
   createdByAgentId?: string | null;
+  /**
+   * The agent whose Nodes bounded this thread's at launch. Registration narrows the thread
+   * against it again when it is not the thread's Node parent (a detached or lead launch).
+   */
+  launchCallerAgentId?: string;
+}
+
+export interface AgentConfigEditOptions {
+  /** An authenticated owner made a single-setting edit from the client. */
+  ownerManualEdit?: true;
 }
 
 /** How long an approval waits on a supervising thread before the owner sees it too (#659). */
@@ -1136,6 +1186,8 @@ interface ManagedAgentBase {
   >;
   inFlightPermissionResponses: Set<string>;
   pendingReplacement: boolean;
+  /** Runtime only: the skill change generation this thread last took up. */
+  skillGeneration?: number;
   persistence: AgentPersistenceHandle | null;
   historyPrimed: boolean;
   lastUserMessageAt: Date | null;
@@ -3172,6 +3224,13 @@ export class AgentManager {
   /** Launches this process is running now; recovery must not mark them interrupted. */
   private readonly leadLaunchesInFlight = new Set<string>();
 
+  private skillRefresher: SkillRefresher | null = null;
+
+  /** How running threads take up built-in release skill changes, set once at startup. */
+  setSkillRefresher(refresher: SkillRefresher): void {
+    this.skillRefresher = refresher;
+  }
+
   /** The daemon's create path for owner-confirmed lead launches, set once at startup. */
   setLeadLauncher(
     launcher: (
@@ -4807,7 +4866,7 @@ export class AgentManager {
         });
       if (record.persistence?.sessionId) {
         await load();
-      } else if (this.resolveProviderFamily(record.provider) === TOOL_LESS_PROVIDER_FAMILY) {
+      } else if (this.resolveProviderFamily(record.provider) === CLAUDE_PROVIDER_FAMILY) {
         // Tool-less Claude is local and its pre-turn create only makes a wrapper. With a
         // saved registration and no admitted first turn, there is no native Claude query.
         await this.withFactoryDeliveryCreate(agentId, authorizeRestore, load, "claude");
@@ -5912,7 +5971,7 @@ export class AgentManager {
           saved.workspaceId !== workspaceId ||
           saved.factoryRunnerProjectId !== this.factoryProjects.get(agentId) ||
           this.resolveProviderFamily(config.provider) !==
-            (admission.restoreUnstarted === "claude" ? TOOL_LESS_PROVIDER_FAMILY : "codex")
+            (admission.restoreUnstarted === "claude" ? CLAUDE_PROVIDER_FAMILY : "codex")
         : saved
     )
       throw new ToolAccessError("Delivery creation does not match its saved registration.");
@@ -5948,6 +6007,12 @@ export class AgentManager {
     }
   }
 
+  private async readQueuedStoredRecord(agentId: string): Promise<StoredAgentRecord | null> {
+    const registry = this.registry;
+    if (!registry) return null;
+    return registry.readQueued?.(agentId) ?? registry.get(agentId);
+  }
+
   private async createAgentInternal(
     config: AgentSessionConfig,
     agentId: string | undefined,
@@ -5957,7 +6022,10 @@ export class AgentManager {
     const assertInternalBindings = await this.admitInternalAgent(config);
     const resolvedAgentId = validateAgentId(agentId ?? this.idFactory(), "createAgent");
     ({ config, options } = await this.applyCreatePluginDefaults(config, options));
-    this.assertNotControllerManaged(resolvedAgentId, await this.registry?.get(resolvedAgentId));
+    this.assertNotControllerManaged(
+      resolvedAgentId,
+      await this.readQueuedStoredRecord(resolvedAgentId),
+    );
     this.checkFactoryWorkspace(resolvedAgentId, options.workspaceId);
     if (this.needsFactoryConfig(resolvedAgentId, config))
       config = await this.bindFactoryCreateConfig(config, resolvedAgentId, options.workspaceId);
@@ -6039,6 +6107,7 @@ export class AgentManager {
       inheritWorkerNodes: true,
       // The authenticated creating agent, passed by create_agent; never read from labels (#659).
       createdByAgentId: options.createdByAgentId ?? undefined,
+      launchCallerAgentId: options.launchCallerAgentId,
       launchEnv: options.env ? { ...options.env } : undefined,
       historyPrimed: true,
     });
@@ -6099,8 +6168,8 @@ export class AgentManager {
     handle: AgentPersistenceHandle,
     agentId: string,
     configs: Array<Partial<AgentSessionConfig> | undefined>,
+    stored: StoredAgentRecord | null,
   ): Promise<void> {
-    const stored = await this.registry?.get(agentId);
     const identities = new Set([handle.sessionId, handle.nativeHandle].filter(Boolean));
     const siblings = (
       await Promise.all(
@@ -6179,13 +6248,16 @@ export class AgentManager {
     // Nodes were attached. Node fields in the metadata are dropped here.
     const {
       nodePolicy: _metadataPolicy,
+      nodeSelectionAtCreate: _metadataNodeSelection,
       attachedNodeIds: _metadataNodeIds,
       attachedNodeFingerprints: _metadataNodePins,
       primaryNodeId: _metadataPrimaryNode,
       hostExcluded: _metadataHostExcluded,
       ...metadata
     } = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides]);
+    // A queued archive or restore may have changed the record the loader originally read.
+    const record = await this.readQueuedStoredRecord(resolvedAgentId);
+    await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides], record);
     const mergedConfig = {
       ...metadata,
       ...overrides,
@@ -6193,11 +6265,7 @@ export class AgentManager {
     } as AgentSessionConfig;
     const parentId = options?.labels?.[PARENT_AGENT_ID_LABEL];
     await this.applyInheritedParentQuotaPause(mergedConfig, handle.provider, options?.labels);
-    // Decide residency from durable state inside the lifecycle lane. A loader may
-    // have read the record before a queued archive or restore completed. Residency is
-    // settled before the config is prepared, because a history load reads an archived
-    // agent whose working directory may be gone.
-    const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
+    // Decide residency before preparing config: an archived agent's working directory may be gone.
     const { currentResumeOptions, purpose } = this.resolveResumePurposeOptions(
       record,
       resumeOptions,
@@ -6213,6 +6281,7 @@ export class AgentManager {
     // from when the session was first created, before any later attach or detach.
     if (record?.config) {
       delete mergedConfig.nodePolicy;
+      delete mergedConfig.nodeSelectionAtCreate;
       delete mergedConfig.attachedNodeIds;
       delete mergedConfig.attachedNodeFingerprints;
       delete mergedConfig.primaryNodeId;
@@ -7156,15 +7225,21 @@ export class AgentManager {
         "incompatible-target",
       );
     }
-    await this.validateProfileSwitchFeatures(target, client);
+    await this.validateProfileSwitchFeatures(target, client, preserved.fromNamedProfile === true);
   }
 
   private async validateProfileSwitchFeatures(
     target: AgentSessionConfig,
     client: AgentClient,
+    fromNamedProfile: boolean,
   ): Promise<void> {
     const entries = Object.entries(target.featureValues ?? {});
     const features = (await client.listFeatures?.(target)) ?? [];
+    if (fromNamedProfile && features.length === 0) {
+      const explicit = this.explicitProfileSwitchFeatures(target);
+      if (entries.every(([id, value]) => Object.hasOwn(explicit, id) && explicit[id] === value))
+        return;
+    }
     if (features.some((feature) => !Object.hasOwn(target.featureValues ?? {}, feature.id))) {
       throw new ProfileSwitchError(
         "Incompatible target: effective source feature values are unknown.",
@@ -7185,6 +7260,73 @@ export class AgentManager {
           "incompatible-target",
         );
     }
+  }
+
+  private isSupportedFeatureValue(
+    feature: AgentFeature,
+    value: unknown,
+  ): value is boolean | string {
+    return feature.type === "toggle"
+      ? typeof value === "boolean"
+      : feature.type === "select" &&
+          typeof value === "string" &&
+          feature.options.some((option) => option.id === value);
+  }
+
+  /**
+   * Feature values for a thread put on a named profile of its own provider family: the profile's
+   * value where it sets a supported one, otherwise the thread's. If the target advertises no
+   * features, use only settings explicitly saved on the profile. Where neither sets a value, an
+   * access feature (owner-only or unattended) stays off and a feature outside the access table
+   * refuses the switch, as before. The access ceiling judges the result.
+   */
+  async resolveSameFamilyProfileSwitchFeatures(
+    target: AgentSessionConfig,
+    preservedFeatures: AgentSessionConfig["featureValues"],
+    client?: AgentClient,
+  ): Promise<Record<string, boolean | string>> {
+    client ??= await this.requireAvailableClient({ provider: target.provider });
+    const supportedFeatures = (await client.listFeatures?.(target)) ?? [];
+    if (supportedFeatures.length === 0) return this.explicitProfileSwitchFeatures(target);
+    const resolved: Record<string, boolean | string> = {};
+    for (const feature of supportedFeatures) {
+      const value = this.namedProfileFeatureValue(
+        feature,
+        target.featureValues?.[feature.id],
+        preservedFeatures?.[feature.id],
+      );
+      if (value !== undefined) resolved[feature.id] = value;
+    }
+    return resolved;
+  }
+
+  private explicitProfileSwitchFeatures(
+    target: AgentSessionConfig,
+  ): Record<string, boolean | string> {
+    const entries = Object.entries(target.profileLaunch?.profile.featureValues ?? {});
+    const settings = entries.filter((entry): entry is [string, boolean | string] => {
+      const [, value] = entry;
+      return typeof value === "boolean" || typeof value === "string";
+    });
+    return Object.fromEntries(settings);
+  }
+
+  private namedProfileFeatureValue(
+    feature: AgentFeature,
+    fromProfile: unknown,
+    fromThread: unknown,
+  ): boolean | string | undefined {
+    if (this.isSupportedFeatureValue(feature, fromProfile)) return fromProfile;
+    if (this.isSupportedFeatureValue(feature, fromThread)) return fromThread;
+    const rule = FEATURE_TABLE[feature.id];
+    if (rule === "owner-only-when-true" || rule === "unattended-when-true") return false;
+    if (rule === undefined) {
+      throw new ProfileSwitchError(
+        "Incompatible target: effective source feature values are unknown.",
+        "unknown-setting",
+      );
+    }
+    return this.isSupportedFeatureValue(feature, feature.value) ? feature.value : undefined;
   }
 
   private async switchAgentProfileInternal(
@@ -8705,7 +8847,11 @@ export class AgentManager {
     }
   }
 
-  async setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null> {
+  async setAgentMode(
+    agentId: string,
+    modeId: string,
+    options?: AgentConfigEditOptions,
+  ): Promise<AgentProviderNotice | null> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
         const factoryRunner = this.factoryProjects.has(agentId)
@@ -8717,6 +8863,7 @@ export class AgentManager {
         const currentMode = (await agent.session.getCurrentMode()) ?? modeId;
         agent.config.modeId = currentMode ?? undefined;
         agent.currentModeId = currentMode;
+        detachOrdinaryProfileAfterEdit(agent, options);
         // Update runtimeInfo to reflect the new mode
         if (agent.runtimeInfo) {
           agent.runtimeInfo = { ...agent.runtimeInfo, modeId: currentMode };
@@ -9129,7 +9276,11 @@ export class AgentManager {
     );
   }
 
-  async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
+  async setAgentModel(
+    agentId: string,
+    modelId: string | null,
+    options?: AgentConfigEditOptions,
+  ): Promise<void> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
         const normalizedModelId =
@@ -9142,6 +9293,7 @@ export class AgentManager {
 
         agent.config.model = normalizedModelId ?? undefined;
         delete agent.config.defaultModelId;
+        detachOrdinaryProfileAfterEdit(agent, options);
         if (agent.runtimeInfo) {
           agent.runtimeInfo = { ...agent.runtimeInfo, model: normalizedModelId };
         }
@@ -9155,6 +9307,7 @@ export class AgentManager {
   async setAgentThinkingOption(
     agentId: string,
     thinkingOptionId: string | null,
+    options?: AgentConfigEditOptions,
   ): Promise<AgentProviderNotice | null> {
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
@@ -9177,6 +9330,7 @@ export class AgentManager {
 
         agent.config.thinkingOptionId = effectiveThinkingOptionId ?? undefined;
         delete agent.config.defaultModelId;
+        detachOrdinaryProfileAfterEdit(agent, options);
         if (agent.runtimeInfo) {
           agent.runtimeInfo = {
             ...agent.runtimeInfo,
@@ -9190,7 +9344,12 @@ export class AgentManager {
     );
   }
 
-  async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+  async setAgentFeature(
+    agentId: string,
+    featureId: string,
+    value: unknown,
+    options?: AgentConfigEditOptions,
+  ): Promise<void> {
     if (featureId === COMPUTER_USE_FEATURE_ID) {
       await this.runLifecycleMutation(agentId, async () => {
         const agent = this.requireAgent(agentId);
@@ -9212,6 +9371,7 @@ export class AgentManager {
         await agent.session.setFeature(featureId, value);
         await this.drainSessionEvents(agentId);
         agent.config.featureValues = { ...agent.config.featureValues, [featureId]: value };
+        detachOrdinaryProfileAfterEdit(agent, options);
         this.touchUpdatedAt(agent);
         this.emitState(agent);
       }),
@@ -9745,6 +9905,8 @@ export class AgentManager {
   private inheritWorkerNodes(worker: ManagedAgent): void {
     const parentId = worker.createdByAgentId;
     if (!parentId || worker.internal || !isManagedWorker(worker, parentId)) return;
+    // A thread without tools holds no Nodes, also when its parent shares its own.
+    if (worker.config.toolAccess === "none") return;
     const parent = this.agents.get(parentId);
     if (!parent) return;
     const grant = sharedWorkerBinding(parent.config, worker.config);
@@ -9772,6 +9934,7 @@ export class AgentManager {
         const parent = this.agents.get(parentId) ?? source;
         if (live?.internal || !worker || !parent?.config || !isManagedWorker(worker, parentId))
           return;
+        if (worker.config?.toolAccess === "none") return;
         const grant = sharedWorkerBinding(parent.config, worker.config ?? {});
         if (!grant) return;
         await this.updateAgentMetadataUnlocked(id, grant);
@@ -9909,12 +10072,67 @@ export class AgentManager {
         nextParentId: nodeParent(live),
       };
     }
-    const stored = await this.registry?.get(agentId);
-    if (!stored?.config) return null;
+    // Behind any queued write, and absent while it is being deleted: a Node removal or deletion
+    // still being saved must narrow the child, not the copy cached before it.
+    const stored = await this.readQueuedStoredRecord(agentId);
+    if (!stored) return null;
+    // A parent stored without settings holds no Nodes; lifecycle-command reads it the same way.
     return {
-      attachedNodeIds: stored.config.attachedNodeIds ?? [],
+      attachedNodeIds: stored.config?.attachedNodeIds ?? [],
       nextParentId: nodeParent(stored),
     };
+  }
+
+  private narrowChildNodesAgainstLiveAncestors(child: ManagedAgent): void {
+    if (child.config.nodePolicy?.independent || !child.config.attachedNodeIds?.length) return;
+    const visited = new Set<string>([child.id]);
+    let cursor = nodeParent(child);
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const parent = this.agents.get(cursor);
+      if (!parent) return;
+      intersectChildNodeBindingWithParent(child.config, parent.config.attachedNodeIds ?? []);
+      cursor = nodeParent(parent);
+    }
+  }
+
+  /**
+   * A thread whose Nodes were cut to a caller that is not its Node parent takes the caller's
+   * current Nodes and its chain as the bound. A caller that is gone leaves it none.
+   */
+  private async narrowChildNodesAgainstLaunchCaller(
+    agentId: string,
+    config: AgentSessionConfig,
+    callerId: string,
+  ): Promise<void> {
+    if (config.nodePolicy?.independent || !config.attachedNodeIds?.length) return;
+    const caller = await this.readParentNodeScope(callerId);
+    if (!caller) {
+      intersectChildNodeBindingWithParent(config, []);
+      delete config.hostExcluded;
+      return;
+    }
+    intersectChildNodeBindingWithParent(config, caller.attachedNodeIds);
+    await this.narrowChildNodesAgainstAncestors(
+      agentId,
+      config,
+      caller.nextParentId ?? undefined,
+      null,
+    );
+  }
+
+  /** The live pass of narrowChildNodesAgainstLaunchCaller, with no await before publication. */
+  private narrowChildNodesAgainstLiveLaunchCaller(child: ManagedAgent, callerId: string): void {
+    if (child.config.nodePolicy?.independent || !child.config.attachedNodeIds?.length) return;
+    const visited = new Set<string>([child.id]);
+    let cursor: string | null = callerId;
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const ancestor = this.agents.get(cursor);
+      if (!ancestor) return;
+      intersectChildNodeBindingWithParent(child.config, ancestor.config.attachedNodeIds ?? []);
+      cursor = nodeParent(ancestor);
+    }
   }
 
   private async narrowChildNodesAgainstAncestors(
@@ -9936,7 +10154,14 @@ export class AgentManager {
     while (cursor && !visited.has(cursor)) {
       visited.add(cursor);
       const parent = await this.readParentNodeScope(cursor);
-      if (!parent) break;
+      if (!parent) {
+        // Without a launch selection, the worker relies on its ancestor for these Nodes.
+        if (!config.nodeSelectionAtCreate) {
+          intersectChildNodeBindingWithParent(config, []);
+          delete config.hostExcluded;
+        }
+        break;
+      }
       const beforeIds = [...(config.attachedNodeIds ?? [])];
       const beforePrimary = config.primaryNodeId;
       intersectChildNodeBindingWithParent(config, parent.attachedNodeIds);
@@ -10648,6 +10873,655 @@ export class AgentManager {
       throw new ToolAccessError("Only Factory can start the assigned Delivery turn.");
   }
 
+  /**
+   * Before a foreground turn, hands the thread any built-in release skill changes applied since
+   * its last turn. Chat-only (`toolAccess === "none"`) threads have no skills and are skipped.
+   * When the check or hand-over fails, the thread keeps its skills, the turn's own skill check
+   * still applies, and the next turn tries again.
+   */
+  private skillRefreshDue(agent: ActiveManagedAgent): boolean {
+    if (agent.config.toolAccess === "none") return false;
+    const refresher = this.skillRefresher;
+    if (!refresher || !agent.session.refreshSkills) return false;
+    return agent.skillGeneration !== refresher.generation();
+  }
+
+  private async refreshSkillsBeforeTurn(agent: ActiveManagedAgent): Promise<void> {
+    const refresher = this.skillRefresher;
+    const refresh = agent.session.refreshSkills?.bind(agent.session);
+    if (!refresher || !refresh) return;
+    const generation = refresher.generation();
+    const seen = agent.skillGeneration;
+    if (seen === generation) return;
+    try {
+      if (!sessionSkillSnapshot(agent.config)) {
+        // Without a recorded selection the provider only reads its folders again, and only for
+        // a change made since this thread's first turn here.
+        if (seen !== undefined) await refresh(null);
+        agent.skillGeneration = generation;
+        return;
+      }
+      const outcome = await refresher.refresh(agent.config);
+      const refreshed = outcome.refresh;
+      if (refreshed) {
+        await refresh(refreshed.snapshot);
+        replaceSessionSkillSnapshot(agent.config, refreshed.snapshot);
+        await this.persistSnapshot(agent);
+        await this.appendTimelineItem(agent.id, {
+          type: "notification",
+          level: "info",
+          message: describeSkillChanges(refreshed.changes),
+        });
+      }
+      if (outcome.complete) agent.skillGeneration = generation;
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: agent.id },
+        "Could not bring this thread's skills up to date; it keeps its current skills",
+      );
+    }
+  }
+
+  private factoryAdmissionApplies(agentId: string): boolean {
+    return this.factoryProjects.has(agentId) || this.isPrivateFactoryAcceptance(agentId);
+  }
+
+  /** Factory admission for a thread's turn: its host runner, delivery and private Acceptance. */
+  private async admitFactoryTurn(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): Promise<void> {
+    const agentId = agent.id;
+    const factoryRunner = this.factoryProjects.has(agentId)
+      ? await this.factoryHostRunner(agentId, agent.workspaceId)
+      : null;
+    if (factoryRunner)
+      this.assertFactoryHostRunner(factoryRunner, agent.config, agent.currentModeId);
+    if (factoryRunner?.role === "delivery")
+      await this.admitDeliveryFirstTurn(agentId, prompt, options);
+    if (this.isPrivateFactoryAcceptance(agentId)) {
+      if (!factoryRunner?.privateAcceptance)
+        throw new ToolAccessError("The private Acceptance reservation cannot be verified.");
+      this.privateAcceptanceOutput.delete(agentId);
+      await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
+    }
+  }
+
+  /**
+   * Inspects (`dryRun: true`) or applies updated saved-profile custom instructions and skill
+   * selections across one or more existing threads on their next message. Node access changes
+   * never mutate a running thread and are reported honestly as `nodeAccessRequiresRecreate`.
+   */
+  async applyProfileUpdates(input: {
+    profileId?: string;
+    agentIds?: readonly string[];
+    dryRun?: boolean;
+    applyInstructions?: boolean;
+    applySkills?: boolean;
+    applyHelperCaps?: boolean;
+    applyQuotaReserve?: boolean;
+    applyEffortAndPermissions?: boolean;
+    settings: AdmittedProfileConfig;
+    installation?: InstallationSkillScope;
+    home?: string;
+    /** This daemon's server id, for the access ceiling's environment. */
+    serverId?: string;
+  }): Promise<AgentProfileThreadUpdateItem[]> {
+    const {
+      profileId,
+      agentIds,
+      dryRun = false,
+      applyInstructions = true,
+      applySkills = true,
+      applyHelperCaps = true,
+      applyQuotaReserve = true,
+      applyEffortAndPermissions = true,
+      settings,
+      installation,
+      home,
+      serverId,
+    } = input;
+    const targets = await this.resolveProfileUpdateTargets(profileId, agentIds, settings);
+    const items: AgentProfileThreadUpdateItem[] = [];
+    for (const targetId of targets) {
+      // One thread's failure is that thread's result; the rest of a bulk apply still runs.
+      try {
+        items.push(
+          await this.applyProfileUpdateToSingleThread({
+            agentId: targetId,
+            dryRun,
+            applyInstructions,
+            applySkills,
+            applyHelperCaps,
+            applyQuotaReserve,
+            applyEffortAndPermissions,
+            settings,
+            installation,
+            home,
+            serverId,
+            requestedProfileId: profileId,
+          }),
+        );
+      } catch (error) {
+        this.logger.warn({ err: error, agentId: targetId }, "Could not apply a profile update");
+        items.push(failedProfileUpdateItem(targetId, error));
+      }
+    }
+    return items;
+  }
+
+  private async resolveProfileUpdateTargets(
+    profileId: string | undefined,
+    agentIds: readonly string[] | undefined,
+    settings: AdmittedProfileConfig,
+  ): Promise<string[]> {
+    if (agentIds && agentIds.length > 0) return [...new Set(agentIds)];
+    if (!profileId) return [];
+    const matched = new Set<string>();
+    for (const live of this.agents.values()) {
+      if (threadMatchesProfileId(live.config, profileId, settings)) matched.add(live.id);
+    }
+    if (this.registry) {
+      for (const record of await this.registry.list()) {
+        if (record.archivedAt || matched.has(record.id)) continue;
+        if (threadMatchesProfileId(record.config as AgentSessionConfig, profileId, settings)) {
+          matched.add(record.id);
+        }
+      }
+    }
+    return [...matched];
+  }
+
+  private async applyProfileUpdateToSingleThread(
+    input: ProfileUpdateThreadInput,
+  ): Promise<AgentProfileThreadUpdateItem> {
+    const live = this.agents.get(input.agentId);
+    if (live && input.dryRun) return (await this.applyProfileUpdateToLiveThread(live, input)).item;
+    if (live) return this.applyProfileUpdateToLockedLiveThread(input);
+    if (!this.registry) return skippedProfileUpdateItem(input.agentId);
+    const stored = await this.applyProfileUpdateToStoredThread(input);
+    // The thread loaded while this one waited its turn: apply to the running session instead.
+    if (stored === "became-live") return this.applyProfileUpdateToSingleThread(input);
+    return stored;
+  }
+
+  /**
+   * A change to a running thread's mode, effort or skills takes the thread's lifecycle lane like
+   * `setAgentMode` and `switchAgentProfile`, so it cannot interleave with a reload, a switch or a
+   * mode change already under way. The idle release comes after the lane is free.
+   */
+  private async applyProfileUpdateToLockedLiveThread(
+    input: ProfileUpdateThreadInput,
+  ): Promise<AgentProfileThreadUpdateItem> {
+    const applied = await this.runLifecycleMutation(input.agentId, () =>
+      this.withLiveInteractiveSessionUnlocked(input.agentId, (agent) =>
+        this.applyProfileUpdateToLiveThread(agent, input),
+      ),
+    );
+    if (applied.item.outcome !== "updated") return applied.item;
+    // Instructions, a switched-off helper team and anything the provider could not confirm reach
+    // the provider only when its session starts.
+    const needsNewSession =
+      applied.item.instructionsChanged || applied.delegationSwitchedOff || applied.needsRestart;
+    let released = false;
+    const live = this.agents.get(input.agentId);
+    if (needsNewSession && live?.lifecycle === "idle") {
+      released = await this.releaseIdleSession(input.agentId).catch(() => false);
+    }
+    const item: AgentProfileThreadUpdateItem =
+      needsNewSession && !released ? { ...applied.item, appliesAfterRestart: true } : applied.item;
+    if (this.agents.has(input.agentId))
+      this.emitState(this.agents.get(input.agentId)!, { persist: false });
+    await this.appendTimelineItem(input.agentId, {
+      type: "notification",
+      level: "info",
+      message: describeThreadProfileUpdateNotice(item),
+    });
+    return item;
+  }
+
+  /**
+   * Applies to the provider session first and records the new configuration only once the
+   * session took it, so the saved configuration never claims a mode, effort or feature the
+   * provider is not running. A provider refusal is this thread's `error` result.
+   */
+  private async applyProfileUpdateToLiveThread(
+    live: ActiveManagedAgent,
+    input: ProfileUpdateThreadInput,
+  ): Promise<{
+    item: AgentProfileThreadUpdateItem;
+    delegationSwitchedOff: boolean;
+    needsRestart?: boolean;
+  }> {
+    const launchId = live.config.profileLaunch?.profile.id;
+    const savedProfile = launchId
+      ? resolveSavedProfileForUpdate(launchId, input.settings)
+      : undefined;
+    if (!savedProfile) {
+      return {
+        item: skippedProfileUpdateItem(input.agentId, launchId),
+        delegationSwitchedOff: false,
+      };
+    }
+    // Checked again inside the lane: the thread may have switched profile while a batch waited.
+    if (profileChangedSinceRequest(input, savedProfile.id)) {
+      return { item: profileChangedItem(input.agentId, launchId), delegationSwitchedOff: false };
+    }
+    this.restoreLatestQuotaReserve(live.id, live.config);
+    const evaluated = await evaluateThreadProfileUpdate({
+      agentId: input.agentId,
+      config: live.config,
+      savedProfile,
+      settings: input.settings,
+      installation: input.installation,
+      home: input.home,
+      applyInstructions: input.applyInstructions,
+      applySkills: input.applySkills,
+      applyHelperCaps: input.applyHelperCaps,
+      applyQuotaReserve: input.applyQuotaReserve,
+      applyEffortAndPermissions: input.applyEffortAndPermissions,
+    });
+    await this.assertProfileUpdateWithinCreatorAccess(
+      ceilingCreator(live),
+      snapshotRecord(live),
+      evaluated,
+      input,
+    );
+    if (input.dryRun || !evaluated.hasChanges) {
+      return { item: evaluated.item, delegationSwitchedOff: false };
+    }
+    const hadHelpers = live.config.profileLaunch?.workers?.length !== 0;
+    const delegationSwitchedOff =
+      evaluated.nextHelperCaps?.workers !== undefined &&
+      evaluated.nextHelperCaps.workers.length === 0 &&
+      hadHelpers;
+    let confirmed: boolean;
+    try {
+      confirmed = await this.applyEvaluatedUpdateToSession(live, evaluated);
+    } catch (error) {
+      // A stale session is retried by the caller on a fresh one.
+      if (isStaleProviderSessionError(error)) throw error;
+      return {
+        item: {
+          ...evaluated.item,
+          outcome: "error",
+          error: error instanceof Error ? error.message : "The provider refused the update.",
+        },
+        delegationSwitchedOff: false,
+      };
+    }
+    applyEvaluatedProfileUpdateToConfig(live.config, evaluated);
+    if (evaluated.item.quotaReserveChanged) {
+      this.reserveObservations.delete(live.id);
+    }
+    await this.persistSnapshot(live);
+    // A second drift scan must find nothing left for what was applied (row U27).
+    if (
+      confirmed &&
+      evaluated.item.effortAndPermissionsChanged &&
+      (await this.profileUpdateStillDrifts(live, savedProfile, input))
+    ) {
+      return {
+        item: {
+          ...evaluated.item,
+          outcome: "error",
+          error: "The provider did not keep the profile's mode, effort or features.",
+        },
+        delegationSwitchedOff,
+      };
+    }
+    return {
+      item: { ...evaluated.item, outcome: "updated" },
+      delegationSwitchedOff,
+      // Not confirmed by the provider: the saved settings take effect when the session restarts.
+      needsRestart: !confirmed,
+    };
+  }
+
+  private async profileUpdateStillDrifts(
+    live: ActiveManagedAgent,
+    savedProfile: NonNullable<ReturnType<typeof resolveSavedProfileForUpdate>>,
+    input: ProfileUpdateThreadInput,
+  ): Promise<boolean> {
+    const rescan = await evaluateThreadProfileUpdate({
+      agentId: live.id,
+      config: live.config,
+      savedProfile,
+      settings: input.settings,
+      installation: input.installation,
+      home: input.home,
+      applyInstructions: false,
+      applySkills: false,
+      applyHelperCaps: false,
+      applyQuotaReserve: false,
+      applyEffortAndPermissions: true,
+    });
+    return rescan.item.effortAndPermissionsChanged === true;
+  }
+
+  /**
+   * The parts of an evaluated update the provider session itself has to take. Returns false when
+   * the provider cannot confirm it now: the change is saved and reaches the provider when its
+   * session restarts (rows U25 to U28).
+   */
+  private async applyEvaluatedUpdateToSession(
+    live: ActiveManagedAgent,
+    evaluated: Awaited<ReturnType<typeof evaluateThreadProfileUpdate>>,
+  ): Promise<boolean> {
+    const effortUpdate = evaluated.nextEffortAndPermissions;
+    if (effortUpdate?.modeChanged && effortUpdate.modeId) {
+      await this.assertProfileUpdateModeAllowed(live, effortUpdate.modeId);
+    }
+    let confirmed = true;
+    if (evaluated.item.effortAndPermissionsChanged && effortUpdate) {
+      confirmed = await this.applyLiveEffortAndPermissionsUpdate(live, effortUpdate);
+    }
+    if (live.session.refreshSkills && evaluated.item.skillsChanged) {
+      await live.session.refreshSkills(evaluated.nextSkillSnapshot ?? null);
+    }
+    return confirmed;
+  }
+
+  /** A thread another agent started stays within that agent's access; see ceiling.ts. */
+  private async assertProfileUpdateWithinCreatorAccess(
+    creatorId: string | null | undefined,
+    child: CeilingAgentRecord,
+    evaluated: Awaited<ReturnType<typeof evaluateThreadProfileUpdate>>,
+    input: Pick<ProfileUpdateThreadInput, "settings" | "serverId">,
+  ): Promise<void> {
+    if (!creatorId) return;
+    const next = evaluated.nextEffortAndPermissions;
+    if (!next || (!next.modeChanged && !next.featuresChanged)) return;
+    const creator = this.agents.get(creatorId);
+    const refusal = await profileUpdateCeilingRefusal({
+      supervisor: creator ? snapshotRecord(creator) : null,
+      child,
+      change: {
+        ...(next.modeChanged ? { modeId: next.modeId ?? null } : {}),
+        ...(next.featuresChanged ? { featureValues: next.featureValues ?? {} } : {}),
+      },
+      serverId: input.serverId,
+      providers: input.settings.providers ?? {},
+    });
+    if (refusal) throw new Error(refusal);
+  }
+
+  /**
+   * The access ceiling for a thread put on a named saved profile: the settings it switches to may
+   * not raise it above the agent that started it, nor above the agent that asked for the switch.
+   * An owner-made thread switched by the owner has neither. Returns the refusal, or null.
+   */
+  async profileSwitchCeilingRefusal(input: {
+    agentId: string;
+    callerAgentId?: string;
+    targetProvider?: AgentProvider;
+    next: { modeId?: string | null; featureValues?: Record<string, unknown> };
+    serverId?: string;
+    providers?: MutableDaemonConfig["providers"];
+  }): Promise<string | null> {
+    const live = this.agents.get(input.agentId);
+    const record = live ? null : await this.readQueuedStoredRecord(input.agentId);
+    if (!live && !record) return null;
+    const child = live
+      ? snapshotRecord(live)
+      : storedRecordForCeiling(record!, {
+          ...(structuredClone(record!.config) as AgentSessionConfig),
+          provider: record!.provider,
+        });
+    const judges = new Set(
+      [ceilingCreator(live ?? record!), input.callerAgentId].filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      ),
+    );
+    for (const judgeId of judges) {
+      // A thread that asks to switch itself is judged against itself as it is now.
+      const judge = judgeId === input.agentId ? null : this.agents.get(judgeId);
+      const self = judgeId === input.agentId ? child : null;
+      const refusal = await profileUpdateCeilingRefusal({
+        supervisor: judge ? snapshotRecord(judge) : self,
+        child,
+        targetProvider: input.targetProvider,
+        change: {
+          ...(input.next.modeId !== undefined ? { modeId: input.next.modeId } : {}),
+          ...(input.next.featureValues !== undefined
+            ? { featureValues: input.next.featureValues }
+            : {}),
+        },
+        serverId: input.serverId,
+        providers: input.providers ?? {},
+        action: "switch",
+      });
+      if (refusal) return refusal;
+    }
+    return null;
+  }
+
+  private async assertProfileUpdateModeAllowed(
+    live: Pick<ActiveManagedAgent, "id" | "workspaceId" | "config">,
+    modeId: string,
+  ): Promise<void> {
+    if (!this.factoryProjects.has(live.id)) return;
+    const factoryRunner = await this.factoryHostRunner(live.id, live.workspaceId);
+    if (factoryRunner) this.assertFactoryHostRunner(factoryRunner, live.config, modeId);
+  }
+
+  private async applyLiveEffortAndPermissionsUpdate(
+    live: ActiveManagedAgent,
+    effortUpdate: NonNullable<
+      Awaited<ReturnType<typeof evaluateThreadProfileUpdate>>["nextEffortAndPermissions"]
+    >,
+  ): Promise<boolean> {
+    // The mode goes last, and a step that throws puts back every step already sent, so a refused
+    // update never leaves the thread with a wider mode or feature than it had.
+    const before = liveEffortAndPermissions(live);
+    const sent: LiveSettingStep[] = [];
+    try {
+      sent.push("thinking");
+      const thinking = effortUpdate.thinkingChanged
+        ? await this.applyLiveThinkingUpdate(live, effortUpdate.thinkingOptionId ?? null)
+        : true;
+      sent.push("features");
+      const features = effortUpdate.featuresChanged
+        ? await this.applyLiveFeatureUpdate(live, effortUpdate.featureValues ?? {})
+        : true;
+      sent.push("mode");
+      const mode = effortUpdate.modeChanged
+        ? await this.applyLiveModeUpdate(live, effortUpdate)
+        : true;
+      return mode && thinking && features;
+    } catch (error) {
+      await this.restoreLiveEffortAndPermissions(live, before, effortUpdate, sent);
+      throw error;
+    }
+  }
+
+  /** Best effort: each step that was sent goes back to the value the thread had before. */
+  private async restoreLiveEffortAndPermissions(
+    live: ActiveManagedAgent,
+    before: ReturnType<typeof liveEffortAndPermissions>,
+    effortUpdate: { modeChanged?: boolean; thinkingChanged?: boolean; featuresChanged?: boolean },
+    sent: readonly LiveSettingStep[],
+  ): Promise<void> {
+    const attempt = async (step: string, run: () => Promise<unknown>) => {
+      try {
+        const notice = await run();
+        // A provider notice while putting a setting back is logged; the item already reports
+        // the error that started the rollback.
+        if (notice)
+          this.logger.info({ agentId: live.id, step, notice }, "Profile update rollback notice");
+      } catch (error) {
+        this.logger.warn({ err: error, agentId: live.id, step }, "Profile update rollback failed");
+      }
+    };
+    if (sent.includes("mode") && effortUpdate.modeChanged && before.modeId) {
+      const modeId = before.modeId;
+      await attempt("mode", async () => {
+        await live.session.setMode(modeId);
+        live.config.modeId = modeId;
+        live.currentModeId = modeId;
+        if (live.runtimeInfo) live.runtimeInfo = { ...live.runtimeInfo, modeId };
+      });
+    }
+    if (sent.includes("features") && effortUpdate.featuresChanged && live.session.setFeature) {
+      const setFeature = live.session.setFeature.bind(live.session);
+      for (const [id, value] of Object.entries(before.featureValues)) {
+        await attempt(`feature ${id}`, () => setFeature(id, value));
+      }
+    }
+    if (
+      sent.includes("thinking") &&
+      effortUpdate.thinkingChanged &&
+      live.session.setThinkingOption
+    ) {
+      const setThinking = live.session.setThinkingOption.bind(live.session);
+      await attempt("thinking", () => setThinking(before.thinkingOptionId));
+    }
+    await this.drainSessionEvents(live.id).catch(() => undefined);
+  }
+
+  /**
+   * Sets the mode and reads it back. A cleared mode is not sent: the provider's default comes with
+   * the next session, so it counts as not confirmed (row U26). Until confirmed, the thread keeps
+   * reporting the mode it runs, so the access check still sees the wider one.
+   */
+  private async applyLiveModeUpdate(
+    live: ActiveManagedAgent,
+    effortUpdate: { modeId?: string },
+  ): Promise<boolean> {
+    if (!effortUpdate.modeId) return false;
+    await live.session.setMode(effortUpdate.modeId);
+    await this.drainSessionEvents(live.id);
+    const currentMode = await live.session.getCurrentMode();
+    if (currentMode !== effortUpdate.modeId) return false;
+    live.config.modeId = currentMode;
+    live.currentModeId = currentMode;
+    if (live.runtimeInfo) live.runtimeInfo = { ...live.runtimeInfo, modeId: currentMode };
+    return true;
+  }
+
+  private async applyLiveThinkingUpdate(
+    live: ActiveManagedAgent,
+    nextThinking: string | null,
+  ): Promise<boolean> {
+    if (!live.session.setThinkingOption) return false;
+    await live.session.setThinkingOption(nextThinking);
+    await this.drainSessionEvents(live.id);
+    const runtimeInfo = await live.session.getRuntimeInfo();
+    // A provider that does not report its effort cannot confirm the change (row U28).
+    if (runtimeInfo.thinkingOptionId === undefined) return false;
+    if ((runtimeInfo.thinkingOptionId ?? null) !== nextThinking) return false;
+    live.config.thinkingOptionId = nextThinking ?? undefined;
+    if (live.runtimeInfo)
+      live.runtimeInfo = { ...live.runtimeInfo, thinkingOptionId: nextThinking };
+    return true;
+  }
+
+  /**
+   * Sends every changed feature, and a feature the profile no longer sets as switched off (a
+   * toggle) or back to the provider's "default" option (a select that offers one), then reads the
+   * provider's features back. A cleared feature with no such reset (a select without "default",
+   * or one the provider does not describe) is not guessed at: nothing is sent and the change
+   * applies at restart. A missing setter or read-back is not a match.
+   */
+  private async applyLiveFeatureUpdate(
+    live: ActiveManagedAgent,
+    nextValues: Record<string, unknown>,
+  ): Promise<boolean> {
+    const wanted: Record<string, unknown> = { ...nextValues };
+    for (const id of Object.keys(live.config.featureValues ?? {})) {
+      if (id in wanted) continue;
+      const cleared = clearedFeatureValue(live.session.features?.find((f) => f.id === id));
+      if (cleared === undefined) return false;
+      wanted[id] = cleared;
+    }
+    if (!live.session.setFeature) return false;
+    for (const [featureId, value] of Object.entries(wanted)) {
+      await live.session.setFeature(featureId, value);
+    }
+    await this.drainSessionEvents(live.id);
+    const reported = live.session.features;
+    if (!reported) return false;
+    return Object.entries(wanted).every(([id, value]) => {
+      const feature = reported.find((candidate) => candidate.id === id);
+      return feature !== undefined && isDeepStrictEqual(feature.value, value);
+    });
+  }
+
+  private async applyProfileUpdateToStoredThread(
+    input: ProfileUpdateThreadInput,
+  ): Promise<AgentProfileThreadUpdateItem | "became-live"> {
+    return this.runLifecycleMutation(input.agentId, async () => {
+      if (this.agents.has(input.agentId)) return "became-live" as const;
+      const registry = this.requireRegistry();
+      const record = await this.readQueuedStoredRecord(input.agentId);
+      if (!record || record.archivedAt) return skippedProfileUpdateItem(input.agentId);
+      const storedConfig = structuredClone(record.config) as AgentSessionConfig;
+      const launchId = storedConfig.profileLaunch?.profile.id;
+      const savedProfile = launchId
+        ? resolveSavedProfileForUpdate(launchId, input.settings)
+        : undefined;
+      if (!savedProfile) return skippedProfileUpdateItem(input.agentId, launchId);
+      if (profileChangedSinceRequest(input, savedProfile.id))
+        return profileChangedItem(input.agentId, launchId);
+      const evaluated = await evaluateThreadProfileUpdate({
+        agentId: input.agentId,
+        // A stored record keeps its provider beside its config. The update is judged with it, and
+        // never written back into the stored config.
+        config: { ...storedConfig, provider: record.provider },
+        savedProfile,
+        settings: input.settings,
+        installation: input.installation,
+        home: input.home,
+        applyInstructions: input.applyInstructions,
+        applySkills: input.applySkills,
+        applyHelperCaps: input.applyHelperCaps,
+        applyQuotaReserve: input.applyQuotaReserve,
+        applyEffortAndPermissions: input.applyEffortAndPermissions,
+      });
+      const storedForJudging = { ...storedConfig, provider: record.provider };
+      await this.assertProfileUpdateWithinCreatorAccess(
+        ceilingCreator(record),
+        storedRecordForCeiling(record, storedForJudging),
+        evaluated,
+        input,
+      );
+      const stored = evaluated.nextEffortAndPermissions;
+      if (stored?.modeChanged && stored.modeId) {
+        await this.assertProfileUpdateModeAllowed(
+          { id: record.id, workspaceId: record.workspaceId, config: storedForJudging },
+          stored.modeId,
+        );
+      }
+      if (input.dryRun || !evaluated.hasChanges) return evaluated.item;
+      applyEvaluatedProfileUpdateToConfig(storedConfig, evaluated);
+      const updatedItem: AgentProfileThreadUpdateItem = { ...evaluated.item, outcome: "updated" };
+      const nextRecord: StoredAgentRecord = {
+        ...record,
+        config: storedConfig as StoredAgentRecord["config"],
+        ...(evaluated.item.effortAndPermissionsChanged &&
+        evaluated.nextEffortAndPermissions?.modeChanged
+          ? { lastModeId: evaluated.nextEffortAndPermissions.modeId ?? null }
+          : {}),
+        updatedAt: this.nextStoredUpdatedAt(record),
+      };
+      // The loader can read the old configuration while this apply evaluates in the lifecycle
+      // lane, before the write is queued. Waiting for that load here would hold up its resume.
+      if (this.agents.has(input.agentId)) return "became-live" as const;
+      if (isAgentInitializationPending(this, input.agentId)) {
+        throw new Error("The thread is opening. Apply the profile again once it has opened.");
+      }
+      await registry.upsert(nextRecord);
+      if (evaluated.item.quotaReserveChanged) {
+        this.reserveObservations.delete(record.id);
+      }
+      this.dispatchStoredAgentState(nextRecord);
+      // No timeline notice: a thread that is not loaded has no live timeline to append to, and
+      // the change is already saved. The thread shows its new setup when it next loads.
+      return updatedItem;
+    });
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -10658,20 +11532,12 @@ export class AgentManager {
     const { agent, agentId, pendingRun, prompt, options } = params;
     let handOff: OwnerCommandHandOff<AgentRunOptions> | undefined;
     try {
-      const factoryRunner = this.factoryProjects.has(agentId)
-        ? await this.factoryHostRunner(agentId, agent.workspaceId)
-        : null;
-      if (factoryRunner)
-        this.assertFactoryHostRunner(factoryRunner, agent.config, agent.currentModeId);
-      if (factoryRunner?.role === "delivery")
-        await this.admitDeliveryFirstTurn(agentId, prompt, options);
-      if (this.isPrivateFactoryAcceptance(agentId)) {
-        if (!factoryRunner?.privateAcceptance)
-          throw new ToolAccessError("The private Acceptance reservation cannot be verified.");
-        this.privateAcceptanceOutput.delete(agentId);
-        await this.requireRegistry().recordFactoryAcceptanceReply(agentId, undefined);
-      }
       handOff = this.handOff(agentId, prompt, options);
+      // Only a Factory thread waits here, so any other turn keeps its ordering.
+      if (this.factoryAdmissionApplies(agentId))
+        await this.admitFactoryTurn(agent, prompt, options);
+      // Only a due refresh waits, so a turn with nothing to refresh keeps its ordering.
+      if (this.skillRefreshDue(agent)) await this.refreshSkillsBeforeTurn(agent);
       const result = await this.startTurnWithOwedContext(agent, handOff.prompt, handOff.options);
       handOff.accepted();
       if (pendingRun.settled) {
@@ -12180,6 +13046,8 @@ export class AgentManager {
     agentId: string,
     options?: {
       inheritWorkerNodes?: boolean;
+      /** See CreateAgentOptions.launchCallerAgentId. */
+      launchCallerAgentId?: string;
       createdAt?: Date;
       updatedAt?: Date;
       lastUserMessageAt?: Date | null;
@@ -12256,9 +13124,34 @@ export class AgentManager {
         await authorityWrite;
         this.assertRegistrationCanFinish();
       }
+      // A detach on an ancestor while this child's provider was starting is in no record the
+      // cascade reads yet, so narrow the child against its chain as it is now.
+      await this.narrowChildNodesAgainstAncestors(
+        resolvedAgentId,
+        managed.config,
+        nodeParent(managed) ?? undefined,
+        null,
+      );
+      // A caller that is not the Node parent (a detached or lead launch) bounded these Nodes at
+      // launch, and no cascade reaches this thread from it: narrow against it as it is now.
+      const launchCaller =
+        options?.launchCallerAgentId && options.launchCallerAgentId !== nodeParent(managed)
+          ? options.launchCallerAgentId
+          : undefined;
+      if (launchCaller)
+        await this.narrowChildNodesAgainstLaunchCaller(
+          resolvedAgentId,
+          managed.config,
+          launchCaller,
+        );
+      this.assertRegistrationCanFinish();
       // Take the current grant immediately before publication so a detach during
       // provider startup cannot be undone by an earlier copy of the parent config.
       if (options?.inheritWorkerNodes) this.inheritWorkerNodes(managed);
+      // Live ancestors once more with no await before the child is listed: from here on the
+      // cascade sees the child.
+      this.narrowChildNodesAgainstLiveAncestors(managed);
+      if (launchCaller) this.narrowChildNodesAgainstLiveLaunchCaller(managed, launchCaller);
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       void this.deliverPendingAnswers(resolvedAgentId).catch((error: unknown) => {
@@ -15026,15 +15919,16 @@ export class AgentManager {
     return null;
   }
 
-  /** Whether an agent on this provider can launch without tools; only Claude accounts can. */
+  /** Whether an agent on this provider can launch without tools: Claude and Codex accounts. */
   supportsToolLessLaunch(provider: AgentProvider): boolean {
-    return this.resolveProviderFamily(provider) === TOOL_LESS_PROVIDER_FAMILY;
+    const family = this.resolveProviderFamily(provider);
+    return family !== null && TOOL_LESS_PROVIDER_FAMILIES.has(family);
   }
 
   private assertToolLessProvider(provider: AgentProvider): void {
-    if (this.resolveProviderFamily(provider) !== TOOL_LESS_PROVIDER_FAMILY) {
+    if (!this.supportsToolLessLaunch(provider)) {
       throw new ToolAccessError(
-        `A thread without tools can only run on a Claude account. '${provider}' is not one.`,
+        `A thread without tools can only run on a Claude or Codex account. '${provider}' cannot turn off its built-in tools.`,
       );
     }
   }
@@ -15042,7 +15936,7 @@ export class AgentManager {
   /**
    * Effective tool access for an agent, for authorization decisions. Returns "none" only when
    * the agent's live or stored config records `toolAccess: "none"` and its provider resolves
-   * to the Claude family through the provider registry, the only provider that enforces it.
+   * to a family that enforces it (Claude or Codex) through the provider registry.
    * Every other agent, including an unknown one, reports "default".
    */
   async getToolAccess(agentId: string): Promise<AgentToolAccess> {
@@ -15058,7 +15952,7 @@ export class AgentManager {
     if (config?.toolAccess !== "none") return "default";
     const provider = live?.provider ?? saved?.provider;
     if (!provider) return "default";
-    return this.resolveProviderFamily(provider) === TOOL_LESS_PROVIDER_FAMILY ? "none" : "default";
+    return this.supportsToolLessLaunch(provider) ? "none" : "default";
   }
 
   private applyDaemonAppendSystemPrompt(config: AgentSessionConfig): AgentSessionConfig {
@@ -15430,4 +16324,125 @@ export function applyRepinnedFingerprintsToConfig(
     updated.push(nodeId);
   }
   return updated;
+}
+
+interface ProfileUpdateThreadInput {
+  agentId: string;
+  dryRun: boolean;
+  applyInstructions: boolean;
+  applySkills: boolean;
+  applyHelperCaps: boolean;
+  applyQuotaReserve: boolean;
+  applyEffortAndPermissions: boolean;
+  settings: AdmittedProfileConfig;
+  installation?: InstallationSkillScope;
+  home?: string;
+  serverId?: string;
+  /** The profile a batch was asked for; a thread now on another profile is skipped (row U29). */
+  requestedProfileId?: string;
+}
+
+function profileChangedSinceRequest(input: ProfileUpdateThreadInput, savedId: string): boolean {
+  if (!input.requestedProfileId) return false;
+  return resolveSavedProfileForUpdate(input.requestedProfileId, input.settings)?.id !== savedId;
+}
+
+function profileChangedItem(agentId: string, profileId?: string): AgentProfileThreadUpdateItem {
+  return {
+    ...skippedProfileUpdateItem(agentId, profileId),
+    error: "This thread moved to another profile while the update waited.",
+  };
+}
+
+type LiveSettingStep = "thinking" | "features" | "mode";
+
+/** The live thread's mode, effort and features, to put back if an update is refused midway. */
+function liveEffortAndPermissions(live: ActiveManagedAgent) {
+  return {
+    modeId: live.currentModeId ?? live.config.modeId ?? null,
+    thinkingOptionId: live.config.thinkingOptionId ?? null,
+    featureValues: structuredClone(live.config.featureValues ?? {}),
+  };
+}
+
+/** The value a feature the profile no longer sets goes back to; undefined keeps its value. */
+function clearedFeatureValue(feature: AgentFeature | undefined): boolean | string | undefined {
+  if (!feature) return undefined;
+  if (feature.type === "toggle") return false;
+  return feature.options.some((option) => option.id === "default") ? "default" : undefined;
+}
+
+/**
+ * Whose access a profile update is judged against: the thread's creator, also after it was
+ * detached from it (detaching ends supervision, not the ceiling). A thread the owner made
+ * independent has none.
+ */
+function ceilingCreator(thread: {
+  createdByAgentId?: string | null;
+  config?: { nodePolicy?: { independent?: boolean } } | null;
+}): string | null {
+  if (thread.config?.nodePolicy?.independent) return null;
+  return thread.createdByAgentId ?? null;
+}
+
+/** Supervisors and workers keep their frozen profile binding and policy after an owner edit. */
+function detachOrdinaryProfileAfterEdit(
+  agent: ManagedAgent,
+  options: AgentConfigEditOptions | undefined,
+): void {
+  if (
+    !options?.ownerManualEdit ||
+    agent.createdByAgentId ||
+    getParentAgentIdFromLabels(agent.labels)
+  )
+    return;
+  const launch = agent.config.profileLaunch;
+  if (
+    launch?.worker ||
+    launch?.workers ||
+    launch?.profile.workerProfileId?.trim() ||
+    launch?.profile.workerProfileIds?.length
+  )
+    return;
+  delete agent.config.profileLaunch;
+  delete agent.config.profileId;
+}
+
+/** A stored thread as the access ceiling reads it: its provider and last mode sit on the record. */
+function storedRecordForCeiling(
+  record: StoredAgentRecord,
+  config: AgentSessionConfig,
+): CeilingAgentRecord {
+  return {
+    id: record.id,
+    provider: record.provider,
+    cwd: record.cwd,
+    currentModeId: record.lastModeId ?? config.modeId ?? null,
+    runtimeInfo: undefined,
+    config,
+    features: undefined,
+  } as CeilingAgentRecord;
+}
+
+function failedProfileUpdateItem(agentId: string, error: unknown): AgentProfileThreadUpdateItem {
+  return {
+    ...skippedProfileUpdateItem(agentId),
+    outcome: "error",
+    error: error instanceof Error ? error.message : "The update could not be applied.",
+  };
+}
+
+function skippedProfileUpdateItem(agentId: string, profileId = ""): AgentProfileThreadUpdateItem {
+  return {
+    agentId,
+    profileId,
+    outcome: "skipped",
+    instructionsChanged: false,
+    skillsChanged: false,
+    skillChanges: [],
+    helperCapsChanged: false,
+    quotaReserveChanged: false,
+    effortAndPermissionsChanged: false,
+    nodeAccessRequiresRecreate: false,
+  };
 }

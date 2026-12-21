@@ -4,6 +4,7 @@ import {
   getAttachedNodesSelection,
   pruneAttachedNodes,
   removeAttachedNode,
+  replaceDraftAttachedNodeOptions,
   resetAttachedNodesStore,
   resolveDraftNodeCreationPayload,
   setHostAsPrimary,
@@ -131,6 +132,24 @@ describe("attached-nodes-store", () => {
       attachedNodeIds: ["node_m5"],
       primaryNodeId: null,
     });
+  });
+
+  it("replaces stale options with the final draft Node selection", () => {
+    const request = {
+      title: "Draft",
+      attachedNodeIds: ["removed-node", "current-node"],
+      primaryNodeId: "removed-node",
+      hostExcluded: true,
+    };
+    setKnownNodes("srv_m2", ["current-node"]);
+    expect(replaceDraftAttachedNodeOptions(request, "srv_m2")).toEqual({
+      title: "Draft",
+      attachedNodeIds: ["current-node"],
+    });
+
+    setKnownNodes("srv_m2", []);
+    clearAttachedNodes("srv_m2");
+    expect(replaceDraftAttachedNodeOptions(request, "srv_m2")).toEqual({ title: "Draft" });
   });
 
   it("capability-gates default-all and hostExcluded against older daemons (S1/S2)", () => {

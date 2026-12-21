@@ -142,11 +142,15 @@ export function WorkerTileControls({
   );
 }
 
-export function useExecutionNodesSnapshot(serverId: string | null): {
+export function useExecutionNodesSnapshot(
+  serverId: string | null,
+  options?: { syncDraftKnownNodes?: boolean },
+): {
   nodes: NodeSummary[];
   hostTelemetry: HostTelemetry | null;
   loading: boolean;
 } {
+  const syncDraftKnownNodes = options?.syncDraftKnownNodes !== false;
   const client = useHostRuntimeClient(serverId ?? "");
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [hostTelemetry, setHostTelemetry] = useState<HostTelemetry | null>(null);
@@ -168,10 +172,12 @@ export function useExecutionNodesSnapshot(serverId: string | null): {
           if (!cancelled) {
             setNodes(snap.nodes);
             setHostTelemetry(snap.hostTelemetry ?? null);
-            setKnownNodes(
-              serverId,
-              snap.nodes.map((node) => node.nodeId),
-            );
+            if (syncDraftKnownNodes) {
+              setKnownNodes(
+                serverId,
+                snap.nodes.map((node) => node.nodeId),
+              );
+            }
           }
           return;
         }
@@ -179,10 +185,12 @@ export function useExecutionNodesSnapshot(serverId: string | null): {
         if (!cancelled) {
           setNodes(list);
           setHostTelemetry(null);
-          setKnownNodes(
-            serverId,
-            list.map((node) => node.nodeId),
-          );
+          if (syncDraftKnownNodes) {
+            setKnownNodes(
+              serverId,
+              list.map((node) => node.nodeId),
+            );
+          }
         }
       } catch {
         if (!cancelled) {
@@ -198,7 +206,7 @@ export function useExecutionNodesSnapshot(serverId: string | null): {
     return () => {
       cancelled = true;
     };
-  }, [client, serverId]);
+  }, [client, serverId, syncDraftKnownNodes]);
 
   return { nodes, hostTelemetry, loading };
 }

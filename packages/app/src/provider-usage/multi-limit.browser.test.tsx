@@ -3,9 +3,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
+import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import type { QuotaAccount } from "./global-quota";
-import { deriveAccountMultiLimit } from "./multi-limit";
-import { MultiLimitBadges } from "./multi-limit-badges";
+import { deriveAccountMultiLimit, deriveProfileRouteSummary } from "./multi-limit";
+import { MultiLimitBadges, ProfileRouteStrip } from "./multi-limit-badges";
 import { accountRunway } from "./runway";
 
 const NOW = Date.parse("2026-12-15T20:00:00Z");
@@ -70,6 +71,28 @@ const SHOP_ACCOUNT: QuotaAccount = {
   attention: true,
 };
 
+const JOBSITE_ACCOUNT: QuotaAccount = {
+  ...SHOP_ACCOUNT,
+  providerId: "claude-jobsite",
+  name: "Jobsite",
+  remaining: 91,
+  windows: [
+    {
+      id: "seven_day",
+      label: "Weekly",
+      remaining: 91,
+      resetsAt: IN_4D,
+      runsOutAt: null,
+      pace: 0,
+      separate: false,
+      limiting: true,
+      tone: null,
+      history: [],
+    },
+  ],
+  attention: false,
+};
+
 const GATEWAY_ACCOUNT: QuotaAccount = {
   ...SHOP_ACCOUNT,
   providerId: "gateway-redwood",
@@ -89,9 +112,63 @@ const GATEWAY_ACCOUNT: QuotaAccount = {
   attention: false,
 };
 
+const ORDER_STATUS: AccountOrderStatus = {
+  enabled: true,
+  model: "fixture-model",
+  now: null,
+  next: null,
+  rows: [
+    {
+      account: "claude-shop",
+      providerId: "claude-shop",
+      movable: true,
+      eligible: true,
+      threads: 2,
+      heldOff: 0,
+      remainingPct: 12,
+      reason: "ok",
+      resetsAt: null,
+    },
+    {
+      account: "claude-jobsite",
+      providerId: "claude-jobsite",
+      movable: true,
+      eligible: true,
+      threads: 0,
+      heldOff: 0,
+      remainingPct: 91,
+      reason: "ok",
+      resetsAt: null,
+    },
+  ],
+};
+
 const HARNESS_STYLE = { width: 340, padding: 8, gap: 8 } as const;
 
-function Harness() {
+function Harness({ onOpenOrder }: { onOpenOrder: (familyId: string) => void }) {
+  const route = deriveProfileRouteSummary({
+    accounts: [SHOP_ACCOUNT, JOBSITE_ACCOUNT],
+    currentProviderId: "claude-shop",
+    orderStatus: ORDER_STATUS,
+    now: NOW,
+    timeZone: "UTC",
+  })!;
+  const creditsReading = deriveAccountMultiLimit(
+    GATEWAY_ACCOUNT,
+    accountRunway(GATEWAY_ACCOUNT, NOW),
+    NOW,
+    { timeZone: "UTC" },
+  );
+  return (
+    <View style={HARNESS_STYLE}>
+      <ProfileRouteStrip summary={route} onOpenOrder={onOpenOrder} />
+      <MultiLimitBadges reading={creditsReading} testIDPrefix="gateway-redwood" />
+    </View>
+  );
+}
+
+/** The account's own badges, as the Quotas card and sidebar footer show them. */
+function BadgesHarness() {
   const shopReading = deriveAccountMultiLimit(SHOP_ACCOUNT, accountRunway(SHOP_ACCOUNT, NOW), NOW, {
     timeZone: "UTC",
   });
@@ -126,6 +203,33 @@ afterEach(() => {
 test.each([
   [390, 844],
   [1280, 800],
+])("displays the account limits and opens account order at %ipx", async (width, height) => {
+  await page.viewport(width, height);
+  const onOpenOrder = vi.fn();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  act(() => {
+    root!.render(<Harness onOpenOrder={onOpenOrder} />);
+  });
+
+  for (const testId of [
+    "profile-route-burst",
+    "profile-route-weekly",
+    "profile-route-model-fable",
+    "profile-route-next",
+    "gateway-redwood-credits",
+  ]) {
+    await expect.element(page.getByTestId(testId)).toBeVisible();
+  }
+  await page.getByTestId("profile-route-order-link").click();
+  expect(onOpenOrder).toHaveBeenCalledWith("claude");
+});
+
+test.each([
+  [390, 844],
+  [1280, 800],
 ])(
   "renders the Brain model-cap icon, separate 5-hour and weekly badges and credits at %ipx without overflow",
   async (width, height) => {
@@ -135,7 +239,7 @@ test.each([
     root = createRoot(container);
 
     act(() => {
-      root!.render(<Harness />);
+      root!.render(<BadgesHarness />);
     });
 
     expect(container.querySelector('[data-testid="shop-burst"]')?.textContent).toBe("12%");

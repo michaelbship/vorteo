@@ -4,6 +4,7 @@ import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 
 import {
   AgentRunCancellationError,
+  type AgentConfigEditOptions,
   type AgentRunCancellationResult,
   type ManagedAgent,
 } from "./agent-manager.js";
@@ -38,7 +39,11 @@ export interface LifecycleAgentManager {
     previousParentAgentId: string | null;
   }>;
   notifyAgentState(agentId: string): void;
-  setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null>;
+  setAgentMode(
+    agentId: string,
+    modeId: string,
+    options?: AgentConfigEditOptions,
+  ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
     updates: {
@@ -594,8 +599,9 @@ export async function setAgentModeCommand(
     agentId: string;
     modeId: string;
   },
+  options?: AgentConfigEditOptions,
 ): Promise<{ modeId: string; notice: AgentProviderNotice | null }> {
-  const notice = await dependencies.agentManager.setAgentMode(input.agentId, input.modeId);
+  const notice = await dependencies.agentManager.setAgentMode(input.agentId, input.modeId, options);
   return { modeId: input.modeId, notice };
 }
 

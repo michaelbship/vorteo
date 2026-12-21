@@ -21,6 +21,7 @@ export const SUPPORTING_CARD_DEFAULTS = {
   changes: false,
   // Collapsed by default: expanding it reads the provider's context breakdown.
   context: false,
+  setupSkills: false,
   // Collapsed by default: the gallery is reference material, not something waiting on the owner.
   previews: false,
   /** Open by default: what runs and waits on each computer is read at a glance. */
@@ -47,6 +48,7 @@ const SupportingCardStateSchema = z
     files: z.boolean(),
     changes: z.boolean(),
     context: z.boolean(),
+    setupSkills: z.boolean(),
     previews: z.boolean(),
     buildQueue: z.boolean(),
     // Added 11 December. The object is not strict, so an older build drops this key on read and

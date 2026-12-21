@@ -21,6 +21,7 @@ import {
   type BootstrapReviewService,
 } from "./execution-installation/coordinator-bootstrap-session.js";
 import { assertInstallationProviderRemoval } from "./execution-installation/settings/provider-admission.js";
+import { readInstallationProfileConfig } from "./execution-installation/profiles/admission.js";
 import {
   assertWorkspaceNotFactoryManaged,
   assertWorkspaceNotSystemManaged,
@@ -245,6 +246,10 @@ import type {
   ManagedAgent,
 } from "./agent/agent-manager.js";
 import { createAgentCommand } from "./agent/create-agent/create.js";
+import {
+  resolveThreadExecutionNodeBinding,
+  validateAndPinCreateNodes,
+} from "./agent/create-agent/node-request.js";
 import {
   effectivePresetFencePolicy,
   readPresetFencePolicyFile,
@@ -1528,6 +1533,7 @@ export class Session {
       host: {
         emit: (msg) => this.emit(msg),
       },
+      isOwner: () => this.isOwnerAccountOrderSend(),
       operations: {
         ensureLoaded: async (agentId) => {
           await ensureUnarchivedAgentLoaded(agentId, {
@@ -1536,13 +1542,13 @@ export class Session {
             logger: this.sessionLogger,
           });
         },
-        setMode: async (agentId, modeId) =>
-          (await setAgentModeCommand({ agentManager }, { agentId, modeId })).notice,
-        setModel: (agentId, modelId) => agentManager.setAgentModel(agentId, modelId),
-        setFeature: (agentId, featureId, value) =>
-          agentManager.setAgentFeature(agentId, featureId, value),
-        setThinking: (agentId, thinkingOptionId) =>
-          agentManager.setAgentThinkingOption(agentId, thinkingOptionId),
+        setMode: async (agentId, modeId, edit) =>
+          (await setAgentModeCommand({ agentManager }, { agentId, modeId }, edit)).notice,
+        setModel: (agentId, modelId, edit) => agentManager.setAgentModel(agentId, modelId, edit),
+        setFeature: (agentId, featureId, value, edit) =>
+          agentManager.setAgentFeature(agentId, featureId, value, edit),
+        setThinking: (agentId, thinkingOptionId, edit) =>
+          agentManager.setAgentThinkingOption(agentId, thinkingOptionId, edit),
       },
       logger: this.sessionLogger,
     });
@@ -2971,14 +2977,12 @@ export class Session {
   }
 
   /**
-   * Only a new thread the owner starts from the app follows its profile's route; a request from
-   * an agent (local caller or delegated from another daemon), a CLI or a service keeps the
-   * account it names. Same test as the owner's account-order send.
+   * A new thread the owner starts from the app: only its account pick counts as the owner's
+   * choice (paid usage, and the only account tried). Every create request with a saved profile
+   * follows the profile's order (sessionRequest); a request from an agent (local caller or
+   * delegated from another daemon), a CLI or a service never claims the owner's pick. Same test
+   * as the owner's account-order send.
    */
-  // KNOWN-LIMITATION(profile-route-cli-unrouted): a create request from the command-line client
-  // keeps the account it names and is not routed by the profile; accepted because the CLI names
-  // its account explicitly, the way an owner's pick does; to close: let the CLI ask for routing
-  // (for example an --account-order flag that sends no account).
   private isOwnerAppNewThread(msg: CreateAgentRequestMessage): boolean {
     return !msg.callerAgentId && !msg.origin && this.isOwnerAccountOrderSend();
   }
@@ -4017,6 +4021,8 @@ export class Session {
         return this.handleMoveAgentRequest(msg);
       case "agent.profile.switch.request":
         return this.handleAgentProfileSwitchRequest(msg, source);
+      case "agent.profile.apply_updates.request":
+        return this.handleAgentProfileApplyUpdatesRequest(msg);
       case "agent.history_lookup.disable.request":
         return this.handleHistoryLookupDisableRequest(msg);
       default:
@@ -5643,6 +5649,50 @@ export class Session {
     );
   }
 
+  /**
+   * Attaching Nodes when a thread is created is the same act as attaching them later, so it
+   * needs the same caller as update_agent_request. A thread started by another thread is held
+   * to that thread's Nodes instead (resolveThreadExecutionNodeBinding). An empty list only
+   * narrows, so any caller may send it.
+   */
+  private assertMayAttachExecutionNodesAtCreate(
+    request: {
+      callerAgentId?: string;
+      attachedNodeIds?: readonly string[];
+      primaryNodeId?: string;
+    },
+    source: object | undefined,
+  ): void {
+    if (request.callerAgentId) return;
+    const asksForNodes =
+      (request.attachedNodeIds?.length ?? 0) > 0 || Boolean(request.primaryNodeId?.trim());
+    if (!asksForNodes || this.canMutateExecutionNodes(source)) return;
+    this.sessionLogger.warn(
+      { clientType: this.clientType, nodeCount: request.attachedNodeIds?.length ?? 0 },
+      "Refused execution Nodes on thread create from a caller other than the owner's app",
+    );
+    throw new Error(
+      "Only a direct, password-authenticated owner app session can attach execution nodes to a thread.",
+    );
+  }
+
+  /** Who starts a thread, for its profile's Node selection at create. */
+  private createNodeLaunch(
+    request: {
+      callerAgentId?: string;
+      attachedNodeIds?: readonly string[];
+      primaryNodeId?: string;
+    },
+    source: object | undefined,
+  ): { explicit: boolean; callerAgentId?: string; ownerApp: boolean; ownerPrincipal: boolean } {
+    return {
+      explicit: request.attachedNodeIds !== undefined || Boolean(request.primaryNodeId?.trim()),
+      ...(request.callerAgentId ? { callerAgentId: request.callerAgentId } : {}),
+      ownerApp: !request.callerAgentId && this.canMutateExecutionNodes(source),
+      ownerPrincipal: this.principalId === "owner",
+    };
+  }
+
   private async handleUpdateAgentRequest(
     agentId: string,
     name: string | undefined,
@@ -6997,6 +7047,24 @@ export class Session {
     });
   }
 
+  private assertProfileSwitchRouteRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+  ): void {
+    if (msg.routeProfile || msg.accountChosenByOwner) {
+      const ownerSwitch = this.isOwnerAccountOrderSend() && msg.callerAgentId === undefined;
+      if (
+        !ownerSwitch ||
+        !msg.profileId ||
+        !msg.routeProfile ||
+        !this.readProfileRouteFacts ||
+        msg.recordedContext ||
+        msg.dryRun
+      ) {
+        throw new Error("This request cannot use account order to switch profiles.");
+      }
+    }
+  }
+
   private async handleAgentProfileSwitchRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
     socket?: object,
@@ -7006,6 +7074,7 @@ export class Session {
     this.sessionLogger.info(logFields, "session: agent.profile.switch.request");
     const ownerHistoryLookups = this.ownerHistoryLookupAnswer(msg, socket);
     try {
+      this.assertProfileSwitchRouteRequest(msg);
       if (msg.callerAgentId && !msg.dryRun)
         await this.sessionPresetFence("session_switch_agent_profile", msg.callerAgentId, {
           kind: "change",
@@ -7028,6 +7097,7 @@ export class Session {
             providerSnapshotManager: this.providerSnapshotManager,
             getAgentProfiles: () => this.daemonConfigStore.get().agentProfiles ?? [],
             getSharedProviderConfig: () => this.daemonConfigStore.get(),
+            readProfileRouteFacts: this.readProfileRouteFacts,
             validateSharedConfiguration: (selection) =>
               this.providerSnapshotManager.validateAgentConfiguration(selection),
           },
@@ -7035,6 +7105,8 @@ export class Session {
           {
             includeResult: true,
             actor: { kind: "principal", id: actorId, label: actorLabel },
+            ...(msg.callerAgentId ? { callerAgentId: msg.callerAgentId } : {}),
+            serverId: this.serverId,
             ...(ownerHistoryLookups !== undefined ? { ownerHistoryLookups } : {}),
             // Only requests that carry a source precondition check scope.
             validateScope: sourceScope
@@ -7089,6 +7161,54 @@ export class Session {
           agentId,
           accepted: false,
           error: getErrorMessageOr(error, "Failed to switch the thread's account"),
+        },
+      });
+    }
+  }
+
+  private async handleAgentProfileApplyUpdatesRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.apply_updates.request" }>,
+  ): Promise<void> {
+    const { requestId, dryRun = false } = msg;
+    try {
+      const settings = await readInstallationProfileConfig(this.daemonConfigStore.get());
+      const authority = await this.daemonConfigStore.readInstallationSettingsAuthority();
+      const installation = authority
+        ? {
+            definitions: authority.settings.skillLibrary ?? [],
+            excludedIdentities:
+              authority.settings.resourceExclusions[authority.serverId]?.skillIdentities ?? [],
+          }
+        : undefined;
+      const items = await this.agentManager.applyProfileUpdates({
+        profileId: msg.profileId,
+        agentIds: msg.agentIds,
+        dryRun,
+        applyInstructions: msg.applyInstructions,
+        applySkills: msg.applySkills,
+        applyHelperCaps: msg.applyHelperCaps,
+        applyQuotaReserve: msg.applyQuotaReserve,
+        applyEffortAndPermissions: msg.applyEffortAndPermissions,
+        settings,
+        installation,
+        ...(this.serverId ? { serverId: this.serverId } : {}),
+      });
+      this.emit({
+        type: "agent.profile.apply_updates.response",
+        payload: { requestId, dryRun, items, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, requestId, profileId: msg.profileId },
+        "session: agent.profile.apply_updates error",
+      );
+      this.emit({
+        type: "agent.profile.apply_updates.response",
+        payload: {
+          requestId,
+          dryRun,
+          items: [],
+          error: getErrorMessageOr(error, "Failed to apply profile updates to threads"),
         },
       });
     }
@@ -7245,6 +7365,7 @@ export class Session {
       env,
     } = msg;
     this.assertMayRequestToolAccess(config);
+    this.assertMayAttachExecutionNodesAtCreate(msg, source);
     const forwardedGovernance = this.admitForwardedGovernance(msg, source);
     this.sessionLogger.info(
       { cwd: config.cwd, provider: config.provider, worktreeName },
@@ -7322,10 +7443,13 @@ export class Session {
           validateSharedConfiguration: (selection) =>
             this.providerSnapshotManager.validateAgentConfiguration(selection),
           readProfileRouteFacts: this.readProfileRouteFacts,
+          executionNodes: this.executionNodes,
         },
         {
           kind: "session",
           routeProfile: this.isOwnerAppNewThread(msg),
+          sessionRequest: true,
+          nodeLaunch: this.createNodeLaunch(msg, source),
           onAgentReady: async (agent) => {
             createdAgentId = agent.id;
             await onAgentReady?.(await this.buildAgentPayload(agent));
@@ -13465,143 +13589,4 @@ function extractDefinedNodeUpdates(nodeUpdates?: {
   return hasAny ? out : null;
 }
 
-function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of ids ?? []) {
-    const trimmed = raw.trim();
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      out.push(trimmed);
-    }
-  }
-  if (primaryNodeId && !seen.has(primaryNodeId)) {
-    out.unshift(primaryNodeId);
-  }
-  return out;
-}
-
-async function validateAndPinCreateNodes(
-  nodeIds: readonly string[],
-  registry: Pick<ExecutionNodeRegistry, "listNodes">,
-  inheritedFingerprints?: Record<string, string>,
-  allowDropUnknown = false,
-): Promise<{
-  attachedNodeIds: string[];
-  fingerprints: Record<string, string>;
-  droppedUnknownNodeIds: string[];
-}> {
-  const registered = await registry.listNodes();
-  const byId = new Map(registered.map((node) => [node.nodeId, node.fingerprint]));
-  const unknown = nodeIds.filter((id) => !byId.has(id));
-  if (unknown.length > 0 && !allowDropUnknown) {
-    throw new Error(`Unknown execution node(s): ${unknown.join(", ")}`);
-  }
-  const surviving = allowDropUnknown ? nodeIds.filter((id) => byId.has(id)) : [...nodeIds];
-  const fingerprints: Record<string, string> = {};
-  for (const id of surviving) {
-    // Preserve parent's pinned fingerprint for child threads so a child never silently re-pins
-    // a replaced certificate; root threads capture the live registered fingerprint.
-    const fp = inheritedFingerprints?.[id] ?? byId.get(id);
-    if (fp) fingerprints[id] = fp;
-  }
-  return {
-    attachedNodeIds: surviving,
-    fingerprints,
-    droppedUnknownNodeIds: allowDropUnknown ? unknown : [],
-  };
-}
-
-function inheritCallerExecutionNodeBinding(callerConfig?: {
-  attachedNodeIds?: readonly string[];
-  primaryNodeId?: string;
-  hostExcluded?: boolean;
-}): { attachedNodeIds?: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
-  if (callerConfig === undefined) {
-    return {};
-  }
-  const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
-    ? callerConfig.attachedNodeIds
-    : [];
-  const callerSet = new Set(callerAttached);
-  const primaryNodeId =
-    callerConfig.primaryNodeId && callerSet.has(callerConfig.primaryNodeId)
-      ? callerConfig.primaryNodeId
-      : undefined;
-  return {
-    attachedNodeIds: [...callerAttached],
-    ...(primaryNodeId ? { primaryNodeId } : {}),
-    ...(callerConfig.hostExcluded ? { hostExcluded: true } : {}),
-  };
-}
-
-function scopeExplicitExecutionNodeBinding(
-  normalized: string[],
-  requestedPrimary: string | undefined,
-  callerAttached: readonly string[],
-  hostExcluded?: boolean,
-): { attachedNodeIds: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
-  const callerSet = new Set(callerAttached);
-  const scoped = normalized.filter((id) => callerSet.has(id));
-  if (normalized.length > 0 && scoped.length === 0) {
-    throw new Error("Requested execution nodes are outside the caller's attached node scope");
-  }
-  const primary =
-    requestedPrimary && callerSet.has(requestedPrimary) ? requestedPrimary : undefined;
-  return {
-    attachedNodeIds: scoped,
-    ...(primary ? { primaryNodeId: primary } : {}),
-    ...(hostExcluded ? { hostExcluded: true } : {}),
-  };
-}
-
-export function resolveThreadExecutionNodeBinding(
-  request: {
-    attachedNodeIds?: readonly string[];
-    primaryNodeId?: string;
-    hostExcluded?: boolean;
-  },
-  callerConfig?: {
-    attachedNodeIds?: readonly string[];
-    primaryNodeId?: string;
-    hostExcluded?: boolean;
-  },
-): { attachedNodeIds?: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
-  const requestedPrimary = request.primaryNodeId?.trim() || undefined;
-  const effectiveHostExcluded = Boolean(request.hostExcluded || callerConfig?.hostExcluded);
-  if (!requestedPrimary && request.attachedNodeIds === undefined) {
-    const inherited = inheritCallerExecutionNodeBinding(callerConfig);
-    return {
-      ...inherited,
-      ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
-    };
-  }
-
-  const normalized = normalizeNodeIds(request.attachedNodeIds, requestedPrimary);
-  // Any non-undefined callerConfig represents a parent agent (including restored/legacy
-  // parents whose attachedNodeIds field is absent); require affirmative parent authorization.
-  if (callerConfig !== undefined) {
-    const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
-      ? callerConfig.attachedNodeIds
-      : [];
-    return scopeExplicitExecutionNodeBinding(
-      normalized,
-      requestedPrimary,
-      callerAttached,
-      effectiveHostExcluded,
-    );
-  }
-
-  if (request.attachedNodeIds !== undefined && normalized.length === 0) {
-    return {
-      attachedNodeIds: [],
-      ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
-    };
-  }
-
-  return {
-    ...(normalized.length ? { attachedNodeIds: normalized } : {}),
-    ...(requestedPrimary ? { primaryNodeId: requestedPrimary } : {}),
-    ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
-  };
-}
+export { resolveThreadExecutionNodeBinding };

@@ -7,11 +7,12 @@ import {
   fsyncSync,
   closeSync,
 } from "node:fs";
+import { readdir, stat, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { setInterval } from "node:timers/promises";
 import path from "node:path";
 import type { Logger } from "pino";
-import { writePrivateFileAtomicSync } from "../../private-files.js";
+import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../../private-files.js";
 import type { InstallationConfig } from "../config.js";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
@@ -21,9 +22,40 @@ import { connectInstallationDaemon, createInstallationRegistrationAdmission } fr
 import {
   InstallationProfiles,
   PendingProfileLibrarySchema,
+  ProfileRecoverySchema,
   ProfileSharingStateSchema,
   type ProfileEnvironment,
 } from "./service.js";
+
+const MAX_RECOVERY_RECEIPTS = 50;
+const receiptId = z.string().uuid();
+
+// Reserve one slot before writing, including when repeated failed saves leave
+// orphan receipts. The current recovery must survive a failed replacement.
+export async function prepareRecoveryDirectory(
+  directory: string,
+  activeId?: string,
+): Promise<void> {
+  ensurePrivateDirectory(directory);
+  const receipts = (await readdir(directory, { withFileTypes: true })).filter(
+    (entry) =>
+      entry.isFile() &&
+      entry.name.endsWith(".json") &&
+      receiptId.safeParse(entry.name.slice(0, -5)).success,
+  );
+  const excess = receipts.length + 1 - MAX_RECOVERY_RECEIPTS;
+  if (excess <= 0) return;
+  const inactive = await Promise.all(
+    receipts
+      .filter((entry) => entry.name.toLowerCase() !== activeId?.toLowerCase() + ".json")
+      .map(async ({ name }) => ({
+        name,
+        modified: (await stat(path.join(directory, name))).mtimeMs,
+      })),
+  );
+  const oldest = inactive.sort((a, b) => a.modified - b.modified).slice(0, excess);
+  for (const { name } of oldest) await unlink(path.join(directory, name));
+}
 
 export function createInstallationProfiles(
   config: InstallationConfig,
@@ -38,6 +70,7 @@ export function createInstallationProfiles(
   const libraryFile = path.join(directory, "library.json");
   // A list save in flight: promoted to library.json only once state.json holds its groups.
   const pendingLibraryFile = path.join(directory, "library.pending.json");
+  const recoveries = path.join(directory, "deletions");
   const environments: ProfileEnvironment[] = config.public.environments.map((environment) => {
     const target: ProfileEnvironment = {
       serverId: environment.serverId,
@@ -107,6 +140,17 @@ export function createInstallationProfiles(
       write(state) {
         writePrivateFileAtomicSync(file, JSON.stringify(state, null, 2));
         syncReceipt(file);
+      },
+      async writeRecovery(record) {
+        await prepareRecoveryDirectory(recoveries, record.before.lastDeletion?.operationId);
+        const receipt = path.join(recoveries, record.operationId + ".json");
+        writeFileSync(receipt, JSON.stringify(record), { mode: 0o600, flag: "wx" });
+        syncReceipt(receipt);
+      },
+      readRecovery(id) {
+        return ProfileRecoverySchema.parse(
+          JSON.parse(readFileSync(path.join(recoveries, receiptId.parse(id) + ".json"), "utf8")),
+        );
       },
       readLibrary() {
         if (!existsSync(libraryFile)) return null;

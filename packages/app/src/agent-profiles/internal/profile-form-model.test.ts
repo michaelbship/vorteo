@@ -292,6 +292,34 @@ it("keeps profile availability independent of the environment catalog and allows
   expect(model.getState().submitValue?.excludedEnvironments).toEqual([]);
 });
 
+it("keeps environment exclusions when saving profile Node access", () => {
+  const model = openWithCatalog({
+    mode: "edit",
+    profile: {
+      id: "review",
+      name: "Review",
+      provider: "codex",
+      excludedEnvironments: ["container"],
+    },
+  });
+
+  model.setNodeAccess({ mode: "none" });
+  expect(model.getState().submitValue).toMatchObject({
+    excludedEnvironments: ["container"],
+    nodeAccess: { mode: "none" },
+  });
+
+  model.setNodeAccess({
+    mode: "selected",
+    includeMainHost: true,
+    nodeIds: ["build-node", "build-node"],
+  });
+  expect(model.getState().submitValue).toMatchObject({
+    excludedEnvironments: ["container"],
+    nodeAccess: { mode: "selected", includeMainHost: true, nodeIds: ["build-node"] },
+  });
+});
+
 it("makes new profiles available in every environment", () => {
   const model = openAgentProfileForm({
     mode: "create",
@@ -790,20 +818,27 @@ it("preserves and explicitly changes profile skill policy", () => {
   expect(model.getState().submitValue?.skillPolicy).toBeUndefined();
 });
 
-it("requires a worker profile after switching accounts and preserves an explicit No workers choice", () => {
+it("keeps a saved worker account as it is and preserves an explicit No workers choice", () => {
   const model = openWithCatalog({
     mode: "edit",
-    profile: { id: "team", name: "Team", provider: "claude", workerProfileId: "saved-worker" },
+    profile: {
+      id: "team",
+      name: "Team",
+      provider: "claude",
+      workerProfileId: "saved-worker",
+      workerAccount: "codex-two",
+    },
   });
-  expect(model.getState().submitValue?.workerProfileId).toBe("saved-worker");
-  model.setWorkerAccount("codex-two");
-  expect(model.getState().workerProfileId).toBe("");
-  expect(model.getState().canSubmit).toBe(false);
-  model.setWorkerProfileId("second-account-worker");
-  expect(model.getState().submitValue?.workerProfileId).toBe("second-account-worker");
-  model.setWorkerAccount("");
+  expect(model.getState().submitValue).toMatchObject({
+    workerProfileId: "saved-worker",
+    workerAccount: "codex-two",
+  });
+  model.setWorkerProfileId("");
   expect(model.getState().canSubmit).toBe(true);
-  expect(model.getState().submitValue?.workerProfileId).toBe("");
+  expect(model.getState().submitValue).toMatchObject({
+    workerProfileId: "",
+    workerAccount: "codex-two",
+  });
 });
 
 it("round-trips explicit uncapped policy and allows selecting a finite limit again", () => {
@@ -991,4 +1026,120 @@ it("keeps non-Antigravity model aliases on their model default thinking level", 
   expect(model.getState().thinkingOptionId).toBe("low");
   model.setName("Other Alias Edited");
   expect(model.getState().submitValue?.thinkingOptionId).toBe("low");
+});
+
+it("loads models, modes, thinking options, and features from the resolved account when base claude/codex is disabled", () => {
+  const disabledClaude: ProviderSnapshotEntry = {
+    provider: "claude",
+    status: "unavailable",
+    enabled: false,
+    label: "Claude Code",
+    modes: [],
+  };
+  const readyClaudeAccount: ProviderSnapshotEntry = {
+    ...CLAUDE,
+    provider: "claude-account-1",
+    label: "Claude (Personal)",
+  };
+  const disabledCodex: ProviderSnapshotEntry = {
+    provider: "codex",
+    status: "unavailable",
+    enabled: false,
+    label: "Codex",
+    modes: [],
+  };
+  const readyCodexAccount: ProviderSnapshotEntry = {
+    ...CODEX,
+    provider: "codex-account-1",
+    label: "Codex (Personal)",
+    models: [
+      {
+        provider: "codex-account-1",
+        id: "gpt-5.4",
+        label: "GPT-5.4",
+        isDefault: true,
+        thinkingOptions: [
+          { id: "medium", label: "Medium", isDefault: true },
+          { id: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+
+  const claudeEntries = [disabledClaude, readyClaudeAccount, disabledCodex, readyCodexAccount];
+  const claudeForm = openAgentProfileForm({
+    mode: "create",
+    sharedCatalog: true,
+    inheritThinking: true,
+    profile: {
+      id: "new-claude",
+      name: "Framing Estimator",
+      provider: "claude",
+    },
+  });
+  claudeForm.applySharedProviderCatalog({
+    entries: claudeEntries,
+    environments: [{ kind: "host", provider: "claude-account-1", entries: claudeEntries }],
+  });
+
+  const claudeState = claudeForm.getState();
+  expect(claudeState.modelOptions.map((option) => option.value)).toEqual([
+    "claude-opus-5",
+    "claude-haiku-4-5",
+  ]);
+  expect(claudeState.modelId).toBe("claude-opus-5");
+  expect(claudeState.modeOptions.map((option) => option.value)).toEqual(["plan", "accept-edits"]);
+  expect(claudeState.modeId).toBe("plan");
+  expect(claudeState.thinkingOptions.map((option) => option.value)).toEqual([
+    "",
+    "think",
+    "think-hard",
+  ]);
+  expect(claudeState.disclosure.showModelField).toBe(true);
+  expect(claudeState.disclosure.showModeField).toBe(true);
+  expect(claudeState.disclosure.showThinkingField).toBe(true);
+  expect(claudeState.featureRequest).toEqual({
+    provider: "claude-account-1",
+    model: "claude-opus-5",
+    modeId: "plan",
+  });
+  expect(claudeState.providerDisplay?.label).toBe("Claude Code");
+  expect(claudeState.canSubmit).toBe(true);
+  // Persisted provider stays the provider type ("claude"), never one specific account ID.
+  expect(claudeState.submitValue?.provider).toBe("claude");
+  expect(claudeState.submitValue?.model).toBe("claude-opus-5");
+
+  // Changing models keeps compatible thinking options using the resolved account catalog.
+  claudeForm.setThinking("think", { label: "Think" });
+  claudeForm.setModel("claude-haiku-4-5", { label: "Haiku 4.5" });
+  expect(claudeForm.getState().thinkingOptionId).toBe("think");
+  expect(claudeForm.getState().featureRequest?.provider).toBe("claude-account-1");
+
+  const codexForm = openAgentProfileForm({
+    mode: "create",
+    sharedCatalog: true,
+    profile: {
+      id: "new-codex",
+      name: "Site Scheduler",
+      provider: "codex",
+    },
+  });
+  codexForm.applySharedProviderCatalog({
+    entries: claudeEntries,
+    environments: [{ kind: "host", provider: "codex-account-1", entries: claudeEntries }],
+  });
+
+  const codexState = codexForm.getState();
+  expect(codexState.modelOptions.map((option) => option.value)).toEqual(["gpt-5.4"]);
+  expect(codexState.modelId).toBe("gpt-5.4");
+  expect(codexState.modeId).toBe("read-only");
+  expect(codexState.thinkingOptionId).toBe("medium");
+  expect(codexState.featureRequest).toEqual({
+    provider: "codex-account-1",
+    model: "gpt-5.4",
+    modeId: "read-only",
+    thinkingOptionId: "medium",
+  });
+  expect(codexState.canSubmit).toBe(true);
+  expect(codexState.submitValue?.provider).toBe("codex");
 });
