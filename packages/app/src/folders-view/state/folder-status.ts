@@ -1,12 +1,19 @@
-import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import {
+  aggregateSidebarStatusKeyStates,
+  STATUS_KEY_ORDER,
+  type SidebarStatusKeyState,
+} from "@/utils/sidebar-agent-state";
 
-// New state strings can arrive before the sidebar's status order includes them.
+function isStatusKeyState(state: string): state is SidebarStatusKeyState {
+  const known: readonly string[] = STATUS_KEY_ORDER;
+  return known.includes(state);
+}
+
+/**
+ * A folder's mark: the sidebar's one rule for folding many states into one, as a folded project
+ * reads its workspaces. New state strings can arrive before the sidebar knows them; they are
+ * skipped, never allowed to hide a known urgent state.
+ */
 export function rollUpFolderStatus(states: Iterable<string>): SidebarStatusKeyState {
-  const order: readonly string[] = STATUS_KEY_ORDER;
-  let rank = order.length - 1;
-  for (const state of states) {
-    const stateRank = order.indexOf(state);
-    if (stateRank !== -1) rank = Math.min(rank, stateRank);
-  }
-  return STATUS_KEY_ORDER[rank] ?? "done";
+  return aggregateSidebarStatusKeyStates(Array.from(states).filter(isStatusKeyState));
 }

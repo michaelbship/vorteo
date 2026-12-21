@@ -20,11 +20,16 @@ import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-mode
 import { fileThreadInFolder } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { commitSidebarPatch } from "@/sidebar-state/local";
+import { usePinnedThreadOptimisticStore } from "@/hooks/use-sidebar-thread-pins";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { folderCreations } from "./create-before-file";
 import { rollUpFolderStatus } from "./folder-status";
-import { toFolderSidebarThreads, type FolderSidebarThread } from "./folder-view-threads";
+import {
+  folderPinnedThreads,
+  toFolderSidebarThreads,
+  type FolderSidebarThread,
+} from "./folder-view-threads";
 import { holdFolderSidebarActions } from "./held-actions";
 import { isFolderSetupInFlight } from "./use-folder-setup";
 import { newEditId } from "./edit-id";
@@ -102,7 +107,15 @@ export function useFolderSidebar({
     () => toFolderSidebarThreads({ agentsByServer, workspaceEntries }),
     [agentsByServer, workspaceEntries],
   );
-  const tree = useMemo(() => buildFolderTree({ tree: treeState, threads }), [treeState, threads]);
+  const pinOverrides = usePinnedThreadOptimisticStore((state) => state.overrides);
+  const pinnedThreads = useMemo(
+    () => folderPinnedThreads(threads, pinOverrides),
+    [pinOverrides, threads],
+  );
+  const tree = useMemo(
+    () => buildFolderTree({ tree: treeState, threads, pinnedThreads }),
+    [pinnedThreads, treeState, threads],
+  );
   const projectKeysByPlace = useMemo(() => {
     const byServer = new Map<string, Map<string, string>>();
     for (const entry of workspaceEntries.values()) {
