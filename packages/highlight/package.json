@@ -15,6 +15,11 @@
       "types": "./dist/index.d.ts",
       "source": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./colors": {
+      "types": "./dist/colors-entry.d.ts",
+      "source": "./src/colors-entry.ts",
+      "default": "./dist/colors-entry.js"
     }
   },
   "publishConfig": {

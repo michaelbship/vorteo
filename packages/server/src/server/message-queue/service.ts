@@ -19,6 +19,8 @@ export class MessageQueueService {
   private readonly restartOwner = randomUUID();
   private readonly listeners = new Map<string, Set<QueueListener>>();
   private readonly queuedAgents = new Set<string>();
+  private readonly queuedCounts = new Map<string, number>();
+  private readonly countListeners = new Set<(agentId: string, count: number) => void>();
   private closed = false;
   private readonly automaticAdmissionEpoch = new Map<string, number>();
   private readonly automaticAdmissionBusy = new Map<string, number>();
@@ -398,9 +400,31 @@ export class MessageQueueService {
     }
   }
 
+  private setQueuedCount(agentId: string, count: number): void {
+    const previousCount = this.queuedCounts.get(agentId) ?? 0;
+    if (count > 0) this.queuedCounts.set(agentId, count);
+    else this.queuedCounts.delete(agentId);
+    if (count !== previousCount) {
+      for (const listener of this.countListeners) listener(agentId, count);
+    }
+  }
+
   async read(agentId: string): Promise<QueueSnapshot> {
     await this.initialize();
-    return this.store.read(agentId);
+    const snapshot = await this.store.read(agentId);
+    this.setQueuedCount(agentId, snapshot.items.length);
+    return snapshot;
+  }
+
+  /** Synchronously returns the cached count of durable queued items for an agent. */
+  queuedCountSync(agentId: string): number {
+    return this.queuedCounts.get(agentId) ?? 0;
+  }
+
+  /** Notifies listeners whenever an agent's durable queued item count changes. */
+  onQueuedCountChanged(listener: (agentId: string, count: number) => void): () => void {
+    this.countListeners.add(listener);
+    return () => this.countListeners.delete(listener);
   }
 
   async hasPendingItems(agentId: string): Promise<boolean> {
@@ -552,8 +576,9 @@ export class MessageQueueService {
   }
 
   private publish(snapshot: QueueSnapshot): void {
-    if (snapshot.items.length > 0 || snapshot.deliveryError)
-      this.queuedAgents.add(snapshot.agentId);
+    const count = snapshot.items.length;
+    this.setQueuedCount(snapshot.agentId, count);
+    if (count > 0 || snapshot.deliveryError) this.queuedAgents.add(snapshot.agentId);
     else this.queuedAgents.delete(snapshot.agentId);
     const listeners = this.listeners.get(snapshot.agentId);
     if (!listeners) return;

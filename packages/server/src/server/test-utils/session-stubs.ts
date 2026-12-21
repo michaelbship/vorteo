@@ -37,6 +37,7 @@ export function asAgentManager(stub: {
 }): SessionOptions["agentManager"] {
   return createStub<SessionOptions["agentManager"]>({
     listProviderSubagentActivity: () => [],
+    countActiveProviderSubagents: () => 0,
     getRetiredInternalAgent: () => null,
     projectStoredAgent: buildStoredAgentPayload,
     onAgentMoved: () => () => {},

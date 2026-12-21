@@ -1,4 +1,4 @@
-import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/messages";
+import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/validation/client";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import {
   deriveAgentStateBucket,

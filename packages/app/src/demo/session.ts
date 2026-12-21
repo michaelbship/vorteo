@@ -4,13 +4,15 @@ import {
   type DemoConversationPersistence,
 } from "./conversation-state";
 import { DemoChecklistState, type DemoChecklistPersistence } from "./checklist-state";
+import type {
+  SessionInboundMessage,
+  SessionOutboundMessage,
+  WSOutboundMessage,
+} from "@getpaseo/protocol/messages";
 import {
   SessionOutboundMessageSchema,
   WSInboundMessageSchema,
-  type SessionInboundMessage,
-  type SessionOutboundMessage,
-  type WSOutboundMessage,
-} from "@getpaseo/protocol/messages";
+} from "@getpaseo/protocol/validation/client";
 import { createDemoScenario, DEMO_SERVER_ID, DEMO_TIMESTAMP } from "./scenario";
 import { demoFilePath } from "./files";
 import { DemoFileState, type DemoFilePersistence } from "./file-state";

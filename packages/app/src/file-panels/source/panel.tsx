@@ -28,9 +28,8 @@ import type { Theme } from "@/styles/theme";
 import { FilePanelLoading } from "../loading";
 import type { FileConflictAlertState } from "./conflict-alert";
 import { FileEditorModel, getFileConflictCallout } from "./editor/model";
-import { FileEditorView } from "./editor/view";
+import { FileEditorView, FileSourceView } from "./source-views";
 import { selectSourcePresentation } from "./readonly/presentation";
-import { FileSourceView } from "./readonly/view";
 import { TextFileToolbar, type TextFileView } from "./toolbar";
 
 // CodeMirror and native source rendering consume appearance as props. Subscribe at the

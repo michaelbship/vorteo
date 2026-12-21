@@ -7,12 +7,13 @@ export {
 } from "./parsers.js";
 export { createCodeMirrorHighlightStyle } from "./syntax-roles.js";
 export { highlightCode, highlightCodeInSteps, highlightLine } from "./highlighter.js";
-export { darkHighlightColors, lightHighlightColors } from "./colors.js";
-export type { SyntaxThemeId, SyntaxThemeOption, SyntaxColors } from "./themes.js";
+export type { SyntaxThemeId, SyntaxThemeOption, SyntaxColors } from "./colors-entry.js";
 export {
+  darkHighlightColors,
+  lightHighlightColors,
   SYNTAX_THEME_IDS,
   SYNTAX_THEME_OPTIONS,
   isSyntaxThemeId,
   resolveSyntaxColors,
-} from "./themes.js";
+} from "./colors-entry.js";
 export { highlightCodeWithBudget, HIGHLIGHT_MAX_SOURCE_BYTES } from "./budgeted-highlighter.js";

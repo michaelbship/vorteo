@@ -1,6 +1,8 @@
-import { SessionInboundMessageSchema } from "@getpaseo/protocol/messages";
 import { LegacyWorkspaces } from "./legacy-workspaces.js";
-import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
+import {
+  BrowserAutomationHostCapabilitySchema,
+  SessionInboundMessageSchema,
+} from "@getpaseo/protocol/validation/client";
 import type {
   ServerInfoStatusPayload,
   SessionInboundMessage,

@@ -2505,6 +2505,7 @@ export const ptBR: TranslationResources = {
     },
   },
   panels: {
+    loadFailed: "Não foi possível carregar este painel. Verifique a conexão e tente novamente.",
     draft: {
       newAgent: "Novo Agente",
       creatingAgent: "Criando agente",

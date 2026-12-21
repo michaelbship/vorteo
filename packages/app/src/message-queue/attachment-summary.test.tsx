@@ -266,6 +266,7 @@ vi.mock("react-native-unistyles", () => ({
   withUnistyles: (component: unknown) => component,
 }));
 vi.mock("@/storage/app-storage", () => ({
+  readItemSync: () => null,
   default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
 }));
 // The queue view's older-daemon warning uses a toast; this suite covers queue rendering.

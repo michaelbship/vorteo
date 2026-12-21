@@ -20,12 +20,12 @@ Arguments marked `?` are optional.
 
 ## Tabs
 
-| Tool                | Arguments                  | Purpose                                                                   |
-| ------------------- | -------------------------- | ------------------------------------------------------------------------- |
-| `browser_list_tabs` | —                          | List open tabs in the agent's workspace across connected hosts.           |
-| `browser_new_tab`   | `url?`                     | Open a tab in the background and return its `browserId`.                  |
-| `browser_close_tab` | `browserId`                | Close a tab and clean up its webview.                                     |
-| `browser_resize`    | `browserId, width, height` | Resize the tab's viewport — check a layout at phone or tablet dimensions. |
+| Tool                | Arguments                  | Purpose                                                                                                                                           |
+| ------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `browser_list_tabs` | `target?`                  | List open tabs and connected browser hosts in the agent's workspace. Pass `target` (`headless`, `desktop`, or a `hostId`) to filter by host.      |
+| `browser_new_tab`   | `url?, target?`            | Open a tab in the background and return its `browserId` and chosen host. Defaults to headless over desktop unless `target` picks a specific host. |
+| `browser_close_tab` | `browserId`                | Close a tab and clean up its webview.                                                                                                             |
+| `browser_resize`    | `browserId, width, height` | Resize the tab's viewport — check a layout at phone or tablet dimensions.                                                                         |
 
 ## Reading the page
 

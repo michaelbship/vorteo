@@ -3,9 +3,9 @@ import { AgentQuestionSchema } from "@getpaseo/protocol/agent-questions";
 import { AgentGoalStateSchema } from "@getpaseo/protocol/agent-goals";
 import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
+import { AgentTaskItemSchema } from "@getpaseo/protocol/task-checklist";
 import {
   AgentStatusSchema,
-  AgentTaskItemSchema,
   CompactionInspectionSchema,
   AgentTimelineItemPayloadSchema,
   WorkspaceGitHubRuntimePayloadSchema,
@@ -13,7 +13,7 @@ import {
   WorkspaceFactoryMembershipSchema,
   ProjectSystemMarkerSchema,
   WorkspaceSystemMembershipSchema,
-} from "@getpaseo/protocol/messages";
+} from "@getpaseo/protocol/validation/embedded";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import type { PluginTimelineData } from "@getpaseo/plugin";
 import {
@@ -289,6 +289,8 @@ const StoredAgentSnapshotSchema = z.strictObject({
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: IsoDateSchema.nullable().optional(),
   archivedAt: IsoDateSchema.nullable().optional(),
+  queuedMessageCount: z.number().int().nonnegative().optional(),
+  activeProviderSubagentCount: z.number().int().nonnegative().optional(),
 });
 
 const StoredAgentSchema = z.strictObject({
@@ -787,6 +789,12 @@ function serializeAgent(agent: Agent): StoredAgent {
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
+    ...(agent.queuedMessageCount !== undefined
+      ? { queuedMessageCount: agent.queuedMessageCount }
+      : {}),
+    ...(agent.activeProviderSubagentCount !== undefined
+      ? { activeProviderSubagentCount: agent.activeProviderSubagentCount }
+      : {}),
   };
   return {
     snapshot,

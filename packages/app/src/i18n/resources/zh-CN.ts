@@ -2493,6 +2493,7 @@ export const zhCN: TranslationResources = {
     },
   },
   panels: {
+    loadFailed: "无法加载此面板。请检查连接后重试。",
     draft: {
       newAgent: "新建 Agent",
       creatingAgent: "正在创建 Agent",

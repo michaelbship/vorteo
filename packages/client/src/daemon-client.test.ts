@@ -1,6 +1,8 @@
 import { REVIEWED_CONFIGURATION_SETTING_NAMES } from "@getpaseo/protocol/coordinator-configuration-settings";
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import ts from "typescript";
 
 import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 
@@ -12145,4 +12147,52 @@ test("a reply's command is refused, not sent as typed, by a daemon that cannot r
       message: expect.not.objectContaining({ origin: expect.anything() }),
     }),
   ]);
+});
+
+test("compiled WebSocket validation and daemon client load without Zod or message schemas", () => {
+  const graph = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import { registerHooks } from "node:module";
+    const forbidden = new Set();
+    registerHooks({
+      load(url, context, next) {
+        if (url.includes("/node_modules/zod/") || url.endsWith("/protocol/dist/messages.js")) {
+          forbidden.add(url);
+        }
+        return next(url, context);
+      },
+    });
+    await import("@getpaseo/protocol/validation/ws-outbound");
+    await import("@getpaseo/client/internal/daemon-client");
+    console.log(JSON.stringify([...forbidden]));
+  `,
+    ],
+    { cwd: new URL("../", import.meta.url), encoding: "utf8" },
+  );
+  expect(JSON.parse(graph)).toEqual([]);
+});
+
+test("production app imports message schemas only for types", () => {
+  const root = new URL("../../app/src/", import.meta.url);
+  const imports = [];
+  for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+    if (!/\.tsx?$/.test(file) || file.includes(".test.")) continue;
+    const source = readFileSync(new URL(file, root), "utf8");
+    if (!source.includes("@getpaseo/protocol/messages")) continue;
+    const { outputText } = ts.transpileModule(source, {
+      fileName: file,
+      compilerOptions: {
+        removeComments: true,
+        target: ts.ScriptTarget.ESNext,
+        module: ts.ModuleKind.ESNext,
+        jsx: ts.JsxEmit.Preserve,
+      },
+    });
+    if (outputText.includes("@getpaseo/protocol/messages")) imports.push(file);
+  }
+  expect(imports).toEqual([]);
 });

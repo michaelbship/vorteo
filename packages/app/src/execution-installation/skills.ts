@@ -5,11 +5,8 @@ import {
   type SkillSource,
 } from "@getpaseo/protocol/skill-library";
 import { z } from "zod";
-import {
-  AgentSkillsSaveResultSchema,
-  type AgentSkillSelection,
-  type AgentSkillsSaveResult,
-} from "@getpaseo/protocol/messages";
+import type { AgentSkillSelection, AgentSkillsSaveResult } from "@getpaseo/protocol/messages";
+import { AgentSkillsSaveResultSchema } from "@getpaseo/protocol/validation/embedded";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import { OwnerAccessExpired } from "./client";
 

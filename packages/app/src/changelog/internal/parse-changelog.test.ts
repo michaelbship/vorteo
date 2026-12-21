@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  assignUnreleasedEntries,
   formatChangelogDate,
   mergeChangelogReleases,
   parseChangelog,
@@ -316,6 +317,22 @@ describe("the repository's own CHANGELOG.md", () => {
     expect(releases.flatMap(authoredLines).filter(isNotBlank)).toEqual(
       fromFirstRelease.filter(isNotBlank).filter((line) => !line.startsWith("## ")),
     );
+  });
+});
+
+describe("the bundled VORTEO_CHANGELOG.md", () => {
+  it("loads on demand as the build's release notes", async () => {
+    const markdown = readFileSync(
+      fileURLToPath(new URL("../../../../../VORTEO_CHANGELOG.md", import.meta.url)),
+      "utf8",
+    );
+    const { loadBundledNotes } = await import("./bundled-notes");
+
+    const releases = await loadBundledNotes();
+
+    expect(releases).toEqual(assignUnreleasedEntries(parseChangelog(markdown)));
+    expect(releases.length).toBeGreaterThan(0);
+    expect(await loadBundledNotes()).toBe(releases);
   });
 });
 

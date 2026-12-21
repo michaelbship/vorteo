@@ -1,6 +1,5 @@
 import { z } from "zod";
-
-const TCP_PORT_RANGE_PATTERN = /^(\d{1,5})-(\d{1,5})$/;
+import { TCP_PORT_RANGE_PATTERN, isValidServicePortRange } from "./validation/wire-checks.js";
 
 export const PaseoServicePortAllocationSchema = z
   .object({
@@ -12,14 +11,7 @@ export const PaseoServicePortAllocationSchema = z
     (value) => value.range !== undefined || value.portScript !== undefined,
     "Expected range or portScript",
   )
-  .refine((value) => {
-    if (!value.range) return true;
-    const match = TCP_PORT_RANGE_PATTERN.exec(value.range);
-    if (!match) return false;
-    const start = Number(match[1]);
-    const end = Number(match[2]);
-    return start >= 1 && end <= 65_535 && start <= end;
-  }, "Expected an inclusive TCP port range from 1-65535");
+  .refine(isValidServicePortRange, "Expected an inclusive TCP port range from 1-65535");
 
 export function normalizeLifecycleCommands(commands: unknown): string[] {
   if (typeof commands === "string") {

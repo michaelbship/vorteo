@@ -1129,6 +1129,7 @@ export class Session {
     string,
     { agentId: string; owner: OwnedSubscription; unsubscribe: () => void }
   >();
+  private readonly lastActiveProviderSubagentCount = new Map<string, number>();
   private unsubscribeAgentEvents: (() => void) | null = null;
   private unsubscribeProjectMutations: (() => void) | null = null;
   private unsubscribePluginChanges: (() => void) | null = null;
@@ -1599,6 +1600,7 @@ export class Session {
       emit: (message) => this.emit(message),
       enrichAgentPayload: (payload) => this.enrichAgentPayload(payload),
       buildStoredAgentPayload: (record) => this.buildStoredAgentPayload(record),
+      refreshPayloadCounts: (payload) => this.attachBadgeCounts(payload),
       isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
       buildProjectPlacementForWorkspaceId: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
@@ -2452,6 +2454,7 @@ export class Session {
         }
 
         if (event.type === "agent_removed") {
+          this.lastActiveProviderSubagentCount.delete(event.agentId);
           if (event.internal) return;
           void this.agentUpdates
             .removeAgent(event.agentId)
@@ -2485,14 +2488,7 @@ export class Session {
         }
 
         if (event.type === "provider_subagent") {
-          // The subagents track of an internal parent stays hidden.
-          const parentAgentId =
-            event.event.type === "upsert"
-              ? event.event.subagent.parentAgentId
-              : event.event.parentAgentId;
-          if (this.agentManager.getAgent(parentAgentId)?.internal) return;
-          this.emitProviderSubagentWorkspaceUpdate(event.event);
-          this.forwardProviderSubagentUpdate(event.event);
+          this.handleProviderSubagentEvent(event.event);
           return;
         }
 
@@ -2568,10 +2564,66 @@ export class Session {
     const unsubscribeMoves = this.agentManager.onAgentMoved((event) => {
       void this.forwardAgentMove(event);
     });
+    const unsubscribeQueueCounts =
+      this.messageQueue?.onQueuedCountChanged?.((agentId) => {
+        void this.emitBadgeCountAgentUpdate(agentId).catch((error) => {
+          this.sessionLogger.error(
+            { err: error, agentId },
+            "Failed to emit queued message badge count update",
+          );
+        });
+      }) ?? null;
     this.unsubscribeAgentEvents = () => {
       unsubscribeEvents();
       unsubscribeMoves();
+      unsubscribeQueueCounts?.();
     };
+  }
+
+  private handleProviderSubagentEvent(event: ProviderSubagentManagerEvent): void {
+    // The subagents track of an internal parent stays hidden.
+    const parentAgentId =
+      event.type === "upsert" ? event.subagent.parentAgentId : event.parentAgentId;
+    if (this.agentManager.getAgent(parentAgentId)?.internal) return;
+    this.emitProviderSubagentWorkspaceUpdate(event);
+    this.forwardProviderSubagentUpdate(event);
+    if (event.type !== "timeline") {
+      this.maybeEmitProviderSubagentBadgeUpdate(parentAgentId);
+    }
+  }
+
+  private async ensureMessageQueueInitialized(): Promise<void> {
+    if (this.messageQueue && typeof this.messageQueue.initialize === "function") {
+      await this.messageQueue.initialize();
+    }
+  }
+
+  private async emitBadgeCountAgentUpdate(agentId: string): Promise<void> {
+    if (!this.agentUpdates.hasSubscription()) return;
+    const live = this.agentManager.getAgent(agentId);
+    if (live) {
+      if (live.internal) return;
+      await this.agentUpdates.forwardLiveAgent(live);
+      return;
+    }
+    const stored = await this.agentStorage.get(agentId);
+    if (!stored || stored.internal) return;
+    await this.agentUpdates.emitStoredRecord(stored);
+  }
+
+  private maybeEmitProviderSubagentBadgeUpdate(parentAgentId: string): void {
+    if (!this.agentUpdates.hasSubscription()) return;
+    if (typeof this.agentManager.countActiveProviderSubagents !== "function") return;
+    const nextCount = this.agentManager.countActiveProviderSubagents(parentAgentId);
+    const previousCount = this.lastActiveProviderSubagentCount.get(parentAgentId);
+    if (previousCount === nextCount) return;
+    this.lastActiveProviderSubagentCount.set(parentAgentId, nextCount);
+    void this.emitBadgeCountAgentUpdate(parentAgentId).catch((error) => {
+      this.sessionLogger.error(
+        { err: error, parentAgentId },
+        "Failed to emit provider subagent badge count update",
+      );
+    });
   }
 
   private emitProviderSubagentWorkspaceUpdate(event: ProviderSubagentManagerEvent): void {
@@ -2626,10 +2678,24 @@ export class Session {
     return mismatched.length > 0 ? mismatched : undefined;
   }
 
+  private attachBadgeCounts(payload: AgentSnapshotPayload): void {
+    if (this.messageQueue && typeof this.messageQueue.queuedCountSync === "function") {
+      payload.queuedMessageCount = this.messageQueue.queuedCountSync(payload.id);
+    }
+    if (typeof this.agentManager.countActiveProviderSubagents === "function") {
+      const activeCount = this.agentManager.countActiveProviderSubagents(payload.id);
+      payload.activeProviderSubagentCount = activeCount;
+      this.lastActiveProviderSubagentCount.set(payload.id, activeCount);
+    }
+  }
+
   private async enrichAgentPayload(
     payload: AgentSnapshotPayload,
     liveFingerprints?: Record<string, string>,
   ): Promise<AgentSnapshotPayload> {
+    if (this.messageQueue && typeof this.messageQueue.initialize === "function") {
+      await this.messageQueue.initialize();
+    }
     const storedRecord = await this.agentStorage.get(payload.id);
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
@@ -2640,6 +2706,7 @@ export class Session {
     if (mismatched) {
       payload.mismatchedNodeIds = mismatched;
     }
+    this.attachBadgeCounts(payload);
     return payload;
   }
 
@@ -2661,6 +2728,7 @@ export class Session {
     if (mismatched) {
       payload.mismatchedNodeIds = mismatched;
     }
+    this.attachBadgeCounts(payload);
     return payload;
   }
 
@@ -9879,6 +9947,7 @@ export class Session {
         this.refreshObservationProducers();
       }
 
+      await this.ensureMessageQueueInitialized();
       const rawPayload =
         request.sync || isDirectorySyncPageCursor(request.page?.cursor)
           ? await this.readAgentDirectorySync(request)

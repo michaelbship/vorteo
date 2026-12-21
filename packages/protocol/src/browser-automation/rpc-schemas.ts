@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isHttpUrl } from "../validation/wire-checks.js";
 
 export const BrowserAutomationErrorCodeSchema = z.enum([
   "browser_disabled",
@@ -64,10 +65,7 @@ const BrowserAutomationInputModifierSchema = z.enum(["Alt", "Control", "Meta", "
 const BrowserAutomationHttpUrlSchema = z
   .string()
   .url()
-  .refine((value) => {
-    const protocol = new URL(value).protocol;
-    return protocol === "http:" || protocol === "https:";
-  }, "URL must use http or https");
+  .refine(isHttpUrl, "URL must use http or https");
 
 export const BrowserAutomationListTabsCommandSchema = z.object({
   command: z.literal("list_tabs"),

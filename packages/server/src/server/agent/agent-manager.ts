@@ -33,6 +33,7 @@ import {
   type LeadLaunchRecord,
 } from "./lead-launch/model.js";
 import { captureWorkspaceRootIdentity, type WorkspaceRootIdentity } from "../nodes/client.js";
+import { COMPUTER_USE_FEATURE_ID, withComputerUseFeature } from "../computer-use/feature.js";
 import {
   AGENT_LAUNCH_GUIDANCE,
   composeSystemPromptParts,
@@ -5347,13 +5348,19 @@ export class AgentManager {
       );
     }
 
+    const withHostFeatures = (features: AgentFeature[]): AgentFeature[] => {
+      const enabled = normalizedConfig.featureValues?.[COMPUTER_USE_FEATURE_ID] === true;
+      const hasAttachedNodes = (normalizedConfig.attachedNodeIds?.length ?? 0) > 0;
+      return hasAttachedNodes || enabled ? withComputerUseFeature(features, enabled) : features;
+    };
+
     if (client.listFeatures) {
-      return await client.listFeatures(normalizedConfig);
+      return withHostFeatures(await client.listFeatures(normalizedConfig));
     }
 
     const session = await client.createSession(normalizedConfig);
     try {
-      return session.features ?? [];
+      return withHostFeatures(session.features ?? []);
     } finally {
       try {
         await session.close();
@@ -5656,6 +5663,11 @@ export class AgentManager {
     return this.providerSubagents
       .listAll()
       .filter((subagent) => publicParentIds.has(subagent.parentAgentId));
+  }
+
+  /** Counts currently running top-level provider subagents for a parent agent in O(1). */
+  countActiveProviderSubagents(parentAgentId: string): number {
+    return this.providerSubagents.countActiveTopLevel(parentAgentId);
   }
 
   getProviderSubagent(
@@ -8820,6 +8832,18 @@ export class AgentManager {
   }
 
   async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+    if (featureId === COMPUTER_USE_FEATURE_ID) {
+      await this.runLifecycleMutation(agentId, async () => {
+        const agent = this.requireAgent(agentId);
+        agent.config.featureValues = {
+          ...agent.config.featureValues,
+          [COMPUTER_USE_FEATURE_ID]: Boolean(value),
+        };
+        this.touchUpdatedAt(agent);
+        this.emitState(agent);
+      });
+      return;
+    }
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
         if (!agent.session.setFeature) {
@@ -14100,7 +14124,15 @@ export class AgentManager {
   }
 
   private syncFeaturesFromSession(agent: ManagedAgent): void {
-    if ("session" in agent && agent.session?.features) {
+    const base =
+      "session" in agent && agent.session?.features
+        ? agent.session.features
+        : (agent.features ?? []);
+    const enabled = agent.config.featureValues?.[COMPUTER_USE_FEATURE_ID] === true;
+    const hasAttachedNodes = (agent.config.attachedNodeIds?.length ?? 0) > 0;
+    if (hasAttachedNodes || enabled) {
+      agent.features = withComputerUseFeature(base, enabled);
+    } else if ("session" in agent && agent.session?.features) {
       agent.features = agent.session.features;
     }
   }

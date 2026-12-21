@@ -14,8 +14,13 @@ import { resolveMarkdownPreviewImageSource } from "./image-source";
 import type { MarkdownGalleryContext } from "./image-gallery-context";
 import { isImageFileLink, type GalleryImage } from "./image-galleries";
 import { MediaPreviewHeader } from "../media-preview-header.web";
-import "../clip-player.css";
-import "./image-gallery.css";
+import { addStyleSheet } from "@/utils/add-style-sheet";
+import { CLIP_PLAYER_CSS, CLIP_PLAYER_STYLE_ID } from "../clip-player-styles";
+import { IMAGE_GALLERY_CSS } from "./image-gallery-styles";
+
+// The gallery's rules refine the clip frame's, so they follow them in the page.
+addStyleSheet(CLIP_PLAYER_STYLE_ID, CLIP_PLAYER_CSS);
+addStyleSheet("vorteo-image-gallery-styles", IMAGE_GALLERY_CSS);
 
 type Context = Omit<NonNullable<ContextType<typeof MarkdownGalleryContext>>, "galleries">;
 interface ImageAsset {

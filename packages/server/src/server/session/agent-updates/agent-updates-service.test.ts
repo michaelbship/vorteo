@@ -93,7 +93,11 @@ function makeProject(overrides?: Partial<ProjectPlacementPayload>): ProjectPlace
   };
 }
 
-function buildHarness() {
+function buildHarness(options?: {
+  buildProjectPlacementForWorkspaceId?: (
+    workspaceId: string,
+  ) => Promise<ProjectPlacementPayload | null>;
+}) {
   const emitted: SessionOutboundMessage[] = [];
   const workspaceUpdates: string[] = [];
   const loggedErrors: unknown[][] = [];
@@ -133,7 +137,9 @@ function buildHarness() {
     },
     isProviderVisibleToClient: (provider) => providerVisible(provider),
     buildProjectPlacementForWorkspaceId: async (workspaceId) =>
-      projectByWorkspaceId.get(workspaceId) ?? null,
+      options?.buildProjectPlacementForWorkspaceId
+        ? options.buildProjectPlacementForWorkspaceId(workspaceId)
+        : (projectByWorkspaceId.get(workspaceId) ?? null),
     emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
       workspaceUpdates.push(workspaceId);
     },
@@ -790,4 +796,42 @@ test("summary subscriptions emit summary-projected agent upserts while full subs
   expect(fullUpdate.agent.journal).toHaveLength(1);
   expect(fullUpdate.agent.questions).toHaveLength(2);
   expect(fullUpdate.agent.tasks?.[0]?.description).toBe("Heavy task description");
+});
+
+test("emitStoredRecord surfaces placement rejections without unhandledRejection and lets later updates publish", async () => {
+  let failNextPlacement = true;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const h = buildHarness({
+      buildProjectPlacementForWorkspaceId: async () => {
+        if (failNextPlacement) {
+          failNextPlacement = false;
+          throw new Error("placement failed");
+        }
+        return makeProject();
+      },
+    });
+    h.service.beginSubscription({ subscriptionId: "sub-stored", filter: {} });
+    h.service.flushBootstrapped("sub-stored");
+    h.register(makeAgentPayload({ id: "stored-err", workspaceId: "ws-1" }));
+
+    const record = h.stored("stored-err");
+    await expect(h.service.emitStoredRecord(record)).rejects.toThrow("placement failed");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(unhandled).toEqual([]);
+
+    const published = await h.service.emitStoredRecord(record);
+    expect(published.id).toBe("stored-err");
+    expect(h.agentUpdates()).toHaveLength(1);
+    expect(h.agentUpdates()[0]).toMatchObject({
+      kind: "upsert",
+      agent: { id: "stored-err" },
+    });
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });

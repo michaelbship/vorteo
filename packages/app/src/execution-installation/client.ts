@@ -164,6 +164,15 @@ export interface InstallationClientPorts {
 export class OwnerAccessExpired extends Error {}
 export class InstallationRouteUnavailable extends Error {}
 /** A coordinator reply that was not OK, with its HTTP status for callers that branch on it. */
+/** A startup owner read that got no answer within its deadline. */
+export class InstallationRequestTimedOut extends Error {
+  constructor(
+    readonly path: string,
+    readonly timeoutMs: number,
+  ) {
+    super("The installation coordinator did not answer in time");
+  }
+}
 export class InstallationRequestFailed extends Error {
   constructor(
     message: string,
@@ -227,6 +236,14 @@ const SOURCE_UPGRADE_READER = tolerant(SourceUpgradeSchema);
 const COORDINATOR_FOLLOW_READER = tolerant(CoordinatorFollowJobSchema);
 const COORDINATOR_SETTINGS_STATUS_READER = tolerant(CoordinatorSettingsStatusSchema);
 const COORDINATOR_SETTINGS_READER = tolerant(CoordinatorSettingsJobSchema);
+const BOOT_STATUS_READER = tolerant(
+  z.strictObject({
+    hasAttention: z.boolean(),
+    liveDev: LiveDevStatusSchema.nullable().optional(),
+    liveDevError: z.string().nullable().optional(),
+  }),
+);
+export type InstallationBootStatus = z.output<typeof BOOT_STATUS_READER>;
 
 export class InstallationClient {
   private password: string | null = null;
@@ -245,28 +262,116 @@ export class InstallationClient {
   private brokerDeploymentRetryAt = 0;
   private sessionHostRetryAt = 0;
   private sessionHostSupported = false;
+  private bootstrapSupported: boolean | null = null;
+  // Whether the coordinator keeps owner sessions is unknown until a read answers it. Unknown is
+  // never treated as a legacy coordinator: unlock resolves it first and lock always revokes.
+  private sessionSupportKnown = false;
+  // Set once restoreSession starts so a concurrent or post-failure unlock resolves session
+  // support before deciding whether to retain the password.
+  private sessionSupportCheckStarted = false;
+  // Incremented on every lock/unlock so a slow restoreSession cannot overwrite a newer state.
+  private sessionGeneration = 0;
   sessionsSupported = false;
   passwordFile: string | null = null;
 
-  async restoreSession(): Promise<boolean> {
-    const response = await fetch("/api/installation/owner-access", {
-      cache: "no-store",
-      redirect: "error",
-    });
-    if (response.status === 404) return false;
-    if (!response.ok) throw new Error("Unable to check installation owner access");
-    const metadata = z
-      .strictObject({ sessions: z.literal(true), passwordFile: z.string().nullable() })
-      .parse(await response.json());
-    this.sessionsSupported = true;
-    this.passwordFile = metadata.passwordFile;
+  private async readOwnerAccessMetadata(): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () =>
+        controller.abort(
+          new InstallationRequestTimedOut("owner-access", OWNER_BOOT_READ_TIMEOUT_MS),
+        ),
+      OWNER_BOOT_READ_TIMEOUT_MS,
+    );
+    try {
+      const response = await fetch("/api/installation/owner-access", {
+        cache: "no-store",
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (response.status === 404) {
+        this.sessionsSupported = false;
+        this.sessionSupportKnown = true;
+        return false;
+      }
+      if (!response.ok) throw new Error("Unable to check installation owner access");
+      const metadata = z
+        .strictObject({ sessions: z.literal(true), passwordFile: z.string().nullable() })
+        .parse(await response.json());
+      this.sessionsSupported = true;
+      this.sessionSupportKnown = true;
+      this.passwordFile = metadata.passwordFile;
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async restoreSessionLegacy(generation: number): Promise<boolean> {
+    if (!(await this.readOwnerAccessMetadata())) return false;
     const session = z
       .strictObject({ authenticated: z.boolean(), expiresAt: z.string().nullable() })
       .parse(await this.ports.request("session", "", {}));
-    if (!session.authenticated) return false;
-    await this.installConnections(await this.ports.request("connections", "", {}));
+    if (!session.authenticated || generation !== this.sessionGeneration) return false;
+    const connections = await this.ports.request("connections", "", {});
+    if (generation !== this.sessionGeneration) return false;
+    await this.installConnections(connections);
+    if (generation !== this.sessionGeneration) return false;
     this.password = "";
     return true;
+  }
+
+  async restoreSession(): Promise<boolean> {
+    this.sessionSupportCheckStarted = true;
+    return await this.restoreSessionOnce(this.sessionGeneration);
+  }
+
+  private async restoreSessionOnce(generation: number): Promise<boolean> {
+    if (this.bootstrapSupported !== false) {
+      try {
+        // Strict like /session: a coordinator adds a bootstrap field only behind a request flag
+        // the app opts into, so an older app never meets an unknown field here.
+        const bootstrap = z
+          .strictObject({
+            sessions: z.literal(true),
+            passwordFile: z.string().nullable(),
+            authenticated: z.literal(true),
+            expiresAt: z.string().nullable(),
+            installationId: z.string(),
+            connections: InstallationUnlockSchema.shape.connections,
+          })
+          .parse(await this.ports.request("bootstrap", "", {}));
+        this.bootstrapSupported = true;
+        this.sessionsSupported = true;
+        this.sessionSupportKnown = true;
+        this.passwordFile = bootstrap.passwordFile;
+        if (generation !== this.sessionGeneration) return false;
+        await this.installConnections({
+          installationId: bootstrap.installationId,
+          connections: bootstrap.connections,
+        });
+        if (generation !== this.sessionGeneration) return false;
+        this.password = "";
+        return true;
+      } catch (error) {
+        // A 401 does not prove the route exists: an older coordinator's owner gate answers
+        // before its router does, so support stays as it was.
+        if (error instanceof OwnerAccessExpired) {
+          await this.readOwnerAccessMetadata();
+          return false;
+        }
+        // COMPAT(ownerBootstrap): added 2026-12-15, remove after 2027-06-15 once coordinator
+        // floor serves POST /api/installation/owner/bootstrap. Only a missing route (a 404, or an
+        // older coordinator's HTML page) before any success selects the older flow; after a
+        // success it is a lost capability and is refused.
+        if (error instanceof InstallationRouteUnavailable && this.bootstrapSupported === null) {
+          this.bootstrapSupported = false;
+        } else {
+          throw error;
+        }
+      }
+    }
+    return this.restoreSessionLegacy(generation);
   }
 
   // Lock and unlock both change the owner session cookie and this client's password. They run one
@@ -281,8 +386,19 @@ export class InstallationClient {
   }
 
   lock(): Promise<void> {
+    this.sessionGeneration += 1;
     return this.changeSession(async () => {
-      if (this.sessionsSupported) await this.request("lock", {});
+      // Revoke unless the coordinator is known to keep no sessions. A legacy 404 has nothing
+      // to revoke; any other failure leaves the controls unlocked and reports it.
+      if (this.sessionsSupported || !this.sessionSupportKnown) {
+        try {
+          // The session cookie travels with the request even when this client holds no password.
+          await this.ports.request("lock", this.password ?? "", {});
+        } catch (error) {
+          if (this.sessionsSupported || !(error instanceof InstallationRouteUnavailable))
+            throw error;
+        }
+      }
       this.password = null;
     });
   }
@@ -293,7 +409,11 @@ export class InstallationClient {
   ) {}
 
   unlock(password: string): Promise<void> {
+    this.sessionGeneration += 1;
     return this.changeSession(async () => {
+      // The password is kept for bearer requests only on a coordinator known to keep no sessions.
+      if (this.sessionSupportCheckStarted && !this.sessionSupportKnown)
+        await this.readOwnerAccessMetadata();
       await this.installConnections(await this.ports.request("unlock", password, {}));
       this.password = this.sessionsSupported ? "" : password;
     });
@@ -835,6 +955,27 @@ export class InstallationClient {
   }
 
   private liveDevSupported = false;
+  private bootStatusSupported: boolean | null = null;
+
+  /**
+   * Lightweight owner boot check returning whether any System Health queue needs attention plus
+   * app-wide Lab live-dev status. Returns null on coordinators before this route existed.
+   */
+  async bootStatus(): Promise<InstallationBootStatus | null> {
+    if (this.bootStatusSupported === false) return null;
+    try {
+      const status = BOOT_STATUS_READER.parse(await this.request("boot-status/query", {}));
+      this.bootStatusSupported = true;
+      if (status.liveDev !== undefined && status.liveDev !== null) this.liveDevSupported = true;
+      return status;
+    } catch (error) {
+      if (error instanceof InstallationRouteUnavailable && this.bootStatusSupported !== true) {
+        this.bootStatusSupported = false;
+        return null;
+      }
+      throw error;
+    }
+  }
 
   /** Null on coordinators without live dev mode. */
   async liveDev(): Promise<LiveDevStatus | null> {
@@ -1204,11 +1345,41 @@ export const HOLD_STOPS_AT = "HOLD_STOPS_AT_REPLY" in installationProtocol;
 // the gate once every published app includes the field.
 export const SERVICE_RECOVERY_LINK = "SERVICE_RECOVERY_LINK_REPLY" in installationProtocol;
 
+/**
+ * How long the startup owner reads may take, including their body. The bootstrap decides whether
+ * the controls unlock and the boot status gates the admin reads, so a request that never answers
+ * must not hold the owner controls: the bootstrap then fails closed and the boot status falls back
+ * to the full refresh.
+ */
+export const OWNER_BOOT_READ_TIMEOUT_MS = 15_000;
+const BOUNDED_OWNER_READS = new Set(["bootstrap", "boot-status/query"]);
+
 export async function requestInstallationOwner(
   path: string,
   password: string,
   body: unknown,
 ): Promise<unknown> {
+  if (!BOUNDED_OWNER_READS.has(path)) return sendOwnerRequest({ path, password, body });
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new InstallationRequestTimedOut(path, OWNER_BOOT_READ_TIMEOUT_MS)),
+    OWNER_BOOT_READ_TIMEOUT_MS,
+  );
+  try {
+    return await sendOwnerRequest({ path, password, body, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface OwnerRequest {
+  path: string;
+  password: string;
+  body: unknown;
+  signal?: AbortSignal;
+}
+
+async function sendOwnerRequest({ path, password, body, signal }: OwnerRequest): Promise<unknown> {
   const response = await fetch(`/api/installation/owner/${path}`, {
     method: "POST",
     credentials: "same-origin",
@@ -1219,6 +1390,7 @@ export async function requestInstallationOwner(
     body: JSON.stringify(body),
     redirect: "error",
     cache: "no-store",
+    ...(signal ? { signal } : {}),
   });
   // Older coordinators may serve their SPA fallback for an unknown owner query.
   // A client that already observed support still treats this as a lost capability.
@@ -1240,6 +1412,16 @@ export async function requestInstallationOwner(
     !response.headers.get("content-type")?.includes("application/json")
   ) {
     throw new InstallationRouteUnavailable("Installation maintenance operation is unavailable");
+  }
+  // COMPAT(ownerBootstrap): coordinators from before late November answer an unknown POST with
+  // the web page (200, text/html); newer ones answer 404. Either means the route is missing.
+  // Any other answer that is not JSON stays an error.
+  if (
+    (path === "bootstrap" || path === "boot-status/query") &&
+    response.ok &&
+    response.headers.get("content-type")?.includes("text/html")
+  ) {
+    throw new InstallationRouteUnavailable("Installation operation is unavailable");
   }
   if (response.status === 401)
     throw path === "unlock"
