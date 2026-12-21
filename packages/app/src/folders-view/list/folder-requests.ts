@@ -1,4 +1,8 @@
+import { z } from "zod";
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import AsyncStorage from "@/storage/app-storage";
+import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import type { FolderMenuRequest } from "@/folders-view/dialogs/folder-menu";
 import type { NewRequest } from "@/folders-view/dialogs/new-button";
 import type { ThreadRef } from "@/folders-view/model/tree-wire";
@@ -23,17 +27,26 @@ export const useFolderSidebarRequest = create<{
 }));
 
 /**
- * A dismissed tidy notice stays hidden until the app reloads. It is not saved, because the
- * Settings row that would bring it back does not exist yet, so a lasting dismissal would leave
- * no way to tidy.
+ * A dismissed tidy notice stays hidden, across reloads. Settings' "Tidy folders" row is the way
+ * back to tidy, so the dismissal is kept on the device.
  */
-export const PERSIST_TIDY_DISMISSAL = false;
+export const PERSIST_TIDY_DISMISSAL = true;
 
-export const useTidyNoticeDismissal = create<{ dismissed: boolean; dismiss: () => void }>(
-  (set) => ({
-    dismissed: false,
-    dismiss: () => set({ dismissed: true }),
-  }),
+const TidyDismissalSchema = z.object({ dismissed: z.boolean() });
+
+export const useTidyNoticeDismissal = create<{ dismissed: boolean; dismiss: () => void }>()(
+  persist(
+    (set) => ({
+      dismissed: false,
+      dismiss: () => set({ dismissed: true }),
+    }),
+    {
+      name: "folder-tidy-notice-dismissal",
+      storage: createValidatedPersistStorage(AsyncStorage, TidyDismissalSchema),
+      partialize: (state) => ({ dismissed: state.dismissed }),
+      version: 1,
+    },
+  ),
 );
 
 export interface FolderRequestHandlers {
