@@ -21,6 +21,7 @@ import { toFolderSidebarThreads } from "../state/folder-view-threads";
 import { useFolderSetupInFlight } from "../state/use-folder-setup";
 import { useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRail } from "./folder-rail";
+import { useCloseFolderRequestsUnless } from "./folder-requests";
 import { useFolderDialogHost } from "./folder-sidebar-controls";
 import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
 import { FolderThreadLine } from "./folder-thread-line";
@@ -286,7 +287,9 @@ export function FolderSidebarDialogs({
   structure: SidebarStructure;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
 }) {
-  if (structure !== "folders" || isDemo()) return null;
+  const active = structure === "folders" && !isDemo();
+  useCloseFolderRequestsUnless(active);
+  if (!active) return null;
   return <MountedFolderDialogs workspaceEntries={workspaceEntries} />;
 }
 

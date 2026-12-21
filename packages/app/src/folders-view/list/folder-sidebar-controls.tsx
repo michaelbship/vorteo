@@ -48,7 +48,7 @@ import {
   useTidyNoticeDismissal,
 } from "./folder-requests";
 import { MoveThreadButton } from "./move-thread-button";
-import { showAfterPendingArchives } from "./toast-wait";
+import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
 import { undoLastTidy as runUndoLastTidy, type UndoLastTidyPorts } from "./undo-last-tidy";
 import { placeDirectories, tidyBlock, type TidyBlock } from "./controls-model";
 import {
@@ -223,6 +223,8 @@ const liveUndoPorts: UndoLastTidyPorts = {
 };
 
 function tidyRunPorts(toast: ToastApi): TidyRunPorts {
+  // Every message waits behind a thread archive's Undo, in the order it was asked for.
+  const messages = archiveAwareToasts(toast);
   return {
     effects: liveUndoPorts.effects,
     waitForAnswer: liveUndoPorts.waitForAnswer,
@@ -235,12 +237,13 @@ function tidyRunPorts(toast: ToastApi): TidyRunPorts {
     dropUndo: liveUndoPorts.dropUndo,
     showDone(at, onUndo) {
       useTidyKept.setState({ at, kept: 0, namesFailed: false });
-      const dismiss = showAfterPendingArchives(() =>
+      const held = showHeld(liveArchiveToasts(), () =>
         toast.show(createElement(TidyDoneToast, { at, onUndo }), { durationMs: TIDY_UNDO_MS }),
       );
       return {
-        dismiss,
-        isShown: () => useTidyKept.getState().shown === at,
+        dismiss: held.dismiss,
+        // Still waiting behind an archive's Undo counts as shown: the report goes into it.
+        isShown: () => held.waiting() || useTidyKept.getState().shown === at,
         report(kept, namesFailed) {
           useTidyKept.setState({ at, kept, namesFailed });
         },
@@ -249,19 +252,19 @@ function tidyRunPorts(toast: ToastApi): TidyRunPorts {
     notify(message) {
       switch (message.kind) {
         case "save-failed":
-          toast.error(FOLDER_SAVE_FAILED);
+          messages.error(FOLDER_SAVE_FAILED);
           return;
         case "undo-failed":
-          toast.error(MOVE_UNDO_FAILED);
+          messages.error(MOVE_UNDO_FAILED);
           return;
         case "names-failed":
-          toast.error(TIDY_NAMES_FAILED);
+          messages.error(TIDY_NAMES_FAILED);
           return;
         case "report": {
           const report = tidyReportLines(message.kept, message.namesFailed);
           if (report === null) return;
-          if (message.namesFailed) toast.error(report);
-          else showAfterPendingArchives(() => toast.show(report));
+          if (message.namesFailed) messages.error(report);
+          else messages.show(report);
         }
       }
     },
@@ -295,8 +298,7 @@ function removeAndReport(
     return false;
   }
   void answer.acknowledged.then((answered) => {
-    if (answered && isStoredFolder(folderId))
-      showAfterPendingArchives(() => toast.show(FOLDER_KEPT));
+    if (answered && isStoredFolder(folderId)) archiveAwareToasts(toast).show(FOLDER_KEPT);
     return undefined;
   });
   return true;
@@ -323,7 +325,7 @@ function useEditFailedToast(): () => void {
   const toast = useToast();
   return useCallback(() => {
     if (isFolderSetupInFlight()) return;
-    toast.error(FOLDER_SAVE_FAILED);
+    archiveAwareToasts(toast).error(FOLDER_SAVE_FAILED);
   }, [toast]);
 }
 
@@ -448,7 +450,7 @@ export function useFolderDialogHost({
     (plan: TidyPlan): "started" | "busy" => {
       // Asked before the run, so the dialog answers at once instead of when the tidy settles.
       if (tidyRuns.active() > 0) return "busy";
-      void tidyRunner.run(plan).catch(() => toast.error(FOLDER_SAVE_FAILED));
+      void tidyRunner.run(plan).catch(() => archiveAwareToasts(toast).error(FOLDER_SAVE_FAILED));
       return "started";
     },
     [tidyRunner, toast],

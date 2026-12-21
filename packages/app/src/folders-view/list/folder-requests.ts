@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { z } from "zod";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -25,6 +26,23 @@ export const useFolderSidebarRequest = create<{
   open: (request) => set({ request }),
   close: () => set({ request: null }),
 }));
+
+/**
+ * Closes the open folder dialog unless the folder sidebar is shown. A request left open while
+ * today's sidebar or the Demo is drawn would otherwise pop back the moment folders return.
+ */
+export function closeFolderRequestsUnless(active: boolean): void {
+  if (!active && useFolderSidebarRequest.getState().request !== null) {
+    useFolderSidebarRequest.getState().close();
+  }
+}
+
+/** Called by whatever decides whether the folder sidebar is shown, on every change of that. */
+export function useCloseFolderRequestsUnless(active: boolean): void {
+  useEffect(() => {
+    closeFolderRequestsUnless(active);
+  }, [active]);
+}
 
 /**
  * A dismissed tidy notice stays hidden, across reloads. Settings' "Tidy folders" row is the way

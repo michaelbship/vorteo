@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { closeFolderRequestsUnless, useFolderSidebarRequest } from "./folder-requests";
 import { buildFolderTree, type FolderViewThread } from "@/folders-view/model/rows";
 import { EMPTY_TREE_STATE } from "@/folders-view/model/tree-wire";
 import {
@@ -77,4 +78,13 @@ it("a dialog's thread or parent folder that is gone closes the dialog", () => {
   expect(threadIsDrawn(tree, { serverId: "host", threadId: "archived" })).toBe(false);
   expect(newFolderParentGone(null, EMPTY_TREE_STATE)).toBe(false);
   expect(newFolderParentGone("removed", EMPTY_TREE_STATE)).toBe(true);
+});
+
+it("M3: a dialog asked for while the folder sidebar was shown is closed once it is not", () => {
+  useFolderSidebarRequest.getState().open({ kind: "tidy" });
+  closeFolderRequestsUnless(true);
+  expect(useFolderSidebarRequest.getState().request).toEqual({ kind: "tidy" });
+  // The Host stopped filing threads: today's sidebar is drawn, and no folder dialog may come back.
+  closeFolderRequestsUnless(false);
+  expect(useFolderSidebarRequest.getState().request).toBeNull();
 });

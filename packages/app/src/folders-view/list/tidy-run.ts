@@ -266,16 +266,17 @@ export function createTidyRunner(ports: TidyRunPorts): TidyRunner {
         ports.notify({ kind: "undo-failed" });
         return;
       }
-      if (undone.titleFailures.length > 0) ports.notify({ kind: "names-failed" });
+      // A name a daemon would not take keeps the record, so "Undo last tidy" can finish it.
+      const namesBack = undone.titleFailures.length === 0;
+      if (!namesBack) ports.notify({ kind: "names-failed" });
       if (undone.restored === 0) {
         answer.stop();
-        ports.dropUndo(record.at);
+        if (namesBack) ports.dropUndo(record.at);
         return;
       }
       const restored = await answer.acknowledged;
-      if (restored && record.folders.every(({ folder }) => ports.isStored(folder.id))) {
-        ports.dropUndo(record.at);
-      }
+      const allStored = record.folders.every(({ folder }) => ports.isStored(folder.id));
+      if (restored && allStored && namesBack) ports.dropUndo(record.at);
     } finally {
       end();
     }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { CheckSquare, Square } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -80,9 +80,11 @@ interface TidyDialogProps {
   onClose: () => void;
 }
 
+/**
+ * Always drawn, so it can always be closed. Opened while tidy cannot decide, it lists nothing and
+ * says why; once tidy can decide, it lists the folders then.
+ */
 export function TidyDialog(props: TidyDialogProps) {
-  const [readyAtOpen] = useState(props.complete);
-  if (!readyAtOpen) return null;
   return <TidyDraft {...props} />;
 }
 
@@ -99,6 +101,13 @@ function TidyDraft({
     initialTidyState(findCandidates(tree, treeState, { complete })),
   );
   const [skipped, setSkipped] = useState<TidyPlan["skipped"]>([]);
+  // Opened before tidy could decide: the list is filled once, when it can.
+  const [listWhenReady, setListWhenReady] = useState(!complete);
+  useEffect(() => {
+    if (!listWhenReady || !complete) return;
+    setListWhenReady(false);
+    setState(initialTidyState(findCandidates(tree, treeState, { complete })));
+  }, [complete, listWhenReady, tree, treeState]);
 
   const changeNaming = useCallback((naming: TidyDialogState["naming"]) => {
     setState((current) => ({ ...current, naming }));
