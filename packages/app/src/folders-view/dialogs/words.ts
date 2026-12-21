@@ -9,6 +9,8 @@ export const FOLDER_SAVE_FAILED = "That could not be saved. The folder may have 
 export const MOVE_TARGET_GONE = "That folder is no longer available.";
 export const MOVE_INTO_ITSELF = "A folder cannot move into itself or one of its subfolders.";
 export const MOVE_FAILED = "That move could not be made.";
+export const DROP_HOST_OFFLINE =
+  "The Host that keeps the sidebar is offline. Try the move again once it reconnects.";
 export const MOVE_DONE = "Moved";
 export const MOVE_UNDO = "Undo";
 export const MOVE_UNDO_FAILED = "That could not be undone.";
