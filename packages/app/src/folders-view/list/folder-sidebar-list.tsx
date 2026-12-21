@@ -1,6 +1,18 @@
-import { createElement, useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  createElement,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import type { ListRenderItem } from "react-native";
+import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
+import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
 import { FlatList } from "@/components/ui/scroll-view";
+import { isWeb } from "@/constants/platform";
+import { useToast } from "@/contexts/toast-context";
 import type { FolderCollapseInput } from "@/folders-view/model/actions";
 import { buildDemoFolderTree } from "@/folders-view/model/demo";
 import {
@@ -15,8 +27,9 @@ import { useFolderSetup } from "../state/use-folder-setup";
 import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { presentFolderSidebar, useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRow } from "./folder-row";
-import { useFolderSidebarControls } from "./folder-sidebar-controls";
+import { useFolderRequestControls } from "./folder-sidebar-controls";
 import { FolderThreadLine } from "./folder-thread-line";
+import { useFolderTreeDrop } from "./folder-tree-drop";
 
 type SidebarRow = FolderViewRow<FolderSidebarThread>;
 
@@ -37,6 +50,8 @@ interface FolderSidebarListProps {
 
 interface FolderSidebarRowsProps extends FolderSidebarRenderers {
   presentation: ReturnType<typeof presentFolderSidebar>;
+  /** Drop by position on the web; without it the rows are a plain list (native, the Demo). */
+  treeDrop?: DraggableListTreeDrop<SidebarRow, SidebarDropPlacement>;
   projectNames: ReadonlyMap<string, string>;
   listTopComponent?: ReactNode;
   onBeforeNavigate?: () => void;
@@ -46,6 +61,9 @@ interface FolderSidebarRowsProps extends FolderSidebarRenderers {
 function rowKey(row: SidebarRow): string {
   return row.key;
 }
+
+// The folder tree moves rows by position only; the native list's reorder is not used.
+function ignoreReorder(): void {}
 
 function FolderSidebarRows({
   presentation: { rows, marks, rollups },
@@ -57,9 +75,10 @@ function FolderSidebarRows({
   headerNotices,
   onBeforeNavigate,
   setFolderCollapsed,
+  treeDrop,
 }: FolderSidebarRowsProps) {
-  const renderItem = useCallback<ListRenderItem<SidebarRow>>(
-    ({ item }) => {
+  const renderRow = useCallback(
+    (item: SidebarRow): ReactElement => {
       if (item.kind === "folder") {
         const { node, depth } = item;
         const { id } = node.folder;
@@ -103,6 +122,14 @@ function FolderSidebarRows({
       setFolderCollapsed,
     ],
   );
+  const renderItem = useCallback<ListRenderItem<SidebarRow>>(
+    ({ item }) => renderRow(item),
+    [renderRow],
+  );
+  const renderDraggable = useCallback(
+    ({ item }: DraggableRenderItemInfo<SidebarRow>) => renderRow(item),
+    [renderRow],
+  );
   const newButton = renderNewButton?.(null) ?? null;
   const header =
     listTopComponent == null && newButton === null && headerNotices == null ? null : (
@@ -112,6 +139,19 @@ function FolderSidebarRows({
         {headerNotices}
       </>
     );
+  if (isWeb && treeDrop) {
+    return (
+      <DraggableList
+        testID="folder-sidebar-list"
+        treeDrop={treeDrop}
+        data={rows}
+        keyExtractor={rowKey}
+        renderItem={renderDraggable}
+        onDragEnd={ignoreReorder}
+        ListHeaderComponent={header}
+      />
+    );
+  }
   return (
     <FlatList
       data={rows}
@@ -131,29 +171,34 @@ export function FolderSidebarList({
   const setupInFlight = useFolderSetup({ structure: "folders" });
   const sidebar = useFolderSidebar({ workspaceEntries });
   useRevealOnOpen({ tree: sidebar.tree, treeState: sidebar.treeState, setupInFlight });
-  const controls = useFolderSidebarControls({
+  const toast = useToast();
+  const treeDrop = useFolderTreeDrop({
+    rows: sidebar.rows,
+    tree: sidebar.tree,
+    actions: sidebar.actions,
+    baseLevel: 0,
+    onRefused: (words) => toast.error(words),
+  });
+  const controls = useFolderRequestControls({
     treeState: sidebar.treeState,
     tree: sidebar.tree,
     actions: sidebar.actions,
-    workspaceEntries,
     setupInFlight,
     onBeforeNavigate,
   });
   return (
-    <>
-      <FolderSidebarRows
-        presentation={sidebar}
-        projectNames={projectNames}
-        listTopComponent={listTopComponent}
-        onBeforeNavigate={onBeforeNavigate}
-        renderFolderMenu={controls.renderFolderMenu}
-        renderNewButton={controls.renderNewButton}
-        renderThreadMenu={controls.renderThreadMenu}
-        headerNotices={controls.notices}
-        setFolderCollapsed={sidebar.actions.setFolderCollapsed}
-      />
-      {controls.dialogs}
-    </>
+    <FolderSidebarRows
+      presentation={sidebar}
+      treeDrop={treeDrop}
+      projectNames={projectNames}
+      listTopComponent={listTopComponent}
+      onBeforeNavigate={onBeforeNavigate}
+      renderFolderMenu={controls.renderFolderMenu}
+      renderNewButton={controls.renderNewButton}
+      renderThreadMenu={controls.renderThreadMenu}
+      headerNotices={controls.notices}
+      setFolderCollapsed={sidebar.actions.setFolderCollapsed}
+    />
   );
 }
 
@@ -162,6 +207,8 @@ interface FolderSidebarDemoProps extends FolderSidebarRenderers {
   projects: SetupProject[];
   spaces: SetupSpace[];
   threads: FolderSidebarThread[];
+  listTopComponent?: ReactNode;
+  onBeforeNavigate?: () => void;
 }
 
 export function FolderSidebarListForDemo({

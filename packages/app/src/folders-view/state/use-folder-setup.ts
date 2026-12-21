@@ -125,6 +125,13 @@ export function stillRefusedSetups(
   return new Set(still.map(([serverId]) => serverId));
 }
 
+/** Whether a set-up holds the sidebar's edits, for parts that draw the hold without running it. */
+export function useFolderSetupInFlight(): boolean {
+  const submitted = useSetupSubmission((state) => state.authorityId);
+  const authority = useSidebarSyncStatus((state) => state.serverId);
+  return authority !== undefined && submitted === authority;
+}
+
 export function isFolderSetupInFlight(): boolean {
   const { serverId } = useSidebarSyncStatus.getState();
   return serverId !== undefined && useSetupSubmission.getState().authorityId === serverId;

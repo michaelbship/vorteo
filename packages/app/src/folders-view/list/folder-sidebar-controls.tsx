@@ -48,10 +48,12 @@ import {
   useTidyNoticeDismissal,
 } from "./folder-requests";
 import { MoveThreadButton } from "./move-thread-button";
+import { showAfterPendingArchives } from "./toast-wait";
 import { placeDirectories, tidyBlock, type TidyBlock } from "./controls-model";
 import {
   createTidyRunner,
   TIDY_UNDO_MS,
+  undoTidy,
   type TidyEffects,
   type TidyRunPorts,
   type TidyRuns,
@@ -219,9 +221,9 @@ function tidyRunPorts(toast: ToastApi): TidyRunPorts {
     },
     showDone(at, onUndo) {
       useTidyKept.setState({ at, kept: 0, namesFailed: false });
-      const dismiss = toast.show(createElement(TidyDoneToast, { at, onUndo }), {
-        durationMs: TIDY_UNDO_MS,
-      });
+      const dismiss = showAfterPendingArchives(() =>
+        toast.show(createElement(TidyDoneToast, { at, onUndo }), { durationMs: TIDY_UNDO_MS }),
+      );
       return {
         dismiss,
         isShown: () => useTidyKept.getState().shown === at,
@@ -253,6 +255,38 @@ function tidyRunPorts(toast: ToastApi): TidyRunPorts {
   };
 }
 
+/** Whether a tidy or an Undo is still settling anywhere in the app. */
+export function useTidySettling(): boolean {
+  return useTidyRunning((state) => state.active > 0);
+}
+
+/**
+ * Settings' "Undo last tidy": puts back the kept record once nothing else is settling and no
+ * set-up holds edits. No dialog is needed, so the sidebar need not be open.
+ */
+export async function undoLastTidy(): Promise<"done" | "nothing" | "failed"> {
+  const undo = readLastTidyUndo();
+  if (undo === null || tidyRuns.active() > 0) return "nothing";
+  tidyRuns.begin();
+  try {
+    await whenFolderSetupSettled();
+    const undone = await undoTidy({
+      state: readTreeState(useSidebarFolderStore.getState()),
+      undo,
+      currentTitle,
+      editId: newEditId(),
+      effects: liveTidyEffects,
+    });
+    keepTidyUndo(null);
+    return undone.titleFailures.length > 0 ? "failed" : "done";
+  } catch (error) {
+    console.error("[FolderSidebar] undo of the last tidy failed", error);
+    return "failed";
+  } finally {
+    tidyRuns.end();
+  }
+}
+
 /** A removal is only sent: the Host keeps a folder that changed. Say so once it has answered. */
 function removeAndReport(
   actions: FolderSidebarActions,
@@ -272,37 +306,44 @@ function removeAndReport(
   return true;
 }
 
-interface FolderSidebarControlsInput {
+interface FolderRequestControlsInput {
   treeState: TreeState;
   tree: FolderTree<FolderSidebarThread>;
   actions: FolderSidebarActions;
-  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
   setupInFlight: boolean;
   onBeforeNavigate?: () => void;
 }
 
-export interface FolderSidebarControls {
+export interface FolderRequestControls {
   renderFolderMenu: (node: FolderTreeFolderNode<FolderSidebarThread>) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
   renderThreadMenu: (thread: FolderSidebarThread, title: string) => ReactNode;
   /** The tidy notice and the paused-edits line, drawn under the top New button. */
   notices: ReactNode;
-  dialogs: ReactNode;
 }
 
-/** Turns the dialog parts' callbacks into the sidebar's dialogs, toasts and writes. */
-export function useFolderSidebarControls({
+/** A failed edit's error toast, except while a set-up holds edits: the paused line says why. */
+function useEditFailedToast(): () => void {
+  const toast = useToast();
+  return useCallback(() => {
+    if (isFolderSetupInFlight()) return;
+    toast.error(FOLDER_SAVE_FAILED);
+  }, [toast]);
+}
+
+/**
+ * The list's controls: the folder menu, the New buttons, a thread's Move to folder and the notices.
+ * They only open requests; the one dialog host draws the dialogs.
+ */
+export function useFolderRequestControls({
   treeState,
   tree,
   actions,
-  workspaceEntries,
   setupInFlight,
   onBeforeNavigate,
-}: FolderSidebarControlsInput): FolderSidebarControls {
+}: FolderRequestControlsInput): FolderRequestControls {
   const toast = useToast();
-  const request = useFolderSidebarRequest((state) => state.request);
   const open = useFolderSidebarRequest((state) => state.open);
-  const close = useFolderSidebarRequest((state) => state.close);
   const startThread = useStartThreadInFolder(onBeforeNavigate);
   const handlers = useMemo(() => folderRequestHandlers({ open, startThread }), [open, startThread]);
   const threadFoldersSupported = useThreadFoldersSupported();
@@ -323,37 +364,13 @@ export function useFolderSidebarControls({
     if (findTidyCandidates(tree, treeState, { complete: true }).length === 0) return null;
     return tidyBlocked.serverIds.map(hostLabel);
   }, [dismissed, tidyBlocked, tree, treeState]);
-
-  const onFailed = useCallback(() => {
-    // While a set-up waits for the Host, edits wait too; the paused line says why.
-    if (isFolderSetupInFlight()) return;
-    toast.error(FOLDER_SAVE_FAILED);
-  }, [toast]);
+  const onFailed = useEditFailedToast();
   const menuActions = useMemo<FolderSidebarActions>(
     () => ({
       ...actions,
       removeFolder: (folderId) => removeAndReport(actions, folderId, toast),
     }),
     [actions, toast],
-  );
-  const onMoved = useCallback(
-    (result: { undo: () => Promise<boolean> }) => showMoveUndo(toast, result),
-    [toast],
-  );
-  const tidyRunner = useMemo(() => createTidyRunner(tidyRunPorts(toast)), [toast]);
-  const onTidyApply = useCallback(
-    (plan: TidyPlan): "started" | "busy" => {
-      // Asked before the run, so the dialog answers at once instead of when the tidy settles.
-      if (tidyRuns.active() > 0) return "busy";
-      void tidyRunner.run(plan).catch(() => toast.error(FOLDER_SAVE_FAILED));
-      return "started";
-    },
-    [tidyRunner, toast],
-  );
-  const blockedReason = useMemo(() => tidyBlockedReason(tidyBlocked, hostLabel), [tidyBlocked]);
-  const directories = useMemo(
-    () => placeDirectories(workspaceEntries, hostLabel),
-    [workspaceEntries],
   );
 
   const renderFolderMenu = useCallback(
@@ -398,7 +415,54 @@ export function useFolderSidebarControls({
     ),
     [dismissTidy, handlers, setupInFlight, tidyCount, tidyWaitsFor],
   );
-  const dialogs = (
+  return { renderFolderMenu, renderNewButton, renderThreadMenu, notices };
+}
+
+interface FolderDialogHostInput {
+  treeState: TreeState;
+  tree: FolderTree<FolderSidebarThread>;
+  actions: FolderSidebarActions;
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  setupInFlight: boolean;
+}
+
+/**
+ * The folder sidebar's one dialog host: the dialog the open request asks for, its Undo toasts and
+ * tidy's run. Drawn once for the whole sidebar, so one request opens one dialog.
+ */
+export function useFolderDialogHost({
+  treeState,
+  tree,
+  actions,
+  workspaceEntries,
+  setupInFlight,
+}: FolderDialogHostInput): ReactNode {
+  const toast = useToast();
+  const request = useFolderSidebarRequest((state) => state.request);
+  const close = useFolderSidebarRequest((state) => state.close);
+  const threadFoldersSupported = useThreadFoldersSupported();
+  const tidyBlocked = useTidyBlock(setupInFlight);
+  const onFailed = useEditFailedToast();
+  const onMoved = useCallback(
+    (result: { undo: () => Promise<boolean> }) => showMoveUndo(toast, result),
+    [toast],
+  );
+  const tidyRunner = useMemo(() => createTidyRunner(tidyRunPorts(toast)), [toast]);
+  const onTidyApply = useCallback(
+    (plan: TidyPlan): "started" | "busy" => {
+      // Asked before the run, so the dialog answers at once instead of when the tidy settles.
+      if (tidyRuns.active() > 0) return "busy";
+      void tidyRunner.run(plan).catch(() => toast.error(FOLDER_SAVE_FAILED));
+      return "started";
+    },
+    [tidyRunner, toast],
+  );
+  const blockedReason = useMemo(() => tidyBlockedReason(tidyBlocked, hostLabel), [tidyBlocked]);
+  const directories = useMemo(
+    () => placeDirectories(workspaceEntries, hostLabel),
+    [workspaceEntries],
+  );
+  return (
     <FolderDialogHost
       request={request}
       treeState={treeState}
@@ -406,7 +470,7 @@ export function useFolderSidebarControls({
       actions={actions}
       directories={directories}
       threadMovesOffered={threadFoldersSupported}
-      tidyReady={tidyReady}
+      tidyReady={tidyBlocked === null}
       onClose={close}
       onFailed={onFailed}
       onMoved={onMoved}
@@ -414,7 +478,6 @@ export function useFolderSidebarControls({
       onTidyApply={onTidyApply}
     />
   );
-  return { renderFolderMenu, renderNewButton, renderThreadMenu, notices, dialogs };
 }
 
 const styles = StyleSheet.create((theme) => ({
