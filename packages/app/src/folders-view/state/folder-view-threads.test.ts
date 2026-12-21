@@ -3,6 +3,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-mode
 import type { Agent } from "@/stores/session-store";
 import { THREAD_PINNED_AT_LABEL } from "@/hooks/use-sidebar-thread-pins";
 import { folderPinnedThreads, toFolderSidebarThreads } from "./folder-view-threads";
+import { selectThreadChecklistProgress } from "./thread-checklist-progress";
 
 function space(
   serverId: string,
@@ -167,4 +168,30 @@ it("H3: leaves out a thread whose archive Undo is still pending, as today's list
       pendingArchiveByServer: new Map([[entry.serverId, new Set([agent.id])]]),
     }),
   ).toEqual([]);
+});
+
+it("passes a thread's own checklist progress to its line, and none for a thread without a checklist", () => {
+  const tasks = [
+    { text: "Draft release notes", completed: true, status: "completed" as const },
+    { text: "Approve release copy", completed: false, status: "pending" as const },
+  ];
+  const agents = new Map([
+    ["release", { id: "release", workspaceId: "kitchen", archivedAt: null, tasks }],
+    ["sketch", { id: "sketch", workspaceId: "kitchen", archivedAt: null, tasks: [] }],
+  ]);
+  const state = {
+    sessions: {
+      host: {
+        serverInfo: { features: { agentTaskSnapshots: true } },
+        agents,
+        workspaces: new Map(),
+      },
+    },
+  } as unknown as Parameters<typeof selectThreadChecklistProgress>[0];
+  const none = new Set<string>();
+  expect(selectThreadChecklistProgress(state, "host", "release", none)).toMatchObject({
+    completed: 1,
+    total: 2,
+  });
+  expect(selectThreadChecklistProgress(state, "host", "sketch", none)).toBeNull();
 });
