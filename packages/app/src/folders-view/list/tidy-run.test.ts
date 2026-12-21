@@ -12,6 +12,7 @@ import {
   type TidyMessage,
   type TidyRunPorts,
 } from "./tidy-run";
+import { undoLastTidy } from "./undo-last-tidy";
 
 const AT = "2026-12-20T00:00:00.000Z";
 const CABINETS: ThreadRef = { serverId: "host", threadId: "cabinets" };
@@ -249,6 +250,7 @@ function runnerHarness() {
     },
   };
   return {
+    ports,
     runner: createTidyRunner(ports),
     /** A second runner over the same ports, as when both lists are mounted. */
     secondRunner: () => createTidyRunner(ports),
@@ -392,4 +394,25 @@ it("a name the owner changed while the Host was answering is not overwritten", a
   expect(h.events.filter((event) => event.startsWith("title"))).toEqual([
     "title grout Elm Ave Bathroom",
   ]);
+});
+
+it("S1: Settings' Undo last tidy keeps the record while the Host refuses the restore, and drops it once all is back", async () => {
+  const h = runnerHarness();
+  h.ports.keepUndo(PLAN.undo);
+  const ports = { ...h.ports, readKept: h.kept };
+  const refused = undoLastTidy(ports);
+  await settle();
+  expect(h.events).toEqual(["restore kitchen,bathroom"]);
+  // Until the Host answers, the record is kept.
+  expect(h.kept()).toBe(PLAN.undo);
+  // The Host refuses: nothing is stored again, so the record stays for another try.
+  h.stored.clear();
+  h.answer(0).resolve(false);
+  expect(await refused).toBe("failed");
+  expect(h.kept()).toBe(PLAN.undo);
+  const retried = undoLastTidy(ports);
+  await settle();
+  h.answer(1).resolve(true);
+  expect(await retried).toBe("done");
+  expect(h.kept()).toBeNull();
 });

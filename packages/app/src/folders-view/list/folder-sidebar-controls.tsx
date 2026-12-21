@@ -49,11 +49,11 @@ import {
 } from "./folder-requests";
 import { MoveThreadButton } from "./move-thread-button";
 import { showAfterPendingArchives } from "./toast-wait";
+import { undoLastTidy as runUndoLastTidy, type UndoLastTidyPorts } from "./undo-last-tidy";
 import { placeDirectories, tidyBlock, type TidyBlock } from "./controls-model";
 import {
   createTidyRunner,
   TIDY_UNDO_MS,
-  undoTidy,
   type TidyEffects,
   type TidyRunPorts,
   type TidyRuns,
@@ -206,19 +206,33 @@ function hostLabel(serverId: string): string {
   );
 }
 
+/** The live ports the tidy runner and Settings' "Undo last tidy" share. */
+const liveUndoPorts: UndoLastTidyPorts = {
+  effects: liveTidyEffects,
+  waitForAnswer: waitForSidebarSynced,
+  isStored: isStoredFolder,
+  currentTitle,
+  readState: () => readTreeState(useSidebarFolderStore.getState()),
+  newEditId,
+  whenSetupSettled: whenFolderSetupSettled,
+  dropUndo(at) {
+    if (readLastTidyUndo()?.at === at) keepTidyUndo(null);
+  },
+  runs: tidyRuns,
+  readKept: readLastTidyUndo,
+};
+
 function tidyRunPorts(toast: ToastApi): TidyRunPorts {
   return {
-    effects: liveTidyEffects,
-    waitForAnswer: waitForSidebarSynced,
-    isStored: isStoredFolder,
-    currentTitle,
-    readState: () => readTreeState(useSidebarFolderStore.getState()),
-    newEditId,
-    whenSetupSettled: whenFolderSetupSettled,
+    effects: liveUndoPorts.effects,
+    waitForAnswer: liveUndoPorts.waitForAnswer,
+    isStored: liveUndoPorts.isStored,
+    currentTitle: liveUndoPorts.currentTitle,
+    readState: liveUndoPorts.readState,
+    newEditId: liveUndoPorts.newEditId,
+    whenSetupSettled: liveUndoPorts.whenSetupSettled,
     keepUndo: keepTidyUndo,
-    dropUndo(at) {
-      if (readLastTidyUndo()?.at === at) keepTidyUndo(null);
-    },
+    dropUndo: liveUndoPorts.dropUndo,
     showDone(at, onUndo) {
       useTidyKept.setState({ at, kept: 0, namesFailed: false });
       const dismiss = showAfterPendingArchives(() =>
@@ -261,30 +275,11 @@ export function useTidySettling(): boolean {
 }
 
 /**
- * Settings' "Undo last tidy": puts back the kept record once nothing else is settling and no
- * set-up holds edits. No dialog is needed, so the sidebar need not be open.
+ * Settings' "Undo last tidy": puts back the kept record by the runner's Undo rule. No dialog is
+ * needed, so the sidebar need not be open.
  */
-export async function undoLastTidy(): Promise<"done" | "nothing" | "failed"> {
-  const undo = readLastTidyUndo();
-  if (undo === null || tidyRuns.active() > 0) return "nothing";
-  tidyRuns.begin();
-  try {
-    await whenFolderSetupSettled();
-    const undone = await undoTidy({
-      state: readTreeState(useSidebarFolderStore.getState()),
-      undo,
-      currentTitle,
-      editId: newEditId(),
-      effects: liveTidyEffects,
-    });
-    keepTidyUndo(null);
-    return undone.titleFailures.length > 0 ? "failed" : "done";
-  } catch (error) {
-    console.error("[FolderSidebar] undo of the last tidy failed", error);
-    return "failed";
-  } finally {
-    tidyRuns.end();
-  }
+export function undoLastTidy(): Promise<"done" | "nothing" | "failed"> {
+  return runUndoLastTidy(liveUndoPorts);
 }
 
 /** A removal is only sent: the Host keeps a folder that changed. Say so once it has answered. */
