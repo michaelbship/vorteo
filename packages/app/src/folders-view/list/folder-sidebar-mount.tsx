@@ -67,6 +67,7 @@ export function FolderSidebarSwitch({
       demo ? (
         <DemoFolderSidebar
           workspaceEntries={workspaceEntries}
+          projects={projects}
           listTopComponent={listTopComponent}
           onBeforeNavigate={onBeforeNavigate}
         />
@@ -78,7 +79,7 @@ export function FolderSidebarSwitch({
           onBeforeNavigate={onBeforeNavigate}
         />
       ),
-    [demo, listTopComponent, onBeforeNavigate, projectNames, workspaceEntries],
+    [demo, listTopComponent, onBeforeNavigate, projectNames, projects, workspaceEntries],
   );
   const byDirectory = useMemo(
     () => (
@@ -179,24 +180,28 @@ function DirectoryThread({
 /** The Demo's folder sidebar, from its made-up Projects and Spaces; it has no Host to keep it. */
 function DemoFolderSidebar({
   workspaceEntries,
+  projects,
   listTopComponent,
   onBeforeNavigate,
 }: {
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projects: readonly SidebarProjectEntry[];
   listTopComponent: ReactNode;
   onBeforeNavigate?: () => void;
 }) {
   const serverInfo = useSessionStore((state) => state.sessions[DEMO_SERVER_ID]?.serverInfo);
   const agents = useSessionStore((state) => state.sessions[DEMO_SERVER_ID]?.agents);
   const projectsRoot = advertisedProjectsRoot(serverInfo);
+  const order = useMemo(() => projects.map((project) => project.viewKey), [projects]);
   const input = useMemo(() => {
     const scenario = createDemoScenario();
     return demoFolderSetupInput({
       projects: scenario.projects,
       workspaces: scenario.workspaces,
       projectsRoot,
+      order,
     });
-  }, [projectsRoot]);
+  }, [order, projectsRoot]);
   const threads = useMemo(
     () =>
       agents
