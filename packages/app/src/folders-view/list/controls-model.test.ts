@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { closeFolderRequestsUnless, useFolderSidebarRequest } from "./folder-requests";
+import { isFolderDialogHostDrawn, registerFolderDialogHost } from "./folder-dialog-presence";
 import { buildFolderTree, type FolderViewThread } from "@/folders-view/model/rows";
 import { EMPTY_TREE_STATE } from "@/folders-view/model/tree-wire";
 import {
@@ -87,4 +88,16 @@ it("M3: a dialog asked for while the folder sidebar was shown is closed once it 
   // The Host stopped filing threads: today's sidebar is drawn, and no folder dialog may come back.
   closeFolderRequestsUnless(false);
   expect(useFolderSidebarRequest.getState().request).toBeNull();
+});
+
+it("H2: Settings' tidy is offered only while a folder dialog host is drawn, and two hosts count once each", () => {
+  expect(isFolderDialogHostDrawn()).toBe(false);
+  const first = registerFolderDialogHost();
+  const second = registerFolderDialogHost();
+  first();
+  // A host that goes twice does not hide the other.
+  first();
+  expect(isFolderDialogHostDrawn()).toBe(true);
+  second();
+  expect(isFolderDialogHostDrawn()).toBe(false);
 });
