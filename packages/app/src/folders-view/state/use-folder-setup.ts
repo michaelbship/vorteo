@@ -1,4 +1,5 @@
 import { SidebarFolderPatchError } from "@getpaseo/protocol/sidebar-folders";
+import { SidebarStructuralPatchError } from "@getpaseo/protocol/sidebar-tree";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
@@ -23,6 +24,7 @@ import {
   runSetupForDaemons,
 } from "./setup-directory";
 import { setupInputForDaemon } from "./setup-input";
+import { sidebarSyncedRounds } from "./sidebar-acknowledgement";
 
 interface SetupReadiness {
   structure: SidebarStructure;
@@ -35,25 +37,37 @@ interface SetupReadiness {
   refused?: ReadonlySet<string>;
 }
 
-interface RefusedSetups {
-  authorityId: string;
-  connectionKey: string;
-  serverIds: readonly string[];
-}
-
 interface SetupSubmission {
   authorityId: string | null;
   /** The daemons whose set-up waits for the Host's answer. */
   serverIds: readonly string[];
-  refused: RefusedSetups | null;
+  /** The queue's finished rounds when the set-up was committed; a later round answers it. */
+  round: number;
+  refused: RefusedSetupRecord;
 }
 
 // The compact and desktop lists use the same sidebar and can remount while it is saving.
 const useSetupSubmission = create<SetupSubmission>(() => ({
   authorityId: null,
   serverIds: [],
-  refused: null,
+  round: 0,
+  refused: {},
 }));
+
+/** Resolves once no set-up holds the sidebar's edits. */
+export function whenFolderSetupSettled(): Promise<void> {
+  if (!isFolderSetupInFlight()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    function check(): void {
+      if (isFolderSetupInFlight()) return;
+      stopSubmission();
+      stopSync();
+      resolve();
+    }
+    const stopSubmission = useSetupSubmission.subscribe(check);
+    const stopSync = useSidebarSyncStatus.subscribe(check);
+  });
+}
 
 /**
  * After the Host has answered a set-up: the daemons it set up carry its marker. One without the
@@ -71,6 +85,50 @@ function newEditId(): string {
   return typeof globalThis.crypto?.randomUUID === "function"
     ? globalThis.crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * Daemons whose set-up was refused, each with the connection it was refused on: its own and the
+ * sidebar Host's. A refusal is retried only when one of those two reconnects, so another daemon
+ * reconnecting retries nothing, and refusals for several daemons never replace each other.
+ */
+export type RefusedSetupRecord = Readonly<
+  Record<string, { authorityId: string; authorityToken: string; serverToken: string }>
+>;
+
+export function recordRefusedSetups(
+  previous: RefusedSetupRecord,
+  input: {
+    authorityId: string;
+    connections: ReadonlyMap<string, string>;
+    serverIds: readonly string[];
+  },
+): RefusedSetupRecord {
+  const authorityToken = input.connections.get(input.authorityId) ?? "";
+  const added = input.serverIds.map((serverId) => [
+    serverId,
+    {
+      authorityId: input.authorityId,
+      authorityToken,
+      serverToken: input.connections.get(serverId) ?? "",
+    },
+  ]);
+  return { ...previous, ...Object.fromEntries(added) };
+}
+
+export function stillRefusedSetups(
+  refused: RefusedSetupRecord,
+  authorityId: string,
+  connections: ReadonlyMap<string, string>,
+): Set<string> {
+  const authorityToken = connections.get(authorityId);
+  const still = Object.entries(refused).filter(
+    ([serverId, entry]) =>
+      entry.authorityId === authorityId &&
+      entry.authorityToken === authorityToken &&
+      entry.serverToken === connections.get(serverId),
+  );
+  return new Set(still.map(([serverId]) => serverId));
 }
 
 export function isFolderSetupInFlight(): boolean {
@@ -94,7 +152,9 @@ export function commitFolderSetup(patch: TreePatch, commit: (patch: TreePatch) =
     commit(patch);
     return true;
   } catch (error) {
-    if (!(error instanceof SidebarFolderPatchError)) throw error;
+    const refused =
+      error instanceof SidebarFolderPatchError || error instanceof SidebarStructuralPatchError;
+    if (!refused) throw error;
     console.error("[FolderSidebar] set-up failed", error);
     return false;
   }
@@ -140,14 +200,10 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
   const refusedHere = useSetupSubmission((state) => state.refused);
   const refused = useMemo(
     () =>
-      new Set(
-        refusedHere &&
-          refusedHere.authorityId === authorityId &&
-          refusedHere.connectionKey === connectionKey
-          ? refusedHere.serverIds
-          : [],
-      ),
-    [authorityId, connectionKey, refusedHere],
+      authorityId && connectionKey
+        ? stillRefusedSetups(refusedHere, authorityId, readConnections())
+        : new Set<string>(),
+    [authorityId, connectionKey, readConnections, refusedHere],
   );
 
   useEffect(() => {
@@ -155,7 +211,11 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
     const submission = useSetupSubmission.getState();
     if (submission.authorityId !== submittedAuthority) return;
     const sync = useSidebarSyncStatus.getState();
-    const acknowledged = sync.hostSnapshotApplied && sync.status === "synced";
+    // Only a queue round that ended after the commit answers it; "synced" from before does not.
+    const acknowledged =
+      sync.hostSnapshotApplied &&
+      sync.status === "synced" &&
+      sidebarSyncedRounds() > submission.round;
     if (submittedAuthority === sync.serverId && !acknowledged) return;
     // Taken here once, so the compact and desktop lists cannot both report it.
     useSetupSubmission.setState({ authorityId: null, serverIds: [] });
@@ -167,10 +227,14 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
     if (notSetUp.length === 0) return;
     console.warn("[FolderSidebar] the sidebar host refused a set-up", { serverIds: notSetUp });
     useSetupSubmission.setState({
-      refused: { authorityId: submittedAuthority, connectionKey, serverIds: notSetUp },
+      refused: recordRefusedSetups(submission.refused, {
+        authorityId: submittedAuthority,
+        connections: readConnections(),
+        serverIds: notSetUp,
+      }),
     });
     toast.error(t("common.errors.unableToSave"));
-  }, [authorityId, connectionKey, hostSnapshotApplied, status, submittedAuthority, t, toast]);
+  }, [authorityId, hostSnapshotApplied, readConnections, status, submittedAuthority, t, toast]);
 
   useEffect(() => {
     if (!authorityId || retrying || setupInFlight) return;
@@ -258,7 +322,11 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
           });
           if (!patch) return true;
           let committed = false;
-          useSetupSubmission.setState({ authorityId: expectedAuthority, serverIds: [serverId] });
+          useSetupSubmission.setState({
+            authorityId: expectedAuthority,
+            serverIds: [serverId],
+            round: sidebarSyncedRounds(),
+          });
           try {
             committed = commitFolderSetup(patch, commitSidebarPatch);
           } finally {
@@ -269,6 +337,14 @@ export function useFolderSetup({ structure }: { structure: SidebarStructure }): 
         onError(serverId, error) {
           if (error !== undefined)
             console.error("[FolderSidebar] set-up failed", { serverId, error });
+          // A set-up that failed here waits for a reconnect too, so no other change retries it.
+          useSetupSubmission.setState((submission) => ({
+            refused: recordRefusedSetups(submission.refused, {
+              authorityId: expectedAuthority,
+              connections: readConnections(),
+              serverIds: [serverId],
+            }),
+          }));
           toast.error(t("common.errors.unableToSave"));
         },
       });
