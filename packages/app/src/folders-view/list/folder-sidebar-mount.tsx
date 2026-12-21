@@ -11,13 +11,15 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
+import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { advertisedProjectsRoot } from "@/projects/projects-root";
 import { useSidebarFocusStore } from "@/sidebar-focus/store";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSessionStore } from "@/stores/session-store";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
-import { demoFolderSetupInput } from "../state/demo-setup";
+import { demoFolderSetupInput, demoFolderView } from "../state/demo-setup";
 import { toFolderSidebarThreads } from "../state/folder-view-threads";
 import { useFolderSetupInFlight } from "../state/use-folder-setup";
 import { useFolderSidebar } from "../state/use-folder-sidebar";
@@ -30,10 +32,12 @@ import { SidebarListSwitch } from "./sidebar-list-switch";
 
 const isDemo = (): boolean => isDemoSession() || isIsolatedDemoPreview;
 
-function useProjectNames(projects: readonly SidebarProjectEntry[]): ReadonlyMap<string, string> {
+/** Every Project's name, filtered or not, so a folder's place keeps its name under a filter. */
+function useProjectNames(): ReadonlyMap<string, string> {
+  const { allProjects } = useSidebarModel();
   return useMemo(
-    () => new Map(projects.map((project) => [project.viewKey, project.projectName])),
-    [projects],
+    () => new Map(allProjects.map((project) => [project.viewKey, project.projectName])),
+    [allProjects],
   );
 }
 
@@ -62,7 +66,7 @@ export function FolderSidebarSwitch({
   children,
 }: FolderSidebarSwitchProps) {
   const viewMode = useSidebarFolderStore((state) => readSidebarViewMode(state.sidebarViewMode));
-  const projectNames = useProjectNames(projects);
+  const projectNames = useProjectNames();
   const demo = isDemo();
   const folders = useMemo(
     () =>
@@ -161,11 +165,13 @@ function DirectoryThread({
   onBeforeNavigate?: () => void;
 }) {
   const agents = useSessionStore((state) => state.sessions[serverId]?.agents);
+  const pending = usePendingArchiveAgentIds(serverId);
   const row = useMemo(() => {
     const workspaceId = agents?.get(agentId)?.workspaceId;
     if (!agents || !workspaceId) return null;
-    return buildWorkspaceThreadRows(agents, workspaceId).find((r) => r.agentId === agentId) ?? null;
-  }, [agentId, agents]);
+    const rows = buildWorkspaceThreadRows(agents, workspaceId, pending);
+    return rows.find((r) => r.agentId === agentId) ?? null;
+  }, [agentId, agents, pending]);
   if (row === null) return null;
   return (
     <FolderThreadLine
@@ -204,22 +210,32 @@ function DemoFolderSidebar({
       order,
     });
   }, [order, projectsRoot]);
+  const pending = usePendingArchiveAgentIds(DEMO_SERVER_ID);
   const threads = useMemo(
     () =>
       agents
         ? toFolderSidebarThreads({
             agentsByServer: new Map([[DEMO_SERVER_ID, agents]]),
             workspaceEntries,
+            pendingArchiveByServer: new Map([[DEMO_SERVER_ID, pending]]),
           })
         : [],
-    [agents, workspaceEntries],
+    [agents, pending, workspaceEntries],
+  );
+  const view = useMemo(
+    () =>
+      demoFolderView(input, {
+        projects: new Set(order),
+        spacesWithThreads: new Set(threads.flatMap(({ spaceId }) => (spaceId ? [spaceId] : []))),
+      }),
+    [input, order, threads],
   );
   return (
     <FolderSidebarListForDemo
       serverId={DEMO_SERVER_ID}
       workspaceEntries={workspaceEntries}
-      projects={input.projects}
-      spaces={input.spaces}
+      projects={view.projects}
+      spaces={view.spaces}
       threads={threads}
       listTopComponent={listTopComponent}
       onBeforeNavigate={onBeforeNavigate}
@@ -233,7 +249,6 @@ interface FolderRailSwitchProps {
   header: ReactNode;
   footer: ReactNode;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
-  projects: readonly SidebarProjectEntry[];
   onExpand: () => void;
   /** Today's rail, drawn unchanged where the folder sidebar is not. */
   children: ReactNode;
@@ -245,15 +260,9 @@ export function FolderRailSwitch(props: FolderRailSwitchProps) {
   return drawsFolders ? <MountedFolderRail {...props} /> : props.children;
 }
 
-function MountedFolderRail({
-  header,
-  footer,
-  workspaceEntries,
-  projects,
-  onExpand,
-}: FolderRailSwitchProps) {
+function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: FolderRailSwitchProps) {
   const sidebar = useFolderSidebar({ workspaceEntries });
-  const placeNames = useProjectNames(projects);
+  const placeNames = useProjectNames();
   const entries = useMemo(
     () => folderRailEntries(sidebar.tree, sidebar.marks),
     [sidebar.marks, sidebar.tree],

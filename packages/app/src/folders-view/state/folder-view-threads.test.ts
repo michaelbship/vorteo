@@ -152,3 +152,19 @@ it("draws the sidebar's pinned threads pinned, with a pin or unpin in flight sho
   );
   expect([...pinned].sort()).toEqual(["thread:host:cabinets", "thread:host:grout"]);
 });
+
+it("H3: leaves out a thread whose archive Undo is still pending, as today's list does", () => {
+  const entry = space("host-a", "local_checkout");
+  const agent = thread(entry.serverId);
+  const input = {
+    agentsByServer: new Map([[entry.serverId, new Map([[agent.id, agent]])]]),
+    workspaceEntries: new Map([[entry.workspaceKey, entry]]),
+  };
+  expect(toFolderSidebarThreads(input).map(({ id }) => id)).toEqual([agent.id]);
+  expect(
+    toFolderSidebarThreads({
+      ...input,
+      pendingArchiveByServer: new Map([[entry.serverId, new Set([agent.id])]]),
+    }),
+  ).toEqual([]);
+});

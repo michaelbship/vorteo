@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createDemoScenario } from "@/demo/scenario";
-import { demoFolderSetupInput } from "./demo-setup";
+import { demoFolderSetupInput, demoFolderView } from "./demo-setup";
 
 test("M1 the Demo's Projects, one with no Spaces included, and its Spaces are set up as its sidebar keys them", () => {
   const scenario = createDemoScenario();
@@ -57,4 +57,23 @@ test("N2 the Demo's folders follow today's Demo list's Project order", () => {
     "Observatory",
     "Relay Board",
   ]);
+});
+
+test("M7 the Demo's folders follow today's project filter and draw no Space without a thread", () => {
+  const scenario = createDemoScenario();
+  const input = demoFolderSetupInput({ ...scenario, projectsRoot: null });
+  const key = (name: string) => input.projects.find((project) => project.name === name)!.key;
+  const atlasFirst = input.spaces.find((space) => space.projectKey === key("Atlas"))!;
+  const harborSpaces = input.spaces.filter((space) => space.projectKey === key("Harbor"));
+  const view = demoFolderView(input, {
+    // Today's list shows Atlas and Harbor; only Atlas's first Space and Observatory's hold threads.
+    projects: new Set([key("Atlas"), key("Harbor")]),
+    spacesWithThreads: new Set([
+      atlasFirst.id,
+      ...input.spaces.filter((space) => space.projectKey === key("Observatory")).map((s) => s.id),
+    ]),
+  });
+  expect(view.projects.map(({ name }) => name)).toEqual(["Atlas"]);
+  expect(view.spaces.map(({ id }) => id)).toEqual([atlasFirst.id]);
+  expect(harborSpaces.length).toBeGreaterThan(0);
 });

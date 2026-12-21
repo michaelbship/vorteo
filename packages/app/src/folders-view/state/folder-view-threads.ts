@@ -24,12 +24,15 @@ interface FolderSidebarThreadsInput {
   agentsByServer: ReadonlyMap<string, ReadonlyMap<string, Agent>>;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
   managedWorkspaceIdsByKey?: ReadonlyMap<string, readonly string[]>;
+  /** Each daemon's threads whose archive Undo is still pending; they are not drawn, as today. */
+  pendingArchiveByServer?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 export function toFolderSidebarThreads({
   agentsByServer,
   workspaceEntries,
   managedWorkspaceIdsByKey,
+  pendingArchiveByServer,
 }: FolderSidebarThreadsInput): FolderSidebarThread[] {
   const threads: FolderSidebarThread[] = [];
   for (const entry of workspaceEntries.values()) {
@@ -40,8 +43,9 @@ export function toFolderSidebarThreads({
       entry.workspaceId,
       ...(managedWorkspaceIdsByKey?.get(entry.workspaceKey) ?? []),
     ];
+    const pending = pendingArchiveByServer?.get(entry.serverId);
     const rows = workspaceIds.flatMap((workspaceId) =>
-      buildWorkspaceThreadRows(agents, workspaceId),
+      buildWorkspaceThreadRows(agents, workspaceId, pending),
     );
     for (const row of rows) {
       const agent = agents.get(row.agentId);
