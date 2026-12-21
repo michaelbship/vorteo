@@ -18,7 +18,11 @@ interface DemoFolderSetupInput {
  * Space yet, as its own sidebar lists it, under its root directory.
  */
 export function demoFolderSetupInput(
-  scenario: Pick<DemoScenario, "projects" | "workspaces"> & { projectsRoot: string | null },
+  scenario: Pick<DemoScenario, "projects" | "workspaces"> & {
+    projectsRoot: string | null;
+    /** Today's Demo list's Project keys, in its order; the folders follow it. */
+    order?: readonly string[];
+  },
 ): DemoFolderSetupInput {
   const daemon: RawDaemon = {
     serverId: DEMO_SERVER_ID,
@@ -41,5 +45,16 @@ export function demoFolderSetupInput(
     const directory = project.projectKey === null ? null : (rootOf.get(project.projectKey) ?? null);
     empty.push({ key: project.viewKey, name: project.projectName, directory });
   }
-  return { projects: [...input.projects, ...empty], spaces: input.spaces };
+  const projects = [...input.projects, ...empty];
+  return { projects: orderLikeToday(projects, scenario.order ?? []), spaces: input.spaces };
+}
+
+/** Projects in today's list's order; any it does not name keep their place after it. */
+function orderLikeToday(projects: SetupProject[], order: readonly string[]): SetupProject[] {
+  const rank = new Map(order.map((key, index) => [key, index]));
+  const last = order.length;
+  return projects
+    .map((project, index) => ({ project, index, rank: rank.get(project.key) ?? last }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ project }) => project);
 }
