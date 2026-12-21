@@ -9,10 +9,9 @@ import {
   type FolderViewThread,
 } from "@/folders-view/model/rows";
 import { drawnFolderParents, readTreeState } from "@/folders-view/model/tree-wire";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
-import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
+import { sidebarQueueCanSend } from "../state/create-before-file";
 import { waitForSidebarSynced } from "../state/sidebar-acknowledgement";
 import { isFolderSetupInFlight } from "../state/use-folder-setup";
 import {
@@ -33,12 +32,6 @@ interface FolderTreeDropInput<T extends FolderViewThread> {
   baseLevel: number;
   /** Shows why a drop was refused or did not go through. */
   onRefused: (words: string) => void;
-}
-
-function isSidebarHostOnline(): boolean {
-  const { serverId } = useSidebarSyncStatus.getState();
-  if (!serverId) return false;
-  return getHostRuntimeStore().getSnapshot(serverId)?.connectionStatus === "online";
 }
 
 function liveFolderParent(folderId: string): string | null | undefined {
@@ -88,7 +81,7 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
         const ports: FolderDropPorts = {
           actions,
           paused: isFolderSetupInFlight,
-          hostOnline: isSidebarHostOnline,
+          hostOnline: sidebarQueueCanSend,
           watchHostAnswer: waitForSidebarSynced,
           parentOf: liveFolderParent,
         };
