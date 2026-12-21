@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { normalizeGitOptions } from "./worktree-session.js";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { hasActiveUsageLimitHold, type UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import { SidebarStructuralPatchError } from "@getpaseo/protocol/sidebar-tree";
 import type { SidebarStateStore } from "./sidebar-state/store.js";
 import type { AgentProfileSwitchResult, HeldRestart } from "@getpaseo/protocol/messages";
 import { previewAutomaticPrimary } from "./system-project/launch-selection.js";
@@ -3525,12 +3526,26 @@ export class Session {
         if (!this.sidebarState) throw new Error("Sidebar synchronization is unavailable");
         // Places, the folder set-up and folder archives are the owner's (thread-folder-filing.ts).
         const change = admitSidebarChange(msg.change, { ownerApp: this.isOwnerAppAsOwner() });
-        return this.sidebarState.change(change).then((snapshot) => {
-          return this.emit({
-            type: "sidebar.state.change.response",
-            payload: { requestId: msg.requestId, snapshot },
-          });
-        });
+        return this.sidebarState.change(change).then(
+          (snapshot) =>
+            this.emit({
+              type: "sidebar.state.change.response",
+              payload: { requestId: msg.requestId, snapshot },
+            }),
+          (error: unknown) => {
+            if (!(error instanceof SidebarStructuralPatchError)) throw error;
+            // A mixed structural patch, or one without an editId, is refused whole and typed.
+            this.emit({
+              type: "rpc_error",
+              payload: {
+                requestId: msg.requestId,
+                requestType: msg.type,
+                error: error.message,
+                code: error.code,
+              },
+            });
+          },
+        );
       }
       default:
         return undefined;

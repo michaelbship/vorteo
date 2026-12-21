@@ -629,6 +629,7 @@ const FOLDER_TREE_KEYS = [
   "treeArchived",
   "treeSetup",
   "sidebarViewMode",
+  "appliedEdits",
 ] as const;
 
 test("the startup clean-up keeps every folder-tree key as stored", async () => {
@@ -668,6 +669,7 @@ test("the startup clean-up keeps every folder-tree key as stored", async () => {
     treeArchived: { "p:gone": { at: createdAt, threads: [`thread:${serverId}:thr_gone`] } },
     treeSetup: { [serverId]: { at: createdAt }, srv_other: { at: createdAt } },
     sidebarViewMode: "folders",
+    appliedEdits: ["edit-create-kitchen", "edit-remove-old"],
   };
   await writeFile(
     file,
@@ -756,23 +758,37 @@ test("the first set-up of the folder sidebar keeps a dated copy of the file", as
 
   await store.change({ type: "initialize", state: { projectOrder: ["a", "b"] } });
   const before = await readFile(file, "utf8");
-  await store.change({ type: "patch", patch: { createIfAbsent: { host: setup("p:a") } } });
+  const hostSetup = { editId: "set-up-host", createIfAbsent: { host: setup("p:a") } };
+  await store.change({ type: "patch", patch: hostSetup });
   expect(await copies()).toEqual(["sidebar.json.before-folders-2026-12-19T10-20-30-000Z"]);
   expect(await readFile(path.join(directory, (await copies())[0]!), "utf8")).toBe(before);
   // The same set-up again writes nothing, and a second daemon's set-up is not the first.
-  await store.change({ type: "patch", patch: { createIfAbsent: { host: setup("p:a") } } });
-  await store.change({ type: "patch", patch: { createIfAbsent: { dev: setup("p:b") } } });
+  await store.change({ type: "patch", patch: hostSetup });
+  await store.change({
+    type: "patch",
+    patch: { editId: "set-up-dev", createIfAbsent: { dev: setup("p:b") } },
+  });
   expect(await copies()).toHaveLength(1);
   const saved = await store.read();
   expect(Object.keys(saved.state?.treeFolders ?? {}).sort()).toEqual(["p:a", "p:b"]);
   expect(Object.keys(saved.state?.treeSetup ?? {}).sort()).toEqual(["dev", "host"]);
 
-  // A file that does not exist yet has nothing to copy.
+  // An initialize never carries the tree (settled point 4), so a new file has nothing to copy.
   const fresh = path.join(directory, "fresh.json");
-  await new SidebarStateStore(fresh).change({
+  const initialized = await new SidebarStateStore(fresh).change({
     type: "initialize",
-    state: { createIfAbsent: { host: setup("p:a") } },
+    state: {
+      projectOrder: ["a"],
+      editId: "set-up-fresh",
+      createIfAbsent: { host: setup("p:a") },
+      treeFolders: { "p:b": setup("p:b").treeFolders["p:b"] },
+      treeOrder: { root: ["folder:p:b"] },
+      appliedEdits: ["forged"],
+    },
   });
+  expect(initialized.state?.projectOrder).toEqual(["a"]);
+  for (const key of ["treeFolders", "treeOrder", "treeSetup", "appliedEdits"] as const)
+    expect(initialized.state?.[key]).toBeUndefined();
   expect((await readdir(directory)).filter((name) => name.startsWith("fresh.json"))).toEqual([
     "fresh.json",
   ]);
@@ -814,6 +830,7 @@ test("L1: sending the same set-up again writes nothing", async () => {
   });
   const at = "2026-12-19T00:00:00.000Z";
   const patch = {
+    editId: "set-up-host",
     createIfAbsent: {
       host: {
         at,

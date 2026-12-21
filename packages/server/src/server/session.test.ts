@@ -81,6 +81,10 @@ import { deriveProjectKey } from "./project-key.js";
 import type { SessionOptions } from "./session.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "./messages.js";
 import {
+  SIDEBAR_STRUCTURAL_PATCH_REFUSED,
+  SidebarStructuralPatchError,
+} from "@getpaseo/protocol/sidebar-tree";
+import {
   effectivePresetFencePolicy,
   readPresetFencePolicyFile,
 } from "./agent/lead-launch/fence-policy.js";
@@ -7679,7 +7683,8 @@ test.each([
 // folder sidebar's set-up, marks it run or archives a folder. Each of those keys is sent on its
 // own, so no key hides behind another, once as a patch and once as an initialize. Anyone else's
 // change loses the key and the rest of it still applies. Nobody's change keeps a removed
-// folder's forward: the Host writes those. A service cannot change the sidebar at all.
+// folder's forward or the record of applied structural edits: the Host writes those. A service
+// cannot change the sidebar at all.
 const SIDEBAR_AT = "2026-12-19T00:00:00.000Z";
 const SIDEBAR_SETUP = {
   at: SIDEBAR_AT,
@@ -7701,7 +7706,7 @@ const ANYONES_SIDEBAR_WRITE = {
 };
 const SIDEBAR_CHANGE_KINDS = ["patch", "initialize"] as const;
 
-/** Sends one owner-only key, with an ordinary edit and a forward beside it, and returns what reached the store. */
+/** Sends one owner-only key, with an ordinary edit and the Host-only keys beside it, and returns what reached the store. */
 async function sendSidebarChange(
   sender: Pick<SessionForTestOptions, "clientType" | "principalId">,
   kind: (typeof SIDEBAR_CHANGE_KINDS)[number],
@@ -7709,7 +7714,12 @@ async function sendSidebarChange(
 ) {
   const change = vi.fn(async () => ({ revision: 1, state: null }));
   const session = createSessionForTest({ ...sender, sidebarState: { change } });
-  const sent = { ...ANYONES_SIDEBAR_WRITE, ...ownerOnly, folderForward: { "p:site": null } };
+  const sent = {
+    ...ANYONES_SIDEBAR_WRITE,
+    ...ownerOnly,
+    folderForward: { "p:site": null },
+    appliedEdits: ["forged-edit"],
+  };
   await session.handleMessage({
     type: "sidebar.state.change.request",
     requestId: "owner-only",
@@ -7727,7 +7737,7 @@ const SIDEBAR_KEY_CASES = OWNER_ONLY_SIDEBAR_WRITES.flatMap(([key, write]) =>
 );
 
 test.each(SIDEBAR_KEY_CASES)(
-  "F12: the owner's app sends %s in a %s and it is kept, without the forward (F15)",
+  "F12: the owner's app sends %s in a %s and it is kept, without the Host-only keys (F15)",
   async (_key, kind, write) => {
     const change = await sendSidebarChange(
       { clientType: "browser", principalId: "owner" },
@@ -7770,6 +7780,67 @@ test.each(SIDEBAR_KEY_CASES)(
     expect(change).not.toHaveBeenCalled();
   },
 );
+
+// A structural patch that loses its structural keys to the owner check loses its position hint
+// too, so the hint can never act as an arrangement of saved order.
+test.each([
+  ["a set-up", { createIfAbsent: { srv: SIDEBAR_SETUP } }, {}],
+  [
+    "a folder record at a derived id (F17)",
+    { treeFolders: { "p:site": SIDEBAR_SETUP.treeFolders["p:site"] } },
+    { treeFolders: {} },
+  ],
+] as const)(
+  "F12: the command line sends %s with a position hint, and the hint goes with it",
+  async (_name, structural, left) => {
+    const change = vi.fn(async () => ({ revision: 1, state: null }));
+    const session = createSessionForTest({
+      clientType: "cli",
+      principalId: "owner",
+      sidebarState: { change },
+    });
+    const hint = { treeOrder: { root: ["folder:p:site", "thread:srv:t1"] } };
+    await session.handleMessage({
+      type: "sidebar.state.change.request",
+      requestId: "hint",
+      change: { type: "patch", patch: { editId: "e1", ...structural, ...hint } },
+    } as SessionInboundMessage);
+    expect(change).toHaveBeenCalledExactlyOnceWith({
+      type: "patch",
+      patch: { editId: "e1", ...left },
+    });
+  },
+);
+
+test("a structural sidebar patch the Host refuses whole answers with its typed rpc_error code", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const change = vi.fn(async () => {
+    throw new SidebarStructuralPatchError("mixed", ["remove"], ["treePinned"]);
+  });
+  const session = createSessionForTest({
+    messages,
+    clientType: "browser",
+    principalId: "owner",
+    sidebarState: { change },
+  });
+  await session.handleMessage({
+    type: "sidebar.state.change.request",
+    requestId: "mixed",
+    change: {
+      type: "patch",
+      patch: { editId: "e1", treeFolders: { f1: null }, treePinned: { f2: true } },
+    },
+  } as SessionInboundMessage);
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({
+        requestId: "mixed",
+        code: SIDEBAR_STRUCTURAL_PATCH_REFUSED,
+      }),
+    }),
+  );
+});
 
 // Row F17: a whole folder record at an id the set-up derives from a workspace or a project.
 const DERIVED_FOLDER_WRITE = {

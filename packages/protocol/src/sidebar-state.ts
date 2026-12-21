@@ -1,10 +1,9 @@
 import { z } from "zod";
 import { normalizeSidebarFolders, validateSidebarFolderPatch } from "./sidebar-folders.js";
 import {
-  admitSidebarTreeWrites,
-  applySidebarTreeEdits,
-  applySidebarTreeSetups,
-  normalizeSidebarTree,
+  applyOrdinaryTreeEdits,
+  applyStructuralTreePatch,
+  classifySidebarPatch,
   validateSidebarTreePatch,
 } from "./sidebar-tree.js";
 
@@ -13,6 +12,10 @@ export const SIDEBAR_ORDER_LIMIT = 10000;
 const KeysSchema = z.array(z.string().min(1).max(8192)).max(SIDEBAR_ORDER_LIMIT);
 const FlagsSchema = z.record(z.string(), z.boolean());
 const FolderIdSchema = z.string().min(1).max(200);
+/** How many structural patch ids the Host remembers, so a repeat changes nothing. */
+export const SIDEBAR_APPLIED_EDITS_LIMIT = 256;
+/** The identity a client gives one structural patch. */
+export const SidebarEditIdSchema = z.string().min(1).max(200);
 const ItemKeySchema = z.string().min(1).max(8192);
 
 export const SidebarFolderScopeSchema = z.discriminatedUnion("kind", [
@@ -96,6 +99,10 @@ export const SidebarStateSchema = z.object({
   treeSetup: z.record(PlaceServerIdSchema, TreeSetupRecordSchema).optional(),
   /** A plain word, not `groupMode`: an older client cannot read a `groupMode` it does not know. */
   sidebarViewMode: z.string().min(1).max(100).optional(),
+  // COMPAT(threadFolders): added 2026-12-20. The Host's own record of the last structural
+  // patches it applied, by `editId`, oldest first. No client writes it; the Host drops it from
+  // every change.
+  appliedEdits: z.array(SidebarEditIdSchema).max(SIDEBAR_APPLIED_EDITS_LIMIT).optional(),
 });
 export type SidebarState = z.infer<typeof SidebarStateSchema>;
 /**
@@ -158,6 +165,14 @@ export const SidebarStatePatchSchema = SidebarStateSchema.partial().extend({
   // Beside `treeFolders[id]: null`: what the sender believes the folder holds. The removal is
   // dropped when the Host knows of a child folder or a thread entry the sender did not name.
   removeExpecting: z.record(FolderIdSchema, z.object({ entries: KeysSchema })).optional(),
+  // COMPAT(threadFolders): added 2026-12-20. Patch only, never stored; older Hosts strip them,
+  // so send them only when `features.threadFolders` is advertised. A structural patch (a set-up,
+  // a whole `treeFolders` record or removal, `restoreFolders`, or a `parentId` edit) carries
+  // `editId`, and a patch the Host has already applied by that id changes nothing.
+  editId: SidebarEditIdSchema.optional(),
+  // `thread:` entries whose saved position is deleted from every `treeOrder` list. The one way
+  // a thread entry leaves saved order; other entries are ignored.
+  dropEntries: KeysSchema.optional(),
   // COMPAT(sidebarPlacement): added 2026-11-03. Older Hosts strip this field, so send it only
   // when `features.sidebarPlacement` is advertised.
   placeFirst: SidebarPlaceFirstSchema.optional(),
@@ -225,7 +240,11 @@ export function mergeSidebarStatePatch(
   return result;
 }
 
-/** The folder sidebar's records merge by key, like the scoped folders' records. */
+/**
+ * The folder sidebar's records merge by key, like the scoped folders' records: names field by
+ * field, pins, folds, places and arrangements by key, later lists winning. A structural patch
+ * (`classifySidebarPatch`) is never merged with another; a queue sends it alone.
+ */
 function mergeTreeRecords(
   result: SidebarStatePatch,
   left: SidebarStatePatch,
@@ -239,118 +258,18 @@ function mergeTreeRecords(
   if (right.treeSetup) result.treeSetup = { ...left.treeSetup, ...right.treeSetup };
   if (right.createIfAbsent)
     result.createIfAbsent = { ...left.createIfAbsent, ...right.createIfAbsent };
-  mergeGuardedWrites(result, left, right);
-}
-
-/**
- * The patch-only fields are merged so that, wherever one patch can say it, the merged patch
- * gives what its two parts give when sent in order. `canMergeSidebarStatePatches` names the
- * pairs for which no merged patch can.
- *
- * | Earlier patch                  | Later patch                         | Merged |
- * | ------------------------------ | ----------------------------------- | ------ |
- * | A guard on removing a folder   | Writes or removes it with no guard  | No guard: the later write decides |
- * | A removal with no guard        | A guard on removing the same folder | No guard: the removal was already made |
- * | A removal                      | A record for it that is no restore  | The removal: the record would arrive at a folder that is gone |
- * | An edit of a folder            | A whole record for it, no restore   | The record; the edit is dropped |
- * | An edit of a folder            | Its removal, or a restore record    | Both: the edit stands if the later write is not taken |
- * | A whole record for a folder    | Its removal                         | The removal, with the record kept as an edit, so the folder's last parent is known |
- * | A restore that named no record | Anything                            | The restore is dropped; it did nothing |
- * | The folder's own order         | Its guarded removal clearing it     | The order: it is what the guard is judged on |
- */
-function mergeGuardedWrites(
-  result: SidebarStatePatch,
-  left: SidebarStatePatch,
-  right: SidebarStatePatch,
-): void {
-  const restoredLater = new Set(restoresWithRecord(right));
-  const folders = { ...result.treeFolders };
-  const guards = { ...left.removeExpecting, ...right.removeExpecting };
-  for (const [id, later] of Object.entries(right.treeFolders ?? {})) {
-    const earlier = ownValue(left.treeFolders, id);
-    const removedEarlier = earlier === null;
-    if (removedEarlier && later !== null && !restoredLater.has(id)) folders[id] = null;
-    const guardedLater = ownValue(right.removeExpecting, id) !== undefined;
-    const unguardedEarlier = removedEarlier && ownValue(left.removeExpecting, id) === undefined;
-    if (!guardedLater || unguardedEarlier) delete guards[id];
+  if (right.removeExpecting)
+    result.removeExpecting = { ...left.removeExpecting, ...right.removeExpecting };
+  if (left.treeFolderEdits && right.treeFolderEdits) {
+    const edits = { ...left.treeFolderEdits };
+    for (const [id, edit] of Object.entries(right.treeFolderEdits))
+      edits[id] = { ...edits[id], ...edit };
+    result.treeFolderEdits = edits;
   }
-  if (result.treeFolders) result.treeFolders = folders;
-  if (left.removeExpecting || right.removeExpecting) result.removeExpecting = guards;
-
-  const restores = [...restoresWithRecord(left), ...restoresWithRecord(right)];
-  if (left.restoreFolders || right.restoreFolders) result.restoreFolders = [...new Set(restores)];
-
-  const edits = mergeTreeFolderEdits(left, right, restoredLater);
-  if (edits) result.treeFolderEdits = edits;
-
-  const order = { ...result.treeOrder };
-  for (const id of Object.keys(right.removeExpecting ?? {})) {
-    const container = `folder:${id}`;
-    const earlier = ownValue(left.treeOrder, container);
-    if (earlier && ownValue(right.treeOrder, container) === null) order[container] = earlier;
-  }
-  if (result.treeOrder) result.treeOrder = order;
-}
-
-/** The record's own entry for a key. A key the object only inherits is absent. */
-function ownValue<T>(record: Record<string, T> | undefined, key: string): T | undefined {
-  return record && Object.hasOwn(record, key) ? record[key] : undefined;
-}
-
-/** A restore counts only beside the record it restores; alone it does nothing. */
-function restoresWithRecord(patch: SidebarStatePatch): string[] {
-  return (patch.restoreFolders ?? []).filter((id) => {
-    const record = ownValue(patch.treeFolders, id);
-    return record !== undefined && record !== null;
-  });
-}
-
-/**
- * Per folder, field by field, the later field wins. A later whole record decides every field,
- * so an earlier edit must not run after it. A later removal or restore may not be taken, so an
- * earlier edit, or an earlier whole record before a removal, is kept as an edit beside it.
- */
-function mergeTreeFolderEdits(
-  left: SidebarStatePatch,
-  right: SidebarStatePatch,
-  restoredLater: ReadonlySet<string>,
-): SidebarStatePatch["treeFolderEdits"] {
-  const merged: NonNullable<SidebarStatePatch["treeFolderEdits"]> = {};
-  for (const [id, record] of Object.entries(left.treeFolders ?? {}))
-    if (record && ownValue(right.treeFolders, id) === null)
-      merged[id] = { name: record.name, parentId: record.parentId };
-  for (const [id, edit] of Object.entries(left.treeFolderEdits ?? {})) {
-    const later = ownValue(right.treeFolders, id);
-    const decidedLater = later !== undefined && later !== null && !restoredLater.has(id);
-    if (!decidedLater) merged[id] = { ...merged[id], ...edit };
-  }
-  for (const [id, edit] of Object.entries(right.treeFolderEdits ?? {}))
-    merged[id] = { ...merged[id], ...edit };
-  const untouched =
-    !left.treeFolderEdits && !right.treeFolderEdits && Object.keys(merged).length === 0;
-  return untouched ? undefined : merged;
-}
-
-/**
- * Whether two patches, made in this order, may be merged into one. A merged patch no longer
- * says which of its parts came first, so the answer is no wherever that decides the result:
- *
- * - either carries a set-up, which is applied before everything else in its patch;
- * - the earlier carries a guarded removal: whatever comes later must not change what the guard
- *   is judged on, nor be judged before it;
- * - either carries a restore, which applies or not by the state it arrives at;
- * - the merged list of restores would pass the limit.
- *
- * A queue sends such patches one after the other, each after the answer to the one before.
- */
-export function canMergeSidebarStatePatches(
-  earlier: SidebarStatePatch,
-  later: SidebarStatePatch,
-): boolean {
-  if (earlier.createIfAbsent || later.createIfAbsent) return false;
-  if (Object.keys(earlier.removeExpecting ?? {}).length > 0) return false;
-  const restores = (earlier.restoreFolders?.length ?? 0) + (later.restoreFolders?.length ?? 0);
-  return restores === 0;
+  if (left.restoreFolders && right.restoreFolders)
+    result.restoreFolders = [...new Set([...left.restoreFolders, ...right.restoreFolders])];
+  if (left.dropEntries && right.dropEntries)
+    result.dropEntries = [...new Set([...left.dropEntries, ...right.dropEntries])];
 }
 
 /**
@@ -479,12 +398,10 @@ function compactOptionalTrueFlags(
 }
 
 /**
- * Applies a patch and then repairs the folder tree, so every device and the Host reach the same
- * structure even when concurrent edits conflict. Removing a folder moves its contents to its parent.
- *
- * A patch that carries a set-up is exactly the set-up applied alone, then the rest of the patch
- * applied to the result. A folder the set-up makes and the same patch removes is therefore
- * removed as an existing folder is: it leaves a forward and loses its place.
+ * Applies a patch and then repairs the folder trees, so every device and the Host reach the same
+ * structure even when concurrent edits conflict. A structural patch to the folder sidebar's tree
+ * applies by the rules in sidebar-tree.ts; every other patch merges by key, and its tree lists
+ * arrange. `appliedEdits` is the Host's own record and is never taken from a patch.
  */
 export function applySidebarStatePatch(
   state: SidebarState,
@@ -492,72 +409,74 @@ export function applySidebarStatePatch(
 ): SidebarState {
   validateSidebarFolderPatch(patch);
   validateSidebarTreePatch(patch);
-  const { createIfAbsent, ...rest } = patch;
-  if (!createIfAbsent) return applyPatchStep(state, admitSidebarTreeWrites(state, rest));
-  const prepared = applyPatchStep(state, { createIfAbsent });
-  if (Object.keys(rest).length === 0) return prepared;
-  return applyPatchStep(prepared, admitSidebarTreeWrites(prepared, rest));
+  const { appliedEdits: _hostOnly, ...sent } = patch;
+  const structural = classifySidebarPatch(sent);
+  const next = structural
+    ? applyStructuralTreePatch({ state, patch: sent, structural })
+    : applyOrdinaryPatch(state, sent);
+  // The result is checked as a reader will check it, so nothing derived here can be saved and
+  // then refused on the next load. Parsing also puts the keys in one order, so an edit that
+  // changes nothing compares equal to what is stored.
+  return SidebarStateSchema.parse(boundSidebarOrders(next, APPLIED_ORDER_RECORDS));
 }
 
-function applyPatchStep(state: SidebarState, patch: SidebarStatePatch): SidebarState {
+function applyOrdinaryPatch(state: SidebarState, patch: SidebarStatePatch): SidebarState {
   const {
     placeFirst,
-    createIfAbsent,
-    treeFolderEdits,
-    restoreFolders: _restoreFolders,
-    removeExpecting: _removeExpecting,
+    treeOrder: _arranged,
+    treeFolderEdits: _renamed,
+    dropEntries: _dropped,
+    editId: _unused,
     ...replacements
   } = patch;
   const replaced = mergeSidebarStatePatch(state, replacements);
   // Placement runs after replacements, so a drag in the same patch keeps the keys it positioned.
   const merged = placeFirst ? applyPlaceFirst(replaced, placeFirst) : replaced;
   const next = SidebarStateSchema.parse(
-    boundSidebarOrders({
-      ...merged,
-      collapsedProjects: compactTrueFlags(merged.collapsedProjects),
-      collapsedWorkspaceGroups: compactTrueFlags(merged.collapsedWorkspaceGroups),
-      sidebarFolders: withoutRemovedKeys(merged.sidebarFolders),
-      itemFolder: withoutRemovedKeys(merged.itemFolder),
-      childOrder: withoutRemovedKeys(merged.childOrder),
-      collapsedFolders: compactOptionalTrueFlags(merged.collapsedFolders),
-      folderPlaces: withoutRemovedKeys(merged.folderPlaces),
-      startingPlaces: withoutRemovedKeys(merged.startingPlaces),
-      treeFolders: withoutRemovedKeys(merged.treeFolders),
-      treeOrder: withoutRemovedKeys(merged.treeOrder),
-      treeCollapsed: withoutRemovedKeys(merged.treeCollapsed),
-      treePinned: withoutRemovedKeys(merged.treePinned),
-      treeArchived: withoutRemovedKeys(merged.treeArchived),
-      treeSetup: withoutRemovedKeys(merged.treeSetup),
-    }),
+    boundSidebarOrders(
+      {
+        ...merged,
+        collapsedProjects: compactTrueFlags(merged.collapsedProjects),
+        collapsedWorkspaceGroups: compactTrueFlags(merged.collapsedWorkspaceGroups),
+        sidebarFolders: withoutRemovedKeys(merged.sidebarFolders),
+        itemFolder: withoutRemovedKeys(merged.itemFolder),
+        childOrder: withoutRemovedKeys(merged.childOrder),
+        collapsedFolders: compactOptionalTrueFlags(merged.collapsedFolders),
+        folderPlaces: withoutRemovedKeys(merged.folderPlaces),
+        startingPlaces: withoutRemovedKeys(merged.startingPlaces),
+        treeFolders: withoutRemovedKeys(merged.treeFolders),
+        treeOrder: withoutRemovedKeys(merged.treeOrder),
+        treeCollapsed: withoutRemovedKeys(merged.treeCollapsed),
+        treePinned: withoutRemovedKeys(merged.treePinned),
+        treeArchived: withoutRemovedKeys(merged.treeArchived),
+        treeSetup: withoutRemovedKeys(merged.treeSetup),
+      },
+      APPLIED_ORDER_RECORDS,
+    ),
   );
-  // Whole-record writes come first, then field edits, then repair, which sees all of them.
-  const prepared = createIfAbsent ? applySidebarTreeSetups(next, createIfAbsent) : next;
-  const edited = treeFolderEdits ? applySidebarTreeEdits(prepared, treeFolderEdits) : prepared;
-  const repaired = normalizeSidebarFolders({ previous: state, patch, next: edited });
-  const settled = normalizeSidebarTree({ previous: state, patch, next: repaired });
-  // The result is checked as a reader will check it, so nothing derived here can be saved and
-  // then refused on the next load. Parsing also puts the keys in one order, so an edit that
-  // changes nothing compares equal to what is stored.
-  return SidebarStateSchema.parse(boundSidebarOrders(settled));
+  const repaired = normalizeSidebarFolders({ previous: state, patch, next });
+  return applyOrdinaryTreeEdits({ state: repaired, patch });
 }
 
 /*
- * Order lists and the limit. A client's own list is checked when it arrives. Repair, set-up and
- * placement build lists on the Host, after that check, so they are bounded again before saving.
+ * Order lists and the limit. A client's own list is checked when it arrives. Repair and
+ * placement build today's lists on the Host, after that check, so they are bounded again before
+ * saving. A folder-tree list is never cut: an edit whose result would pass the limit is not taken.
  *
- * | #  | Case                                                               | Result |
- * | -- | ------------------------------------------------------------------ | ------ |
- * | O1 | A client sends a list longer than the limit                        | Refused, as before |
- * | O2 | Removing a folder moves its entries into a parent list that is full | The first 10,000 are kept; the rest lose their saved position |
- * | O3 | A set-up adds folders to a list that is full                       | The same |
- * | O4 | Placement puts new keys first in a list that is full               | The same |
- * | O5 | A stored file already holds a longer list                          | Read with the first 10,000; the file is not refused |
- * | O6 | The repaired state is invalid in any other way                     | The change is refused and nothing is written |
+ * | #  | Case                                                                  | Result |
+ * | -- | --------------------------------------------------------------------- | ------ |
+ * | O1 | A client sends a list longer than the limit                           | Refused, as before |
+ * | O2 | Removing a scoped folder moves its entries into a parent list that is full | The first 10,000 are kept; the rest lose their saved position |
+ * | O3 | A tree removal, create, restore, move, set-up folder or arrangement would pass the limit | That edit is not taken; the rest of the patch applies |
+ * | O4 | Placement puts new keys first in a list that is full                  | The first 10,000 are kept |
+ * | O5 | A stored file already holds a longer list, of either kind             | Read with the first 10,000; the file is not refused |
+ * | O6 | The repaired state is invalid in any other way                        | The change is refused and nothing is written |
  *
  * An entry that loses its saved position is not lost: the item shows in its default order.
  */
 const ORDER_LISTS = ["projectOrder", "pinnedWorkspaceOrder", "hostFilters", "projectFilters"];
-const ORDER_RECORDS = ["workspaceOrderByProject", "childOrder", "treeOrder"];
+const APPLIED_ORDER_RECORDS = ["workspaceOrderByProject", "childOrder"];
+const STORED_ORDER_RECORDS = [...APPLIED_ORDER_RECORDS, "treeOrder"];
 
 function boundList(value: unknown): unknown {
   return Array.isArray(value) && value.length > SIDEBAR_ORDER_LIMIT
@@ -569,10 +488,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function boundSidebarOrders(state: Record<string, unknown>): Record<string, unknown> {
+function boundSidebarOrders(
+  state: Record<string, unknown>,
+  records: readonly string[],
+): Record<string, unknown> {
   const bounded = { ...state };
   for (const key of ORDER_LISTS) if (key in bounded) bounded[key] = boundList(bounded[key]);
-  for (const key of ORDER_RECORDS) {
+  for (const key of records) {
     const record = bounded[key];
     if (!isRecord(record)) continue;
     bounded[key] = Object.fromEntries(
@@ -590,5 +512,8 @@ export function parseStoredSidebarSnapshot(raw: unknown): SidebarStateSnapshot {
   const strict = SidebarStateSnapshotSchema.safeParse(raw);
   if (strict.success) return strict.data;
   if (!isRecord(raw) || !isRecord(raw.state)) throw strict.error;
-  return SidebarStateSnapshotSchema.parse({ ...raw, state: boundSidebarOrders(raw.state) });
+  return SidebarStateSnapshotSchema.parse({
+    ...raw,
+    state: boundSidebarOrders(raw.state, STORED_ORDER_RECORDS),
+  });
 }
