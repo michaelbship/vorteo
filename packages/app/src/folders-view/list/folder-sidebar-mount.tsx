@@ -217,6 +217,7 @@ function DemoFolderSidebar({
   return (
     <FolderSidebarListForDemo
       serverId={DEMO_SERVER_ID}
+      workspaceEntries={workspaceEntries}
       projects={input.projects}
       spaces={input.spaces}
       threads={threads}

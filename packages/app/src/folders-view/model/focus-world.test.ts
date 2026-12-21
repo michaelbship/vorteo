@@ -6,7 +6,12 @@ import {
   storedSidebarFocus,
   type SidebarFocusTarget,
 } from "@/sidebar-focus/model";
-import { focusedFolderId, focusedFolderRows, folderFocusWorld } from "./focus-world";
+import {
+  focusedFolderId,
+  focusedFolderRows,
+  folderFocusWorld,
+  sidebarProjectFolders,
+} from "./focus-world";
 import { buildFolderTree, type FolderViewThread } from "./rows";
 import {
   EMPTY_TREE_STATE,
@@ -66,9 +71,16 @@ const FOLDERS = [
   folder(LATER, "Cabinets", OAK),
 ];
 const THREADS = [thread("quote", LATER)];
-const PROJECT_NAMES = new Map([["redwood", "Redwood Homes"]]);
+// The sidebar keys a Project either by its shared key or, as the compact rail does in the Demo,
+// by its daemon and id; the second reaches the Project's folder through its Space's folder.
+const RAIL_KEY = JSON.stringify(["host", "redwood-id"]);
+const SIDEBAR = {
+  projectKeys: ["redwood", RAIL_KEY],
+  spaces: [{ projectViewKey: RAIL_KEY, serverId: "host", workspaceId: "oak" }],
+};
 const BEFORE = buildFolderTree({ tree: treeOf(FOLDERS), threads: THREADS });
-const WORLD = folderFocusWorld(BEFORE, PROJECT_NAMES);
+const PROJECT_FOLDERS = sidebarProjectFolders(BEFORE, SIDEBAR);
+const WORLD = folderFocusWorld(BEFORE, PROJECT_FOLDERS);
 const AFTER_REMOVAL = buildFolderTree({
   tree: treeOf(FOLDERS.filter(({ id }) => id !== PANTRY)),
   threads: THREADS,
@@ -128,16 +140,17 @@ describe("focusing a folder of the folder sidebar, through the existing Focus ru
       shows: null,
     },
     {
-      name: "F7 a Project focused from the compact rail shows its Project's folder",
-      target: { kind: "project", projectKey: "redwood" },
-      shows: { kind: "project", projectKey: "redwood" },
+      name: "F7 a Project focused from the compact rail shows its Project's folder, by either key",
+      target: { kind: "project", projectKey: RAIL_KEY },
+      shows: { kind: "project", projectKey: RAIL_KEY },
       trail: ["Top level", "Redwood Homes"],
     },
   ];
 
   test.each(cases)("$name", ({ target, now, shows, trail: expectedTrail }) => {
     const stored = target === null ? null : storedSidebarFocus(target, WORLD);
-    const nowWorld = folderFocusWorld(now ?? BEFORE, PROJECT_NAMES);
+    const nowTree = now ?? BEFORE;
+    const nowWorld = folderFocusWorld(nowTree, sidebarProjectFolders(nowTree, SIDEBAR));
     expect(resolveSidebarFocus(stored, nowWorld)).toEqual(shows);
     if (target !== null && expectedTrail) expect(trail(target)).toEqual(expectedTrail);
   });
@@ -145,12 +158,20 @@ describe("focusing a folder of the folder sidebar, through the existing Focus ru
 
 describe("the rows a focused folder shows", () => {
   test("S1 only its subtree, its children at the top, open even when the folder is folded", () => {
-    const rows = focusedFolderRows(BEFORE, focusedFolderId({ kind: "folder", folderId: OAK }));
+    const rows = focusedFolderRows(
+      BEFORE,
+      focusedFolderId({ kind: "folder", folderId: OAK }, PROJECT_FOLDERS),
+    );
     expect(rows?.map(({ key, depth }) => [key, depth])).toEqual([
       [`folder:${LATER}`, 0],
       ["thread:host:quote", 1],
     ]);
-    expect(focusedFolderId({ kind: "project", projectKey: "redwood" })).toBe(REDWOOD);
+    expect(focusedFolderId({ kind: "project", projectKey: RAIL_KEY }, PROJECT_FOLDERS)).toBe(
+      REDWOOD,
+    );
+    expect(focusedFolderId({ kind: "project", projectKey: "redwood" }, PROJECT_FOLDERS)).toBe(
+      REDWOOD,
+    );
     expect(focusedFolderRows(BEFORE, null)).toBeNull();
   });
 });

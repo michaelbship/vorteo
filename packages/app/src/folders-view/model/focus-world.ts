@@ -10,19 +10,48 @@ import {
   type FolderViewRow,
   type FolderViewThread,
 } from "./rows";
-import { treeFolderIdForProject } from "./tree-wire";
+import { treeFolderIdForProject, treeFolderIdForSpace } from "./tree-wire";
+
+/** A Space as the sidebar lists it: the Project key the sidebar uses for it, and where it lives. */
+export interface SidebarSpaceKey {
+  projectViewKey: string;
+  serverId: string;
+  workspaceId: string;
+}
+
+/**
+ * The folder each sidebar Project key stands for. The sidebar keys a Project by its shared key or,
+ * when that is ambiguous, by its daemon and id. The folder the set-up made for the key wins while
+ * it is drawn; otherwise the Project is the folder holding its Spaces' folders.
+ */
+export function sidebarProjectFolders<T extends FolderViewThread>(
+  tree: FolderTree<T>,
+  sidebar: { projectKeys: Iterable<string>; spaces: Iterable<SidebarSpaceKey> },
+): Map<string, string> {
+  const folders = new Map<string, string>();
+  for (const key of sidebar.projectKeys) {
+    const own = treeFolderIdForProject(key);
+    if (tree.parents.has(own)) folders.set(key, own);
+  }
+  for (const { projectViewKey, serverId, workspaceId } of sidebar.spaces) {
+    if (folders.has(projectViewKey)) continue;
+    const holder = tree.parents.get(treeFolderIdForSpace(serverId, workspaceId)) ?? null;
+    if (holder !== null) folders.set(projectViewKey, holder);
+  }
+  return folders;
+}
 
 /**
  * The folder sidebar described in the existing Focus rules' own terms, so the one Focus store,
  * its fallback and its breadcrumb work unchanged. Every drawn folder is a top-level folder of
  * that model with its drawn parent, so it is listed while drawn, its parent is the folder it is
  * drawn in, and a removed folder falls back to the nearest one still drawn. A Project focused
- * from today's rows or the compact rail is the folder the set-up made for it.
+ * from today's rows or the compact rail is its Project's folder.
  */
 export function folderFocusWorld<T extends FolderViewThread>(
   tree: FolderTree<T>,
-  /** The sidebar's Project keys and names, as the set-up keyed each Project's folder. */
-  projectNames: ReadonlyMap<string, string>,
+  /** `sidebarProjectFolders`: each sidebar Project key's folder. */
+  projectFolders: ReadonlyMap<string, string>,
 ): SidebarFocusWorld {
   const folders: Record<string, SidebarFolder> = {};
   for (const [id, parentId] of tree.parents) {
@@ -33,10 +62,9 @@ export function folderFocusWorld<T extends FolderViewThread>(
   }
   const projects = new Map<string, SidebarFocusProject>();
   const itemFolder: Record<string, string> = {};
-  for (const key of projectNames.keys()) {
-    const folderId = treeFolderIdForProject(key);
+  for (const [key, folderId] of projectFolders) {
     const node = tree.folders.get(folderId);
-    if (!node || !tree.parents.has(folderId)) continue;
+    if (!node) continue;
     projects.set(key, { name: node.folder.name, sections: [] });
     const parent = tree.parents.get(folderId) ?? null;
     if (parent !== null) itemFolder[key] = parent;
@@ -45,9 +73,12 @@ export function folderFocusWorld<T extends FolderViewThread>(
 }
 
 /** The folder a focus shows: the focused folder, or a focused Project's folder; null for none. */
-export function focusedFolderId(target: SidebarFocusTarget | null): string | null {
+export function focusedFolderId(
+  target: SidebarFocusTarget | null,
+  projectFolders: ReadonlyMap<string, string>,
+): string | null {
   if (target?.kind === "folder") return target.folderId;
-  if (target?.kind === "project") return treeFolderIdForProject(target.projectKey);
+  if (target?.kind === "project") return projectFolders.get(target.projectKey) ?? null;
   return null;
 }
 

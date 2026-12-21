@@ -4,6 +4,8 @@ import {
   focusedFolderId,
   focusedFolderRows,
   folderFocusWorld,
+  sidebarProjectFolders,
+  type SidebarSpaceKey,
 } from "@/folders-view/model/focus-world";
 import type {
   FolderTree,
@@ -37,15 +39,26 @@ export interface FolderFocus<T extends FolderViewThread> {
  */
 export function useFolderFocus<T extends FolderViewThread>(input: {
   tree: FolderTree<T>;
+  /** The sidebar's Project keys, as today's rows and the compact rail focus them. */
   projectNames: ReadonlyMap<string, string>;
+  /** The sidebar's Spaces, which tie a Project key to its Project's folder. */
+  workspaceEntries: ReadonlyMap<string, SidebarSpaceKey>;
   rows: FolderViewRow<T>[];
 }): FolderFocus<T> {
-  const { tree, projectNames, rows } = input;
+  const { tree, projectNames, workspaceEntries, rows } = input;
   const { t } = useTranslation();
-  const world = useMemo(() => folderFocusWorld(tree, projectNames), [tree, projectNames]);
+  const projectFolders = useMemo(
+    () =>
+      sidebarProjectFolders(tree, {
+        projectKeys: projectNames.keys(),
+        spaces: workspaceEntries.values(),
+      }),
+    [tree, projectNames, workspaceEntries],
+  );
+  const world = useMemo(() => folderFocusWorld(tree, projectFolders), [tree, projectFolders]);
   const controller = useSidebarFocusController({ world, enabled: true });
   const { focus } = controller;
-  const folderId = focusedFolderId(focus);
+  const folderId = focusedFolderId(focus, projectFolders);
   const shown = useMemo(() => focusedFolderRows(tree, folderId) ?? rows, [tree, folderId, rows]);
   const trail = useMemo(
     () =>
