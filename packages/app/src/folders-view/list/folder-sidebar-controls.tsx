@@ -17,10 +17,11 @@ import { readTreeState, type ThreadRef, type TreeState } from "@/folders-view/mo
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { useHostFeature } from "@/runtime/host-features";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { commitSidebarPatch } from "@/sidebar-state/local";
+import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
@@ -36,6 +37,7 @@ import {
   PausedEditsLine,
   showMoveUndo,
   TidyDoneToast,
+  TidyWaitsLine,
   tidyReportLines,
   useTidyKept,
 } from "./folder-dialog-host";
@@ -45,7 +47,7 @@ import {
   useTidyNoticeDismissal,
 } from "./folder-requests";
 import { MoveThreadButton } from "./move-thread-button";
-import { placeDirectories } from "./place-directories";
+import { placeDirectories, tidyBlock, type TidyBlock } from "./controls-model";
 import {
   createTidyRunner,
   TIDY_UNDO_MS,
@@ -54,21 +56,6 @@ import {
   type TidyRuns,
 } from "./tidy-run";
 import { FOLDER_KEPT, TIDY_NAMES_FAILED } from "./words";
-
-interface TidyReadiness {
-  filtersActive: boolean;
-  setupInFlight: boolean;
-  /** Every daemon the sidebar has set up folders for. */
-  setUp: readonly string[];
-  online: ReadonlySet<string>;
-  loaded: Readonly<Record<string, boolean>>;
-}
-
-/** Tidy decides from whole lists only: no filter, no set-up waiting, every set-up daemon loaded. */
-export function isTidyReady(input: TidyReadiness): boolean {
-  if (input.filtersActive || input.setupInFlight) return false;
-  return input.setUp.every((id) => input.online.has(id) && input.loaded[id] === true);
-}
 
 function readLoaded(state: ReturnType<typeof useSessionStore.getState>) {
   return Object.fromEntries(
@@ -101,7 +88,8 @@ const tidyRuns: TidyRuns = {
   end: () => useTidyRunning.setState((state) => ({ active: Math.max(0, state.active - 1) })),
 };
 
-function useTidyReady(setupInFlight: boolean): boolean {
+/** Why tidy cannot decide now, or null when it can. */
+function useTidyBlock(setupInFlight: boolean): TidyBlock | null {
   const filtersActive = useSidebarViewStore(
     (state) =>
       state.hostFilters.length > 0 ||
@@ -109,19 +97,36 @@ function useTidyReady(setupInFlight: boolean): boolean {
       state.labelFilter.labels.length > 0,
   );
   const setUp = useSidebarFolderStore(useShallow((state) => Object.keys(state.treeSetup ?? {})));
+  const configured = useHosts();
+  const configuredIds = useMemo(() => configured.map((host) => host.serverId), [configured]);
   const loaded = useSessionStore(useShallow(readLoaded));
   const onlineKey = useSyncExternalStore(subscribeRuntime, readOnlineKey, readOnlineKey);
-  return useMemo(
-    () =>
-      isTidyReady({
-        filtersActive,
-        setupInFlight,
-        setUp,
-        online: new Set(onlineKey === "" ? [] : onlineKey.split("\n")),
-        loaded,
-      }),
-    [filtersActive, loaded, onlineKey, setUp, setupInFlight],
-  );
+  const authority = useSidebarSyncStatus((state) => state.serverId);
+  const threadFoldersSupported = useThreadFoldersSupported();
+  const tidyRunning = useTidyRunning((state) => state.active > 0);
+  return useMemo(() => {
+    const online = new Set(onlineKey === "" ? [] : onlineKey.split("\n"));
+    return tidyBlock({
+      filtersActive,
+      setupInFlight,
+      tidyRunning,
+      authorityReady: threadFoldersSupported && authority !== undefined && online.has(authority),
+      configured: configuredIds,
+      setUp,
+      online,
+      loaded,
+    });
+  }, [
+    authority,
+    configuredIds,
+    filtersActive,
+    loaded,
+    onlineKey,
+    setUp,
+    setupInFlight,
+    threadFoldersSupported,
+    tidyRunning,
+  ]);
 }
 
 /** The sidebar's New > Thread: the start sheet as the existing New control opens it, in a folder. */
@@ -193,6 +198,14 @@ function currentTitle(thread: ThreadRef): string | null {
 
 function isStoredFolder(folderId: string): boolean {
   return useSidebarFolderStore.getState().treeFolders?.[folderId] !== undefined;
+}
+
+function hostLabel(serverId: string): string {
+  return (
+    getHostRuntimeStore()
+      .getHosts()
+      .find((host) => host.serverId === serverId)?.label ?? serverId
+  );
 }
 
 function tidyRunPorts(toast: ToastApi): TidyRunPorts {
@@ -297,7 +310,8 @@ export function useFolderSidebarControls({
   const startThread = useStartThreadInFolder(onBeforeNavigate);
   const handlers = useMemo(() => folderRequestHandlers({ open, startThread }), [open, startThread]);
   const threadFoldersSupported = useThreadFoldersSupported();
-  const tidyReady = useTidyReady(setupInFlight);
+  const tidyBlocked = useTidyBlock(setupInFlight);
+  const tidyReady = tidyBlocked === null;
   const dismissed = useTidyNoticeDismissal((state) => state.dismissed);
   const dismissTidy = useTidyNoticeDismissal((state) => state.dismiss);
   const tidyCount = useMemo(
@@ -307,6 +321,12 @@ export function useFolderSidebarControls({
         : 0,
     [dismissed, tidyReady, tree, treeState],
   );
+  // Named only when tidy would otherwise have folders to offer from the lists it has.
+  const tidyWaitsFor = useMemo(() => {
+    if (dismissed || tidyBlocked?.kind !== "daemons-offline") return null;
+    if (findTidyCandidates(tree, treeState, { complete: true }).length === 0) return null;
+    return tidyBlocked.serverIds.map(hostLabel);
+  }, [dismissed, tidyBlocked, tree, treeState]);
 
   const onFailed = useCallback(() => {
     // While a set-up waits for the Host, edits wait too; the paused line says why.
@@ -332,7 +352,7 @@ export function useFolderSidebarControls({
     [tidyRunner],
   );
   const directories = useMemo(
-    () => placeDirectories(workspaceEntries.values()),
+    () => placeDirectories(workspaceEntries, hostLabel),
     [workspaceEntries],
   );
 
@@ -372,10 +392,11 @@ export function useFolderSidebarControls({
             <TidyNotice count={tidyCount} onTidy={handlers.onTidy} onDismiss={dismissTidy} />
           </View>
         ) : null}
+        {tidyWaitsFor === null ? null : <TidyWaitsLine names={tidyWaitsFor} />}
         {setupInFlight ? <PausedEditsLine /> : null}
       </>
     ),
-    [dismissTidy, handlers, setupInFlight, tidyCount],
+    [dismissTidy, handlers, setupInFlight, tidyCount, tidyWaitsFor],
   );
   const dialogs = (
     <FolderDialogHost

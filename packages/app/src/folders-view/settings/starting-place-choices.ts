@@ -1,5 +1,5 @@
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
-import { placeDirectories } from "@/folders-view/list/place-directories";
+import { placeDirectories } from "@/folders-view/list/controls-model";
 import type { SidebarSyncStatus } from "@/sidebar-state/sync";
 import { shortenPath } from "@/utils/shorten-path";
 
@@ -24,9 +24,9 @@ export function startingPlaceChoices(
   noneLabel: string,
   current: string | null = null,
 ): StartingPlaceChoice[] {
-  // A Space a daemon reported without a directory names no place, so it is not offered.
-  const withDirectory = Array.from(entries).filter((entry) => entry.workspaceDirectory.length > 0);
-  const directories = placeDirectories(withDirectory).map(({ path, label }) => ({
+  // One daemon's Spaces never share a label across daemons, so the daemon name is never used.
+  const byIndex = new Map(Array.from(entries, (entry, index) => [String(index), entry]));
+  const directories = placeDirectories(byIndex, (serverId) => serverId).map(({ path, label }) => ({
     path,
     label: label.trim() || shortenPath(path),
   }));
