@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
@@ -19,7 +19,9 @@ import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { advertisedProjectsRoot } from "@/projects/projects-root";
 import { useSidebarFocusStore } from "@/sidebar-focus/store";
+import { useCreateSidebarFolderAction, useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { ROOT_FOLDER_SCOPE } from "@/sidebar-folders/tree";
 import { useSessionStore } from "@/stores/session-store";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { buildWorkspaceThreadRows } from "@/utils/workspace-agent-activity";
@@ -30,6 +32,7 @@ import { useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRail } from "./folder-rail";
 import { useCloseFolderRequestsUnless } from "./folder-requests";
 import { useFolderDialogHost } from "./folder-sidebar-controls";
+import { useFolderSidebarRequest } from "./folder-requests";
 import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
 import { FolderThreadLine } from "./folder-thread-line";
 import { SidebarListSwitch } from "./sidebar-list-switch";
@@ -350,6 +353,20 @@ function MountedFolderDialogs({
     workspaceEntries,
     setupInFlight,
   });
+}
+
+/**
+ * The sidebar toolbar's "New folder". Where the Host files threads, the folder sidebar is the
+ * sidebar, so it opens the folder sidebar's own New folder; otherwise it is today's action.
+ */
+export function useSidebarNewFolderAction(): (() => void) | null {
+  const folders = useThreadFoldersSupported() && !isDemo();
+  const today = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
+  const openNewFolder = useCallback(
+    () => useFolderSidebarRequest.getState().open({ kind: "new-folder", parentId: null }),
+    [],
+  );
+  return folders ? openNewFolder : today;
 }
 
 const styles = StyleSheet.create({

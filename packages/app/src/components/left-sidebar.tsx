@@ -156,11 +156,10 @@ import {
   FolderRailSwitch,
   FolderSidebarDialogs,
   FolderSidebarSwitch,
+  useSidebarNewFolderAction,
 } from "@/folders-view/list/folder-sidebar-mount";
 import type { SidebarStructure } from "@/folders-view/model/structure";
 import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
-import { useCreateSidebarFolderAction } from "@/sidebar-folders/actions";
-import { ROOT_FOLDER_SCOPE } from "@/sidebar-folders/tree";
 import { focusSidebarProject } from "@/sidebar-focus/context";
 
 type SidebarTheme = Theme;
@@ -606,7 +605,7 @@ function SidebarToolbar({
   const handleNewWorkspace = useOpenNewWorkspace(onBeforeNavigate);
   // Beside the traffic lights the toolbar loses their width, so fewer optional buttons fit.
   const besideWindow = useContext(SidebarToolbarBesideWindow);
-  const handleNewFolder = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
+  const handleNewFolder = useSidebarNewFolderAction();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   // Search opens above the compact sidebar and leaves it in place, so canceling returns to it
   // (upstream #7693). Choosing a result reveals its destination when navigation commits.
