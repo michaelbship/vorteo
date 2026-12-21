@@ -1,10 +1,15 @@
 import { describe, expect, test } from "vitest";
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import { MOVE_FAILED, MOVE_INTO_ITSELF, MOVE_TARGET_GONE } from "@/folders-view/dialogs/words";
-import type { FolderSidebarActions } from "@/folders-view/model/actions";
+import {
+  DROP_HOST_OFFLINE,
+  MOVE_FAILED,
+  MOVE_INTO_ITSELF,
+  MOVE_TARGET_GONE,
+} from "@/folders-view/dialogs/words";
 import {
   buildFolderTree,
   flattenFolderTree,
+  folderTreeEntries,
   folderViewThreadKey,
   type FolderViewRow,
   type FolderViewThread,
@@ -18,13 +23,18 @@ import {
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
 import {
   applyFolderDrop,
+  folderDropIndex,
   folderDropPlacement,
-  folderDropRows,
   planFolderDrop,
   type FolderDrop,
+  type FolderDropPorts,
 } from "./drop-rules";
 
-function thread(id: string, folderId: string | null): FolderViewThread {
+function thread(
+  id: string,
+  folderId: string | null,
+  starterId: string | null = null,
+): FolderViewThread {
   return {
     serverId: "host",
     id,
@@ -34,7 +44,7 @@ function thread(id: string, folderId: string | null): FolderViewThread {
     projectKey: null,
     directoryKey: null,
     worktree: false,
-    starterId: null,
+    starterId,
     archived: false,
   };
 }
@@ -59,11 +69,17 @@ function treeOf(folders: TreeFolder[]): TreeState {
  *    cabinets
  *      quote      (thread)
  *    tile         (thread)
+ *      measure    (its subagent, drawn under it)
  *  roof
  *  permit         (thread)
  */
 const TREE = treeOf([KITCHEN, CABINETS, ROOF]);
-const THREADS = [thread("quote", "cabinets"), thread("tile", "kitchen"), thread("permit", null)];
+const THREADS = [
+  thread("quote", "cabinets"),
+  thread("tile", "kitchen"),
+  thread("measure", "kitchen", "tile"),
+  thread("permit", null),
+];
 const BUILT = buildFolderTree({ tree: TREE, threads: THREADS });
 const ROWS = flattenFolderTree(BUILT);
 
@@ -106,7 +122,7 @@ describe("what a drop in the folder sidebar does", () => {
     dragged: string;
     placement: SidebarDropPlacement;
     parents?: ReadonlyMap<string, string | null>;
-    expected: FolderDrop;
+    expected: FolderDrop | null;
   }[] = [
     {
       name: "D1 a thread dropped on a folder is re-filed there, at its end, by a label write",
@@ -114,37 +130,48 @@ describe("what a drop in the folder sidebar does", () => {
       placement: into(folderKey("roof")),
       expected: {
         kind: "thread",
-        move: {
-          thread: { serverId: "host", threadId: "permit" },
-          targetFolderId: "roof",
-          position: { before: null },
-        },
+        moves: [
+          {
+            thread: { serverId: "host", threadId: "permit" },
+            targetFolderId: "roof",
+            position: { before: null },
+          },
+        ],
       },
     },
     {
-      name: "D2 a thread dropped between rows at the top is filed at the top, before the row below",
+      name: "D2 a thread dropped at the top is filed there before the row below, its subagent with it",
       dragged: threadKey("tile"),
       placement: between(null, folderKey("roof")),
       expected: {
         kind: "thread",
-        move: {
-          thread: { serverId: "host", threadId: "tile" },
-          targetFolderId: null,
-          position: { before: folderKey("roof") },
-        },
+        moves: [
+          {
+            thread: { serverId: "host", threadId: "tile" },
+            targetFolderId: null,
+            position: { before: folderKey("roof") },
+          },
+          {
+            thread: { serverId: "host", threadId: "measure" },
+            targetFolderId: null,
+            position: { before: folderKey("roof") },
+          },
+        ],
       },
     },
     {
       name: "D3 a thread reordered inside its own folder is only arranged there",
       dragged: threadKey("tile"),
-      placement: between(folderKey("kitchen"), folderKey("cabinets")),
+      placement: between(folderKey("kitchen"), null),
       expected: {
         kind: "thread",
-        move: {
-          thread: { serverId: "host", threadId: "tile" },
-          targetFolderId: "kitchen",
-          position: { before: folderKey("cabinets") },
-        },
+        moves: [
+          {
+            thread: { serverId: "host", threadId: "tile" },
+            targetFolderId: "kitchen",
+            position: { before: null },
+          },
+        ],
       },
     },
     {
@@ -153,6 +180,7 @@ describe("what a drop in the folder sidebar does", () => {
       placement: into(folderKey("roof")),
       expected: {
         kind: "folder",
+        from: "kitchen",
         move: { folderId: "cabinets", targetFolderId: "roof", position: { before: null } },
       },
     },
@@ -162,6 +190,7 @@ describe("what a drop in the folder sidebar does", () => {
       placement: between(null, folderKey("kitchen")),
       expected: {
         kind: "folder",
+        from: null,
         move: {
           folderId: "roof",
           targetFolderId: null,
@@ -190,20 +219,43 @@ describe("what a drop in the folder sidebar does", () => {
       ]),
       expected: { kind: "refused", words: MOVE_INTO_ITSELF },
     },
+    {
+      name: "D8 a subagent dragged within its starter's folder sends nothing: it stays under its starter",
+      dragged: threadKey("measure"),
+      placement: between(folderKey("kitchen"), folderKey("cabinets")),
+      expected: null,
+    },
+    {
+      name: "D9 a drop into a container that is not a folder or the top is refused, never filed at the top",
+      dragged: threadKey("permit"),
+      placement: into(threadKey("tile")),
+      expected: { kind: "refused", words: MOVE_TARGET_GONE },
+    },
+    {
+      name: "D10 the last row dropped into its own folder, where it already is, sends nothing",
+      dragged: threadKey("quote"),
+      placement: into(folderKey("cabinets")),
+      expected: null,
+    },
   ];
 
   test.each(cases)("$name", ({ dragged, placement, parents, expected }) => {
     expect(
-      planFolderDrop({ dragged: row(dragged), placement, parents: parents ?? BUILT.parents }),
+      planFolderDrop({
+        dragged: row(dragged),
+        placement,
+        parents: parents ?? BUILT.parents,
+        entries: (folderId) => folderTreeEntries(BUILT, folderId),
+      }),
     ).toEqual(expected);
   });
 });
 
 describe("where the existing drop resolver lands a folder-sidebar row", () => {
-  const rows = folderDropRows(ROWS);
-  function land(activeKey: string, overKey: string, overFraction: number) {
+  const index = folderDropIndex(ROWS);
+  function land(activeKey: string, overKey: string, overFraction: number, at = index) {
     return folderDropPlacement({
-      rows,
+      index: at,
       drop: {
         activeKey,
         overKey,
@@ -223,7 +275,7 @@ describe("where the existing drop resolver lands a folder-sidebar row", () => {
   });
 
   test("P2 the middle of a thread never takes anything into it", () => {
-    expect(land(folderKey("roof"), threadKey("tile"), 0.5)).toMatchObject({ mode: "between" });
+    expect(land(folderKey("roof"), threadKey("permit"), 0.5)).toMatchObject({ mode: "between" });
   });
 
   test("P3 a folder never lands inside itself", () => {
@@ -238,57 +290,118 @@ describe("where the existing drop resolver lands a folder-sidebar row", () => {
         dragged: row(threadKey("tile")),
         placement: placement!,
         parents: BUILT.parents,
+        entries: (folderId) => folderTreeEntries(BUILT, folderId),
       }),
-    ).toMatchObject({ kind: "thread", move: { targetFolderId: null } });
+    ).toMatchObject({
+      kind: "thread",
+      moves: [{ targetFolderId: null }, { targetFolderId: null }],
+    });
+  });
+  test("P5 no drop line crosses the pinned rows' boundary, in either direction", () => {
+    const pinnedTree = buildFolderTree({
+      tree: { ...TREE, treePinned: { roof: true } },
+      threads: THREADS,
+    });
+    const pinnedIndex = folderDropIndex(flattenFolderTree(pinnedTree));
+    // roof is pinned, so it is drawn first at the top, before permit and kitchen.
+    expect(land(threadKey("permit"), folderKey("roof"), 0.1, pinnedIndex)).toBeNull();
+    expect(land(folderKey("roof"), threadKey("permit"), 0.9, pinnedIndex)).toBeNull();
   });
 });
 
 describe("carrying out a planned drop", () => {
-  function fakeActions(results: { moveThread?: () => Promise<void> | null; moveFolder?: boolean }) {
+  function ports(input: {
+    moveThread?: () => Promise<void> | null;
+    moveFolder?: boolean;
+    paused?: boolean;
+    online?: boolean;
+    parentAfterAnswer?: string | null;
+  }) {
     const calls: string[] = [];
-    const actions: Pick<FolderSidebarActions, "moveThread" | "moveFolder"> = {
-      moveThread(input) {
-        calls.push(`thread ${input.thread.threadId} to ${input.targetFolderId}`);
-        return results.moveThread ? results.moveThread() : Promise.resolve();
+    const port: FolderDropPorts = {
+      actions: {
+        moveThread(move) {
+          calls.push(`thread ${move.thread.threadId} to ${move.targetFolderId}`);
+          return input.moveThread ? input.moveThread() : Promise.resolve();
+        },
+        moveFolder(move) {
+          calls.push(`folder ${move.folderId} to ${move.targetFolderId}`);
+          return input.moveFolder ?? true;
+        },
       },
-      moveFolder(input) {
-        calls.push(`folder ${input.folderId} to ${input.targetFolderId}`);
-        return results.moveFolder ?? true;
-      },
+      paused: () => input.paused ?? false,
+      hostOnline: () => input.online ?? true,
+      watchHostAnswer: () => ({ acknowledged: Promise.resolve(true), stop: () => {} }),
+      parentOf: () => input.parentAfterAnswer ?? null,
     };
-    return { actions, calls };
+    return { port, calls };
   }
   const threadDrop: FolderDrop = {
     kind: "thread",
-    move: { thread: { serverId: "host", threadId: "permit" }, targetFolderId: "roof" },
+    moves: [{ thread: { serverId: "host", threadId: "permit" }, targetFolderId: "roof" }],
+  };
+  const folderDrop: FolderDrop = {
+    kind: "folder",
+    from: "kitchen",
+    move: { folderId: "cabinets", targetFolderId: "roof" },
   };
 
   test("A1 a refused drop sends nothing and shows its words", async () => {
-    const { actions, calls } = fakeActions({});
-    await expect(
-      applyFolderDrop({ kind: "refused", words: MOVE_TARGET_GONE }, actions),
-    ).resolves.toBe(MOVE_TARGET_GONE);
+    const { port, calls } = ports({});
+    await expect(applyFolderDrop({ kind: "refused", words: MOVE_TARGET_GONE }, port)).resolves.toBe(
+      MOVE_TARGET_GONE,
+    );
     expect(calls).toEqual([]);
   });
 
   test("A2 a move that goes through shows nothing", async () => {
-    const { actions, calls } = fakeActions({});
-    await expect(applyFolderDrop(threadDrop, actions)).resolves.toBeNull();
+    const { port, calls } = ports({});
+    await expect(applyFolderDrop(threadDrop, port)).resolves.toBeNull();
     expect(calls).toEqual(["thread permit to roof"]);
   });
 
   test("A3 a label write the daemon refuses says the move could not be made", async () => {
-    const { actions } = fakeActions({ moveThread: () => Promise.reject(new Error("refused")) });
-    await expect(applyFolderDrop(threadDrop, actions)).resolves.toBe(MOVE_FAILED);
+    const { port } = ports({ moveThread: () => Promise.reject(new Error("refused")) });
+    await expect(applyFolderDrop(threadDrop, port)).resolves.toBe(MOVE_FAILED);
   });
 
   test("A4 a folder move the model will not build says the move could not be made", async () => {
-    const { actions } = fakeActions({ moveFolder: false });
-    await expect(
-      applyFolderDrop(
-        { kind: "folder", move: { folderId: "cabinets", targetFolderId: "roof" } },
-        actions,
-      ),
-    ).resolves.toBe(MOVE_FAILED);
+    const { port } = ports({ moveFolder: false });
+    await expect(applyFolderDrop(folderDrop, port)).resolves.toBe(MOVE_FAILED);
+  });
+
+  test("A5 a drop during the folder set-up sends nothing and adds no error to the paused line", async () => {
+    const { port, calls } = ports({ paused: true });
+    await expect(applyFolderDrop(threadDrop, port)).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  test("A6 a drop while the sidebar's Host is offline says so at once and sends nothing", async () => {
+    const { port, calls } = ports({ online: false });
+    await expect(applyFolderDrop(threadDrop, port)).resolves.toBe(DROP_HOST_OFFLINE);
+    expect(calls).toEqual([]);
+  });
+
+  test("A7 a folder move the Host refused says so once it has answered", async () => {
+    const { port } = ports({ parentAfterAnswer: "kitchen" });
+    await expect(applyFolderDrop(folderDrop, port)).resolves.toBe(MOVE_FAILED);
+  });
+
+  test("A8 a folder move the Host took shows nothing", async () => {
+    const { port } = ports({ parentAfterAnswer: "roof" });
+    await expect(applyFolderDrop(folderDrop, port)).resolves.toBeNull();
+  });
+
+  test("A9 a starter whose move fails leaves its subagent where it is", async () => {
+    const { port, calls } = ports({ moveThread: () => Promise.reject(new Error("refused")) });
+    const withSubagent: FolderDrop = {
+      kind: "thread",
+      moves: [
+        { thread: { serverId: "host", threadId: "tile" }, targetFolderId: "roof" },
+        { thread: { serverId: "host", threadId: "measure" }, targetFolderId: "roof" },
+      ],
+    };
+    await expect(applyFolderDrop(withSubagent, port)).resolves.toBe(MOVE_FAILED);
+    expect(calls).toEqual(["thread tile to roof"]);
   });
 });

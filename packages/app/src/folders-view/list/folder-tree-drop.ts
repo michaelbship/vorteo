@@ -2,20 +2,32 @@ import { useMemo, useRef } from "react";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import { SIDEBAR_INDENT_UNIT, sidebarIndent } from "@/components/sidebar/indent";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
-import type { FolderViewRow, FolderViewThread } from "@/folders-view/model/rows";
+import {
+  folderTreeEntries,
+  type FolderTree,
+  type FolderViewRow,
+  type FolderViewThread,
+} from "@/folders-view/model/rows";
+import { drawnFolderParents, readTreeState } from "@/folders-view/model/tree-wire";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
+import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
+import { waitForSidebarSynced } from "../state/sidebar-acknowledgement";
+import { isFolderSetupInFlight } from "../state/use-folder-setup";
 import {
   applyFolderDrop,
+  folderDropIndex,
   folderDropPlacement,
-  folderDropRows,
   planFolderDrop,
   type FolderDrop,
+  type FolderDropPorts,
 } from "./drop-rules";
 
 interface FolderTreeDropInput<T extends FolderViewThread> {
   rows: readonly FolderViewRow<T>[];
-  /** `FolderTree.parents`; read when a row lands, so a drop is judged against the tree then. */
-  parents: ReadonlyMap<string, string | null>;
+  /** The tree the rows were drawn from; read when a row lands, so a drop is judged against it then. */
+  tree: FolderTree<T>;
   actions: Pick<FolderSidebarActions, "moveThread" | "moveFolder">;
   /** Hierarchy level of the list's depth-0 rows. */
   baseLevel: number;
@@ -23,12 +35,23 @@ interface FolderTreeDropInput<T extends FolderViewThread> {
   onRefused: (words: string) => void;
 }
 
+function isSidebarHostOnline(): boolean {
+  const { serverId } = useSidebarSyncStatus.getState();
+  if (!serverId) return false;
+  return getHostRuntimeStore().getSnapshot(serverId)?.connectionStatus === "online";
+}
+
+function liveFolderParent(folderId: string): string | null | undefined {
+  const parents = drawnFolderParents(readTreeState(useSidebarFolderStore.getState()));
+  return parents.has(folderId) ? (parents.get(folderId) ?? null) : undefined;
+}
+
 async function dropAndReport(input: {
   drop: FolderDrop;
-  actions: FolderTreeDropInput<FolderViewThread>["actions"];
+  ports: FolderDropPorts;
   onRefused: (words: string) => void;
 }): Promise<void> {
-  const words = await applyFolderDrop(input.drop, input.actions);
+  const words = await applyFolderDrop(input.drop, input.ports);
   if (words !== null) input.onRefused(words);
 }
 
@@ -43,23 +66,33 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
   const latest = useRef(input);
   latest.current = input;
   return useMemo(() => {
-    const dropRows = folderDropRows(rows);
+    const index = folderDropIndex(rows);
     const byKey = new Map(rows.map((row) => [row.key, row]));
     return {
       indentUnit: SIDEBAR_INDENT_UNIT,
       baseInset: sidebarIndent(baseLevel),
       depthOf: (row) => row.depth,
       outside: "cancel",
-      resolve: (drop) => folderDropPlacement({ rows: dropRows, drop }),
+      resolve: (drop) => folderDropPlacement({ index, drop }),
       onDrop: (activeKey, placement) => {
         const dragged = byKey.get(activeKey);
         if (!dragged) return;
-        const { parents, actions, onRefused } = latest.current;
-        void dropAndReport({
-          drop: planFolderDrop({ dragged, placement, parents }),
-          actions,
-          onRefused,
+        const { tree, actions, onRefused } = latest.current;
+        const drop = planFolderDrop({
+          dragged,
+          placement,
+          parents: tree.parents,
+          entries: (folderId) => folderTreeEntries(tree, folderId),
         });
+        if (drop === null) return;
+        const ports: FolderDropPorts = {
+          actions,
+          paused: isFolderSetupInFlight,
+          hostOnline: isSidebarHostOnline,
+          watchHostAnswer: waitForSidebarSynced,
+          parentOf: liveFolderParent,
+        };
+        void dropAndReport({ drop, ports, onRefused });
       },
       onDragStart: () => {},
       onDragEnd: () => {},
