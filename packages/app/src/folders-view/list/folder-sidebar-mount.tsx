@@ -37,6 +37,7 @@ import { registerFolderDialogHost } from "./folder-dialog-presence";
 import { useCloseFolderRequestsUnless, useFolderSidebarRequest } from "./folder-requests";
 import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
 import { FolderThreadLine } from "./folder-thread-line";
+import { OpenSpaceArchiveShortcut } from "./open-space-archive-shortcut";
 import { SidebarListSwitch } from "./sidebar-list-switch";
 
 const isDemo = (): boolean => isDemoSession() || isIsolatedDemoPreview;
@@ -127,12 +128,14 @@ export function FolderSidebarSwitch({
     ),
     [listTopComponent],
   );
+  const folderShortcuts = useMemo(() => <OpenSpaceArchiveShortcut />, []);
   return (
     <SidebarListSwitch
       structure={structure}
       groupMode={groupMode}
       viewMode={viewMode}
       today={children}
+      folderShortcuts={folderShortcuts}
       folders={folders}
       byDirectory={byDirectory}
       loading={loading}

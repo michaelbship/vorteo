@@ -121,8 +121,7 @@ function SpaceFolderMenu({
           archiveLabel={t("sidebar.workspace.actions.archive")}
           archiveStatus={actions.isArchiving ? "pending" : "idle"}
           archivePendingLabel={t("sidebar.workspace.actions.archiving")}
-          // The folder sidebar has no handler for the archive shortcut, so none is shown.
-          archiveShortcutKeys={null}
+          archiveShortcutKeys={selected ? actions.archiveShortcutKeys : null}
         />
       </FolderMenuView>
     </>
