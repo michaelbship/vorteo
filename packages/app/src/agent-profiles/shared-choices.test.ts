@@ -348,7 +348,10 @@ test("offers a saved model change on a thread that already uses the same profile
 });
 
 import {
+  acknowledgedReleaseModelIds,
+  defaultSelectedProfileIds,
   isSuccessor,
+  modelReleaseNotesUrl,
   newModelIds,
   recommendedReasoning,
   shouldSurfaceHarnessNotice,
@@ -376,6 +379,51 @@ test("detects releases without crossing model families or announcing old models 
   expect(
     newModelIds(undefined, ["claude-opus-5-5", "claude-opus-5-6"], ["claude-opus-5-5"]),
   ).toEqual(["claude-opus-5-6"]);
+
+  // Applying a release acknowledges its context-window siblings while keeping unrelated new models.
+  expect(
+    acknowledgedReleaseModelIds("claude-opus-5-6", [
+      { id: "claude-opus-5-6" },
+      { id: "claude-opus-5-6[1m]" },
+      { id: "claude-sonnet-5-7" },
+    ]),
+  ).toEqual(["claude-opus-5-6", "claude-opus-5-6[1m]"]);
+
+  // Pre-selection targets only older same-family profiles, never already-updated or other families.
+  expect([
+    ...defaultSelectedProfileIds(
+      {
+        defaults: {},
+        preferredModels: [],
+        preferredThinkingOptions: [],
+        defaultWorkflowId: null,
+        workflows: [
+          { id: "old-opus", name: "Opus 5.5", provider: "claude", model: "claude-opus-5-5" },
+          { id: "current-opus", name: "Opus 5.6", provider: "claude", model: "claude-opus-5-6" },
+          { id: "fable", name: "Fable 5.2", provider: "claude", model: "claude-fable-5-2" },
+        ],
+      },
+      "claude-opus-5-6",
+    ),
+  ]).toEqual(["old-opus"]);
+
+  // Provider release notes links resolve metadata overrides first, then official provider pages.
+  expect(modelReleaseNotesUrl("claude")).toEqual({
+    label: "Claude release notes",
+    url: "https://platform.claude.com/docs/en/release-notes/overview",
+  });
+  expect(
+    modelReleaseNotesUrl("claude", {
+      provider: "claude",
+      id: "claude-opus-5-6",
+      label: "Opus 5.6",
+      metadata: { releaseNotesUrl: "https://anthropic.com/news/opus-5-6" },
+    }),
+  ).toEqual({
+    label: "Release notes",
+    url: "https://anthropic.com/news/opus-5-6",
+  });
+  expect(modelReleaseNotesUrl("custom-local")).toBeNull();
 });
 
 test("escalates sidebar harness notices only for meaningful updates or explicit model requirements", () => {
