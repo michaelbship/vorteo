@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import { promisify } from "node:util";
 import type { LiveDevMode, LiveDevStatus } from "@getpaseo/protocol/live-dev";
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler, Response } from "express";
 import type { Logger } from "pino";
 import type { ServedInstallation } from "../../web-ui.js";
 import type { InstallationConfig } from "../config.js";
@@ -118,6 +118,8 @@ export interface LiveDevServiceOptions {
   logger: Logger;
   /** Whether a Cookie header carries a valid owner session for the public origin. */
   ownerSession: (cookieHeader: string | undefined) => boolean;
+  /** Called on authenticated owner page navigations (for sliding session renewal). */
+  onOwnerPage?: (req: Request, res: Response) => void;
   secureCookies: boolean;
 }
 
@@ -348,6 +350,7 @@ export function createLiveDev(options: LiveDevServiceOptions) {
         : {}),
       port: servingPort,
       ownerSession: (req) => options.ownerSession(req.headers.cookie),
+      onOwnerPage: options.onOwnerPage,
       label: "Vorteo",
       installation,
       logger,
@@ -472,5 +475,9 @@ export function createLiveDev(options: LiveDevServiceOptions) {
     await supervisor?.reconcile(false);
   }
 
-  return { status, change, middleware, upgrade, stop, sync };
+  function isLiveMode(): boolean {
+    return record?.mode === "live";
+  }
+
+  return { status, change, middleware, upgrade, stop, sync, isLiveMode };
 }

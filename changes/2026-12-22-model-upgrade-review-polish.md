@@ -10,4 +10,4 @@
 
 ## Maintenance review
 
-Interface polish in `packages/app/src/agent-profiles/`; no protocol, server, docs, or README changes required.
+Interface polish in `packages/app/src/agent-profiles/` updated onto `main` (`8df23203c`); no protocol, server, docs, or README changes required.

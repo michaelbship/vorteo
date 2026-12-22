@@ -32,6 +32,12 @@ const ASSET_TIMEOUT_MS = 180_000;
 /** After a failed page fetch the static page's own assets must not go to Metro either. */
 const FALLBACK_SECONDS = 60;
 export const INTERFACE_COOKIE = "vorteo-interface";
+/**
+ * Non-privileged returning-owner hint cookie. Never grants access; lets the coordinator show the
+ * amber locked-session fallback warning on Lab pages after a browser's owner session expires or
+ * is locked, without exposing Lab state to unauthenticated visitors.
+ */
+export const OWNER_KNOWN_COOKIE = "vorteo-lab-known";
 /** Request headers that never reach Metro, which runs code from the live checkout. */
 const CREDENTIAL_HEADERS = new Set(["cookie", "authorization", "proxy-authorization"]);
 
@@ -76,12 +82,20 @@ function wantsPage(req: Request): boolean {
   return (req.headers.accept ?? "").includes("text/html");
 }
 
-function interfaceCookie(req: Request): string | null {
+function cookieValue(req: Request, name: string): string | null {
   for (const part of req.headers.cookie?.split(";") ?? []) {
     const value = part.trim();
-    if (value.startsWith(`${INTERFACE_COOKIE}=`)) return value.slice(INTERFACE_COOKIE.length + 1);
+    if (value.startsWith(`${name}=`)) return value.slice(name.length + 1);
   }
   return null;
+}
+
+function interfaceCookie(req: Request): string | null {
+  return cookieValue(req, INTERFACE_COOKIE);
+}
+
+function hasKnownOwnerCookie(req: Request): boolean {
+  return cookieValue(req, OWNER_KNOWN_COOKIE) === "1";
 }
 
 function choseSafeInterface(req: Request): boolean {
@@ -130,6 +144,10 @@ export interface LiveDevProxyOptions {
   secureCookies: boolean;
   /** Whether the installation is in Live dev mode, so owner pages carry the indicator. */
   liveMode?: () => boolean;
+  /** Called on authenticated owner page navigations (used for sliding session renewal). */
+  onOwnerPage?: (req: Request, res: Response) => void;
+  /** Whether an unauthenticated request comes from a browser that previously unlocked this Lab. */
+  knownOwner?: (req: Request) => boolean;
   /** The dev server's state, for the indicator on static pages. */
   serverStatus?: () => { state: string; detail: string | null };
   /**
@@ -309,6 +327,27 @@ function pipeAsset(
   upstream.end();
 }
 
+function applyStaticIndicator(
+  req: Request,
+  res: Response,
+  options: LiveDevProxyOptions,
+  owner: boolean,
+  port: number | null,
+): void {
+  if (!options.liveMode?.()) return;
+  if (owner) {
+    const server = options.serverStatus?.() ?? null;
+    res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml(
+      staticIndicatorState(req, server, port),
+      server?.state === "ready" ? null : server?.detail,
+    );
+    return;
+  }
+  if ((options.knownOwner ?? hasKnownOwnerCookie)(req)) {
+    res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml("locked");
+  }
+}
+
 /**
  * Handles `?interface=safe|live`, then serves live pages and assets to the owner. Mount it
  * immediately before the static web UI middleware.
@@ -337,15 +376,11 @@ export function createLiveDevMiddleware(options: LiveDevProxyOptions): RequestHa
     }
     const port = options.port();
     const owner = options.ownerSession(req);
-    // Every owner page in Live dev mode shows the indicator. The static page server injects this
-    // one; a page served live replaces it with the live state.
-    if (owner && wantsPage(req) && options.liveMode?.()) {
-      const server = options.serverStatus?.() ?? null;
-      res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml(
-        staticIndicatorState(req, server, port),
-        server?.state === "ready" ? null : server?.detail,
-      );
-    }
+    const isPage = wantsPage(req);
+    if (owner && isPage) options.onOwnerPage?.(req, res);
+    // Every owner page in Live dev mode shows the indicator. Returning owners whose session is
+    // currently locked also see the locked-session fallback warning; visitors never see it.
+    if (isPage) applyStaticIndicator(req, res, options, owner, port);
     if (port === null || choseSafeInterface(req) || !owner) {
       next();
       return;
@@ -354,7 +389,7 @@ export function createLiveDevMiddleware(options: LiveDevProxyOptions): RequestHa
       pipeAsset(port, req, res, next, options.upstreamHost);
       return;
     }
-    if (!wantsPage(req)) {
+    if (!isPage) {
       next();
       return;
     }
