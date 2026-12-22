@@ -12,6 +12,7 @@ import {
   TaskCardAction,
   TaskCardActions,
   TaskCardInfo,
+  taskCardActionStyle,
 } from "@/agent-stream/task-card";
 import {
   DropdownMenu,
@@ -22,6 +23,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useVortonTouch } from "@/vorton-touch";
+import { useIsDockedChrome, useIsHairlineAffordance } from "@/appearance/shape";
 import { useCallback, useMemo, useState, type ReactNode, type ReactElement } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
@@ -735,6 +737,8 @@ function SubagentBulkSweepMenu({
 }): ReactElement {
   const { t } = useTranslation();
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
+  const hairline = useIsHairlineAffordance();
   const triggerDisabled = bulkDisabled && clearDisabled;
   const isProvider = kind === "provider";
   return (
@@ -742,9 +746,8 @@ function SubagentBulkSweepMenu({
       <DropdownMenuTrigger
         disabled={triggerDisabled}
         style={[
-          taskCardStyles.iconAction,
+          taskCardActionStyle({ iconOnly: true, docked, hairline, touch, selected: undefined }),
           styles.bulkTrigger,
-          touch && taskCardStyles.touchAction,
           triggerDisabled && styles.bulkTriggerDisabled,
         ]}
         accessibilityRole="button"

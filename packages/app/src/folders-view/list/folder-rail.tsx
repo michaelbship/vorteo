@@ -1,8 +1,12 @@
-import { memo, useCallback, useMemo, type ReactNode } from "react";
+import { memo, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { RailRule, useReachesFooter } from "@/components/sidebar/compact-project-rail";
 import { SidebarFolderIcon } from "@/components/sidebar/leading-slot";
+import {
+  SIDEBAR_EXPAND_NEEDS_ROOM,
+  SidebarCanExpandContext,
+} from "@/components/sidebar/sidebar-width";
 import { Button } from "@/components/ui/button";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
@@ -31,6 +35,8 @@ const FolderRailItem = memo(function FolderRailItem({
   onSelect: (folderId: string) => void;
 }) {
   const select = useCallback(() => onSelect(entry.folderId), [entry.folderId, onSelect]);
+  // The folder opens in the expanded sidebar, so without room for that the tile says why it is off.
+  const canExpand = useContext(SidebarCanExpandContext);
   const { placeKey } = entry;
   // A place whose name is not known yet would draw an empty initial; the folder icon says more.
   const showsPlace = placeKey !== null && placeName.trim() !== "";
@@ -49,14 +55,21 @@ const FolderRailItem = memo(function FolderRailItem({
         <Button
           variant="ghost"
           leftIcon={icon}
-          accessibilityLabel={entry.name}
+          accessibilityLabel={
+            canExpand ? entry.name : `${entry.name}. ${SIDEBAR_EXPAND_NEEDS_ROOM}`
+          }
           onPress={select}
+          disabled={!canExpand}
+          focusableWhenDisabled
           style={styles.tile}
           testID={`folder-rail-${entry.folderId}`}
         />
       </TooltipTrigger>
       <TooltipContent>
-        <TooltipText label={entry.name} />
+        <TooltipText
+          label={entry.name}
+          description={canExpand ? undefined : SIDEBAR_EXPAND_NEEDS_ROOM}
+        />
       </TooltipContent>
     </Tooltip>
   );
