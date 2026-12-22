@@ -11,13 +11,20 @@ interface SidebarListSwitchProps {
   folders: ReactNode;
   byDirectory: ReactNode;
   loading: ReactNode;
+  /** Shortcuts today's rows hold, such as archiving the open Space: drawn with the folder lists. */
+  folderShortcuts?: ReactNode;
 }
 
 export function SidebarListSwitch(props: SidebarListSwitchProps): ReactNode {
   // Grouping by status is today's list in every structure.
   if (props.groupMode === "status") return props.today;
   if (props.structure === "folders") {
-    return props.viewMode === "directory" ? props.byDirectory : props.folders;
+    return (
+      <>
+        {props.viewMode === "directory" ? props.byDirectory : props.folders}
+        {props.folderShortcuts}
+      </>
+    );
   }
   if (props.structure === "loading") return props.loading;
   return props.today;
