@@ -76,6 +76,7 @@ export function FolderSidebarSwitch({
 }: FolderSidebarSwitchProps) {
   const viewMode = useSidebarFolderStore((state) => readSidebarViewMode(state.sidebarViewMode));
   const projectNames = useProjectNames();
+  const { allProjects } = useSidebarModel();
   const demo = isDemo();
   const folders = useMemo(
     () =>
@@ -90,13 +91,22 @@ export function FolderSidebarSwitch({
         <ScrollOnWeb>
           <FolderSidebarList
             workspaceEntries={workspaceEntries}
+            projects={allProjects}
             projectNames={projectNames}
             listTopComponent={listTopComponent}
             onBeforeNavigate={onBeforeNavigate}
           />
         </ScrollOnWeb>
       ),
-    [demo, listTopComponent, onBeforeNavigate, projectNames, projects, workspaceEntries],
+    [
+      allProjects,
+      demo,
+      listTopComponent,
+      onBeforeNavigate,
+      projectNames,
+      projects,
+      workspaceEntries,
+    ],
   );
   const byDirectory = useMemo(
     () => (

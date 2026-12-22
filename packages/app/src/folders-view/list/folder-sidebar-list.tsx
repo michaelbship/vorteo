@@ -22,7 +22,10 @@ import {
   type FolderViewRow,
 } from "@/folders-view/model/rows";
 import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
-import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
 import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
 import { SidebarFocusProvider } from "@/sidebar-focus/context";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
@@ -48,6 +51,8 @@ interface FolderSidebarRenderers {
 
 interface FolderSidebarListProps {
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  /** Every Project, filtered or not: the tree still draws a filtered-out Project's folder. */
+  projects: readonly SidebarProjectEntry[];
   projectNames: ReadonlyMap<string, string>;
   listTopComponent?: ReactNode;
   onBeforeNavigate?: () => void;
@@ -192,6 +197,7 @@ function FolderSidebarRows({
 
 export function FolderSidebarList({
   workspaceEntries,
+  projects,
   projectNames,
   listTopComponent,
   onBeforeNavigate,
@@ -219,6 +225,7 @@ export function FolderSidebarList({
     tree: sidebar.tree,
     actions: sidebar.actions,
     setupInFlight,
+    projects,
     onBeforeNavigate,
   });
   return (

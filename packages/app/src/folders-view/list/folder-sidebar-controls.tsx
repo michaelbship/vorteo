@@ -6,7 +6,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
 import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
-import { FolderMenu } from "@/folders-view/dialogs/folder-menu";
+import { FolderMenu, ProjectFolderMenu } from "@/folders-view/dialogs/folder-menu";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { TidyNotice } from "@/folders-view/dialogs/tidy-notice";
 import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
@@ -14,8 +14,16 @@ import { FOLDER_SAVE_FAILED, MOVE_UNDO_FAILED } from "@/folders-view/dialogs/wor
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { FolderTree, FolderTreeFolderNode } from "@/folders-view/model/rows";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
-import { readTreeState, type ThreadRef, type TreeState } from "@/folders-view/model/tree-wire";
-import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import {
+  readTreeState,
+  treeFolderIdForProject,
+  type ThreadRef,
+  type TreeState,
+} from "@/folders-view/model/tree-wire";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
@@ -309,6 +317,8 @@ interface FolderRequestControlsInput {
   tree: FolderTree<FolderSidebarThread>;
   actions: FolderSidebarActions;
   setupInFlight: boolean;
+  /** Every Project, filtered or not, so a Project's folder offers its settings under a filter. */
+  projects: readonly SidebarProjectEntry[];
   onBeforeNavigate?: () => void;
 }
 
@@ -338,6 +348,7 @@ export function useFolderRequestControls({
   tree,
   actions,
   setupInFlight,
+  projects,
   onBeforeNavigate,
 }: FolderRequestControlsInput): FolderRequestControls {
   const toast = useToast();
@@ -371,17 +382,24 @@ export function useFolderRequestControls({
     [actions, toast],
   );
 
+  const projectOfFolder = useMemo(
+    () => new Map(projects.map((project) => [treeFolderIdForProject(project.viewKey), project])),
+    [projects],
+  );
+
   const renderFolderMenu = useCallback(
-    (node: FolderTreeFolderNode<FolderSidebarThread>) => (
-      <FolderMenu
-        node={node}
-        hasPlace={treeState.folderPlaces[node.folder.id] !== undefined}
-        actions={menuActions}
-        onRequest={handlers.onMenuRequest}
-        onFailed={onFailed}
-      />
-    ),
-    [handlers, menuActions, onFailed, treeState.folderPlaces],
+    (node: FolderTreeFolderNode<FolderSidebarThread>) => {
+      const menu = {
+        node,
+        hasPlace: treeState.folderPlaces[node.folder.id] !== undefined,
+        actions: menuActions,
+        onRequest: handlers.onMenuRequest,
+        onFailed,
+      };
+      const project = projectOfFolder.get(node.folder.id);
+      return project ? <ProjectFolderMenu {...menu} project={project} /> : <FolderMenu {...menu} />;
+    },
+    [handlers, menuActions, onFailed, projectOfFolder, treeState.folderPlaces],
   );
   const renderNewButton = useCallback(
     (parentId: string | null) => <NewButton parentId={parentId} onNew={handlers.onNew} />,

@@ -1,7 +1,9 @@
+import { router } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { MoreVertical } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
+import { useProjectMenuTarget } from "@/components/sidebar-workspace-list";
 import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import {
@@ -13,9 +15,11 @@ import {
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { FolderTreeFolderNode, FolderViewThread } from "@/folders-view/model/rows";
+import type { SidebarProjectEntry } from "@/hooks/sidebar-workspaces-view-model";
 import type { Theme } from "@/styles/theme";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { buildProjectSettingsRoute } from "@/utils/host-routes";
 import { folderMenuItems, guardFolderRemoval, type FolderMenuItemId } from "./folder-menu-model";
 import {
   CLEAR_PREFERRED_PLACE_LABEL,
@@ -39,9 +43,27 @@ interface FolderMenuProps {
   actions: FolderSidebarActions;
   onRequest: (request: FolderMenuRequest) => void;
   onFailed?: (item: FolderMenuItemId) => void;
+  /** Where the Project's settings open; only a Project's own folder has one. */
+  settingsTarget?: { serverId: string; projectId: string } | null;
 }
 
-export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: FolderMenuProps) {
+/** A Project's own folder: its menu also opens the project settings, as today's project row does. */
+export function ProjectFolderMenu({
+  project,
+  ...props
+}: FolderMenuProps & { project: SidebarProjectEntry }) {
+  const { settingsTarget } = useProjectMenuTarget(project);
+  return <FolderMenu {...props} settingsTarget={settingsTarget} />;
+}
+
+export function FolderMenu({
+  node,
+  hasPlace,
+  actions,
+  onRequest,
+  onFailed,
+  settingsTarget = null,
+}: FolderMenuProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const actionSize = useSidebarActionSize();
@@ -51,6 +73,7 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
   const focus = useSidebarFocusAction(focusTarget);
   const labels: Record<FolderMenuItemId, string> = {
     focus: FOCUS_LABEL,
+    "project-settings": t("sidebar.project.actions.openSettings"),
     rename: t("sidebar.folders.dialogs.rename"),
     move: t("sidebar.folders.actions.moveToFolder"),
     pin: PIN_LABEL,
@@ -86,6 +109,13 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
         case "focus":
           focus?.();
           break;
+        case "project-settings":
+          if (settingsTarget) {
+            router.navigate(
+              buildProjectSettingsRoute(settingsTarget.serverId, settingsTarget.projectId),
+            );
+          }
+          break;
         case "pin":
         case "unpin":
           if (!actions.setFolderPinned({ folderId: id, pinned: kind === "pin" })) onFailed?.(kind);
@@ -100,7 +130,7 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
           onRequest({ kind, folderId: id });
       }
     },
-    [actions, focus, id, onFailed, onRequest, removeFolder],
+    [actions, focus, id, onFailed, onRequest, removeFolder, settingsTarget],
   );
 
   return (
@@ -121,17 +151,20 @@ export function FolderMenu({ node, hasPlace, actions, onRequest, onFailed }: Fol
         </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" width={220} sheetTitle={menuLabel}>
-        {folderMenuItems({ pinned: node.pinned, hasPlace, canFocus: focus !== null }).map(
-          (kind) => (
-            <FolderMenuRow
-              key={kind}
-              kind={kind}
-              select={select}
-              folderId={id}
-              label={labels[kind]}
-            />
-          ),
-        )}
+        {folderMenuItems({
+          pinned: node.pinned,
+          hasPlace,
+          canFocus: focus !== null,
+          projectSettings: settingsTarget !== null,
+        }).map((kind) => (
+          <FolderMenuRow
+            key={kind}
+            kind={kind}
+            select={select}
+            folderId={id}
+            label={labels[kind]}
+          />
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

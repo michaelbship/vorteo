@@ -8,15 +8,22 @@ import {
 
 describe("folderMenuItems", () => {
   it.each([
-    [false, false, false, ["rename", "move", "pin", "set-place", "remove"]],
-    [false, true, false, ["rename", "move", "pin", "set-place", "clear-place", "remove"]],
-    [true, false, false, ["rename", "move", "unpin", "set-place", "remove"]],
-    [true, true, false, ["rename", "move", "unpin", "set-place", "clear-place", "remove"]],
-    [false, false, true, ["focus", "rename", "move", "pin", "set-place", "remove"]],
+    [false, false, false, false, ["rename", "move", "pin", "set-place", "remove"]],
+    [false, true, false, false, ["rename", "move", "pin", "set-place", "clear-place", "remove"]],
+    [true, false, false, false, ["rename", "move", "unpin", "set-place", "remove"]],
+    [true, true, false, false, ["rename", "move", "unpin", "set-place", "clear-place", "remove"]],
+    [false, false, true, false, ["focus", "rename", "move", "pin", "set-place", "remove"]],
+    [
+      false,
+      false,
+      true,
+      true,
+      ["focus", "project-settings", "rename", "move", "pin", "set-place", "remove"],
+    ],
   ])(
-    "orders actions when pinned=%s, hasPlace=%s and canFocus=%s",
-    (pinned, hasPlace, canFocus, expected) => {
-      expect(folderMenuItems({ pinned, hasPlace, canFocus })).toEqual(expected);
+    "orders actions when pinned=%s, hasPlace=%s, canFocus=%s and projectSettings=%s",
+    (pinned, hasPlace, canFocus, projectSettings, expected) => {
+      expect(folderMenuItems({ pinned, hasPlace, canFocus, projectSettings })).toEqual(expected);
     },
   );
 });

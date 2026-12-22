@@ -4,6 +4,7 @@ import type { PlaceDirectory } from "./set-place-dialog";
 
 export type FolderMenuItemId =
   | "focus"
+  | "project-settings"
   | "rename"
   | "move"
   | "pin"
@@ -17,10 +18,13 @@ interface FolderMenuInput {
   hasPlace: boolean;
   /** The folder can be focused: it is not already the focused top of the list. */
   canFocus: boolean;
+  /** The folder is a Project's own folder whose settings can open, as today's project row offers. */
+  projectSettings?: boolean;
 }
 
 export function folderMenuItems(input: FolderMenuInput): FolderMenuItemId[] {
   const items: FolderMenuItemId[] = input.canFocus ? ["focus"] : [];
+  if (input.projectSettings) items.push("project-settings");
   items.push("rename", "move", input.pinned ? "unpin" : "pin", "set-place");
   if (input.hasPlace) items.push("clear-place");
   items.push("remove");
