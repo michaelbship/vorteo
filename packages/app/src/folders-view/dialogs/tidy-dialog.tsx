@@ -170,12 +170,15 @@ function TidyDraft({
       testID="folder-sidebar-tidy-modal"
     >
       <View style={styles.body}>
-        <SegmentedControl
-          options={NAMING_CHOICES}
-          value={state.naming}
-          onValueChange={changeNaming}
-          accessibilityLabel={TIDY_NAME_SOURCE}
-        />
+        <View style={styles.naming}>
+          <Text style={styles.caption}>{TIDY_NAME_SOURCE}</Text>
+          <SegmentedControl
+            options={NAMING_CHOICES}
+            value={state.naming}
+            onValueChange={changeNaming}
+            accessibilityLabel={TIDY_NAME_SOURCE}
+          />
+        </View>
         {state.listed.map((candidate) => (
           <TidyRow
             key={candidate.folderId}
@@ -295,4 +298,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
   },
   status: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
+  naming: { gap: theme.spacing[1] },
+  caption: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));
