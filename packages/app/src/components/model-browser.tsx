@@ -1039,7 +1039,11 @@ function GroupProviderButton({
     [stateNode, serverId, provider.id, provider.label],
   );
   const usageSummary = formatProviderUsageSummary(usage);
-  const description = provider.cliUpdate ? "CLI update needed" : usageSummary;
+  const cliUpdateDescription =
+    provider.cliUpdate?.affectedModels.length === 0 && provider.cliUpdate.latestVersion
+      ? `Update ${provider.cliUpdate.latestVersion} available`
+      : "CLI update needed";
+  const description = provider.cliUpdate ? cliUpdateDescription : usageSummary;
 
   return (
     <ModelBrowserRow

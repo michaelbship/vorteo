@@ -72,7 +72,6 @@ import {
   type AgentDefinition,
   type CanUseTool,
   type McpServerConfig as ClaudeSdkMcpServerConfig,
-  type ModelInfo,
   type PermissionMode,
   type PermissionResult,
   type PermissionUpdate,
@@ -108,12 +107,15 @@ import {
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-  getClaudeCliUpdate,
-  claudeCodeVersionAtLeast,
-  claudeModelCliRequirement,
   parseClaudeCodeVersion,
   resolveClaudeDisabledThinkingForModel,
 } from "./model-manifest.js";
+import {
+  type ClaudeAdvertisedModel,
+  getCachedDiscoveredClaudeModels,
+  loadClaudeDiscoveryCache,
+  recordObservedClaudeContextWindow,
+} from "./discovery-cache.js";
 import { expandTilde } from "../../../../utils/path.js";
 import { parsePartialJsonObject } from "./partial-json.js";
 import { withClaudeReplayHistory, type ClaudeReplayHistory } from "./transcript-history.js";
@@ -1994,6 +1996,9 @@ export class ClaudeAgentClient implements AgentClient {
         this.promptSnapshotProbe.accepts(executable, { runtimeSettings: this.runtimeSettings }));
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
     this.gateway = options.gateway;
+    if (this.paseoHome) {
+      void loadClaudeDiscoveryCache(this.paseoHome);
+    }
   }
 
   resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
@@ -2107,14 +2112,20 @@ export class ClaudeAgentClient implements AgentClient {
     }
     signal.throwIfAborted();
     const env = this.buildProviderEnv();
-    let discoveredModelIds = new Set<string>();
-    let advertisedModels: ModelInfo[] = [];
+    const discoveryAccountKey = JSON.stringify([
+      claudeConfigDir(env),
+      claudeSignInMode(env),
+      env.ANTHROPIC_BASE_URL ?? "",
+      this.runtimeSettings?.command ?? null,
+    ]);
+    let advertisedModels: ClaudeAdvertisedModel[] = [];
     try {
       advertisedModels = await runProviderRefreshActivity(context, "models", () =>
         this.discoverModels({
           resolveBinary: this.resolveBinary,
           runtimeSettings: this.runtimeSettings,
           env,
+          paseoHome: this.paseoHome,
           signal,
           force,
           lifetime: this.shutdownController.signal,
@@ -2125,33 +2136,31 @@ export class ClaudeAgentClient implements AgentClient {
           },
         }),
       );
-      discoveredModelIds = new Set(
-        advertisedModels
-          .map((model) => normalizeClaudeRuntimeModelId(model.resolvedModel ?? model.value))
-          .filter((id): id is string => id !== null),
-      );
     } catch (error) {
       signal.throwIfAborted();
-      this.logger.warn(
-        { err: error },
-        "Claude model discovery failed; omitting discovery-required models",
-      );
+      const cached = await getCachedDiscoveredClaudeModels(discoveryAccountKey, this.paseoHome);
+      if (cached) {
+        advertisedModels = cached;
+        this.logger.warn(
+          { err: error, cachedCount: cached.length },
+          "Claude model discovery failed; serving persisted catalog cache",
+        );
+      } else {
+        this.logger.warn(
+          { err: error },
+          "Claude model discovery failed with no cached catalog available",
+        );
+      }
     }
     signal.throwIfAborted();
     const models = await runProviderRefreshActivity(context, "settings", () =>
-      getClaudeModelsWithSettings(
-        this.logger,
-        claudeConfigDir(env),
-        claudeCodeVersion,
-        discoveredModelIds,
-        advertisedModels,
-      ),
+      getClaudeModelsWithSettings(this.logger, claudeConfigDir(env), advertisedModels),
     );
     signal.throwIfAborted();
     const modeCatalog = claudeModeCatalog(env);
+    void claudeCodeVersion;
     return {
       models,
-      cliUpdate: getClaudeCliUpdate(claudeCodeVersion),
       ...modeCatalog,
     };
   }
@@ -2692,27 +2701,6 @@ export async function claudeExecutableVersion(
   return parsed ? parsed.join(".") : null;
 }
 
-/**
- * Refuses a launch before the CLI starts when its executable is too old for the requested model.
- * The catalog gates on the version its own probe saw, which another process or a shared profile
- * can bypass; the CLI would otherwise fail the first turn with an unrecognized-model API error.
- */
-async function assertClaudeModelRunsOn(
-  model: string | undefined,
-  executable: string,
-  resolveVersion: (executable: string) => Promise<string | null>,
-): Promise<void> {
-  const requirement = claudeModelCliRequirement(model);
-  if (!requirement) return;
-  const version = await resolveVersion(executable);
-  if (!version || claudeCodeVersionAtLeast(version, requirement.minimumVersion)) return;
-  throw new Error(
-    `${requirement.label} needs Claude Code ${requirement.minimumVersion} or newer, but this ` +
-      `agent would launch Claude Code ${version} from ${executable}. Update that installation ` +
-      "(claude update, or brew upgrade --cask claude-code for Homebrew) or choose another model.",
-  );
-}
-
 export interface ClaudeCliSelection {
   source: "path";
   executable: string | null;
@@ -3113,7 +3101,6 @@ class ClaudeAgentSession implements AgentSession {
   private readonly queryFactory?: ClaudeQueryFactory;
   private readonly autoAnswerSetting?: AutoAnswerSetting;
   private readonly resolveBinary: () => Promise<string>;
-  private readonly resolveBinaryVersion: (executable: string) => Promise<string | null>;
   private readonly binaryAcceptsPromptSnapshotArg: (executable: string) => Promise<boolean>;
   private query: Query | null = null;
   private reviewHandshake: Promise<void> | null = null;
@@ -3274,7 +3261,6 @@ class ClaudeAgentSession implements AgentSession {
     this.queryFactory = options.queryFactory;
     this.autoAnswerSetting = options.autoAnswerSetting;
     this.resolveBinary = options.resolveBinary;
-    this.resolveBinaryVersion = options.resolveBinaryVersion;
     this.binaryAcceptsPromptSnapshotArg = options.binaryAcceptsPromptSnapshotArg;
     this.gateway = options.gateway;
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
@@ -5020,7 +5006,6 @@ class ClaudeAgentSession implements AgentSession {
     assertClaudeModeCanRun(permissionMode, sdkEnv);
 
     const claudeBinary = await this.resolveBinary();
-    await assertClaudeModelRunsOn(this.config.model, claudeBinary, this.resolveBinaryVersion);
     this.logger.debug(
       {
         claudeBinary,
@@ -6825,7 +6810,12 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private convertUsage(message: SDKResultMessage): AgentUsage | undefined {
-    return this.contextUsage.buildResultUsage(message, this.lastRuntimeModel ?? this.config.model);
+    const modelId = this.lastRuntimeModel ?? this.config.model;
+    const usage = this.contextUsage.buildResultUsage(message, modelId);
+    if (usage?.contextWindowMaxTokens !== undefined) {
+      recordObservedClaudeContextWindow(modelId, usage.contextWindowMaxTokens, this.paseoHome);
+    }
+    return usage;
   }
 
   private handlePermissionRequest: CanUseTool = async (

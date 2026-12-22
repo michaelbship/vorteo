@@ -1,22 +1,54 @@
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
-import type { AgentSnapshotPayload, ProviderPreferences } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  ProviderCliUpdate,
+  ProviderPreferences,
+} from "@getpaseo/protocol/messages";
 import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
 
 // Only recommend an upgrade when the family and variant survive a numeric version bump.
-// Unknown naming schemes still appear in the release notice and can be selected manually.
+// Handles both dot-separated (gpt-6.2-astra) and hyphen-separated (claude-opus-5-5) versions,
+// plus optional context-window suffixes ([1m]). Unknown naming schemes still appear in notices.
 export function isSuccessor(previous: string | undefined, next: string) {
-  const version = /^([^0-9]*?)(\d+(?:\.\d+)*)([-_][a-z][a-z-]*)?$/i;
+  const version = /^([^0-9]*?)(\d+(?:[.-]\d+)*)((?:[-_][a-z][a-z-]*)?(?:\[\d+m\])?)$/i;
   const from = previous?.match(version);
   const to = next.match(version);
   if (!from || !to || from[1] !== to[1] || from[3] !== to[3]) return false;
-  const before = from[2].split(".").map(Number);
-  const after = to[2].split(".").map(Number);
+  const beforeSegments = from[2].split(/[.-]/);
+  const afterSegments = to[2].split(/[.-]/);
+  if (beforeSegments.some((s) => s.length >= 6) || afterSegments.some((s) => s.length >= 6)) {
+    return false;
+  }
+  const before = beforeSegments.map(Number);
+  const after = afterSegments.map(Number);
   for (let i = 0; i < Math.max(before.length, after.length); i++) {
     const delta = (after[i] ?? 0) - (before[i] ?? 0);
     if (delta) return delta > 0;
   }
   return false;
+}
+
+function parseHarnessSemver(value: string): [number, number, number] | null {
+  const match = value.match(/\bv?(\d+)\.(\d+)\.(\d+)\b/);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+/**
+ * Escalate a harness update to the sidebar when models explicitly require it or when the
+ * installed CLI is meaningfully behind (major/minor bump or at least 5 patch releases).
+ * Smaller patch updates remain quietly available in Settings and the Model Browser.
+ */
+export function shouldSurfaceHarnessNotice(update: ProviderCliUpdate | undefined): boolean {
+  if (!update) return false;
+  if (update.affectedModels.length > 0) return true;
+  if (!update.latestVersion) return false;
+  const installed = parseHarnessSemver(update.installedVersion);
+  const latest = parseHarnessSemver(update.latestVersion);
+  if (!installed || !latest) return false;
+  if (latest[0] !== installed[0]) return latest[0] > installed[0];
+  if (latest[1] !== installed[1]) return latest[1] > installed[1];
+  return latest[2] - installed[2] >= 5;
 }
 
 export function releaseModels(entries: ProviderSnapshotEntry[]) {

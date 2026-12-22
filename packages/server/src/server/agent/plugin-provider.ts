@@ -1108,6 +1108,7 @@ class PluginAgentClient implements AgentClient {
       ),
       modes: catalog.modes.map((mode) => ({ ...mode })),
       defaultModeId: catalog.defaultMode,
+      ...(catalog.cliUpdate ? { cliUpdate: catalog.cliUpdate } : {}),
     };
   }
 

@@ -789,3 +789,7 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 ## Prose question extraction
 
 `COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means disabled (opt-in); setting `enabled: true` enables the post-turn model pass that extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). Older clients ignore the optional key. Because older daemons parse `config.json` strictly, unset `questionExtraction` before rolling back to a daemon that predates it. Remove the compatibility note after 2027-06-19.
+
+## Provider harness update notices
+
+`COMPAT(providerHarnessUpdates)`, added 2026-12-22: `ProviderCliUpdateSchema` gains optional `latestVersion` and `checkedAt` strings so the Host daemon can report upstream CLI harness updates across providers without hardcoding per-model minimum versions (`affectedModels` may be empty when an update is a general harness release). Older clients ignore the optional fields and continue rendering `cli`, `installedVersion`, and `instructions`; older daemons omit them and newer clients fall back to `affectedModels`. Remove the compatibility note after 2027-06-22.
