@@ -1,29 +1,70 @@
 import { describe, expect, it } from "vitest";
+import { treeFolderIdForProject, treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
 import {
   folderMenuItems,
   guardFolderRemoval,
   placeOptions,
+  spacesByFolderId,
   submitFolderRename,
 } from "./folder-menu-model";
 
 describe("folderMenuItems", () => {
+  const listedSpaces = spacesByFolderId([{ serverId: "host", workspaceId: "oak-kitchen" }]);
+  const made = "oak";
+  const spaceFolder = treeFolderIdForSpace("host", "oak-kitchen");
+  const goneSpaceFolder = treeFolderIdForSpace("host", "old-pantry");
+  const projectFolder = treeFolderIdForProject("redwood");
   it.each([
-    [false, false, false, false, ["rename", "move", "pin", "set-place", "remove"]],
-    [false, true, false, false, ["rename", "move", "pin", "set-place", "clear-place", "remove"]],
-    [true, false, false, false, ["rename", "move", "unpin", "set-place", "remove"]],
-    [true, true, false, false, ["rename", "move", "unpin", "set-place", "clear-place", "remove"]],
-    [false, false, true, false, ["focus", "rename", "move", "pin", "set-place", "remove"]],
+    [made, false, false, false, false, ["rename", "move", "pin", "set-place", "remove"]],
     [
+      made,
+      false,
+      true,
+      false,
+      false,
+      ["rename", "move", "pin", "set-place", "clear-place", "remove"],
+    ],
+    [made, true, false, false, false, ["rename", "move", "unpin", "set-place", "remove"]],
+    [
+      made,
+      true,
+      true,
+      false,
+      false,
+      ["rename", "move", "unpin", "set-place", "clear-place", "remove"],
+    ],
+    [made, false, false, true, false, ["focus", "rename", "move", "pin", "set-place", "remove"]],
+    [
+      spaceFolder,
+      false,
+      false,
+      true,
+      false,
+      ["focus", "rename", "move", "pin", "set-place", "space", "remove"],
+    ],
+    [
+      projectFolder,
       false,
       false,
       true,
       true,
       ["focus", "project-settings", "rename", "move", "pin", "set-place", "remove"],
     ],
+    [
+      goneSpaceFolder,
+      false,
+      false,
+      true,
+      false,
+      ["focus", "rename", "move", "pin", "set-place", "remove"],
+    ],
   ])(
-    "orders actions when pinned=%s, hasPlace=%s, canFocus=%s and projectSettings=%s",
-    (pinned, hasPlace, canFocus, projectSettings, expected) => {
-      expect(folderMenuItems({ pinned, hasPlace, canFocus, projectSettings })).toEqual(expected);
+    "orders actions for %s when pinned=%s, hasPlace=%s, canFocus=%s and projectSettings=%s",
+    (folderId, pinned, hasPlace, canFocus, projectSettings, expected) => {
+      const space = listedSpaces.has(folderId);
+      expect(folderMenuItems({ pinned, hasPlace, canFocus, space, projectSettings })).toEqual(
+        expected,
+      );
     },
   );
 });
