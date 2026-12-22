@@ -158,11 +158,10 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
     if (under !== null && to === node.folderId) return null;
     const refusal = checkMove({ parents, moving: { kind: "thread" }, from: node.folderId, to });
     if (refusal === "target-gone") return { kind: "refused", words: REFUSAL_WORDS[refusal] };
-    if (to === node.folderId && staysPut(input.entries(to), dragged.key, placement.beforeKey)) {
-      return null;
-    }
     // Dropped on a folder's own row, the thread was given a folder and no place in it.
     const placed = placement.mode === "between";
+    const back = placed && staysPut(input.entries(to), dragged.key, placement.beforeKey);
+    if (to === node.folderId && back) return null;
     if (placed && to === node.folderId && !node.pinned && !input.threadsStay) {
       return { kind: "refused", words: DROP_HOST_KEEPS_NO_SPOTS };
     }

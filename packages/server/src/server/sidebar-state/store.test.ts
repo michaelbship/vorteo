@@ -627,6 +627,7 @@ const FOLDER_TREE_KEYS = [
   "treeCollapsed",
   "treePinned",
   "treeArchived",
+  "treeSpots",
   "treeSetup",
   "sidebarViewMode",
   "appliedEdits",
@@ -667,6 +668,13 @@ test("the startup clean-up keeps every folder-tree key as stored", async () => {
     treeCollapsed: { "p:gone": true, fld_kitchen: false },
     treePinned: { fld_kitchen: true },
     treeArchived: { "p:gone": { at: createdAt, threads: [`thread:${serverId}:thr_gone`] } },
+    treeSpots: {
+      [`thread:${serverId}:thr_app`]: {
+        container: "folder:p:app",
+        below: "fld_kitchen",
+        at: 0,
+      },
+    },
     treeSetup: { [serverId]: { at: createdAt }, srv_other: { at: createdAt } },
     sidebarViewMode: "folders",
     appliedEdits: ["edit-create-kitchen", "edit-remove-old"],

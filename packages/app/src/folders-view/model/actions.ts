@@ -14,7 +14,13 @@ import {
   type TreePatch,
   type TreeState,
 } from "./tree-wire";
-import { entryAtSpot, firstSortedThread, spotsAfterDrop } from "./thread-spots";
+import {
+  entryAtSpot,
+  firstSortedThread,
+  spotsAfterDrop,
+  spotsAfterFolderEdit,
+  withPinnedAmongThreads,
+} from "./thread-spots";
 
 /*
  * What the owner can do to the folder sidebar, as typed actions for the list and the dialogs.
@@ -194,10 +200,17 @@ function drawnOrderPatch(
   tree: TreeState,
   folderId: string | null,
   drawn: readonly string[],
+  pinned: ReadonlySet<string>,
 ): TreePatch | null {
   const container = treeContainerKey(folderId);
   const saved = tree.treeOrder[container] ?? [];
-  const order = withUndrawnEntries(saved, drawn);
+  const entries = withPinnedAmongThreads({
+    container,
+    entries: drawn,
+    pinned,
+    spots: tree.treeSpots,
+  });
+  const order = withUndrawnEntries(saved, entries);
   const same = order.length === saved.length && order.every((entry, at) => entry === saved[at]);
   return same || order.length > SIDEBAR_ORDER_LIMIT ? null : { treeOrder: { [container]: order } };
 }
@@ -214,11 +227,21 @@ function arrangedOrder(input: {
   to: string | null;
   targetEntries: readonly string[];
   position: EntryPosition | undefined;
+  /** The pinned entries, where the list sorts its threads around spots; null where it does not. */
+  pinnedAmong: ReadonlySet<string> | null;
 }): NonNullable<TreePatch["treeOrder"]> {
   const targetKey = treeContainerKey(input.to);
+  const placed = placeEntry(input.targetEntries, input.entry, input.position);
   const target = withUndrawnEntries(
     input.tree.treeOrder[targetKey] ?? [],
-    placeEntry(input.targetEntries, input.entry, input.position),
+    input.pinnedAmong === null
+      ? placed
+      : withPinnedAmongThreads({
+          container: targetKey,
+          entries: placed,
+          pinned: input.pinnedAmong,
+          spots: input.tree.treeSpots,
+        }),
   );
   return target.length <= SIDEBAR_ORDER_LIMIT ? { [targetKey]: target } : {};
 }
@@ -232,6 +255,7 @@ export function newFolderPatch(input: {
   folder: TreeFolder;
   siblingEntries: readonly string[];
   editId: string;
+  pinnedAmong?: ReadonlySet<string> | null;
 }): TreePatch | null {
   const { tree, folder } = input;
   if (!isFolderName(folder.name)) return null;
@@ -244,6 +268,7 @@ export function newFolderPatch(input: {
     to: folder.parentId,
     targetEntries: input.siblingEntries,
     position: "first",
+    pinnedAmong: input.pinnedAmong ?? null,
   });
   return { editId: input.editId, treeFolders: { [folder.id]: folder }, treeOrder };
 }
@@ -299,6 +324,7 @@ export function moveFolderPatch(input: {
   targetEntries: readonly string[];
   position?: EntryPosition;
   editId: string;
+  pinnedAmong?: ReadonlySet<string> | null;
 }): TreePatch | null {
   const { tree, folderId, targetFolderId } = input;
   const parents = drawnFolderParents(tree);
@@ -320,6 +346,7 @@ export function moveFolderPatch(input: {
     to: targetFolderId,
     targetEntries: input.targetEntries,
     position: input.position,
+    pinnedAmong: input.pinnedAmong ?? null,
   });
   if (folder.parentId === targetFolderId) return { treeOrder };
   // The parent alone, so a move that arrives late never undoes a newer rename.
@@ -370,8 +397,11 @@ function movedSpots(input: {
     const waits = pinned.has(entry) && stored?.container === container;
     return stored && !waits ? { treeSpots: { [entry]: null } } : {};
   }
+  const before = drawn.filter((existing) => !pinned.has(existing));
   const entries = placeEntry(drawn, entry, position).filter((existing) => !pinned.has(existing));
-  return { treeSpots: spotsAfterDrop({ container, entry, entries, at, spots: tree.treeSpots }) };
+  return {
+    treeSpots: spotsAfterDrop({ container, entry, before, entries, at, spots: tree.treeSpots }),
+  };
 }
 
 export function moveThreadPatch(input: {
@@ -414,6 +444,7 @@ export function moveThreadPatch(input: {
     to: targetFolderId,
     targetEntries: drawn,
     position: sorts && input.sortsAroundSpots ? besideThread(joined) : place,
+    pinnedAmong: input.sortsAroundSpots ? pinned : null,
   });
   // A list at the protocol's limit takes no new entry, and a spot is nothing without its entry.
   const listed = Object.keys(treeOrder).length > 0;
@@ -494,17 +525,47 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
     if (patch) ports.commit(patch);
     return patch !== null;
   }
-  /** Commits a folder edit that lands in `target`, saving the order drawn there first. */
-  function commitInto(target: string | null, plan: () => TreePatch | null): boolean {
+  function pinnedAmong(): ReadonlySet<string> | null {
+    return ports.sortsAroundSpots() ? ports.pinned() : null;
+  }
+  /** What a folder edit does to the spots in the containers it changes, as each is drawn after it. */
+  function editedSpots(
+    folderId: string,
+    after: readonly { parentId: string | null; entries: readonly string[] }[],
+  ): TreePatch | null {
+    if (!ports.keepsSpots()) return null;
+    const { treeSpots } = ports.tree();
+    const pinned = ports.pinned();
+    const changed = after.map(({ parentId, entries }) =>
+      spotsAfterFolderEdit({
+        container: treeContainerKey(parentId),
+        folderId,
+        entries: entries.filter((entry) => !pinned.has(entry)),
+        spots: treeSpots,
+      }),
+    );
+    const spots: Record<string, ThreadSpot> = Object.assign({}, ...changed);
+    return Object.keys(spots).length > 0 ? { treeSpots: spots } : null;
+  }
+  /**
+   * Commits a folder edit that lands in `target`: the order drawn there first, which a structural
+   * edit needs saved, then the edit, then the spots it changes, which it cannot carry itself.
+   */
+  function commitInto(
+    target: string | null,
+    plan: () => TreePatch | null,
+    spots: TreePatch | null,
+  ): boolean {
     const patch = plan();
-    const structural = patch !== null && patch.editId !== undefined;
-    const drawn =
-      structural && ports.sortsAroundSpots()
-        ? drawnOrderPatch(ports.tree(), target, ports.entries(target))
-        : null;
-    if (drawn === null) return commit(patch);
-    ports.commit(drawn);
-    return commit(plan());
+    if (patch === null) return false;
+    if (patch.editId === undefined) return commit({ ...patch, ...spots });
+    const drawn = ports.sortsAroundSpots()
+      ? drawnOrderPatch(ports.tree(), target, ports.entries(target), ports.pinned())
+      : null;
+    if (drawn !== null) ports.commit(drawn);
+    const done = commit(drawn === null ? patch : plan());
+    if (done) commit(spots);
+    return done;
   }
   return {
     newFolder({ parentId, name }) {
@@ -512,33 +573,62 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       const folder = { id: ports.newId(), name: name.trim(), parentId, createdAt: ports.now() };
       const editId = ports.newId();
       const siblingEntries = ports.entries(parentId);
-      const made = commitInto(parentId, () =>
-        newFolderPatch({ tree: ports.tree(), folder, siblingEntries, editId }),
+      const entry = treeFolderEntry(folder.id);
+      const made = commitInto(
+        parentId,
+        () =>
+          newFolderPatch({
+            tree: ports.tree(),
+            folder,
+            siblingEntries,
+            editId,
+            pinnedAmong: pinnedAmong(),
+          }),
+        editedSpots(folder.id, [{ parentId, entries: placeEntry(siblingEntries, entry) }]),
       );
       return made ? folder.id : null;
     },
     renameFolder: (folderId, name) => commit(renameFolderPatch(ports.tree(), folderId, name)),
-    removeFolder: (folderId) =>
-      commit(
-        removeFolderPatch({
-          tree: ports.tree(),
-          folderId,
-          drawnEntries: ports.entries(folderId),
-          editId: ports.newId(),
-        }),
-      ),
+    removeFolder(folderId) {
+      const tree = ports.tree();
+      const drawnEntries = ports.entries(folderId);
+      const patch = removeFolderPatch({ tree, folderId, drawnEntries, editId: ports.newId() });
+      if (patch === null) return false;
+      const parentId = drawnFolderParents(tree).get(folderId) ?? null;
+      const entry = treeFolderEntry(folderId);
+      const entries = ports
+        .entries(parentId)
+        .flatMap((sibling) => (sibling === entry ? drawnEntries : [sibling]));
+      const spots = editedSpots(folderId, [{ parentId, entries }]);
+      ports.commit(patch);
+      commit(spots);
+      return true;
+    },
     moveFolder({ folderId, targetFolderId, position }) {
       const editId = ports.newId();
       const targetEntries = ports.entries(targetFolderId);
-      return commitInto(targetFolderId, () =>
-        moveFolderPatch({
-          tree: ports.tree(),
-          folderId,
-          targetFolderId,
-          targetEntries,
-          position,
-          editId,
-        }),
+      const entry = treeFolderEntry(folderId);
+      const parentId = drawnFolderParents(ports.tree()).get(folderId) ?? null;
+      const after = [
+        { parentId: targetFolderId, entries: placeEntry(targetEntries, entry, position) },
+      ];
+      if (parentId !== targetFolderId) {
+        const left = ports.entries(parentId).filter((sibling) => sibling !== entry);
+        after.push({ parentId, entries: left });
+      }
+      return commitInto(
+        targetFolderId,
+        () =>
+          moveFolderPatch({
+            tree: ports.tree(),
+            folderId,
+            targetFolderId,
+            targetEntries,
+            position,
+            editId,
+            pinnedAmong: pinnedAmong(),
+          }),
+        editedSpots(folderId, after),
       );
     },
     moveThread({ thread, targetFolderId, position, spot, sorts, chosen }) {

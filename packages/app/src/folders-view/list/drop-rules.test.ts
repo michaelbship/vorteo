@@ -244,10 +244,20 @@ describe("what a drop in the folder sidebar does", () => {
       expected: { kind: "refused", words: MOVE_TARGET_GONE },
     },
     {
-      name: "D10 the last row dropped into its own folder, where it already is, sends nothing",
+      name: "D10 the last row dropped on its own folder sorts there, though it already is the last",
       dragged: threadKey("quote"),
       placement: into(folderKey("cabinets")),
-      expected: null,
+      expected: {
+        kind: "thread",
+        moves: [
+          {
+            thread: { serverId: "host", threadId: "quote" },
+            targetFolderId: "cabinets",
+            position: { before: null },
+            sorts: true,
+          },
+        ],
+      },
     },
     {
       name: "D11 while a folder is focused, a drop at the list's top lands in that folder",

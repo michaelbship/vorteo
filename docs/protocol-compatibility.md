@@ -777,7 +777,14 @@ folder and the next, pinned threads aside.
 - A spot goes with its entry. The Host drops one whose `container` no longer lists the thread. A
   client that does not know the field rewrites `treeOrder` and leaves the spots of the threads it
   kept there.
-- When `below` is no longer the folder above the entry, the saved order says where it stands.
+- The spot says where its thread stands, not the saved order: the two can differ after a folder
+  edit from a client that knows no spots. Only when the `below` folder has left the container does
+  the saved order say where the thread stands.
+- A folder made, moved or removed changes which folder some placed threads stand below. The client
+  that makes the edit also saves their spots, as drawn after it. A structural patch cannot carry
+  spots, so they follow in a patch of their own.
+- A client that knows no spots can drag a placed thread within its folder. It sees that move, while
+  a client that knows spots keeps showing the old spot.
 
 Names (`treeFolderEdits[id].name`), pins, folds, places, starting places and arrangements are not
 structural. They merge by key, names field by field.

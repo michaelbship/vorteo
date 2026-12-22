@@ -256,7 +256,56 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
       [(it) => it.drag("a", "kitchen"), "b c a kitchen deck"],
       [(it) => it.dragFolder("deck", "c"), "b deck c a kitchen"],
       [(it) => it.add("d", 50), "d b deck c a kitchen"],
-      [(it) => it.dragFolder("deck", null, "other"), "d b a c kitchen"],
+      [(it) => it.dragFolder("deck", null, "other"), "d b c a kitchen"],
+    ],
+  },
+  {
+    name: "a thread let go just below a placed one lands there, from above too",
+    steps: [
+      [(it) => it.drag("c", "b"), "a c b kitchen deck"],
+      [(it) => it.drag("a", "b"), "c a b kitchen deck"],
+      [(it) => it.add("d", 50), "c a d b kitchen deck"],
+    ],
+  },
+  {
+    name: "a thread let go below a placed one moves up only what stood lower because of it",
+    steps: [
+      [(it) => (it.add("d", 5), it.add("e", 1)), "a b c d e kitchen deck"],
+      [(it) => it.drag("e", "c"), "a b e c d kitchen deck"],
+      [(it) => it.drag("b", "c"), "a e b c d kitchen deck"],
+    ],
+  },
+  {
+    name: "a placed thread keeps its number after a folder is made above it",
+    steps: [
+      [(it) => (it.add("d", 5), it.add("e", 1)), "a b c d e kitchen deck"],
+      [(it) => it.drag("e", "c"), "a b e c d kitchen deck"],
+      [
+        (it) => it.actions.newFolder({ parentId: JOBS, name: "New" }),
+        "id-1 a b e c d kitchen deck",
+      ],
+      [(it) => it.remove("a"), "id-1 b c e d kitchen deck"],
+      [(it) => it.actions.removeFolder("id-1"), "b c e d kitchen deck"],
+      [(it) => it.add("a", 30), "a b e c d kitchen deck"],
+    ],
+  },
+  {
+    name: "a placed thread keeps its number after a folder is dragged across it",
+    steps: [
+      [(it) => (it.add("d", 5), it.drag("d", "b")), "a d b c kitchen deck"],
+      [(it) => it.dragFolder("deck", "a"), "deck a d b c kitchen"],
+      [(it) => it.remove("a"), "deck b d c kitchen"],
+      [(it) => it.dragFolder("deck", "d"), "b deck d c kitchen"],
+      [(it) => it.add("e", 1), "b c deck d e kitchen"],
+    ],
+  },
+  {
+    name: "a pinned thread is saved among the threads, so unpinning it sends none above a folder",
+    steps: [
+      [(it) => (it.add("d", 5), it.dragFolder("deck", "a")), "deck a b c d kitchen"],
+      [(it) => it.pinned.add("c"), "c deck a b d kitchen"],
+      [(it) => it.drag("d", "a"), "c deck d a b kitchen"],
+      [(it) => it.pinned.delete("c"), "deck d a b c kitchen"],
     ],
   },
   {

@@ -34,22 +34,9 @@ function runsOf(entries: readonly string[]): Run[] {
   return runs;
 }
 
-/**
- * A placed thread's position in the run it stands in, or undefined for a thread that sorts. A
- * folder put in, moved or taken away changes the runs without touching the spots; the saved order
- * then still says where the thread stands.
- */
-function spotIn(input: {
-  spots: Spots;
-  container: string;
-  run: Run;
-  index: number;
-}): number | undefined {
-  const { spots, container, run, index } = input;
-  const entry = run.threads[index]!;
+function spotOf(spots: Spots, container: string, entry: string): ThreadSpot | undefined {
   const spot = Object.hasOwn(spots, entry) ? spots[entry] : undefined;
-  if (spot?.container !== container) return undefined;
-  return spot.below === run.below ? spot.at : index;
+  return spot?.container === container ? spot : undefined;
 }
 
 interface Placed {
@@ -85,7 +72,8 @@ function aroundSpots(placed: readonly Placed[], loose: readonly string[]): strin
 /**
  * One container's unpinned entries with its threads sorted around their spots. The saved order
  * says only where the folders stand, and how many threads sort in each run. A thread it does not
- * mention joins the first run whose threads sort, or the top.
+ * mention joins the first run whose threads sort, or the top. When the folder a placed thread
+ * stood below is gone, as after an edit that knows no spots, its saved place counts instead.
  */
 export function sortAroundSpots(input: {
   container: string;
@@ -96,17 +84,22 @@ export function sortAroundSpots(input: {
   spots: Spots;
 }): string[] {
   const { container, threads, spots } = input;
+  const saved = runsOf(input.arranged);
+  const runs = saved.map((run) => ({ below: run.below, placed: [] as Placed[], room: 0 }));
+  const runBelow = new Map(runs.map((run) => [run.below, run]));
   const settled = new Set<string>();
-  const runs = runsOf(input.arranged).map((run) => {
-    const placed: Placed[] = [];
-    for (const [index, entry] of run.threads.entries()) {
-      const at = spotIn({ spots, container, run, index });
-      if (at === undefined) continue;
-      placed.push({ entry, at });
+  for (const [index, run] of runs.entries()) {
+    for (const [position, entry] of saved[index]!.threads.entries()) {
+      const spot = spotOf(spots, container, entry);
+      if (!spot) {
+        run.room += 1;
+        continue;
+      }
+      const own = runBelow.get(spot.below);
+      (own ?? run).placed.push({ entry, at: own ? spot.at : position });
       settled.add(entry);
     }
-    return { below: run.below, placed, room: run.threads.length - placed.length };
-  });
+  }
   const loose = threads.filter((entry) => !settled.has(entry));
   const joined = runs.find((run) => run.room > 0) ?? runs[0]!;
   joined.room += loose.length - runs.reduce((total, run) => total + run.room, 0);
@@ -122,13 +115,15 @@ export function sortAroundSpots(input: {
 }
 
 /**
- * The spots a dropped thread changes: its own, and those of placed threads it lands on, each
- * pushed down by one. Every other placed thread keeps its spot.
+ * The spots a dropped thread changes: its own, and those of the placed threads it lands on or just
+ * below. Those it lands on are pushed down by one. Those right above it that stood one lower only
+ * because it was above them move up by one. Every other placed thread keeps its spot.
  */
 export function spotsAfterDrop(input: {
   container: string;
   entry: string;
-  /** The container's unpinned entries as drawn, with the dropped thread where it landed. */
+  /** The container's unpinned entries as drawn before the drop, and with the thread dropped. */
+  before: readonly string[];
   entries: readonly string[];
   /** The position to give the dropped thread, when it is not simply where it landed. */
   at: number | undefined;
@@ -137,22 +132,91 @@ export function spotsAfterDrop(input: {
   const { container, entry, spots } = input;
   const run = runsOf(input.entries).find((candidate) => candidate.threads.includes(entry));
   if (!run) return {};
-  const landed = run.threads.indexOf(entry);
+  const { below, threads } = run;
+  const drawnBefore = runsOf(input.before).find((candidate) => candidate.below === below)?.threads;
   const changed: Record<string, ThreadSpot> = {};
+  function placedAt(index: number): number | undefined {
+    const spot = spotOf(spots, container, threads[index]!);
+    return spot && (spot.below === below ? spot.at : index);
+  }
+  const landed = threads.indexOf(entry);
+  for (let index = landed - 1; index >= 0; index -= 1) {
+    // A thread that a short list draws above its number was not held down by the dropped one.
+    const wasOneLower =
+      placedAt(index) === index + 1 && drawnBefore?.[index + 1] === threads[index];
+    if (!wasOneLower) break;
+    changed[threads[index]!] = { container, below, at: index };
+  }
   let taken = -1;
   for (let index = 0; index < landed; index += 1) {
-    taken = Math.max(taken, spotIn({ spots, container, run, index }) ?? -1);
+    taken = Math.max(taken, changed[threads[index]!]?.at ?? placedAt(index) ?? -1);
   }
   taken = Math.max(input.at ?? landed, taken + 1);
-  changed[entry] = { container, below: run.below, at: taken };
-  for (let index = landed + 1; index < run.threads.length; index += 1) {
-    const at = spotIn({ spots, container, run, index });
+  changed[entry] = { container, below, at: taken };
+  for (let index = landed + 1; index < threads.length; index += 1) {
+    const at = placedAt(index);
     if (at === undefined) continue;
     if (at > taken) break;
     taken += 1;
-    changed[run.threads[index]!] = { container, below: run.below, at: taken };
+    changed[threads[index]!] = { container, below, at: taken };
   }
   return changed;
+}
+
+/**
+ * The spots to save after a folder came into a container, moved in it or left it: a thread whose
+ * run changed with that keeps the place it is drawn at now, counted in its new run.
+ */
+export function spotsAfterFolderEdit(input: {
+  container: string;
+  /** The folder made, moved or taken away. */
+  folderId: string;
+  /** The container's unpinned entries as they are drawn after the edit. */
+  entries: readonly string[];
+  spots: Spots;
+}): Record<string, ThreadSpot> {
+  const { container, folderId, spots } = input;
+  const changed: Record<string, ThreadSpot> = {};
+  for (const { below, threads } of runsOf(input.entries)) {
+    for (const [at, entry] of threads.entries()) {
+      const spot = spotOf(spots, container, entry);
+      if (spot && (spot.below !== below || below === folderId))
+        changed[entry] = { container, below, at };
+    }
+  }
+  return changed;
+}
+
+/**
+ * A container's entries as they are saved. Pinned threads are drawn first whatever is saved, so
+ * they are saved beside the threads that sort, in their own order: at the front, one that is
+ * unpinned later would leave room for a thread above the container's first folder.
+ */
+export function withPinnedAmongThreads(input: {
+  container: string;
+  entries: readonly string[];
+  pinned: ReadonlySet<string>;
+  spots: Spots;
+}): string[] {
+  const { container, entries, pinned, spots } = input;
+  const afterPinnedFolders = entries.findLastIndex(
+    (entry) => pinned.has(entry) && parseTreeFolderEntry(entry) !== null,
+  );
+  const moving = new Set(
+    entries.filter(
+      (entry, index) =>
+        index > afterPinnedFolders && pinned.has(entry) && parseTreeFolderEntry(entry) === null,
+    ),
+  );
+  const rest = entries.filter((entry) => !moving.has(entry));
+  const first = firstSortedThread({
+    container,
+    entries: rest.filter((entry) => !pinned.has(entry)),
+    spots,
+  });
+  if (moving.size === 0 || first === undefined) return [...entries];
+  const index = rest.indexOf(first);
+  return [...rest.slice(0, index), ...moving, ...rest.slice(index)];
 }
 
 /** The first unpinned thread that sorts, which another one joins; undefined when none does. */
@@ -162,8 +226,7 @@ export function firstSortedThread(input: {
   spots: Spots;
 }): string | undefined {
   return input.entries.find(
-    (entry) =>
-      parseTreeFolderEntry(entry) === null && input.spots[entry]?.container !== input.container,
+    (entry) => parseTreeFolderEntry(entry) === null && !spotOf(input.spots, input.container, entry),
   );
 }
 
