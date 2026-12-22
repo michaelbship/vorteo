@@ -350,6 +350,7 @@ test("offers a saved model change on a thread that already uses the same profile
 import {
   acknowledgedReleaseModelIds,
   defaultSelectedProfileIds,
+  formatReleaseNoticeTitle,
   isSuccessor,
   modelReleaseNotesUrl,
   newModelIds,
@@ -379,6 +380,20 @@ test("detects releases without crossing model families or announcing old models 
   expect(
     newModelIds(undefined, ["claude-opus-5-5", "claude-opus-5-6"], ["claude-opus-5-5"]),
   ).toEqual(["claude-opus-5-6"]);
+
+  // Sidebar release banner names up to 2 models explicitly before collapsing with +N.
+  expect(formatReleaseNoticeTitle([])).toBe("");
+  expect(formatReleaseNoticeTitle([{ label: "Opus 5.6" }])).toBe("Opus 5.6");
+  expect(formatReleaseNoticeTitle([{ label: "Opus 5.6" }, { label: "Sonnet 5.6" }])).toBe(
+    "Opus 5.6 & Sonnet 5.6",
+  );
+  expect(
+    formatReleaseNoticeTitle([
+      { label: "Opus 5.6" },
+      { label: "Sonnet 5.6" },
+      { label: "Haiku 5.6" },
+    ]),
+  ).toBe("Opus 5.6, Sonnet 5.6 +1");
 
   // Applying a release acknowledges its context-window siblings while keeping unrelated new models.
   expect(
