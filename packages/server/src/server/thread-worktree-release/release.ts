@@ -12,11 +12,13 @@ import {
 } from "../workspace-archive-service.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
+import { findWorktreeLoss, type WorktreeLoss } from "./ignored-files.js";
 
 // When the last unarchived thread working inside a Vorteo-made worktree is
-// archived, and the worktree's changes are committed and pushed, archive the
-// worktree's record through the existing archive path. Every check refuses by
-// default: anything unknown, unreadable or unexpected keeps the worktree.
+// archived, the worktree's changes are committed and pushed, and no ignored
+// file would be lost, archive the worktree's record through the existing
+// archive path. Every check refuses by default: anything unknown, unreadable
+// or unexpected keeps the worktree.
 
 export type KeptReason =
   | "feature-off"
@@ -29,6 +31,7 @@ export type KeptReason =
   | "git-unreadable"
   | "dirty"
   | "not-pushed"
+  | "ignored-files"
   | "archive-failed"
   | "check-failed"
   | "no-lock"
@@ -49,6 +52,7 @@ export interface ReleaseDependencies {
   isPaseoOwnedWorktreeCwd: typeof isPaseoOwnedWorktreeCwd;
   killTerminalsForWorkspace: typeof killTerminalsForWorkspace;
   realpath: (path: string) => Promise<string>;
+  findWorktreeLoss: typeof findWorktreeLoss;
 }
 
 const defaultDependencies: ReleaseDependencies = {
@@ -56,6 +60,7 @@ const defaultDependencies: ReleaseDependencies = {
   isPaseoOwnedWorktreeCwd,
   killTerminalsForWorkspace,
   realpath: (path) => realpath(path),
+  findWorktreeLoss,
 };
 
 const REQUEST_ID = "last-thread-archived";
@@ -325,8 +330,18 @@ async function checkAndRelease(input: {
   if (snapshot.git.aheadOfOrigin !== 0) {
     return kept("not-pushed", context);
   }
+  const loss = await findLoss({
+    worktree: worktree.cwd,
+    mainCheckout: snapshot.git.mainRepoRoot,
+    deps,
+    context,
+  });
+  if (loss) {
+    return kept(loss, context);
+  }
 
-  // A thread may have started, or the rule been turned off, while git was read.
+  // A thread may have started, or the rule been turned off, while git and the files
+  // were read.
   if ((await threadsInside(options, worktree, deps.realpath)).length > 0) {
     return kept("thread-inside", context);
   }
@@ -335,6 +350,26 @@ async function checkAndRelease(input: {
   }
 
   return archiveWorktree({ workspace, worktree, options, log, deps });
+}
+
+// Whatever cannot be listed, read or compared counts as lost. The error may name a file, so it
+// stays at debug level.
+async function findLoss(input: {
+  worktree: string;
+  mainCheckout: string | null;
+  deps: ReleaseDependencies;
+  context: { workspaceId: string; log: Logger };
+}): Promise<WorktreeLoss | null> {
+  const { worktree, mainCheckout, deps, context } = input;
+  try {
+    return await deps.findWorktreeLoss({ worktree, mainCheckout });
+  } catch (error) {
+    context.log.debug(
+      { err: error, workspaceId: context.workspaceId },
+      "Ignored files could not be checked",
+    );
+    return "ignored-files";
+  }
 }
 
 async function archiveWorktree(input: {

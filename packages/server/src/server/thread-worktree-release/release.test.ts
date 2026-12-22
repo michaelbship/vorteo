@@ -1,5 +1,18 @@
+import { execFileSync } from "node:child_process";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { Logger } from "pino";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
 import type {
@@ -8,6 +21,7 @@ import type {
   ArchiveResult,
 } from "../workspace-archive-service.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import { findWorktreeLoss } from "./ignored-files.js";
 import {
   releaseWorktreeIfUnused,
   worksInside,
@@ -93,6 +107,7 @@ interface HarnessInput {
   getSnapshot?: () => Promise<WorkspaceGitRuntimeSnapshot | null>;
   ownershipAllowed?: boolean;
   realpath?: (path: string) => Promise<string>;
+  findWorktreeLoss?: ReleaseDependencies["findWorktreeLoss"];
   archiveByScope?: () => Promise<ArchiveResult>;
   list?: () => Promise<StoredAgentRecord[]>;
   liveAgents?: Array<{ id: string; cwd: string; workspaceId?: string; internal: boolean }>;
@@ -171,6 +186,7 @@ function createHarness(input: HarnessInput = {}) {
     killTerminalsForWorkspace:
       vi.fn() as unknown as ReleaseDependencies["killTerminalsForWorkspace"],
     realpath: vi.fn(input.realpath ?? (async (path: string) => path)),
+    findWorktreeLoss: input.findWorktreeLoss ?? (async () => null),
   };
   const log = createLogger();
   return {
@@ -554,5 +570,184 @@ describe("releaseWorktreeIfUnused", () => {
     const outcome = await run(harness);
     expect(harness.archiveByScope).not.toHaveBeenCalled();
     expect(outcome).toEqual({ kind: "kept", reason: "check-failed" });
+  });
+});
+
+describe("ignored files", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  function git(cwd: string, ...args: string[]): void {
+    execFileSync("git", args, { cwd, stdio: "pipe" });
+  }
+
+  function commit(cwd: string): void {
+    const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    git(cwd, ...identity, "-c", "commit.gpgsign=false", "commit", "-m", "change");
+  }
+
+  async function commitNestedRepository(worktree: string): Promise<void> {
+    const tool = join(worktree, "tool");
+    await write(tool, "main.txt", "tool");
+    git(tool, "init", "-b", "main");
+    git(tool, "add", ".");
+    commit(tool);
+    git(worktree, "add", "tool");
+    commit(worktree);
+  }
+
+  async function createRepository(): Promise<{ main: string; worktree: string }> {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "worktree-release-")));
+    tempDirs.push(root);
+    const main = join(root, "main");
+    const worktree = join(root, "worktree");
+    await mkdir(main);
+    git(main, "init", "-b", "main");
+    await write(main, ".gitignore", ".env\nnode_modules\ndist\nnotes\n*.local\n");
+    await write(main, "build/tracked.txt", "tracked");
+    git(main, "add", ".");
+    commit(main);
+    git(main, "worktree", "add", "-b", "feature", worktree);
+    return { main, worktree };
+  }
+
+  async function write(root: string, path: string, content: string): Promise<void> {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+
+  async function release(repository: { main: string; worktree: string }) {
+    const harness = createHarness({
+      workspaces: [
+        createWorkspace({
+          cwd: repository.worktree,
+          worktreeRoot: repository.worktree,
+          mainRepoRoot: repository.main,
+        }),
+      ],
+      getSnapshot: async () => createSnapshot({ mainRepoRoot: repository.main }),
+      findWorktreeLoss,
+    });
+    const outcome = await run(harness);
+    expect(harness.teardown.done).toBe(outcome.kind === "released");
+    return outcome;
+  }
+
+  const KEPT: ReleaseOutcome = { kind: "kept", reason: "ignored-files" };
+  const RELEASED: ReleaseOutcome = { kind: "released" };
+
+  interface IgnoredFilesCase {
+    name: string;
+    arrange: (repository: { main: string; worktree: string }) => Promise<void>;
+    expected: ReleaseOutcome;
+  }
+
+  const cases: IgnoredFilesCase[] = [
+    {
+      name: "an .env only in the worktree keeps it",
+      arrange: ({ worktree }) => write(worktree, ".env", "A=1"),
+      expected: KEPT,
+    },
+    {
+      name: "an .env with the same bytes in the main checkout lets it go",
+      arrange: async ({ main, worktree }) => {
+        await write(main, ".env", "A=1");
+        await write(worktree, ".env", "A=1");
+      },
+      expected: RELEASED,
+    },
+    {
+      name: "an .env that differs from the main checkout's keeps it",
+      arrange: async ({ main, worktree }) => {
+        await write(main, ".env", "A=1");
+        await write(worktree, ".env", "A=2");
+      },
+      expected: KEPT,
+    },
+    {
+      name: "generated directories alone let it go",
+      arrange: async ({ worktree }) => {
+        await write(worktree, "node_modules/pkg/index.js", "code");
+        await write(worktree, "packages/app/dist/index.js", "code");
+      },
+      expected: RELEASED,
+    },
+    {
+      name: "an ignored file beside tracked files in a directory with a generated name keeps it",
+      arrange: ({ worktree }) => write(worktree, "build/signing.local", "key"),
+      expected: KEPT,
+    },
+    {
+      name: "a file deep in an ignored directory keeps it",
+      arrange: async ({ worktree }) => {
+        await write(worktree, "notes/node_modules/pkg/index.js", "code");
+        await write(worktree, "notes/2026/plan.md", "plan");
+      },
+      expected: KEPT,
+    },
+    {
+      name: "an ignored link lets it go",
+      arrange: async ({ main, worktree }) => {
+        await write(main, "../shared.env", "A=1");
+        await symlink(join(main, "../shared.env"), join(worktree, ".env"));
+      },
+      expected: RELEASED,
+    },
+    {
+      name: "a main checkout whose .env is a link to the worktree's keeps it",
+      arrange: async ({ main, worktree }) => {
+        await write(worktree, ".env", "A=1");
+        await symlink(join(worktree, ".env"), join(main, ".env"));
+      },
+      expected: KEPT,
+    },
+    {
+      name: "a nested repository committed as a link keeps it",
+      arrange: ({ worktree }) => commitNestedRepository(worktree),
+      expected: KEPT,
+    },
+    {
+      name: "a submodule that was never filled lets it go",
+      arrange: async ({ worktree }) => {
+        await commitNestedRepository(worktree);
+        await rm(join(worktree, "tool"), { recursive: true });
+        await mkdir(join(worktree, "tool"));
+      },
+      expected: RELEASED,
+    },
+    {
+      name: "more ignored bytes than are compared keep it",
+      arrange: async ({ main, worktree }) => {
+        for (const root of [main, worktree]) {
+          await write(root, "database.local", "");
+          await truncate(join(root, "database.local"), 33 * 1024 * 1024);
+        }
+      },
+      expected: KEPT,
+    },
+  ];
+
+  test.each(cases)("$name", async ({ arrange, expected }) => {
+    const repository = await createRepository();
+    await arrange(repository);
+    expect(await release(repository)).toEqual(expected);
+  });
+
+  // Root reads every directory, so the case cannot be made there.
+  test.skipIf(process.getuid?.() === 0)("an unreadable ignored directory keeps it", async () => {
+    const repository = await createRepository();
+    const notes = join(repository.worktree, "notes");
+    await write(repository.worktree, "notes/plan.md", "plan");
+    await chmod(notes, 0o000);
+    try {
+      expect(await release(repository)).toEqual(KEPT);
+    } finally {
+      await chmod(notes, 0o700);
+    }
   });
 });
