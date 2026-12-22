@@ -1035,9 +1035,13 @@ test("restoreSession collapses owner-access, session, and connections into one b
 
 test("restoreSession handles unauthenticated bootstrap 401 cleanly and reads owner-access metadata", async () => {
   const fetchSpy = vi.fn(
-    async () =>
+    async (_input: RequestInfo | URL) =>
       new Response(
-        JSON.stringify({ sessions: true, passwordFile: "/installation/owner-password" }),
+        JSON.stringify({
+          sessions: true,
+          passwordFile: "/installation/owner-password",
+          liveDevMode: "live",
+        }),
       ),
   );
   vi.stubGlobal("fetch", fetchSpy);
@@ -1054,8 +1058,10 @@ test("restoreSession handles unauthenticated bootstrap 401 cleanly and reads own
     expect(await client.restoreSession()).toBe(false);
     expect(routes).toEqual(["bootstrap"]);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe("/api/installation/owner-access?liveDevFallback=1");
     expect(client.sessionsSupported).toBe(true);
     expect(client.passwordFile).toBe("/installation/owner-password");
+    expect(client.liveDevFallbackMode).toBe("live");
   } finally {
     vi.unstubAllGlobals();
   }
