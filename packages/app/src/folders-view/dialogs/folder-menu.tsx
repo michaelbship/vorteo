@@ -1,9 +1,10 @@
 import { router } from "expo-router";
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
 import { MoreVertical } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { useProjectMenuTarget } from "@/components/sidebar-workspace-list";
+import { WorkspaceMenuItems } from "@/components/sidebar/sidebar-workspace-menu";
 import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import {
@@ -11,15 +12,23 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import type { FolderTreeFolderNode, FolderViewThread } from "@/folders-view/model/rows";
-import type { SidebarProjectEntry } from "@/hooks/sidebar-workspaces-view-model";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
 import type { Theme } from "@/styles/theme";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
+import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { buildProjectSettingsRoute } from "@/utils/host-routes";
+import { useWorkspaceLabelMenuPages } from "@/workspace-labels/picker";
+import { useWorkspaceMenuActions } from "@/workspace/use-workspace-menu-actions";
+import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
 import { folderMenuItems, guardFolderRemoval, type FolderMenuItemId } from "./folder-menu-model";
 import {
   CLEAR_PREFERRED_PLACE_LABEL,
@@ -45,6 +54,8 @@ interface FolderMenuProps {
   onFailed?: (item: FolderMenuItemId) => void;
   /** Where the Project's settings open; only a Project's own folder has one. */
   settingsTarget?: { serverId: string; projectId: string } | null;
+  /** The Space this folder stands for, while the sidebar lists it: its own actions join the menu. */
+  space?: SidebarWorkspaceEntry;
 }
 
 /** A Project's own folder: its menu also opens the project settings, as today's project row does. */
@@ -56,14 +67,84 @@ export function ProjectFolderMenu({
   return <FolderMenu {...props} settingsTarget={settingsTarget} />;
 }
 
-export function FolderMenu({
+/** A folder's menu; a Space's folder also offers that Space's own actions, as its row does. */
+export function FolderMenu({ space, ...props }: FolderMenuProps) {
+  return space ? <SpaceFolderMenu {...props} space={space} /> : <FolderMenuView {...props} />;
+}
+
+const NO_PIN = () => {};
+
+/** Today's Space row actions, with the same conditions, minus what the folder already offers. */
+function SpaceFolderMenu({
+  space,
+  ...props
+}: FolderMenuViewProps & { space: SidebarWorkspaceEntry }) {
+  const { t } = useTranslation();
+  const selection = useActiveWorkspaceSelection();
+  const selected =
+    selection?.serverId === space.serverId && selection.workspaceId === space.workspaceId;
+  const actions = useWorkspaceMenuActions({
+    workspace: space,
+    selected,
+    canPin: false,
+    onToggleWorkspacePin: NO_PIN,
+  });
+  const session = useWorkspaceSessionMenu(space.serverId, space.workspaceId);
+  const labelTarget = useMemo(
+    () => ({
+      serverId: space.serverId,
+      workspaceId: space.workspaceId,
+      labels: space.labels ?? [],
+    }),
+    [space.labels, space.serverId, space.workspaceId],
+  );
+  const pages = useWorkspaceLabelMenuPages(labelTarget);
+  return (
+    <>
+      {session.sheet}
+      <FolderMenuView {...props} pages={pages}>
+        <WorkspaceMenuItems
+          surface="dropdown"
+          spaceActionsOnly
+          testIDPrefix={`folder-sidebar-menu-${props.node.folder.id}`}
+          workspaceKey={space.workspaceKey}
+          serverId={space.serverId}
+          workspaceId={space.workspaceId}
+          workspaceLabels={space.labels}
+          onCopyPath={actions.handleCopyPath}
+          onCopyBranchName={space.projectKind === "git" ? actions.handleCopyBranchName : undefined}
+          onMarkAsRead={actions.hasClearableAttention ? actions.handleMarkAsRead : undefined}
+          onMarkAsUnread={actions.canMarkUnread ? actions.handleMarkAsUnread : undefined}
+          onImportSession={session.onImportSession}
+          importSessionDisabled={session.importSessionDisabled}
+          onArchive={actions.handleArchive}
+          archiveLabel={t("sidebar.workspace.actions.archive")}
+          archiveStatus={actions.isArchiving ? "pending" : "idle"}
+          archivePendingLabel={t("sidebar.workspace.actions.archiving")}
+          // The folder sidebar has no handler for the archive shortcut, so none is shown.
+          archiveShortcutKeys={null}
+        />
+      </FolderMenuView>
+    </>
+  );
+}
+
+interface FolderMenuViewProps extends Omit<FolderMenuProps, "space"> {
+  /** The Space's own actions, drawn before Delete folder. */
+  children?: ReactNode;
+  pages?: readonly MenuPageDefinition[];
+}
+
+function FolderMenuView({
   node,
   hasPlace,
   actions,
   onRequest,
   onFailed,
   settingsTarget = null,
-}: FolderMenuProps) {
+  children,
+  pages,
+}: FolderMenuViewProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const actionSize = useSidebarActionSize();
@@ -150,21 +231,31 @@ export function FolderMenu({
           <TooltipText label={menuLabel} />
         </TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" width={220} sheetTitle={menuLabel}>
+      <DropdownMenuContent
+        align="end"
+        width={children ? 260 : 220}
+        pages={pages}
+        sheetTitle={menuLabel}
+      >
         {folderMenuItems({
           pinned: node.pinned,
           hasPlace,
           canFocus: focus !== null,
           projectSettings: settingsTarget !== null,
-        }).map((kind) => (
-          <FolderMenuRow
-            key={kind}
-            kind={kind}
-            select={select}
-            folderId={id}
-            label={labels[kind]}
-          />
-        ))}
+          space: children !== undefined,
+        }).map((kind) =>
+          kind === "space" ? (
+            <Fragment key={kind}>{children}</Fragment>
+          ) : (
+            <FolderMenuRow
+              key={kind}
+              kind={kind}
+              select={select}
+              folderId={id}
+              label={labels[kind]}
+            />
+          ),
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

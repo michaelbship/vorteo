@@ -6,7 +6,9 @@ import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
 import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
+import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { FolderMenu, ProjectFolderMenu } from "@/folders-view/dialogs/folder-menu";
+import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { TidyNotice } from "@/folders-view/dialogs/tidy-notice";
 import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
@@ -387,6 +389,12 @@ export function useFolderRequestControls({
     [projects],
   );
 
+  // Every Space, filtered or not: a folder is drawn whatever the filter, so its menu is too.
+  const { allWorkspaceEntriesByKey } = useSidebarModel();
+  const spaceFolders = useMemo(
+    () => spacesByFolderId(allWorkspaceEntriesByKey.values()),
+    [allWorkspaceEntriesByKey],
+  );
   const renderFolderMenu = useCallback(
     (node: FolderTreeFolderNode<FolderSidebarThread>) => {
       const menu = {
@@ -395,11 +403,12 @@ export function useFolderRequestControls({
         actions: menuActions,
         onRequest: handlers.onMenuRequest,
         onFailed,
+        space: spaceFolders.get(node.folder.id),
       };
       const project = projectOfFolder.get(node.folder.id);
       return project ? <ProjectFolderMenu {...menu} project={project} /> : <FolderMenu {...menu} />;
     },
-    [handlers, menuActions, onFailed, projectOfFolder, treeState.folderPlaces],
+    [handlers, menuActions, onFailed, projectOfFolder, spaceFolders, treeState.folderPlaces],
   );
   const renderNewButton = useCallback(
     (parentId: string | null) => <NewButton parentId={parentId} onNew={handlers.onNew} />,

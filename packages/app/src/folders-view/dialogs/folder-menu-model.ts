@@ -1,5 +1,9 @@
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
-import type { TreeFolder, TreeState } from "@/folders-view/model/tree-wire";
+import {
+  treeFolderIdForSpace,
+  type TreeFolder,
+  type TreeState,
+} from "@/folders-view/model/tree-wire";
 import type { PlaceDirectory } from "./set-place-dialog";
 
 export type FolderMenuItemId =
@@ -13,6 +17,9 @@ export type FolderMenuItemId =
   | "clear-place"
   | "remove";
 
+/** A menu entry: one of the folder's own items, or the block of its Space's own actions. */
+export type FolderMenuEntry = FolderMenuItemId | "space";
+
 interface FolderMenuInput {
   pinned: boolean;
   hasPlace: boolean;
@@ -20,15 +27,29 @@ interface FolderMenuInput {
   canFocus: boolean;
   /** The folder is a Project's own folder whose settings can open, as today's project row offers. */
   projectSettings?: boolean;
+  /** The folder is a Space's folder and the sidebar still lists that Space. */
+  space?: boolean;
 }
 
-export function folderMenuItems(input: FolderMenuInput): FolderMenuItemId[] {
-  const items: FolderMenuItemId[] = input.canFocus ? ["focus"] : [];
+export function folderMenuItems(input: FolderMenuInput): FolderMenuEntry[] {
+  const items: FolderMenuEntry[] = input.canFocus ? ["focus"] : [];
   if (input.projectSettings) items.push("project-settings");
   items.push("rename", "move", input.pinned ? "unpin" : "pin", "set-place");
   if (input.hasPlace) items.push("clear-place");
+  if (input.space) items.push("space");
   items.push("remove");
   return items;
+}
+
+/** The listed Spaces by the id of the folder the set-up makes for each. */
+export function spacesByFolderId<T extends { serverId: string; workspaceId: string }>(
+  spaces: Iterable<T>,
+): Map<string, T> {
+  const byFolder = new Map<string, T>();
+  for (const space of spaces) {
+    byFolder.set(treeFolderIdForSpace(space.serverId, space.workspaceId), space);
+  }
+  return byFolder;
 }
 
 /**

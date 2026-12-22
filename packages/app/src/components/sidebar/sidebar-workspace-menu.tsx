@@ -170,6 +170,8 @@ export interface SidebarWorkspaceMenuItemsProps extends Omit<
 > {
   onArchive?: () => void;
   testIDPrefix?: string;
+  /** Only the Space's own actions, for another menu to hold: no schedules, no Move to project. */
+  spaceActionsOnly?: boolean;
 }
 
 type MenuSurface = "context" | "dropdown";
@@ -246,6 +248,11 @@ function WorkspaceArchiveMenuItem({
   );
 }
 
+/** Move to project, unless the menu holds only the Space's own actions. */
+function offersMoveToProject(canMove: boolean, spaceActionsOnly?: boolean): boolean {
+  return canMove && !spaceActionsOnly;
+}
+
 export function WorkspaceMenuItems({
   surface,
   testIDPrefix,
@@ -270,6 +277,7 @@ export function WorkspaceMenuItems({
   isPinned,
   onTogglePin,
   openInFileManagerPath,
+  spaceActionsOnly,
 }: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
   const { t } = useTranslation();
   const { membership, canMove, renameAction, archiveAction } = useManagedWorkspaceActions({
@@ -296,7 +304,7 @@ export function WorkspaceMenuItems({
 
   return (
     <>
-      {serverId && workspaceId ? (
+      {serverId && workspaceId && !spaceActionsOnly ? (
         <WorkspaceLifecycleMenuItems serverId={serverId} workspaceId={workspaceId} />
       ) : null}
       {onCopyPath ? (
@@ -329,7 +337,7 @@ export function WorkspaceMenuItems({
           {t("sidebar.workspace.actions.rename")}
         </WorkspaceMenuItem>
       ) : null}
-      {canMove ? (
+      {offersMoveToProject(canMove, spaceActionsOnly) ? (
         <WorkspaceMenuItem
           surface={surface}
           testID={itemId("move-project")}
