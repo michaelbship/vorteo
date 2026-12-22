@@ -50,9 +50,9 @@ test("nothing is rebuilt when every build and required generated output is newer
   expect(runs).toEqual([]);
 });
 
-test("regenerating compiler input does not invalidate declarations", () => {
+test("regenerating the validators does not invalidate declarations", () => {
   const root = fixture(200);
-  const outputDir = "packages/protocol/codegen/generated";
+  const outputDir = "packages/protocol/src/generated";
   mkdirSync(path.join(root, outputDir), { recursive: true });
   touch(root, outputDir);
   expect(staleTargets(root)).toEqual([]);
