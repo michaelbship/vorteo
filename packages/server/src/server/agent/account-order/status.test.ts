@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
-import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
 import type { AccountOrderTurnOptions } from "./owner-send.js";
 import { readAccountOrderStatus } from "./status.js";
 
 const NOW = Date.parse("2026-12-09T20:00:00.000Z");
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
-const MODEL = getClaudeManifestModels()[0]!.id;
+const MODEL = "claude-opus-5-5";
 /**
  * A Claude account as Settings connects it: a web sign-in with its own config folder on
  * Anthropic's address and no `installationAccountId`, which connected accounts never carry.

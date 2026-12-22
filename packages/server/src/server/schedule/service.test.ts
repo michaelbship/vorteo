@@ -66,7 +66,6 @@ import {
   type AccountOrderTurnOptions,
 } from "../agent/account-order/owner-send.js";
 import { createSharedAccountOrder } from "../agent/account-order/shared-order.js";
-import { getClaudeManifestModels } from "../agent/providers/claude/model-manifest.js";
 
 import type { ScheduleExecutionResult, StoredSchedule } from "@getpaseo/protocol/schedule/types";
 
@@ -4936,7 +4935,7 @@ describe("ScheduleService", () => {
   test("holds a due schedule while the owner's account order holds its thread even when unloaded, using up nothing, then runs it once the order admits", async () => {
     vi.restoreAllMocks();
     const mgr = new AgentManager({ logger: createTestLogger() });
-    const model = getClaudeManifestModels()[0]!.id;
+    const model = "claude-opus-5-5";
     const targetAgentId = "11111111-1111-4111-8111-111111111113";
     const settings = MutableDaemonConfigSchema.parse({
       mcp: { injectIntoAgents: false },

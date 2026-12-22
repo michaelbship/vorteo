@@ -1,6 +1,6 @@
 import { getProviderProbeCwd } from "../../../../utils/provider-probe-cwd.js";
 import type { ChildProcess } from "node:child_process";
-import type { ModelInfo, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { raceProviderRefreshAbort } from "../../provider-refresh-deadline.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
@@ -9,6 +9,12 @@ import { acquireClaudeStartSlot, waitForClaudeRenewal } from "./account-starts.j
 import { claudeConfigDir } from "./project-dir.js";
 import { claudeSignInMode } from "./sign-in-mode.js";
 import { readClaudeOAuthGrant } from "../../../execution-installation/accounts/claude-oauth-storage.js";
+import {
+  type ClaudeAdvertisedModel,
+  getCachedDiscoveredClaudeModels,
+  recordDiscoveredClaudeModels,
+  resetClaudeDiscoveryCache,
+} from "./discovery-cache.js";
 
 /**
  * No probe starts this close to a full sign-in grant's expiry. Claude Code renews the grant
@@ -56,7 +62,7 @@ const CLAUDE_IDLE_RENEWAL_EXIT_MS = 5_000;
 /** Longest the renewing CLI is left alone while it holds the renewal lock, as a session would be. */
 const CLAUDE_IDLE_RENEWAL_LOCK_MS = 90_000;
 
-const recentDiscoveries = new Map<string, { models: ModelInfo[]; at: number }>();
+const recentDiscoveries = new Map<string, { models: ClaudeAdvertisedModel[]; at: number }>();
 const recentFailures = new Map<string, { error: unknown; at: number }>();
 const idleRenewals = new Map<string, { at: number; holdMs: number; done: Promise<void> }>();
 
@@ -65,6 +71,7 @@ export function forgetClaudeModelDiscoveries(): void {
   recentDiscoveries.clear();
   recentFailures.clear();
   idleRenewals.clear();
+  resetClaudeDiscoveryCache();
 }
 
 /** Resolves once every idle renewal started so far has ended its CLI. */
@@ -82,6 +89,7 @@ interface ClaudeModelDiscoveryOptions {
   resolveBinary: () => Promise<string>;
   runtimeSettings?: ProviderRuntimeSettings;
   env: NodeJS.ProcessEnv;
+  paseoHome?: string;
   signal?: AbortSignal;
   /** An explicit refresh skips the reuse of a recent answer, never the expiry guard. */
   force?: boolean;
@@ -134,12 +142,21 @@ type OpenDiscoveryQuery = (
   context: ClaudeQueryContext,
 ) => Pick<Query, "supportedModels" | "close">;
 
-// The curated catalog survives a failed or slow probe. This process never receives
-// a prompt and must not persist a session or launch user MCP servers/hooks.
+async function fallbackCachedDiscovery(
+  account: string,
+  recent: { models: ClaudeAdvertisedModel[]; at: number } | undefined,
+  paseoHome: string | undefined,
+): Promise<ClaudeAdvertisedModel[]> {
+  if (recent) return recent.models;
+  return (await getCachedDiscoveredClaudeModels(account, paseoHome)) ?? [];
+}
+
+// The persisted discovery cache survives restarts, offline checks, and OAuth expiry windows.
+// This process never receives a prompt and must not persist a session or launch user MCP servers/hooks.
 export async function discoverClaudeModels(
   options: ClaudeModelDiscoveryOptions,
   openQuery: OpenDiscoveryQuery = claudeQuery,
-): Promise<ModelInfo[]> {
+): Promise<ClaudeAdvertisedModel[]> {
   const now = options.now ?? Date.now;
   // Providers can share a configuration directory yet reach another endpoint or run another
   // command, and each advertises its own models.
@@ -152,9 +169,9 @@ export async function discoverClaudeModels(
   const recent = recentDiscoveries.get(account);
   const reuseMs = options.force ? CLAUDE_DISCOVERY_MIN_INTERVAL_MS : CLAUDE_DISCOVERY_REUSE_MS;
   if (recent && now() - recent.at < reuseMs) return recent.models;
-  // The last answer, however old, stands in until the grant has renewed. With none, as after a
-  // daemon restart this close to expiry, the catalog omits discovery-gated models until then.
-  if (await renewalStandsIn(account, options, openQuery)) return recent?.models ?? [];
+  if (await renewalStandsIn(account, options, openQuery)) {
+    return fallbackCachedDiscovery(account, recent, options.paseoHome);
+  }
   const failed = recentFailures.get(account);
   if (failed && now() - failed.at < CLAUDE_DISCOVERY_MIN_INTERVAL_MS) throw failed.error;
   const controller = new AbortController();
@@ -177,9 +194,13 @@ export async function discoverClaudeModels(
     probe = await openProbe(options, openQuery, binary, held.input, sdkAbort, () =>
       signal.throwIfAborted(),
     );
-    const models = await raceProviderRefreshAbort(signal, probe.query.supportedModels());
+    const models = (await raceProviderRefreshAbort(
+      signal,
+      probe.query.supportedModels(),
+    )) as ClaudeAdvertisedModel[];
     recentDiscoveries.set(account, { models, at: now() });
     recentFailures.delete(account);
+    await recordDiscoveredClaudeModels(account, models, options.paseoHome);
     return models;
   } catch (error) {
     // A canceled refresh says nothing about the account; only a real failure is held back.
@@ -332,8 +353,13 @@ async function runIdleClaudeRenewal(
     const started = probe.query.supportedModels();
     slot.releaseWhen(started);
     // The CLI's answer shows it started; its models are a discovery answer like any other.
-    const models = await withinLimit(started, CLAUDE_IDLE_RENEWAL_START_MS, lifetime);
-    if (models) recentDiscoveries.set(account, { models, at: now() });
+    const models = (await withinLimit(started, CLAUDE_IDLE_RENEWAL_START_MS, lifetime)) as
+      | ClaudeAdvertisedModel[]
+      | undefined;
+    if (models) {
+      recentDiscoveries.set(account, { models, at: now() });
+      await recordDiscoveredClaudeModels(account, models, options.paseoHome);
+    }
     const deadline = Date.now() + CLAUDE_IDLE_RENEWAL_SAVE_MS;
     for (;;) {
       const outcome = await readIdleRenewalOutcome(options, now());

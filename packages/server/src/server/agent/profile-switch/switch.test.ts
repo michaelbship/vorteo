@@ -28,7 +28,7 @@ import {
 } from "../agent-prompt.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { buildClaudeFeatures } from "../providers/claude/feature-definitions.js";
-import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
+import { buildThinkingOptions } from "../providers/claude/model-manifest.js";
 import {
   mkdtempSync,
   rmSync,
@@ -4043,10 +4043,34 @@ const SOURCE_MODEL = "claude-opus-5-5";
 const TARGET_DEFAULT = "claude-sonnet-5";
 
 function modelCatalog(provider: string): ProviderCatalog {
+  const thinkingOptions = buildThinkingOptions(
+    ["low", "medium", "high", "xhigh", "max"],
+    true,
+    "high",
+  );
   return {
-    models: getClaudeManifestModels().map((model) =>
-      Object.assign(model, { provider, isDefault: model.id === TARGET_DEFAULT }),
-    ),
+    models: [
+      {
+        provider,
+        id: SOURCE_MODEL,
+        label: "Opus 5.5",
+        isDefault: false,
+        thinkingOptions: buildThinkingOptions(
+          ["low", "medium", "high", "xhigh", "max"],
+          false,
+          "medium",
+        ),
+        defaultThinkingOptionId: "medium",
+      },
+      {
+        provider,
+        id: TARGET_DEFAULT,
+        label: "Sonnet 5",
+        isDefault: true,
+        thinkingOptions,
+        defaultThinkingOptionId: "high",
+      },
+    ],
     modes: [
       { id: "acceptEdits", label: "Accept File Edits" },
       { id: "bypassPermissions", label: "Bypass" },

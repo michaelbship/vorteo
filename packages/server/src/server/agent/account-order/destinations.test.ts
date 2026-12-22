@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
-import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import { hasAccountOrderCandidate, type AccountOrderTurnOptions } from "./owner-send.js";
 import { readSharedAccountOrder } from "./shared-order.js";
@@ -12,7 +11,7 @@ import { readSharedAccountOrder } from "./shared-order.js";
 
 const NOW = Date.parse("2026-12-10T20:00:00.000Z");
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
-const MODEL = getClaudeManifestModels()[0]!.id;
+const MODEL = "claude-opus-5-5";
 
 /** A Claude account as Settings connects it: no `installationAccountId`. */
 function connected(label: string, order: number): ProviderOverride {

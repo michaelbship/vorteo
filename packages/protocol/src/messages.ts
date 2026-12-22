@@ -713,6 +713,9 @@ const AgentModelDefinitionSchema = z.object({
 export const ProviderCliUpdateSchema = z.object({
   cli: z.string(),
   installedVersion: z.string(),
+  // COMPAT(providerHarnessUpdates): added 2026-12-22; older daemons omit these optional fields and older apps ignore them.
+  latestVersion: z.string().optional(),
+  checkedAt: z.string().optional(),
   affectedModels: z.array(
     z.object({
       id: z.string(),

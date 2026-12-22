@@ -1,1085 +1,340 @@
-import { getProviderProbeCwd } from "../../../../utils/provider-probe-cwd.js";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import { getProviderProbeCwd } from "../../../../utils/provider-probe-cwd.js";
 import { ClaudeAgentClient } from "./agent.js";
 import {
-  CLAUDE_DISABLED_THINKING_OPTION_ID,
-  CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-  claudeManifestModelSupportsFastMode,
-  normalizeClaudeManifestModelId,
-  parseClaudeCodeVersion,
-  resolveClaudeDisabledThinkingForModel,
-} from "./model-manifest.js";
+  type ClaudeAdvertisedModel,
+  recordObservedClaudeContextWindow,
+  resetClaudeDiscoveryCache,
+} from "./discovery-cache.js";
+import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import {
   claudeRenewalDue,
   discoverClaudeModels,
   forgetClaudeModelDiscoveries,
   settleClaudeIdleRenewals,
 } from "./model-discovery.js";
-import type { ModelInfo, Query } from "@anthropic-ai/claude-agent-sdk";
+import {
+  formatClaudeModelLabel,
+  normalizeClaudeManifestModelId,
+  parseClaudeCodeVersion,
+  resolveClaudeDisabledThinkingForModel,
+} from "./model-manifest.js";
 import {
   findClaudeModel,
   getClaudeContextWindowMaxTokens,
-  getClaudeModels,
+  getClaudeModelsWithSettings,
+  getDiscoveredClaudeModels,
   normalizeClaudeRuntimeModelId,
+  resolveConfiguredClaudeModel,
   resolveObservedClaudeModelId,
 } from "./models.js";
-import { claudeModelSupportsFastMode } from "./feature-definitions.js";
+import { claudeModelFamily } from "../../account-pool/model-windows.js";
 
-describe("getClaudeContextWindowMaxTokens", () => {
-  it.each([
-    ["glm-5.2[1m]", 1_000_000],
-    [" glm-5.2[1M] ", 1_000_000],
-    ["claude-sonnet-4-6", 200_000],
-    ["claude-sonnet-4-6[1m]", 1_000_000],
-    ["glm-5.2", undefined],
-    ["glm-5.2[1m]-other", undefined],
-    [undefined, undefined],
-    [null, undefined],
-  ])("resolves %s to %s without guessing unknown models", (model, expected) => {
-    expect(getClaudeContextWindowMaxTokens(model)).toBe(expected);
-  });
-});
+const logger = createTestLogger();
+const createdDirs: string[] = [];
 
-const createdClaudeConfigDirs: string[] = [];
+async function makeTempDir(prefix = "claude-models-test-"): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  createdDirs.push(dir);
+  return dir;
+}
+
+const SAMPLE_ADVERTISED_MODELS: ClaudeAdvertisedModel[] = [
+  {
+    value: "default",
+    resolvedModel: "claude-opus-5-6",
+    displayName: "Default (recommended)",
+    description: "Opus 5.6 · Best for everyday, complex tasks",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    supportsAdaptiveThinking: true,
+    supportsFastMode: true,
+    supportsAutoMode: true,
+    supportsThinkingOff: false,
+  },
+  {
+    value: "opus",
+    resolvedModel: "claude-opus-5-6",
+    displayName: "Opus 5.6",
+    description: "Most capable for complex work",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    supportsAdaptiveThinking: true,
+    supportsFastMode: true,
+    supportsAutoMode: true,
+    supportsThinkingOff: false,
+  },
+  {
+    value: "sonnet",
+    resolvedModel: "claude-sonnet-5-6",
+    displayName: "Sonnet 5.6",
+    description: "Balanced for everyday tasks",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    supportsAdaptiveThinking: true,
+    supportsFastMode: false,
+    supportsAutoMode: true,
+    supportsThinkingOff: false,
+  },
+  {
+    value: "claude-fable-5-2",
+    resolvedModel: "claude-fable-5-2",
+    displayName: "Fable 5.2",
+    description: "For your toughest challenges",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    supportsAdaptiveThinking: true,
+    supportsFastMode: true,
+    supportsThinkingOff: false,
+  },
+  {
+    value: "claude-fable-5",
+    resolvedModel: "claude-fable-5",
+    displayName: "Fable 5",
+    description: "Previous release",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    supportsThinkingOff: false,
+  },
+  {
+    value: "claude-opus-5",
+    resolvedModel: "claude-opus-5",
+    displayName: "Opus 5",
+    description: "Previous release",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    supportsFastMode: true,
+    supportsThinkingOff: true,
+  },
+  {
+    value: "claude-haiku-4-5-20251001",
+    resolvedModel: "claude-haiku-4-5-20251001",
+    displayName: "Haiku 4.5",
+    description: "Fastest for quick answers",
+    supportsThinkingOff: true,
+  },
+];
 
 afterEach(async () => {
-  forgetClaudeModelDiscoveries();
   vi.unstubAllEnvs();
+  forgetClaudeModelDiscoveries();
+  resetClaudeDiscoveryCache();
   await Promise.all(
-    createdClaudeConfigDirs.map((dir) => fs.rm(dir, { recursive: true, force: true })),
+    createdDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })),
   );
-  createdClaudeConfigDirs.length = 0;
 });
 
-async function createClaudeConfigDir(settings: unknown): Promise<string> {
-  const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-"));
-  createdClaudeConfigDirs.push(configDir);
-  await fs.writeFile(path.join(configDir, "settings.json"), JSON.stringify(settings, null, 2));
-  return configDir;
-}
-
-async function createClaudeConfigDirWithRawSettings(settings: string): Promise<string> {
-  const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-"));
-  createdClaudeConfigDirs.push(configDir);
-  await fs.writeFile(path.join(configDir, "settings.json"), settings);
-  return configDir;
-}
-
-function createCatalogClient(claudeCodeVersion = "2.1.321"): ClaudeAgentClient {
-  return new ClaudeAgentClient({
-    logger: createTestLogger(),
-    resolveVersion: async () => claudeCodeVersion,
-    discoverModels: async () => [
-      {
-        value: "mythos",
-        resolvedModel: "claude-mythos-5-1",
-        displayName: "Mythos",
-        description: "",
-      },
-    ],
-  });
-}
-
-describe("Claude CLI update warnings", () => {
-  it("explains missing models without making an older CLI unavailable, and clears after upgrading", async () => {
-    const configDir = await createClaudeConfigDir({});
-    let version = "2.1.267";
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveVersion: async () => version,
-      discoverModels: async () => [],
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
-    });
-    const before = await client.fetchCatalog({ scope: "global", force: true });
-    expect(before.cliUpdate).toEqual({
-      cli: "Claude Code",
-      installedVersion: "2.1.267",
-      affectedModels: [
-        { id: "claude-opus-5-5", label: "Opus 5.5", minimumVersion: "2.1.280" },
-        { id: "claude-fable-5-2", label: "Fable 5.2", minimumVersion: "2.1.290" },
-        { id: "claude-sonnet-5-5", label: "Sonnet 5.5", minimumVersion: "2.1.284" },
-        { id: "claude-haiku-5-5", label: "Haiku 5.5", minimumVersion: "2.1.293" },
-      ],
-      instructions: expect.stringContaining("claude update"),
-    });
-    expect(before.models.some((model) => model.id === "claude-opus-5")).toBe(true);
-    expect(before.models.some((model) => model.id === "claude-opus-5-5")).toBe(false);
-    version = "2.1.280";
-    const partial = await client.fetchCatalog({ scope: "global", force: true });
-    expect(partial.cliUpdate?.affectedModels.map((model) => model.id)).toEqual([
-      "claude-fable-5-2",
-      "claude-sonnet-5-5",
-      "claude-haiku-5-5",
-    ]);
-    version = "2.1.321";
-    const after = await client.fetchCatalog({ scope: "global", force: true });
-    expect(after.cliUpdate).toBeUndefined();
-    expect(after.models.some((model) => model.id === "claude-opus-5-5")).toBe(true);
+describe("structural Claude model parsing", () => {
+  it("normalizes unknown future Claude releases structurally without a static manifest", () => {
+    expect(normalizeClaudeManifestModelId("claude-opus-5-6")).toBe("claude-opus-5-6");
+    expect(normalizeClaudeManifestModelId("claude-sonnet-5-6-20261221")).toBe("claude-sonnet-5-6");
+    expect(normalizeClaudeManifestModelId("claude-nova-6-1")).toBe("claude-nova-6-1");
+    expect(normalizeClaudeManifestModelId("Opus 5.6")).toBe("claude-opus-5-6");
+    expect(normalizeClaudeManifestModelId("claude-fable-5[1m]")).toBe("claude-fable-5");
+    expect(normalizeClaudeManifestModelId("claude-opus-4-8[1m]")).toBe("claude-opus-4-8[1m]");
+    expect(normalizeClaudeManifestModelId("claude-haiku-4-5-20251001")).toBe("claude-haiku-4-5");
   });
 
-  it("refuses a launch whose own executable is too old for the model, before the CLI starts", async () => {
-    // The catalog saw a new CLI, but this process launches an older one, as a session host did.
-    let executableVersion = "2.1.285";
-    let launches = 0;
-    const query = Object.assign((async function* () {})(), {
-      async setPermissionMode() {},
-      async applyFlagSettings() {},
-      close() {},
-    });
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveVersion: async () => "2.1.321",
-      resolveBinary: async () => "/opt/homebrew/bin/claude",
-      resolveBinaryVersion: async () => executableVersion,
-      queryFactory: () => {
-        launches += 1;
-        return query as Query;
-      },
-    });
-    const session = await client.createSession({
-      provider: "claude",
-      cwd: process.cwd(),
-      model: "claude-fable-5-2",
-    });
-    await expect(session.setMode("plan")).rejects.toThrow(
-      /2\.1\.290.*2\.1\.285 from \/opt\/homebrew\/bin\/claude/,
+  it("rejects bare aliases and provider-prefixed IDs in first-party normalization", () => {
+    expect(normalizeClaudeManifestModelId("opus")).toBeNull();
+    expect(normalizeClaudeManifestModelId("default")).toBeNull();
+    expect(normalizeClaudeManifestModelId("us.anthropic.claude-opus-5-6-v1:0")).toBeNull();
+    expect(normalizeClaudeManifestModelId("openrouter/anthropic/claude-opus-5-6")).toBeNull();
+    expect(normalizeClaudeManifestModelId("glm-4.7")).toBeNull();
+  });
+
+  it("normalizes Bedrock and gateway runtime IDs without collapsing minor releases onto major", () => {
+    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-opus-5-6-20261221-v1:0")).toBe(
+      "claude-opus-5-6",
     );
-    expect(launches).toBe(0);
-    executableVersion = "2.1.290";
-    await session.setMode("plan");
-    expect(launches).toBe(1);
-    await session.close();
-  });
-});
-
-describe("getClaudeModels", () => {
-  it("returns all claude models", () => {
-    const models = getClaudeModels();
-    expect(models.map((m) => m.id)).toEqual([
-      "claude-opus-5-5",
+    expect(normalizeClaudeRuntimeModelId("global.anthropic.claude-sonnet-5-5-20260701-v1:0")).toBe(
+      "claude-sonnet-5-5",
+    );
+    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-opus-5-20260301-v1:0")).toBe(
       "claude-opus-5",
-      "claude-mythos-5-1",
-      "claude-fable-5-2",
-      "claude-fable-5-1",
-      "claude-fable-5",
-      "claude-fable-5[1m]",
+    );
+    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-opus-4-8-20260501-v1:0[1m]")).toBe(
       "claude-opus-4-8[1m]",
-      "claude-opus-4-8",
-      "claude-sonnet-5-5",
-      "claude-sonnet-5",
-      "claude-sonnet-5[1m]",
-      "claude-opus-4-7[1m]",
-      "claude-opus-4-7",
-      "claude-opus-4-6[1m]",
-      "claude-opus-4-6",
-      "claude-sonnet-4-6[1m]",
-      "claude-sonnet-4-6",
-      "claude-haiku-5-5",
-      "claude-haiku-4-5",
-    ]);
-  });
-
-  it("marks exactly one model as default", () => {
-    const models = getClaudeModels();
-    const defaults = models.filter((m) => m.isDefault);
-    expect(defaults).toHaveLength(1);
-    expect(defaults[0].id).toBe("claude-opus-5-5");
-  });
-
-  it("defines context window sizes in the catalog", () => {
-    const contextWindows = new Map(
-      getClaudeModels().map((model) => [model.id, model.contextWindowMaxTokens]),
     );
-
-    expect(contextWindows).toEqual(
-      new Map([
-        ["claude-opus-5-5", 1_000_000],
-        ["claude-opus-5", 1_000_000],
-        ["claude-mythos-5-1", 1_000_000],
-        ["claude-fable-5-2", 1_000_000],
-        ["claude-fable-5-1", 1_000_000],
-        ["claude-fable-5", 1_000_000],
-        ["claude-fable-5[1m]", 1_000_000],
-        ["claude-opus-4-8[1m]", 1_000_000],
-        ["claude-opus-4-8", 200_000],
-        ["claude-sonnet-5-5", 1_000_000],
-        ["claude-sonnet-5", 200_000],
-        ["claude-sonnet-5[1m]", 1_000_000],
-        ["claude-opus-4-7[1m]", 1_000_000],
-        ["claude-opus-4-7", 200_000],
-        ["claude-opus-4-6[1m]", 1_000_000],
-        ["claude-opus-4-6", 200_000],
-        ["claude-sonnet-4-6[1m]", 1_000_000],
-        ["claude-sonnet-4-6", 200_000],
-        ["claude-haiku-5-5", 1_000_000],
-        ["claude-haiku-4-5", 200_000],
-      ]),
-    );
-  });
-
-  it("filters models by their minimum Claude Code version", () => {
-    const oldVersionModels = getClaudeModels("2.1.218");
-    expect(oldVersionModels.map((model) => model.id)).not.toContain("claude-opus-5");
-    expect(oldVersionModels.find((model) => model.isDefault)?.id).toBe("claude-opus-4-8");
-    expect(getClaudeModels("2.1.219").map((model) => model.id)).toContain("claude-opus-5");
-
-    expect(getClaudeModels("2.1.168").map((model) => model.id)).not.toContain("claude-fable-5");
-    expect(getClaudeModels("2.1.169").map((model) => model.id)).toContain("claude-fable-5");
-
-    expect(getClaudeModels("2.1.279").map((model) => model.id)).not.toContain("claude-opus-5-5");
-    expect(getClaudeModels("2.1.279").find((model) => model.isDefault)?.id).toBe("claude-opus-5");
-    expect(getClaudeModels("2.1.280").map((model) => model.id)).toContain("claude-opus-5-5");
-    expect(getClaudeModels("2.1.280").find((model) => model.isDefault)?.id).toBe("claude-opus-5-5");
-
-    expect(getClaudeModels("2.1.283").map((model) => model.id)).not.toContain("claude-sonnet-5-5");
-    expect(getClaudeModels("2.1.284").map((model) => model.id)).toContain("claude-sonnet-5-5");
-  });
-
-  it("gates Haiku 5.5 on Claude Code 2.1.293 without changing the default", () => {
-    expect(getClaudeModels("2.1.292").map((model) => model.id)).not.toContain("claude-haiku-5-5");
-    expect(getClaudeModels("2.1.293").map((model) => model.id)).toContain("claude-haiku-5-5");
-    expect(getClaudeModels("2.1.293").find((model) => model.isDefault)?.id).toBe("claude-opus-5-5");
-  });
-
-  it("derives thinking options from model effort capabilities", () => {
-    const models = new Map(getClaudeModels().map((model) => [model.id, model]));
-
-    expect(models.get("claude-opus-5")?.thinkingOptions?.map((option) => option.id)).toEqual([
-      CLAUDE_DISABLED_THINKING_OPTION_ID,
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-    ]);
-    expect(models.get("claude-sonnet-5")?.thinkingOptions?.map((option) => option.id)).toEqual([
-      CLAUDE_DISABLED_THINKING_OPTION_ID,
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-    ]);
-    expect(
-      models
-        .get("claude-sonnet-5")
-        ?.thinkingOptions?.find((option) => option.id === CLAUDE_ULTRACODE_THINKING_OPTION_ID)
-        ?.label,
-    ).toBe("Ultra Code");
-    expect(models.get("claude-sonnet-5")?.defaultThinkingOptionId).toBe("high");
-    expect(models.get("claude-sonnet-5[1m]")?.thinkingOptions).toEqual(
-      models.get("claude-sonnet-5")?.thinkingOptions,
-    );
-
-    expect(models.get("claude-opus-4-7")?.thinkingOptions?.map((option) => option.id)).toEqual([
-      CLAUDE_DISABLED_THINKING_OPTION_ID,
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-    ]);
-    expect(models.get("claude-sonnet-4-6")?.thinkingOptions?.map((option) => option.id)).toEqual([
-      CLAUDE_DISABLED_THINKING_OPTION_ID,
-      "low",
-      "medium",
-      "high",
-      "max",
-    ]);
-    expect(models.get("claude-fable-5")?.thinkingOptions?.map((option) => option.id)).not.toContain(
-      CLAUDE_DISABLED_THINKING_OPTION_ID,
-    );
-    expect(
-      models.get("claude-fable-5-1")?.thinkingOptions?.map((option) => option.id),
-    ).not.toContain(CLAUDE_DISABLED_THINKING_OPTION_ID);
-    expect(models.get("claude-haiku-4-5")?.thinkingOptions).toBeUndefined();
-  });
-
-  it.each([
-    ["claude-opus-5-5", false, "medium"],
-    ["claude-opus-5-5-20260401", false, "medium"],
-    ["claude-sonnet-5-5", false, "medium"],
-    ["claude-sonnet-5-5-20260928", false, "medium"],
-    ["claude-opus-5", true, "high"],
-    ["claude-opus-5-20260724", true, "high"],
-    ["claude-sonnet-5", true, "high"],
-    ["claude-sonnet-5[1m]", true, "high"],
-    ["claude-sonnet-5-20260101", true, "high"],
-    ["claude-fable-5", false, "high"],
-    ["claude-fable-5-2", false, "medium"],
-    ["claude-fable-5-1", false, "high"],
-    ["claude-haiku-5-5", true, "medium"],
-    ["claude-haiku-5-5-20261007", true, "medium"],
-    ["claude-haiku-4-5", false, undefined],
-    ["openrouter/anthropic/claude-opus-4-8", false, undefined],
-    [null, false, undefined],
-  ])("resolves disabled thinking for model %s", (modelId, supported, fallbackThinkingOptionId) => {
-    expect(resolveClaudeDisabledThinkingForModel(modelId)).toEqual({
-      supported,
-      fallbackThinkingOptionId,
-    });
-  });
-
-  it("returns fresh copies each call", () => {
-    const a = getClaudeModels();
-    const b = getClaudeModels();
-    expect(a).not.toBe(b);
-    expect(a[0]).not.toBe(b[0]);
-  });
-});
-
-describe("ClaudeAgentClient.fetchCatalog", () => {
-  it.each([
-    { value: "mythos", resolvedModel: "claude-mythos-5-1", expected: true },
-    { value: "claude-mythos-5-1", expected: true },
-    { value: "claude-mythos-5-1[1m]", expected: true },
-    { value: "global.anthropic.claude-mythos-5-1", expected: true },
-    { value: "mythos", expected: false },
-    { value: "mythos", resolvedModel: "claude-mythos-5-2", expected: false },
-    { value: "claude-mythos-5-1", resolvedModel: "claude-fable-5-1", expected: false },
-  ])(
-    "uses advertised identity $value / $resolvedModel to gate Mythos",
-    async ({ value, resolvedModel, expected }) => {
-      const configDir = await createClaudeConfigDir({});
-      const client = new ClaudeAgentClient({
-        logger: createTestLogger(),
-        resolveVersion: async () => "2.1.293",
-        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
-        discoverModels: async () => [
-          { value, resolvedModel, displayName: "Untrusted label", description: "" },
-        ],
-      });
-      const { models } = await client.fetchCatalog({
-        scope: "workspace",
-        cwd: configDir,
-        force: false,
-      });
-      expect(models.find((model) => model.id === "claude-mythos-5-1")).toEqual(
-        expected ? findClaudeModel("claude-mythos-5-1") : undefined,
-      );
-    },
-  );
-
-  it("preserves the curated catalog and explicitly configured models after discovery failure", async () => {
-    const configDir = await createClaudeConfigDir({ model: "claude-mythos-5-1" });
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveVersion: async () => "2.1.293",
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
-      discoverModels: async () => {
-        throw new Error("discovery unavailable");
-      },
-    });
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: configDir,
-      force: false,
-    });
-    expect(models.filter((model) => model.id !== "claude-mythos-5-1")).toEqual(
-      getClaudeModels("2.1.293").filter((model) => model.id !== "claude-mythos-5-1"),
-    );
-    expect(models.find((model) => model.id === "claude-mythos-5-1")).toEqual({
-      ...findClaudeModel("claude-mythos-5-1"),
-      label: "claude-mythos-5-1",
-      description: "From Claude settings.json model",
-    });
-    expect(claudeModelSupportsFastMode("claude-fable-5-2")).toBe(true);
-  });
-
-  it("omits unconfirmed Mythos after a failed probe and retries on refresh", async () => {
-    const configDir = await createClaudeConfigDir({});
-    let fail = true;
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveVersion: async () => "2.1.293",
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
-      discoverModels: async () => {
-        if (fail) throw new Error("discovery unavailable");
-        return [
-          {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
-          },
-        ];
-      },
-    });
-    const options = { scope: "workspace" as const, cwd: configDir, force: true };
-    expect(
-      (await client.fetchCatalog(options)).models.some((model) => model.id === "claude-mythos-5-1"),
-    ).toBe(false);
-    fail = false;
-    expect(
-      (await client.fetchCatalog(options)).models.find((model) => model.id === "claude-mythos-5-1"),
-    ).toEqual(findClaudeModel("claude-mythos-5-1"));
-  });
-
-  it("keeps the curated catalog when discovery does not advertise Mythos", async () => {
-    const configDir = await createClaudeConfigDir({});
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveVersion: async () => "2.1.293",
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
-      discoverModels: async () => [
-        {
-          value: "opus",
-          resolvedModel: "claude-opus-5-5",
-          displayName: "Opus",
-          description: "Latest",
-        },
-      ],
-    });
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: configDir,
-      force: false,
-    });
-    expect(models.map((model) => model.id)).toEqual(
-      getClaudeModels("2.1.293")
-        .filter((model) => model.id !== "claude-mythos-5-1")
-        .map((model) => model.id),
-    );
-  });
-
-  it("offers models Claude Code advertises before the curated catalog knows them", async () => {
-    const configDir = await createClaudeConfigDir({});
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveVersion: async () => "2.1.321",
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
-      discoverModels: async () => [
-        {
-          value: "default",
-          resolvedModel: "claude-opus-5-5",
-          displayName: "Default (recommended)",
-          description: "",
-        },
-        {
-          value: "opus",
-          resolvedModel: "claude-opus-6",
-          displayName: "Opus 6",
-          description: "For your toughest challenges",
-          // "ultra" stands in for an effort level a newer CLI might add.
-          supportedEffortLevels: ["medium", "ultra" as never, "max"],
-          supportsFastMode: true,
-        },
-        { value: "us.anthropic.claude-fable-5-2-v1:0", displayName: "Fable", description: "" },
-        { value: "claude-fable-5-1", displayName: "Fable 5.1", description: "" },
-      ],
-    });
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: configDir,
-      force: false,
-    });
-    expect(models.map((model) => model.id)).toEqual([
-      "claude-opus-6",
-      ...getClaudeModels("2.1.321")
-        .filter((model) => model.id !== "claude-mythos-5-1")
-        .map((model) => model.id),
-    ]);
-    expect(models[0]).toMatchObject({
-      label: "Opus 6",
-      description: "For your toughest challenges",
-      defaultThinkingOptionId: "medium",
-    });
-    expect(models[0]?.thinkingOptions?.map((option) => option.id)).toEqual(["medium", "max"]);
-    // Fast mode follows the curated manifest, so discovery neither grants nor revokes it.
-    expect(claudeModelSupportsFastMode("claude-opus-6")).toBe(false);
-    expect(claudeModelSupportsFastMode("claude-fable-5-2")).toBe(true);
-    expect(resolveObservedClaudeModelId("claude-opus-6-1")).toBe("claude-opus-6-1");
-  });
-
-  it("appends concrete models from Claude settings.json", async () => {
-    const configDir = await createClaudeConfigDir({
-      model: "us.anthropic.claude-opus-4-7[1m]",
-      env: {
-        ANTHROPIC_MODEL: "openrouter/anthropic/claude-sonnet-4.5",
-        ANTHROPIC_SMALL_FAST_MODEL: "ollama/qwen3-coder",
-        ANTHROPIC_DEFAULT_FABLE_MODEL: "claude-fable-5-1[1M]",
-        ANTHROPIC_DEFAULT_OPUS_MODEL: "bedrock-opus-from-env",
-        ANTHROPIC_DEFAULT_SONNET_MODEL: "glm-5.1",
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: "glm-5",
-      },
-    });
-    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
-    const client = createCatalogClient();
-
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: os.tmpdir(),
-      force: true,
-    });
-
-    expect(models).toEqual([
-      ...getClaudeModels(),
-      {
-        provider: "claude",
-        id: "us.anthropic.claude-opus-4-7[1m]",
-        label: "us.anthropic.claude-opus-4-7[1m]",
-        description: "From Claude settings.json model",
-      },
-      {
-        provider: "claude",
-        id: "openrouter/anthropic/claude-sonnet-4.5",
-        label: "openrouter/anthropic/claude-sonnet-4.5",
-        description: "From Claude settings.json env.ANTHROPIC_MODEL",
-      },
-      {
-        provider: "claude",
-        id: "ollama/qwen3-coder",
-        label: "ollama/qwen3-coder",
-        description: "From Claude settings.json env.ANTHROPIC_SMALL_FAST_MODEL",
-      },
-      {
-        provider: "claude",
-        id: "claude-fable-5-1[1M]",
-        label: "claude-fable-5-1[1M]",
-        description: "From Claude settings.json env.ANTHROPIC_DEFAULT_FABLE_MODEL",
-      },
-      {
-        provider: "claude",
-        id: "bedrock-opus-from-env",
-        label: "bedrock-opus-from-env",
-        description: "From Claude settings.json env.ANTHROPIC_DEFAULT_OPUS_MODEL",
-      },
-      {
-        provider: "claude",
-        id: "glm-5.1",
-        label: "glm-5.1",
-        description: "From Claude settings.json env.ANTHROPIC_DEFAULT_SONNET_MODEL",
-      },
-      {
-        provider: "claude",
-        id: "glm-5",
-        label: "glm-5",
-        description: "From Claude settings.json env.ANTHROPIC_DEFAULT_HAIKU_MODEL",
-      },
-    ]);
-    expect(models.filter((model) => model.id === "claude-fable-5-1[1M]")).toHaveLength(1);
-    expect(models.some((model) => model.id === "claude-fable-5-1")).toBe(true);
-  });
-
-  it("reads settings.json from the provider's own CLAUDE_CONFIG_DIR", async () => {
-    const daemonConfigDir = await createClaudeConfigDir({});
-    const providerConfigDir = await createClaudeConfigDir({ model: "glm-5.1" });
-    vi.stubEnv("CLAUDE_CONFIG_DIR", daemonConfigDir);
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveVersion: async () => "2.1.280",
-      discoverModels: async () => [],
-      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: providerConfigDir } },
-    });
-
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: os.tmpdir(),
-      force: true,
-    });
-
-    expect(models.map((model) => model.id)).toContain("glm-5.1");
-  });
-
-  it("falls back to hardcoded models when settings.json is missing", async () => {
-    const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-"));
-    createdClaudeConfigDirs.push(configDir);
-    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
-    const client = createCatalogClient();
-
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: os.tmpdir(),
-      force: true,
-    });
-
-    expect(models).toEqual(getClaudeModels());
-  });
-
-  it("falls back to hardcoded models when settings.json is malformed", async () => {
-    const configDir = await createClaudeConfigDirWithRawSettings("{ nope");
-    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
-    const client = createCatalogClient();
-
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: os.tmpdir(),
-      force: true,
-    });
-
-    expect(models).toEqual(getClaudeModels());
-  });
-
-  it("ignores empty env blocks and unexpected settings shapes", async () => {
-    const configDir = await createClaudeConfigDir({
-      model: " ",
-      env: {
-        ANTHROPIC_MODEL: "",
-        ANTHROPIC_DEFAULT_OPUS_MODEL: 42,
-      },
-    });
-    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
-    const client = createCatalogClient();
-
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: os.tmpdir(),
-      force: true,
-    });
-
-    expect(models).toEqual(getClaudeModels());
-  });
-
-  it("deduplicates discovered settings models by ID", async () => {
-    const configDir = await createClaudeConfigDir({
-      model: "glm-5.1",
-      env: {
-        ANTHROPIC_MODEL: "glm-5.1",
-        ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-opus-4-6",
-      },
-    });
-    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
-    const client = createCatalogClient();
-
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: os.tmpdir(),
-      force: true,
-    });
-
-    expect(models.map((model) => model.id)).toEqual([
-      ...getClaudeModels().map((model) => model.id),
-      "glm-5.1",
-    ]);
-  });
-
-  it("lets an exact settings model override the hidden Fable compatibility entry", async () => {
-    const configDir = await createClaudeConfigDir({ model: "claude-fable-5[1m]" });
-    vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
-    const client = createCatalogClient();
-
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: os.tmpdir(),
-      force: true,
-    });
-
-    const configured = models.filter((model) => model.id === "claude-fable-5[1m]");
-    expect(configured).toHaveLength(1);
-    expect(configured[0]).toMatchObject({
-      id: "claude-fable-5[1m]",
-      isSelectable: true,
-      defaultThinkingOptionId: "high",
-    });
-  });
-
-  it("omits models that require a newer Claude Code version", async () => {
-    const client = createCatalogClient("2.1.218");
-
-    const { models } = await client.fetchCatalog({
-      scope: "workspace",
-      cwd: os.tmpdir(),
-      force: true,
-    });
-
-    expect(models.map((model) => model.id)).not.toContain("claude-opus-5[1m]");
-    expect(models.map((model) => model.id)).not.toContain("claude-opus-5");
-  });
-
-  it("keeps version-gated models when the probe command cannot identify Claude Code", async () => {
-    const configDir = await createClaudeConfigDir({});
-    const wrapperDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-wrapper-"));
-    const wrapperPath = path.join(wrapperDir, "wrapper");
-    await fs.writeFile(wrapperPath, 'console.log("cux 0.4.1");\n');
-    try {
-      const client = new ClaudeAgentClient({
-        logger: createTestLogger(),
-        runtimeSettings: {
-          command: { mode: "replace", argv: [process.execPath, wrapperPath] },
-          env: { CLAUDE_CONFIG_DIR: configDir },
-        },
-        discoverModels: async () => [],
-      });
-
-      const { models } = await client.fetchCatalog({
-        scope: "workspace",
-        cwd: configDir,
-        force: false,
-      });
-
-      expect(models.map((model) => model.id)).toContain("claude-opus-5-5");
-    } finally {
-      await fs.rm(wrapperDir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("normalizeClaudeRuntimeModelId", () => {
-  it("returns exact match for known model IDs", () => {
-    expect(normalizeClaudeRuntimeModelId("claude-opus-5")).toBe("claude-opus-5");
-    expect(normalizeClaudeRuntimeModelId("claude-fable-5")).toBe("claude-fable-5");
-    expect(normalizeClaudeRuntimeModelId("claude-fable-5[1m]")).toBe("claude-fable-5");
-    expect(normalizeClaudeRuntimeModelId("claude-sonnet-5")).toBe("claude-sonnet-5");
-    expect(normalizeClaudeRuntimeModelId("claude-sonnet-5[1m]")).toBe("claude-sonnet-5[1m]");
-    expect(normalizeClaudeRuntimeModelId("claude-opus-4-6")).toBe("claude-opus-4-6");
-    expect(normalizeClaudeRuntimeModelId("claude-opus-4-6[1m]")).toBe("claude-opus-4-6[1m]");
-    expect(normalizeClaudeRuntimeModelId("claude-sonnet-4-6")).toBe("claude-sonnet-4-6");
-    expect(normalizeClaudeRuntimeModelId("claude-haiku-4-5")).toBe("claude-haiku-4-5");
-  });
-
-  it("normalizes dated model IDs to base model", () => {
-    expect(normalizeClaudeRuntimeModelId("claude-opus-5-20260724")).toBe("claude-opus-5");
-    expect(normalizeClaudeRuntimeModelId("claude-fable-5-20260301")).toBe("claude-fable-5");
-    expect(normalizeClaudeRuntimeModelId("claude-sonnet-5-20260101")).toBe("claude-sonnet-5");
-    expect(normalizeClaudeRuntimeModelId("claude-opus-4-6-20260101")).toBe("claude-opus-4-6");
-    expect(normalizeClaudeRuntimeModelId("claude-sonnet-4-6-20260101")).toBe("claude-sonnet-4-6");
-    expect(normalizeClaudeRuntimeModelId("claude-haiku-4-5-20251001")).toBe("claude-haiku-4-5");
-    expect(normalizeClaudeRuntimeModelId("claude-fable-5-20260301[1m]")).toBe("claude-fable-5");
-    expect(normalizeClaudeRuntimeModelId("claude-sonnet-5-20260101[1m]")).toBe(
-      "claude-sonnet-5[1m]",
-    );
-  });
-
-  it("preserves [1m] only when it identifies a distinct catalog entry", () => {
-    expect(normalizeClaudeRuntimeModelId("claude-fable-5[1m]")).toBe("claude-fable-5");
-    expect(normalizeClaudeRuntimeModelId("claude-sonnet-5[1m]")).toBe("claude-sonnet-5[1m]");
-    expect(normalizeClaudeRuntimeModelId("claude-opus-4-6[1m]")).toBe("claude-opus-4-6[1m]");
-  });
-
-  it("returns null for empty/null/undefined", () => {
-    expect(normalizeClaudeRuntimeModelId(null)).toBeNull();
-    expect(normalizeClaudeRuntimeModelId(undefined)).toBeNull();
     expect(normalizeClaudeRuntimeModelId("")).toBeNull();
-    expect(normalizeClaudeRuntimeModelId("  ")).toBeNull();
-  });
-
-  it("returns null for unrecognized strings", () => {
     expect(normalizeClaudeRuntimeModelId("gpt-5")).toBeNull();
-    expect(normalizeClaudeRuntimeModelId("random")).toBeNull();
   });
 
-  it("normalizes provider-form runtime model strings", () => {
-    expect(normalizeClaudeRuntimeModelId("openrouter/anthropic/claude-opus-4-8")).toBe(
-      "claude-opus-4-8",
+  it("maps newly discovered Claude models to their quota family", () => {
+    expect(claudeModelFamily("claude-opus-5-6")).toBe("opus");
+    expect(claudeModelFamily("claude-sonnet-5-6")).toBe("sonnet");
+    expect(claudeModelFamily("claude-fable-5-3")).toBe("fable");
+    expect(claudeModelFamily("claude-mythos-5-2")).toBe("mythos");
+    expect(claudeModelFamily("claude-haiku-5-6")).toBe("haiku");
+    expect(claudeModelFamily("glm-4.7")).toBeNull();
+  });
+
+  it("formats readable labels structurally", () => {
+    expect(formatClaudeModelLabel("claude-opus-5-6")).toBe("Opus 5.6");
+    expect(formatClaudeModelLabel("claude-opus-4-8[1m]")).toBe("Opus 4.8 1M");
+    expect(formatClaudeModelLabel("claude-opus-5")).toBe("Opus 5");
+  });
+
+  it("resolves observed frame model IDs and drops placeholders", () => {
+    expect(resolveObservedClaudeModelId("<synthetic>")).toBeNull();
+    expect(resolveObservedClaudeModelId("claude-opus-5-6-20261221")).toBe("claude-opus-5-6");
+    expect(resolveObservedClaudeModelId("glm-4.7")).toBe("glm-4.7");
+  });
+});
+
+describe("getDiscoveredClaudeModels and SDK-driven capabilities", () => {
+  it("builds the catalog directly from live discovery with default, capabilities, and legacy aliases", () => {
+    const models = getDiscoveredClaudeModels(SAMPLE_ADVERTISED_MODELS);
+    const opus56 = models.find((model) => model.id === "claude-opus-5-6");
+    const sonnet56 = models.find((model) => model.id === "claude-sonnet-5-6");
+    const opus5 = models.find((model) => model.id === "claude-opus-5");
+    const fable5 = models.find((model) => model.id === "claude-fable-5");
+    const fable5Compat = models.find((model) => model.id === "claude-fable-5[1m]");
+    const haiku45 = models.find((model) => model.id === "claude-haiku-4-5");
+
+    expect(opus56?.isDefault).toBe(true);
+    expect(models.filter((model) => model.isDefault)).toHaveLength(1);
+    expect(opus56?.thinkingOptions?.map((option) => option.id)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultracode",
+    ]);
+    expect(opus5?.thinkingOptions?.map((option) => option.id)).toEqual([
+      "off",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultracode",
+    ]);
+    expect(haiku45?.aliases).toEqual(["claude-haiku-4-5-20251001"]);
+    expect(fable5?.aliases).toEqual(["claude-fable-5[1m]"]);
+    expect(fable5Compat?.isSelectable).toBe(false);
+
+    // SDK capability flags drive fast mode and disabled thinking directly.
+    expect(claudeModelSupportsFastMode("claude-opus-5-6")).toBe(true);
+    expect(claudeModelSupportsFastMode("claude-fable-5-2")).toBe(true);
+    expect(claudeModelSupportsFastMode("claude-sonnet-5-6")).toBe(false);
+    expect(claudeModelSupportsFastMode("us.anthropic.claude-opus-5-6-v1:0")).toBe(false);
+    expect(resolveClaudeDisabledThinkingForModel("claude-opus-5-6")).toEqual({
+      supported: false,
+      fallbackThinkingOptionId: "high",
+    });
+    expect(resolveClaudeDisabledThinkingForModel("claude-opus-5")).toEqual({
+      supported: true,
+      fallbackThinkingOptionId: "high",
+    });
+    expect(sonnet56?.label).toBe("Sonnet 5.6");
+  });
+
+  it("enriches settings-configured models with discovered thinking options when available", () => {
+    getDiscoveredClaudeModels(SAMPLE_ADVERTISED_MODELS);
+    const resolved = resolveConfiguredClaudeModel({
+      provider: "claude",
+      id: "claude-opus-5-6",
+      label: "Opus 5.6",
+    });
+    expect(resolved.thinkingOptions?.map((option) => option.id)).toContain("ultracode");
+  });
+
+  it("appends concrete models from Claude settings.json and unhides overridden compat entries", async () => {
+    const configDir = await makeTempDir();
+    await fs.writeFile(
+      path.join(configDir, "settings.json"),
+      JSON.stringify({
+        model: "claude-fable-5[1m]",
+        env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "custom-gateway-model" },
+      }),
     );
-    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-opus-4-8[1m]")).toBe(
-      "claude-opus-4-8[1m]",
-    );
-    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-opus-4-8-20260101")).toBe(
-      "claude-opus-4-8",
+
+    const models = await getClaudeModelsWithSettings(logger, configDir, SAMPLE_ADVERTISED_MODELS);
+    expect(models.find((model) => model.id === "claude-fable-5[1m]")?.isSelectable).toBe(true);
+    expect(models.find((model) => model.id === "custom-gateway-model")?.description).toBe(
+      "From Claude settings.json env.ANTHROPIC_DEFAULT_OPUS_MODEL",
     );
   });
 
-  it("does not collapse a prefixed minor release onto the major it extends", () => {
-    expect(normalizeClaudeRuntimeModelId("anthropic/claude-opus-5-5")).toBe("claude-opus-5-5");
-    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-opus-5-5-20260401-v1:0")).toBe(
-      "claude-opus-5-5",
+  it("finds discovered or structurally formatted Claude models", () => {
+    getDiscoveredClaudeModels(SAMPLE_ADVERTISED_MODELS);
+    expect(findClaudeModel("claude-opus-5-6-20261221")?.label).toBe("Opus 5.6");
+    expect(findClaudeModel("claude-opus-6-0")?.label).toBe("Opus 6.0");
+  });
+});
+
+describe("persisted discovery cache and observed context windows", () => {
+  it("persists discovered models across cache resets and serves them when discovery fails", async () => {
+    const paseoHome = await makeTempDir("claude-cache-home-");
+    const configDir = await makeTempDir("claude-cache-cfg-");
+
+    const client1 = new ClaudeAgentClient({
+      logger,
+      paseoHome,
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      resolveVersion: async () => "2.1.356",
+      resolveBinary: async () => "/claude",
+      discoverModels: async (options) =>
+        discoverClaudeModels(options, () => ({
+          supportedModels: async () => SAMPLE_ADVERTISED_MODELS,
+          close: () => {},
+        })),
+    });
+
+    const initialCatalog = await client1.fetchCatalog({});
+    expect(initialCatalog.models.map((model) => model.id)).toContain("claude-opus-5-6");
+
+    // Simulate a daemon restart by clearing in-memory discovery caches.
+    forgetClaudeModelDiscoveries();
+    resetClaudeDiscoveryCache();
+
+    const client2 = new ClaudeAgentClient({
+      logger,
+      paseoHome,
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      resolveVersion: async () => "2.1.356",
+      resolveBinary: async () => "/claude",
+      discoverModels: async () => {
+        throw new Error("temporary probe failure");
+      },
+    });
+
+    const fallbackCatalog = await client2.fetchCatalog({});
+    expect(fallbackCatalog.models.map((model) => model.id)).toContain("claude-opus-5-6");
+    expect(fallbackCatalog.models.find((model) => model.id === "claude-opus-5-6")?.isDefault).toBe(
+      true,
     );
-    expect(normalizeClaudeRuntimeModelId("openrouter/anthropic/claude-fable-5-1")).toBe(
-      "claude-fable-5-1",
-    );
-    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-opus-5-20260724-v1:0")).toBe(
-      "claude-opus-5",
-    );
-    expect(normalizeClaudeRuntimeModelId("claude-fable-5-3")).toBeNull();
-    expect(normalizeClaudeRuntimeModelId("anthropic/claude-fable-5-3[1m]")).toBeNull();
   });
 
-  it("does not collapse a prefixed Sonnet 5.5 onto Sonnet 5", () => {
-    expect(normalizeClaudeRuntimeModelId("anthropic/claude-sonnet-5-5")).toBe("claude-sonnet-5-5");
-    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-sonnet-5-5-20260928-v1:0")).toBe(
-      "claude-sonnet-5-5",
-    );
-    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-sonnet-5-20260101-v1:0")).toBe(
-      "claude-sonnet-5",
-    );
+  it("persists observed context window sizes across cache resets", async () => {
+    const paseoHome = await makeTempDir("claude-ctx-home-");
+    expect(getClaudeContextWindowMaxTokens("claude-opus-5-6")).toBeUndefined();
+    expect(getClaudeContextWindowMaxTokens("claude-opus-4-8[1m]")).toBe(1_000_000);
+
+    recordObservedClaudeContextWindow("claude-opus-5-6-20261221", 1_000_000, paseoHome);
+    expect(getClaudeContextWindowMaxTokens("claude-opus-5-6")).toBe(1_000_000);
+
+    // Give the async disk write a moment to flush, then reload from disk.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    resetClaudeDiscoveryCache();
+    const { loadClaudeDiscoveryCache } = await import("./discovery-cache.js");
+    await loadClaudeDiscoveryCache(paseoHome);
+    expect(getClaudeContextWindowMaxTokens("claude-opus-5-6")).toBe(1_000_000);
   });
 });
 
 describe("parseClaudeCodeVersion", () => {
   it("prefers the Claude Code version over a wrapper banner", () => {
-    expect(parseClaudeCodeVersion("wrapper 1.0.0\n2.1.219 (Claude Code)")).toEqual([2, 1, 219]);
+    expect(parseClaudeCodeVersion("wrapper 9.9.9\n2.1.356 (Claude Code)")).toEqual([2, 1, 356]);
   });
-});
-
-describe("findClaudeModel", () => {
-  it("resolves runtime model IDs to catalog entries", () => {
-    expect(findClaudeModel("claude-sonnet-5-20260101")?.id).toBe("claude-sonnet-5");
-    expect(findClaudeModel("claude-sonnet-5[1m]")?.contextWindowMaxTokens).toBe(1_000_000);
-    expect(findClaudeModel("us.anthropic.claude-opus-4-8[1m]")?.contextWindowMaxTokens).toBe(
-      1_000_000,
-    );
-  });
-});
-
-describe("Claude Opus 5 catalog", () => {
-  it("offers a single Opus 5 entry with a 1M context window", () => {
-    const opus5Models = getClaudeModels()
-      .filter((model) => /^claude-opus-5(\[1m\])?$/.test(model.id))
-      .map(({ id, label, contextWindowMaxTokens }) => ({ id, label, contextWindowMaxTokens }));
-
-    expect(opus5Models).toEqual([
-      { id: "claude-opus-5", label: "Opus 5", contextWindowMaxTokens: 1_000_000 },
-    ]);
-  });
-
-  it("resolves retired and dated Opus 5 IDs to the single catalog entry", () => {
-    expect(findClaudeModel("claude-opus-5[1m]")?.id).toBe("claude-opus-5");
-    expect(findClaudeModel("claude-opus-5-20260724")?.id).toBe("claude-opus-5");
-    expect(findClaudeModel("claude-opus-5-20260724[1m]")?.id).toBe("claude-opus-5");
-    expect(findClaudeModel("claude-opus-5[1m]")?.contextWindowMaxTokens).toBe(1_000_000);
-  });
-
-  it("keeps disabled thinking available for agents persisted on the retired 1M ID", () => {
-    expect(resolveClaudeDisabledThinkingForModel("claude-opus-5[1m]")).toEqual({
-      supported: true,
-      fallbackThinkingOptionId: "high",
-    });
-  });
-});
-
-describe("Claude Fable 5 catalog", () => {
-  it("offers one selectable Fable 5 entry and a compatibility entry for old apps", () => {
-    const fable5Models = getClaudeModels()
-      .filter((model) => model.id === "claude-fable-5" || model.id === "claude-fable-5[1m]")
-      .map(({ id, aliases, isSelectable, label, contextWindowMaxTokens }) => ({
-        id,
-        aliases,
-        isSelectable,
-        label,
-        contextWindowMaxTokens,
-      }));
-
-    expect(fable5Models).toEqual([
-      {
-        id: "claude-fable-5",
-        aliases: ["claude-fable-5[1m]"],
-        isSelectable: undefined,
-        label: "Fable 5",
-        contextWindowMaxTokens: 1_000_000,
-      },
-      {
-        id: "claude-fable-5[1m]",
-        aliases: undefined,
-        isSelectable: false,
-        label: "Fable 5",
-        contextWindowMaxTokens: 1_000_000,
-      },
-    ]);
-  });
-
-  it("resolves retired Fable 5 IDs to the canonical catalog entry", () => {
-    expect(findClaudeModel("claude-fable-5[1m]")?.id).toBe("claude-fable-5");
-    expect(findClaudeModel("claude-fable-5-20260301[1m]")?.id).toBe("claude-fable-5");
-  });
-});
-
-describe("Claude Fable 5.1 catalog", () => {
-  it("offers one Fable 5.1 entry with a 1M context window", () => {
-    const fable51Models = getClaudeModels()
-      .filter((model) => model.id.startsWith("claude-fable-5-1"))
-      .map(({ id, label, contextWindowMaxTokens }) => ({ id, label, contextWindowMaxTokens }));
-
-    expect(fable51Models).toEqual([
-      { id: "claude-fable-5-1", label: "Fable 5.1", contextWindowMaxTokens: 1_000_000 },
-    ]);
-  });
-
-  it("resolves suffixed and dated Fable 5.1 IDs to the catalog entry", () => {
-    expect(findClaudeModel("claude-fable-5-1[1m]")?.id).toBe("claude-fable-5-1");
-    expect(findClaudeModel("claude-fable-5-1-20260901")?.id).toBe("claude-fable-5-1");
-    expect(findClaudeModel("claude-fable-5-1-20260901[1m]")?.id).toBe("claude-fable-5-1");
-  });
-});
-
-describe("Claude Opus 5.5 catalog", () => {
-  it("offers one Opus 5.5 entry with a 1M context window", () => {
-    const opus55Models = getClaudeModels()
-      .filter((model) => model.id.startsWith("claude-opus-5-5"))
-      .map(({ id, label, contextWindowMaxTokens }) => ({ id, label, contextWindowMaxTokens }));
-
-    expect(opus55Models).toEqual([
-      { id: "claude-opus-5-5", label: "Opus 5.5", contextWindowMaxTokens: 1_000_000 },
-    ]);
-  });
-
-  it("offers every effort level except off, because Opus 5.5 cannot disable thinking", () => {
-    const opus55 = getClaudeModels().find((model) => model.id === "claude-opus-5-5");
-
-    expect(opus55?.thinkingOptions?.map((option) => option.id)).toEqual([
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-    ]);
-    expect(opus55?.defaultThinkingOptionId).toBe("medium");
-    expect(
-      opus55?.thinkingOptions?.filter((option) => option.isDefault).map((option) => option.id),
-    ).toEqual(["medium"]);
-  });
-
-  it("resolves suffixed and dated Opus 5.5 IDs to the catalog entry", () => {
-    expect(findClaudeModel("claude-opus-5-5[1m]")?.id).toBe("claude-opus-5-5");
-    expect(findClaudeModel("claude-opus-5-5-20260401")?.id).toBe("claude-opus-5-5");
-    expect(findClaudeModel("claude-opus-5-5-20260401[1m]")?.id).toBe("claude-opus-5-5");
-  });
-});
-
-describe("Claude Sonnet 5.5 catalog", () => {
-  it("offers one Sonnet 5.5 entry with a 1M context window", () => {
-    const sonnet55Models = getClaudeModels()
-      .filter((model) => model.id.startsWith("claude-sonnet-5-5"))
-      .map(({ id, label, contextWindowMaxTokens }) => ({ id, label, contextWindowMaxTokens }));
-
-    expect(sonnet55Models).toEqual([
-      { id: "claude-sonnet-5-5", label: "Sonnet 5.5", contextWindowMaxTokens: 1_000_000 },
-    ]);
-  });
-
-  it("offers every effort level except off, because Sonnet 5.5 cannot disable thinking", () => {
-    const sonnet55 = getClaudeModels().find((model) => model.id === "claude-sonnet-5-5");
-
-    expect(sonnet55?.thinkingOptions?.map((option) => option.id)).toEqual([
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-    ]);
-    expect(sonnet55?.defaultThinkingOptionId).toBe("medium");
-    expect(
-      sonnet55?.thinkingOptions?.filter((option) => option.isDefault).map((option) => option.id),
-    ).toEqual(["medium"]);
-  });
-
-  it("resolves suffixed and dated Sonnet 5.5 IDs to the single catalog entry", () => {
-    expect(findClaudeModel("claude-sonnet-5-5[1m]")?.id).toBe("claude-sonnet-5-5");
-    expect(findClaudeModel("claude-sonnet-5-5-20260928")?.id).toBe("claude-sonnet-5-5");
-    expect(findClaudeModel("claude-sonnet-5-5-20260928[1m]")?.id).toBe("claude-sonnet-5-5");
-    expect(findClaudeModel("claude-sonnet-5-5[1m]")?.contextWindowMaxTokens).toBe(1_000_000);
-  });
-});
-
-describe("Claude Haiku 5.5 catalog", () => {
-  it("offers one Haiku 5.5 entry with a 1M context window", () => {
-    const haiku55Models = getClaudeModels()
-      .filter((model) => model.id.startsWith("claude-haiku-5-5"))
-      .map(({ id, label, contextWindowMaxTokens }) => ({ id, label, contextWindowMaxTokens }));
-
-    expect(haiku55Models).toEqual([
-      { id: "claude-haiku-5-5", label: "Haiku 5.5", contextWindowMaxTokens: 1_000_000 },
-    ]);
-  });
-
-  it("offers Off and every effort level with medium as the default", () => {
-    const haiku55 = getClaudeModels().find((model) => model.id === "claude-haiku-5-5");
-
-    expect(haiku55?.thinkingOptions?.map((option) => option.id)).toEqual([
-      CLAUDE_DISABLED_THINKING_OPTION_ID,
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-    ]);
-    expect(haiku55?.defaultThinkingOptionId).toBe("medium");
-    expect(
-      haiku55?.thinkingOptions?.filter((option) => option.isDefault).map((option) => option.id),
-    ).toEqual(["medium"]);
-  });
-
-  it("normalizes provider-prefixed runtime IDs", () => {
-    expect(normalizeClaudeRuntimeModelId("anthropic/claude-haiku-5-5")).toBe("claude-haiku-5-5");
-    expect(normalizeClaudeRuntimeModelId("us.anthropic.claude-haiku-5-5-v1:0")).toBe(
-      "claude-haiku-5-5",
-    );
-    expect(claudeManifestModelSupportsFastMode("claude-haiku-5-5")).toBe(false);
-  });
-
-  it("resolves suffixed and dated Haiku 5.5 IDs to the single catalog entry", () => {
-    expect(findClaudeModel("claude-haiku-5-5[1m]")?.id).toBe("claude-haiku-5-5");
-    expect(findClaudeModel("claude-haiku-5-5-20261007")?.id).toBe("claude-haiku-5-5");
-    expect(findClaudeModel("claude-haiku-5-5-20261007[1m]")?.id).toBe("claude-haiku-5-5");
-    expect(findClaudeModel("claude-haiku-5-5[1m]")?.contextWindowMaxTokens).toBe(1_000_000);
-  });
-});
-
-describe("claudeManifestModelSupportsFastMode", () => {
-  it("keeps fast mode strict to first-party manifest model IDs", () => {
-    expect(normalizeClaudeManifestModelId("openrouter/anthropic/claude-opus-4-8")).toBeNull();
-    expect(claudeManifestModelSupportsFastMode("openrouter/anthropic/claude-opus-4-8")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-opus-4-8-20260101")).toBe(true);
-  });
-
-  it("supports fast mode on Opus 5 but not on other Claude 5 models", () => {
-    expect(claudeManifestModelSupportsFastMode("claude-opus-5-5")).toBe(true);
-    expect(claudeManifestModelSupportsFastMode("claude-opus-5")).toBe(true);
-    expect(claudeManifestModelSupportsFastMode("claude-sonnet-5-5")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-sonnet-5")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-fable-5")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-fable-5-1")).toBe(false);
-    expect(claudeManifestModelSupportsFastMode("claude-fable-5-2")).toBe(true);
-  });
-});
-
-describe("Claude Mythos 5.1 catalog", () => {
-  it("offers one 1M model with high default effort and always-on thinking", () => {
-    const models = getClaudeModels().filter((model) => model.id.startsWith("claude-mythos"));
-    expect(models).toHaveLength(1);
-    expect(models[0]).toMatchObject({
-      id: "claude-mythos-5-1",
-      label: "Mythos 5.1",
-      contextWindowMaxTokens: 1_000_000,
-      defaultThinkingOptionId: "high",
-    });
-    expect(models[0].thinkingOptions?.map((option) => option.id)).toEqual([
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-    ]);
-    expect(
-      models[0].thinkingOptions?.filter((option) => option.isDefault).map((option) => option.id),
-    ).toEqual(["high"]);
-    expect(resolveClaudeDisabledThinkingForModel("claude-mythos-5-1")).toEqual({
-      supported: false,
-      fallbackThinkingOptionId: "high",
-    });
-    expect(claudeManifestModelSupportsFastMode("claude-mythos-5-1")).toBe(false);
-    expect(getClaudeModels().find((model) => model.isDefault)?.id).toBe("claude-opus-5-5");
-  });
-
-  it.each([
-    "claude-mythos-5-1[1m]",
-    "claude-mythos-5-1-20260901",
-    "claude-mythos-5-1-20260901[1m]",
-    "Mythos 5.1",
-  ])("resolves %s to the single catalog entry", (id) => {
-    expect(findClaudeModel(id)?.id).toBe("claude-mythos-5-1");
-  });
-
-  it.each(["anthropic/claude-mythos-5-1", "us.anthropic.claude-mythos-5-1-v1:0"])(
-    "normalizes runtime identity without granting first-party capabilities: %s",
-    (id) => {
-      expect(normalizeClaudeRuntimeModelId(id)).toBe("claude-mythos-5-1");
-      expect(normalizeClaudeManifestModelId(id)).toBeNull();
-    },
-  );
 });
 
 describe("Claude model discovery process", () => {
@@ -1094,8 +349,7 @@ describe("Claude model discovery process", () => {
         description: "",
       },
     ];
-    const probeRoot = await fs.mkdtemp(path.join(os.tmpdir(), "claude-discovery-"));
-    createdClaudeConfigDirs.push(probeRoot);
+    const probeRoot = await makeTempDir("claude-discovery-");
     vi.stubEnv("TMPDIR", probeRoot);
     vi.stubEnv("TEMP", probeRoot);
     vi.stubEnv("TMP", probeRoot);
@@ -1197,7 +451,6 @@ describe("Claude model discovery process", () => {
     now = 2 * 60_000;
     await expect(discoverClaudeModels(options, failing)).rejects.toThrow("probe failed");
     expect(probes).toBe(2);
-    // A client that disconnects mid-refresh cancels it; that must not block the next refresh.
     forgetClaudeModelDiscoveries();
     const controller = new AbortController();
     const canceled = () => {
@@ -1231,7 +484,6 @@ describe("Claude model discovery process", () => {
       resolveBinary: async () => "/claude",
       env: { CLAUDE_CONFIG_DIR: "/renewing-account", VORTEO_CLAUDE_SIGN_IN: "full" },
       now: () => now,
-      // The grant expires at minute 60. A killed probe inside the renewal window loses it.
       readGrant: async () => ({
         accessToken: "synthetic",
         hasRefreshToken: true,
@@ -1239,25 +491,21 @@ describe("Claude model discovery process", () => {
         scopes: [],
       }),
     };
-    // With no earlier answer the guard still starts nothing and reports no models.
     now = 55 * 60_000;
     expect(await discoverClaudeModels(options, open)).toEqual([]);
     expect(probes).toBe(0);
     now = 0;
     expect(await discoverClaudeModels(options, open)).toEqual(advertised);
     expect(probes).toBe(1);
-    // Client reconnects force refreshes every few seconds; they share one CLI start a minute.
     now = 30_000;
     expect(await discoverClaudeModels({ ...options, force: true }, open)).toEqual(advertised);
     expect(probes).toBe(1);
     now = 2 * 60_000;
     expect(await discoverClaudeModels({ ...options, force: true }, open)).toEqual(advertised);
     expect(probes).toBe(2);
-    // The provider diagnostic uses the same check before it runs `claude auth status`.
     expect(await claudeRenewalDue(options.env, { readGrant: options.readGrant, now })).toBe(false);
     now = 55 * 60_000;
     expect(await claudeRenewalDue(options.env, { readGrant: options.readGrant, now })).toBe(true);
-    // Even an explicit refresh must not start a CLI that could begin the renewal.
     expect(await discoverClaudeModels({ ...options, force: true }, open)).toEqual(advertised);
     expect(probes).toBe(2);
   });
@@ -1270,7 +518,6 @@ describe("Claude model discovery process", () => {
     let probes = 0;
     let expiresAt = 60 * 60_000;
     const outcomes: string[] = [];
-    // Claude Code renews an expired grant as it starts.
     const open = () => {
       probes += 1;
       expiresAt = now + 8 * 60 * 60_000;
@@ -1290,27 +537,22 @@ describe("Claude model discovery process", () => {
         scopes: [],
       }),
     };
-    // Just past expiry a session may still be renewing, so nothing starts.
     now = 60 * 60_000 + 30_000;
     expect(await discoverClaudeModels(options, open)).toEqual([]);
     expect(probes).toBe(0);
-    // A minute past expiry nothing renewed it. The refresh answers at once and is then canceled;
-    // the renewal goes on without it.
     now = 60 * 60_000 + 2 * 60_000;
     expect(await discoverClaudeModels(options, open)).toEqual([]);
-    // A second refresh before the first renewal has started its CLI does not start another.
     expect(await discoverClaudeModels(options, open)).toEqual([]);
     refresh.abort(new Error("client left"));
     await settleClaudeIdleRenewals();
     expect(probes).toBe(1);
     expect(outcomes).toEqual(["renewed"]);
-    // Its CLI's answer serves the next refresh, and the renewed grant needs no second renewal.
     expect(await discoverClaudeModels({ ...options, signal: undefined }, open)).toEqual(advertised);
     expect(probes).toBe(1);
   });
 
   it("leaves the renewing CLI alone while it holds the renewal lock, then lets it exit by itself", async () => {
-    const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "claude-idle-renewal-"));
+    const configDir = await makeTempDir("claude-idle-renewal-");
     const lock = path.join(configDir, ".oauth_refresh.lock");
     const child = Object.assign(new EventEmitter(), {
       exitCode: null as number | null,
@@ -1321,46 +563,40 @@ describe("Claude model discovery process", () => {
     let inputEnded = false;
     const closed = vi.fn();
     const outcomes: string[] = [];
-    try {
-      await fs.mkdir(lock);
-      const open = ((
-        input: { prompt: AsyncIterable<unknown> },
-        context: { onChildProcess?: (process: unknown) => void },
-      ) => {
-        context.onChildProcess?.(child);
-        // The CLI exits by itself once its input ends.
-        void (async () => {
-          for await (const message of input.prompt) void message;
-          inputEnded = true;
-          child.exitCode = 0;
-          child.emit("exit", 0, null);
-        })();
-        // The token is spent and the new sign-in saved while the lock is still held.
-        expiresAt = Date.now() + 8 * 60 * 60_000;
-        return { supportedModels: async () => [], close: closed };
-      }) as unknown as Parameters<typeof discoverClaudeModels>[1];
-      const options = {
-        resolveBinary: async () => "/claude",
-        env: { CLAUDE_CONFIG_DIR: configDir, VORTEO_CLAUDE_SIGN_IN: "full" },
-        onIdleRenewal: (outcome: string) => void outcomes.push(outcome),
-        readGrant: async () => ({
-          accessToken: "synthetic",
-          hasRefreshToken: true,
-          expiresAt,
-          scopes: [],
-        }),
-      };
-      expect(await discoverClaudeModels(options, open)).toEqual([]);
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      expect(inputEnded).toBe(false);
-      expect(closed).not.toHaveBeenCalled();
-      await fs.rm(lock, { recursive: true });
-      await settleClaudeIdleRenewals();
-      expect(inputEnded).toBe(true);
-      expect(child.kill).not.toHaveBeenCalled();
-      expect(outcomes).toEqual(["renewed"]);
-    } finally {
-      await fs.rm(configDir, { recursive: true, force: true });
-    }
+    await fs.mkdir(lock);
+    const open = ((
+      input: { prompt: AsyncIterable<unknown> },
+      context: { onChildProcess?: (process: unknown) => void },
+    ) => {
+      context.onChildProcess?.(child);
+      void (async () => {
+        for await (const message of input.prompt) void message;
+        inputEnded = true;
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+      })();
+      expiresAt = Date.now() + 8 * 60 * 60_000;
+      return { supportedModels: async () => [], close: closed };
+    }) as unknown as Parameters<typeof discoverClaudeModels>[1];
+    const options = {
+      resolveBinary: async () => "/claude",
+      env: { CLAUDE_CONFIG_DIR: configDir, VORTEO_CLAUDE_SIGN_IN: "full" },
+      onIdleRenewal: (outcome: string) => void outcomes.push(outcome),
+      readGrant: async () => ({
+        accessToken: "synthetic",
+        hasRefreshToken: true,
+        expiresAt,
+        scopes: [],
+      }),
+    };
+    expect(await discoverClaudeModels(options, open)).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(inputEnded).toBe(false);
+    expect(closed).not.toHaveBeenCalled();
+    await fs.rm(lock, { recursive: true });
+    await settleClaudeIdleRenewals();
+    expect(inputEnded).toBe(true);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(outcomes).toEqual(["renewed"]);
   });
 });

@@ -506,21 +506,53 @@ describe("convertClaudeHistoryEntry", () => {
 describe("ClaudeAgentClient.fetchCatalog", () => {
   const logger = createTestLogger();
 
-  test("returns hardcoded claude models", async () => {
+  test("returns live-discovered claude models with default and compatibility aliases", async () => {
     const emptyConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-models-empty-"));
     try {
       const client = new ClaudeAgentClient({
         logger,
         discoverModels: async () => [
           {
+            value: "default",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Default (recommended)",
+            description: "Opus 5.6",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsFastMode: true,
+            supportsThinkingOff: false,
+          },
+          {
+            value: "opus",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Opus 5.6",
+            description: "Most capable",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsFastMode: true,
+            supportsThinkingOff: false,
+          },
+          {
             value: "mythos",
             resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
+            displayName: "Mythos 5.1",
             description: "",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsThinkingOff: false,
+          },
+          {
+            value: "claude-fable-5",
+            resolvedModel: "claude-fable-5",
+            displayName: "Fable 5",
+            description: "Previous release",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsThinkingOff: false,
           },
         ],
         resolveBinary: async () => "/test/claude/bin",
-        resolveVersion: async () => "2.1.219",
+        resolveVersion: async () => "2.1.356",
         runtimeSettings: { env: { CLAUDE_CONFIG_DIR: emptyConfigDir } },
       });
       const { models } = await client.fetchCatalog({
@@ -530,22 +562,10 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       });
 
       expect(models.map((m) => m.id)).toEqual([
-        "claude-opus-5",
+        "claude-opus-5-6",
         "claude-mythos-5-1",
-        "claude-fable-5-1",
         "claude-fable-5",
         "claude-fable-5[1m]",
-        "claude-opus-4-8[1m]",
-        "claude-opus-4-8",
-        "claude-sonnet-5",
-        "claude-sonnet-5[1m]",
-        "claude-opus-4-7[1m]",
-        "claude-opus-4-7",
-        "claude-opus-4-6[1m]",
-        "claude-opus-4-6",
-        "claude-sonnet-4-6[1m]",
-        "claude-sonnet-4-6",
-        "claude-haiku-4-5",
       ]);
       expect(models.find((model) => model.id === "claude-fable-5[1m]")?.isSelectable).toBe(false);
 
@@ -555,7 +575,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       }
 
       const defaultModel = models.find((m) => m.isDefault);
-      expect(defaultModel?.id).toBe("claude-opus-5");
+      expect(defaultModel?.id).toBe("claude-opus-5-6");
     } finally {
       await fs.rm(emptyConfigDir, { recursive: true, force: true });
     }
@@ -568,10 +588,22 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         logger,
         discoverModels: async () => [
           {
-            value: "mythos",
-            resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
-            description: "",
+            value: "default",
+            resolvedModel: "claude-opus-5-5",
+            displayName: "Default",
+            description: "Opus 5.5",
+          },
+          {
+            value: "opus",
+            resolvedModel: "claude-opus-5-5",
+            displayName: "Opus 5.5",
+            description: "Latest release",
+          },
+          {
+            value: "claude-fable-5",
+            resolvedModel: "claude-fable-5",
+            displayName: "Fable 5",
+            description: "Previous release",
           },
         ],
         resolveVersion: async () => {
@@ -599,14 +631,32 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         logger,
         discoverModels: async () => [
           {
+            value: "claude-opus-5",
+            resolvedModel: "claude-opus-5",
+            displayName: "Opus 5",
+            description: "",
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsThinkingOff: true,
+          },
+          {
             value: "mythos",
             resolvedModel: "claude-mythos-5-1",
-            displayName: "Mythos",
+            displayName: "Mythos 5.1",
             description: "",
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+            supportsThinkingOff: false,
+          },
+          {
+            value: "claude-sonnet-4-6",
+            resolvedModel: "claude-sonnet-4-6",
+            displayName: "Sonnet 4.6",
+            description: "",
+            supportedEffortLevels: ["low", "medium", "high", "max"],
+            supportsThinkingOff: true,
           },
         ],
         resolveBinary: async () => "/test/claude/bin",
-        resolveVersion: async () => "2.1.293",
+        resolveVersion: async () => "2.1.356",
         runtimeSettings: { env: { CLAUDE_CONFIG_DIR: emptyConfigDir } },
       });
       const { models } = await client.fetchCatalog({
@@ -618,22 +668,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         return models.find((model) => model.id === modelId)?.thinkingOptions?.map(({ id }) => id);
       };
 
-      expect(getThinkingIds("claude-opus-5")).toContain("ultracode");
-      expect(getThinkingIds("claude-mythos-5-1")).toEqual([
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultracode",
-      ]);
-      expect(getThinkingIds("claude-fable-5-1")).toContain("ultracode");
-      expect(getThinkingIds("claude-fable-5")).toContain("ultracode");
-      expect(getThinkingIds("claude-opus-4-8[1m]")).toContain("ultracode");
-      expect(getThinkingIds("claude-opus-4-8")).toContain("ultracode");
-      expect(getThinkingIds("claude-sonnet-5")).toContain("xhigh");
-      expect(getThinkingIds("claude-sonnet-5")).toContain("ultracode");
-      expect(getThinkingIds("claude-haiku-5-5")).toEqual([
+      expect(getThinkingIds("claude-opus-5")).toEqual([
         "off",
         "low",
         "medium",
@@ -642,10 +677,14 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         "max",
         "ultracode",
       ]);
-      expect(getThinkingIds("claude-sonnet-5-5")).toContain("xhigh");
-      expect(getThinkingIds("claude-sonnet-5-5")).not.toContain("off");
-      expect(getThinkingIds("claude-opus-4-7[1m]")).toContain("ultracode");
-      expect(getThinkingIds("claude-opus-4-7")).toContain("ultracode");
+      expect(getThinkingIds("claude-mythos-5-1")).toEqual([
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultracode",
+      ]);
       expect(getThinkingIds("claude-sonnet-4-6")).not.toContain("ultracode");
     } finally {
       await fs.rm(emptyConfigDir, { recursive: true, force: true });
@@ -2143,7 +2182,7 @@ describe("ClaudeAgentSession features", () => {
   test.each([
     ["supported model", "claude-opus-4-8", { type: "disabled" }, undefined],
     ["Mythos 5.1", "claude-mythos-5-1", { type: "adaptive", display: "summarized" }, "high"],
-    ["Haiku 5.5", "claude-haiku-5-5", { type: "disabled" }, undefined],
+    ["Opus 5", "claude-opus-5", { type: "disabled" }, undefined],
     ["unsupported model", "claude-fable-5", { type: "adaptive", display: "summarized" }, "high"],
     ["custom model", "openrouter/anthropic/claude-opus-4-8", undefined, undefined],
     ["provider default", null, undefined, undefined],
