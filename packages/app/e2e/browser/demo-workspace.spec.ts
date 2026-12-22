@@ -213,23 +213,6 @@ for (const theme of ["starship-dark"]) {
   });
 }
 
-// Gap: the Demo's folder rows carry no menu, so a Project's folder offers no "Open project settings"
-// as today's project row does. "Project settings from a folder" is not built yet.
-test.fixme("folder sidebar: a Project's folder offers its project settings (gap)", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1800, height: 1000 });
-  await page.goto("/?demo=1");
-  const project = page
-    .locator('[data-testid^="folder-sidebar-folder-"]')
-    .filter({ hasText: "Atlas" })
-    .first();
-  await project.hover();
-  await project.locator('[data-testid^="folder-sidebar-menu-"]').first().focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("menuitem", { name: "Open project settings" })).toBeVisible();
-});
-
 test("card cleanup icons explain their effects", async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/?demo=1");

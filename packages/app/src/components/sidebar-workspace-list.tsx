@@ -714,7 +714,7 @@ function ProjectKebabMenu({
 }
 
 // Settings and Factory act on the same usable host, not blindly on the project's first host.
-function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
+export function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
   const serverIds = useMemo(() => project.hosts.map((host) => host.serverId), [project.hosts]);
   const statuses = useHostRuntimeConnectionStatuses(serverIds);
   const plugins = useInstalledPlugins();
