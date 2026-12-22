@@ -78,6 +78,8 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 - **Inspect what survives compaction.** Expand any compaction marker to read, copy, or export the saved summary and inspect token counts.
 
+- **Threads in folders.** On a Host that files threads in folders, the sidebar shows your threads in folders by default. The first time, it makes a folder for each Project and Space in the order you already had. Drag threads and folders on the web, or use a folder's menu or a thread's **Move to folder** button; let **Tidy** fold away folders that hold a single thread (with Undo), switch to **By directory** to group threads by where they work, and **Focus** the sidebar on one folder. See the Folder sidebar entries in [Vorteo customizations](docs/vorteo-customizations.md) and the protocol's [folders that hold threads](docs/protocol-compatibility.md#folders-that-hold-threads).
+
 - **Keep your sidebar across devices.** Project and workspace order, nested folders, expanded sections, grouping, and filters sync across connected devices. Focus the sidebar on one project or folder with a breadcrumb back out.
 
 - **Continue related active workspaces.** New workspace suggests related active workspaces and carries your draft, attachments, and model straight over. Configure suggestions in **Settings > New workspace**.
