@@ -273,6 +273,7 @@ export class InstallationClient {
   private sessionGeneration = 0;
   sessionsSupported = false;
   passwordFile: string | null = null;
+  liveDevFallbackMode: "live" | "reliable" | null = null;
 
   private async readOwnerAccessMetadata(): Promise<boolean> {
     const controller = new AbortController();
@@ -284,7 +285,7 @@ export class InstallationClient {
       OWNER_BOOT_READ_TIMEOUT_MS,
     );
     try {
-      const response = await fetch("/api/installation/owner-access", {
+      const response = await fetch("/api/installation/owner-access?liveDevFallback=1", {
         cache: "no-store",
         redirect: "error",
         signal: controller.signal,
@@ -296,11 +297,16 @@ export class InstallationClient {
       }
       if (!response.ok) throw new Error("Unable to check installation owner access");
       const metadata = z
-        .strictObject({ sessions: z.literal(true), passwordFile: z.string().nullable() })
+        .strictObject({
+          sessions: z.literal(true),
+          passwordFile: z.string().nullable(),
+          liveDevMode: z.enum(["live", "reliable"]).optional(),
+        })
         .parse(await response.json());
       this.sessionsSupported = true;
       this.sessionSupportKnown = true;
       this.passwordFile = metadata.passwordFile;
+      this.liveDevFallbackMode = metadata.liveDevMode ?? null;
       return true;
     } finally {
       clearTimeout(timer);

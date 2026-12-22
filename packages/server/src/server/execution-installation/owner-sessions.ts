@@ -7,9 +7,15 @@ import { writePrivateFileAtomicSync } from "../private-files.js";
 export const OwnerSessionsSchema = z.array(
   z.strictObject({ hash: z.string(), expiresAt: z.number() }),
 );
-export const OWNER_SESSION_MAX_AGE = 7 * 24 * 60 * 60;
+/**
+ * 400 days — Chromium's maximum cookie Max-Age ceiling. Combined with sliding renewal on active
+ * owner page loads and bootstrap, sessions stay effectively indefinite until explicitly locked.
+ */
+export const OWNER_SESSION_MAX_AGE = 400 * 24 * 60 * 60;
+/** Throttle sliding renewal writes so active use persists at most once per day. */
+export const OWNER_SESSION_RENEW_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-/** Persist only token hashes. Expiry is absolute, so polling cannot prolong owner access. */
+/** Persist only token hashes. Explicit lock/revoke still removes sessions durably. */
 export class OwnerSessions {
   constructor(
     private readonly file: string,
@@ -61,6 +67,28 @@ export class OwnerSessions {
     if (!token) return null;
     const session = this.read().find((candidate) => candidate.hash === this.hash(token, origin));
     return session ? new Date(session.expiresAt).toISOString() : null;
+  }
+
+  /**
+   * Extends a valid session's expiry window when enough time has elapsed since its last write.
+   * Returns null for missing, expired, or revoked tokens.
+   */
+  renew(
+    token: string | undefined,
+    origin?: string,
+  ): { expiresAt: string; renewed: boolean } | null {
+    if (!token) return null;
+    const sessions = this.read();
+    const targetHash = this.hash(token, origin);
+    const session = sessions.find((candidate) => candidate.hash === targetHash);
+    if (!session) return null;
+    const nextExpiresAt = this.now() + OWNER_SESSION_MAX_AGE * 1000;
+    if (nextExpiresAt - session.expiresAt < OWNER_SESSION_RENEW_INTERVAL_MS) {
+      return { expiresAt: new Date(session.expiresAt).toISOString(), renewed: false };
+    }
+    session.expiresAt = nextExpiresAt;
+    this.write(sessions);
+    return { expiresAt: new Date(nextExpiresAt).toISOString(), renewed: true };
   }
 
   revoke(token: string | undefined, origin?: string): void {

@@ -114,6 +114,8 @@ import {
 } from "@getpaseo/protocol/plugin-installation";
 import { OwnerSessions, OWNER_SESSION_MAX_AGE } from "./owner-sessions.js";
 import { createLiveDev, LiveDevUnavailable } from "./live-dev/service.js";
+import { OWNER_KNOWN_COOKIE } from "./live-dev/proxy.js";
+import { liveDevIndicatorHtml } from "./live-dev/indicator.js";
 import {
   createCustomDomain,
   CustomDomainConflict,
@@ -172,7 +174,7 @@ import {
   type InstallationProfilesSnapshot,
 } from "@getpaseo/protocol/execution-installation";
 import { extractHttpBearerToken, isBearerTokenValidAsync } from "../auth.js";
-import { createWebUiMiddleware } from "../web-ui.js";
+import { createWebUiMiddleware, INJECTED_BODY_HTML } from "../web-ui.js";
 import {
   InstallationRestarts,
   RestartRequestError,
@@ -1260,6 +1262,29 @@ export function createInstallationServer(
       .map((part) => part.trim())
       .find((part) => part.startsWith(`${cookieName(req)}=`))
       ?.slice(cookieName(req).length + 1);
+  const hasKnownOwnerHint = (req: Request): boolean =>
+    req.headers.cookie?.split(";").some((part) => part.trim() === `${OWNER_KNOWN_COOKIE}=1`) ===
+    true;
+  const setKnownOwnerHintCookie = (req: Request, res: Response): void => {
+    if (localOrigin(req) || hasKnownOwnerHint(req)) return;
+    res.cookie(OWNER_KNOWN_COOKIE, "1", {
+      ...cookieOptions(req),
+      maxAge: OWNER_SESSION_MAX_AGE * 1000,
+    });
+  };
+  const renewOwnerCookie = (req: Request, res: Response): string | null => {
+    const token = sessionToken(req);
+    const renewed = sessions.renew(token, sessionOrigin(req));
+    if (!renewed) return null;
+    if (renewed.renewed && token) {
+      res.cookie(cookieName(req), token, {
+        ...cookieOptions(req),
+        maxAge: OWNER_SESSION_MAX_AGE * 1000,
+      });
+    }
+    setKnownOwnerHintCookie(req, res);
+    return renewed.expiresAt;
+  };
   const configuredPasswordFile =
     config.ownerPasswordFile ?? path.resolve(config.stateDir, "../..", "owner-password");
   const configFile = files?.configFile;
@@ -1284,6 +1309,9 @@ export function createInstallationServer(
         .find((part) => part.startsWith(`${publicCookieName}=`))
         ?.slice(publicCookieName.length + 1);
       return Boolean(sessions.expiresAt(token));
+    },
+    onOwnerPage: (req, res) => {
+      renewOwnerCookie(req, res);
     },
     secureCookies,
   });
@@ -2799,10 +2827,14 @@ export function createInstallationServer(
   });
 
   // Public setup metadata contains a recovery path, never credentials or connection secrets.
-  app.get("/api/installation/owner-access", (_req, res) =>
+  app.get("/api/installation/owner-access", (req, res) =>
     res.json({
       sessions: true,
       passwordFile: existsSync(configuredPasswordFile) ? configuredPasswordFile : null,
+      // Opt in because older interfaces strictly parse owner-access metadata.
+      ...(req.query.liveDevFallback === "1" && {
+        liveDevMode: liveDev.isLiveMode() ? "live" : "reliable",
+      }),
     }),
   );
   app.post("/api/installation/owner/session", (req, res) => {
@@ -3128,7 +3160,7 @@ export function createInstallationServer(
     res.setHeader("Cache-Control", "no-store");
     // Match /api/installation/owner/session semantics: only a live origin-bound owner session
     // cookie authenticates browser bootstrap, never a bearer password without a live cookie.
-    const expiresAt = sessions.expiresAt(sessionToken(req), sessionOrigin(req));
+    const expiresAt = renewOwnerCookie(req, res);
     if (expiresAt === null) {
       res.sendStatus(401);
       return;
@@ -3196,6 +3228,7 @@ export function createInstallationServer(
       ...cookieOptions(req),
       maxAge: OWNER_SESSION_MAX_AGE * 1000,
     });
+    setKnownOwnerHintCookie(req, res);
     sendConnections(req, res);
   });
   app.post("/api/installation/owner/profiles/query", (_req, res) => res.json(profiles.status()));
@@ -4234,6 +4267,23 @@ export function createInstallationServer(
   };
   const recoveryLiveWebUi = recoveryLiveDevWebUi();
   const localWebUi = new Map<string, ReturnType<typeof webUi>>();
+  const prepareLocalLabIndicator = (req: Request, res: Response, origin: string) => {
+    if (
+      !liveDev.isLiveMode() ||
+      (req.method !== "GET" && req.method !== "HEAD") ||
+      req.path.startsWith("/api/") ||
+      req.path === "/api" ||
+      /\.[a-z0-9]+$/i.test(req.path) ||
+      !(req.headers.accept ?? "").includes("text/html")
+    ) {
+      return;
+    }
+    if (!sessions.expiresAt(sessionToken(req), origin)) return;
+    renewOwnerCookie(req, res);
+    res.locals[INJECTED_BODY_HTML] = liveDevIndicatorHtml("local", null, {
+      httpsOrigin: config.public.origin,
+    });
+  };
   app.use((req, res, next) => {
     const origin = localOrigin(req);
     if (origin) {
@@ -4242,6 +4292,7 @@ export function createInstallationServer(
         middleware = webUi(origin, true);
         localWebUi.set(origin, middleware);
       }
+      prepareLocalLabIndicator(req, res, origin);
       middleware(req, res, next);
       return;
     }
