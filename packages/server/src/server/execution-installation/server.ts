@@ -3159,10 +3159,12 @@ export function createInstallationServer(
         try {
           liveDevStatus = await liveDev.status();
         } catch (error) {
-          liveDevError =
-            error instanceof Error && error.message
-              ? error.message
-              : "Live development status is unavailable";
+          if (error instanceof LiveDevStateError || error instanceof LiveDevUnavailable) {
+            liveDevError = error.message;
+          } else {
+            logger.error({ err: error }, "Live development status failed");
+            liveDevError = "Live development status is unavailable";
+          }
         }
         const dismissals = dismissalStore.list().dismissals;
         const sessionHostJobs = restarts.listSessionHosts();

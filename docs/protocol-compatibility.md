@@ -145,20 +145,6 @@ keep their earlier behaviour, including switches between provider families.
 
 `COMPAT(hostedSkillRefresh)`, added 2026-12-19: a session host that advertises `capabilities.skillRefresh` accepts `refreshSkills`, which hands a thread's changed skills to its provider at the next turn. The daemon never sends the call to a host without the capability; a thread there keeps the skills it launched with. Retain the gate through 2027-06-19, once the session host floor supports it.
 
-### Connected private skills repository
-
-The optional `server_info.features.privateSkillsRepo` capability gates
-`agent.skills.repo.{get_status,connect,sync,propose_change}.request` and their matching
-`.response` messages. Clients require `true` before sending private repository reads or
-mutations. The daemon persists only non-secret connection and sync metadata (`0o600`), uses the
-Host machine's already signed-in CLI (`gh`, `glab`, `tea`, or `git`) with zero stored tokens,
-atomically installs validated skill folders into `~/.agents/skills` and `~/.claude/skills`, and
-pushes proposed edits only to a pull-request branch (never directly to the default branch). Older
-hosts never receive these requests; older clients ignore the feature flag. `connect` and
-`propose_change` are answered with an `error` unless the session is a direct,
-password-authenticated owner app session.
-`COMPAT(privateSkillsRepo)`, added 2026-12-19; retain gate through 2027-06-19.
-
 ### Applying saved profile updates to existing threads
 
 The optional `server_info.features.agentProfileApplyUpdates` capability gates `agent.profile.apply_updates.request` and `.response`. Clients require `true` before sending a `dryRun` check or a live apply. An update applies the saved profile's custom instructions, skill policy, helper caps and team, quota reserve policy, and the effort and permissions of the thread's matching model line (switchable with the optional `applyHelperCaps`, `applyQuotaReserve` and `applyEffortAndPermissions` booleans, reported with the optional `helperCapsChanged`, `quotaReserveChanged` and `effortAndPermissionsChanged` item booleans), without changing the thread's model or history. Node access changes never touch a running thread and are reported with `nodeAccessRequiresRecreate: true`. A change the provider cannot confirm, or that a busy session only takes after it restarts, is saved and reported with the optional `appliesAfterRestart`. A thread that moved to another profile while a batch waited is reported as skipped. Older hosts never receive the request; older clients ignore the flag and the optional fields. `COMPAT(agentProfileApplyUpdates)`, added 2026-12-16; retain the gate through 2027-06-16.
@@ -811,3 +797,7 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 
 - Old app, new daemon: clients without owned subscriptions receive the notice implicitly, because `legacyWantsEvent` returns `true` by default for unlisted categories. Their schema accepts the payload because `subscriptionId` is optional.
 - New app, old daemon: a broadcast-era daemon broadcasts the notice and the app's existing listener reads it. An owned-subscription daemon without `previewsChangedEvents` receives no subscription request; cards update on mount and after their own actions.
+
+## Prose question extraction
+
+`COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means disabled (opt-in); setting `enabled: true` enables the post-turn model pass that extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). Older clients ignore the optional key. Because older daemons parse `config.json` strictly, unset `questionExtraction` before rolling back to a daemon that predates it. Remove the compatibility note after 2027-06-19.

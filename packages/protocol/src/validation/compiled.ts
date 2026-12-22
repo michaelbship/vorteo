@@ -311,8 +311,10 @@ export function union(options: Parser[]): Parser {
 
 export function intersection(left: Parser, right: Parser): Parser {
   return (x, c) => {
+    const start = c.issues.length;
     const a = left(x, c);
     const b = right(x, c);
+    if (c.issues.length > start) return undefined;
     if (!isObject(a) || !isObject(b)) return invalid(c, "object");
     const result = { ...a, ...b };
     // The metadata side passes through unparsed fields from the left.

@@ -20,6 +20,7 @@ import {
 import {
   NodeMtlsClient,
   type AuthorizedRootHandle,
+  type NodeDesktopCallResult,
   type NodeTargetConfig,
   type NodeWireStatus,
 } from "./client.js";
@@ -49,6 +50,7 @@ function buildStatusOptionalFields(st: NodeWireStatus): Partial<NodeSummary> {
   if (st.updateState) fields.updateState = st.updateState;
   if (st.updateError) fields.updateError = st.updateError;
   if (st.tailscaleKey?.warning) fields.tailscaleWarning = st.tailscaleKey.warning;
+  if (st.desktop) fields.desktop = st.desktop;
   return fields;
 }
 
@@ -516,6 +518,22 @@ export class ExecutionNodeRegistry {
       options,
     );
     await this.syncAuditSafe(rec);
+    return res;
+  }
+
+  async desktopCall(
+    nodeId: string,
+    input: {
+      tool: string;
+      arguments?: Record<string, unknown>;
+      attribution?: Record<string, string | undefined>;
+    },
+    timeoutMs = 65_000,
+  ): Promise<NodeDesktopCallResult> {
+    await this.ensureReady();
+    const rec = this.requireRecord(nodeId);
+    const res = await this.client.callDesktop(this.targetFor(rec), input, timeoutMs);
+    void this.syncAuditSafe(rec);
     return res;
   }
 

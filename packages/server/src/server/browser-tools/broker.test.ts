@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { DaemonConfigBrowserToolsPolicy } from "./policy.js";
 import type {
   BrowserAutomationCommand,
   BrowserAutomationCommandName,
@@ -940,5 +941,115 @@ describe("BrowserToolsBroker", () => {
       },
     });
     expect(broker.getPendingRequestCount()).toBe(0);
+  });
+
+  test("new tabs prefer headless chromium over a reconnecting desktop app unless explicitly targeted", async () => {
+    const broker = createBroker();
+    const headlessHost = new FakeBrowserHostClient("daemon-headless-browser", {
+      hostKind: "headless chromium",
+    });
+    const desktopHost = new FakeBrowserHostClient("desktop-client-1", {
+      hostKind: "desktop app",
+    });
+    broker.registerClient(headlessHost);
+    // Desktop reconnects after headless; default auto selection must still pick headless.
+    broker.registerClient(desktopHost);
+
+    const autoPromise = broker.execute({
+      command: { command: "new_tab", args: { url: "https://example.com" } },
+      workspaceId: "workspace-1",
+    });
+    expect(headlessHost.receivedRequests).toHaveLength(1);
+    expect(desktopHost.receivedRequests).toHaveLength(0);
+    headlessHost.resolveLatestWith(broker, {
+      requestId: "req-1",
+      ok: true,
+      result: {
+        command: "new_tab",
+        browserId: BROWSER_ID,
+        workspaceId: "workspace-1",
+        url: "https://example.com",
+      },
+    });
+    await expect(autoPromise).resolves.toMatchObject({ ok: true });
+    expect(broker.getHostForBrowserId(BROWSER_ID)).toMatchObject({
+      id: "daemon-headless-browser",
+      hostKind: "headless chromium",
+    });
+
+    // Explicit target "desktop" routes to the desktop app host.
+    const desktopPromise = broker.execute({
+      target: "desktop",
+      command: { command: "new_tab", args: { url: "https://example.org" } },
+      workspaceId: "workspace-1",
+    });
+    expect(desktopHost.receivedRequests).toHaveLength(1);
+    desktopHost.resolveLatestWith(broker, {
+      requestId: "req-1",
+      ok: true,
+      result: {
+        command: "new_tab",
+        browserId: SECOND_BROWSER_ID,
+        workspaceId: "workspace-1",
+        url: "https://example.org",
+      },
+    });
+    await expect(desktopPromise).resolves.toMatchObject({ ok: true });
+    expect(broker.getHostForBrowserId(SECOND_BROWSER_ID)).toMatchObject({
+      id: "desktop-client-1",
+      hostKind: "desktop app",
+    });
+
+    // Explicit target by exact host ID routes to that host.
+    const exactPromise = broker.execute({
+      target: "daemon-headless-browser",
+      command: { command: "new_tab", args: { url: "https://example.net" } },
+      workspaceId: "workspace-1",
+    });
+    expect(headlessHost.receivedRequests).toHaveLength(2);
+    headlessHost.resolveLatestWith(broker, {
+      requestId: "req-1",
+      ok: true,
+      result: {
+        command: "new_tab",
+        browserId: BROWSER_ID,
+        workspaceId: "workspace-1",
+        url: "https://example.net",
+      },
+    });
+    await expect(exactPromise).resolves.toMatchObject({ ok: true });
+
+    // Unknown target fails cleanly and names the connected hosts.
+    const unknown = await broker.execute({
+      target: "nonexistent-host",
+      command: { command: "new_tab", args: {} },
+      workspaceId: "workspace-1",
+    });
+    expect(unknown).toMatchObject({
+      ok: false,
+      error: {
+        code: "browser_no_host",
+        retryable: false,
+      },
+    });
+    if (!unknown.ok) {
+      expect(unknown.error.message).toContain("headless chromium (daemon-headless-browser)");
+      expect(unknown.error.message).toContain("desktop app (desktop-client-1)");
+    }
+  });
+
+  test("browser tools policy stays off by default until explicitly enabled", () => {
+    const offByDefault = new DaemonConfigBrowserToolsPolicy({ get: () => ({}) });
+    expect(offByDefault.isEnabled()).toBe(false);
+
+    const explicitlyDisabled = new DaemonConfigBrowserToolsPolicy({
+      get: () => ({ browserTools: { enabled: false } }),
+    });
+    expect(explicitlyDisabled.isEnabled()).toBe(false);
+
+    const explicitlyEnabled = new DaemonConfigBrowserToolsPolicy({
+      get: () => ({ browserTools: { enabled: true } }),
+    });
+    expect(explicitlyEnabled.isEnabled()).toBe(true);
   });
 });

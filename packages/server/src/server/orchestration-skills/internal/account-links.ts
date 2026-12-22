@@ -71,7 +71,8 @@ async function removeStaleLinks(accountSkills: string, daemonSkills: string): Pr
   for (const entry of await fs.readdir(accountSkills, { withFileTypes: true })) {
     if (!entry.isSymbolicLink()) continue;
     const link = path.join(accountSkills, entry.name);
-    const own = path.resolve(await fs.readlink(link)) === path.join(daemonSkills, entry.name);
+    const rawTarget = await fs.readlink(link);
+    const own = path.resolve(path.dirname(link), rawTarget) === path.join(daemonSkills, entry.name);
     if (!own) continue;
     const target = await fs.stat(link).catch(expected(["ENOENT"], null));
     if (target !== null) continue;

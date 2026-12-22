@@ -192,6 +192,9 @@ import { createQuestionTools } from "../questions/tools.js";
 import { createPreviewTools } from "../../previews/tools.js";
 import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { registerExecutionNodeTools } from "../../nodes/agent-tools.js";
+import { ComputerUseBroker } from "../../computer-use/broker.js";
+import { COMPUTER_USE_FEATURE_ID } from "../../computer-use/feature.js";
+import { registerComputerUseTools } from "../../computer-use/tools.js";
 import { isLeanFactoryMethod, type LeanHandlers } from "../../factory/lean/handlers.js";
 
 export interface PaseoToolHostDependencies {
@@ -250,6 +253,7 @@ export interface PaseoToolHostDependencies {
   ) => Promise<string>;
   browserToolsEnabled?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
+  computerUseBroker?: ComputerUseBroker | null;
   paseoToolPolicy?: ProviderPaseoToolsPolicy;
   paseoHome?: string;
   worktreesRoot?: string;
@@ -271,10 +275,24 @@ export interface PaseoToolHostDependencies {
   logger: Logger;
 }
 
-// Features that hand an agent the owner's logged-in browser. Owner decision: only the owner's
-// thread controls may turn them on, so agent tools refuse enabling them and scheduled runs
+// Features that hand an agent the owner's logged-in browser or desktop. Owner decision: only the
+// owner's thread controls may turn them on, so agent tools refuse enabling them and scheduled runs
 // never inherit them from the thread that created the schedule. Turning them off stays allowed.
-const OWNER_ONLY_FEATURE_IDS = ["chrome"] as const;
+const OWNER_ONLY_FEATURE_IDS = ["chrome", COMPUTER_USE_FEATURE_ID] as const;
+
+const fallbackComputerUseBrokers = new WeakMap<AgentManager, ComputerUseBroker>();
+
+function getFallbackComputerUseBroker(
+  agentManager: AgentManager,
+  logger: Logger,
+): ComputerUseBroker {
+  let broker = fallbackComputerUseBrokers.get(agentManager);
+  if (!broker) {
+    broker = new ComputerUseBroker({ logger });
+    fallbackComputerUseBrokers.set(agentManager, broker);
+  }
+  return broker;
+}
 
 function withoutOwnerOnlyFeatures(featureValues: Record<string, unknown>): Record<string, unknown> {
   const filtered = { ...featureValues };
@@ -2125,6 +2143,7 @@ function createToolCatalog(
   );
 
   maybeRegisterExecutionNodeTools(registerTool, options, agentManager, callerAgentId);
+  maybeRegisterComputerUseTools(registerTool, options, agentManager, callerAgentId);
 
   registerTool(
     "create_workspace",
@@ -4880,6 +4899,40 @@ function maybeRegisterExecutionNodeTools(
     },
     // A thread's own Node tools may pin its unpinned attachment on first use. A caller that is
     // not a managed thread has no binding to pin, and is refused.
+    ...(callerAgentId
+      ? {
+          pinNodeOnFirstUse: (nodeId: string, readFingerprint: () => Promise<string | null>) =>
+            agentManager.pinAttachedNodeOnFirstUse(callerAgentId, nodeId, readFingerprint),
+        }
+      : {}),
+  });
+}
+
+function maybeRegisterComputerUseTools(
+  registerTool: Parameters<typeof registerExecutionNodeTools>[0],
+  options: PaseoToolHostDependencies,
+  agentManager: AgentManager,
+  callerAgentId: string | undefined,
+): void {
+  const broker =
+    options.computerUseBroker ?? getFallbackComputerUseBroker(agentManager, options.logger);
+  registerComputerUseTools({
+    registerTool,
+    broker,
+    resolveRegistry: () => options.executionNodes?.() ?? null,
+    resolveScope: () => {
+      if (!callerAgentId) return null;
+      const managed = agentManager.getAgent(callerAgentId);
+      if (!managed) return null;
+      return {
+        agentId: callerAgentId,
+        workspaceId: managed.workspaceId,
+        computerUseEnabled: managed.config.featureValues?.[COMPUTER_USE_FEATURE_ID] === true,
+        attachedNodeIds: managed.config.attachedNodeIds ?? [],
+        attachedNodeFingerprints: managed.config.attachedNodeFingerprints,
+        primaryNodeId: managed.config.primaryNodeId,
+      };
+    },
     ...(callerAgentId
       ? {
           pinNodeOnFirstUse: (nodeId: string, readFingerprint: () => Promise<string | null>) =>

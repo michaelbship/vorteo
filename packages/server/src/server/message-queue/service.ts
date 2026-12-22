@@ -444,12 +444,19 @@ export class MessageQueueService {
     }
   }
 
+  private setQueuedCount(agentId: string, count: number): void {
+    const previousCount = this.queuedCounts.get(agentId) ?? 0;
+    if (count > 0) this.queuedCounts.set(agentId, count);
+    else this.queuedCounts.delete(agentId);
+    if (count !== previousCount) {
+      for (const listener of this.countListeners) listener(agentId, count);
+    }
+  }
+
   async read(agentId: string): Promise<QueueSnapshot> {
     await this.initialize();
     const snapshot = await this.store.read(agentId);
-    const count = snapshot.items.length;
-    if (count > 0) this.queuedCounts.set(agentId, count);
-    else this.queuedCounts.delete(agentId);
+    this.setQueuedCount(agentId, snapshot.items.length);
     return snapshot;
   }
 
@@ -614,14 +621,9 @@ export class MessageQueueService {
 
   private publish(snapshot: QueueSnapshot): void {
     const count = snapshot.items.length;
-    const previousCount = this.queuedCounts.get(snapshot.agentId) ?? 0;
-    if (count > 0) this.queuedCounts.set(snapshot.agentId, count);
-    else this.queuedCounts.delete(snapshot.agentId);
+    this.setQueuedCount(snapshot.agentId, count);
     if (count > 0 || snapshot.deliveryError) this.queuedAgents.add(snapshot.agentId);
     else this.queuedAgents.delete(snapshot.agentId);
-    if (count !== previousCount) {
-      for (const listener of this.countListeners) listener(snapshot.agentId, count);
-    }
     const listeners = this.listeners.get(snapshot.agentId);
     if (!listeners) return;
     for (const listener of listeners) listener(structuredClone(snapshot));

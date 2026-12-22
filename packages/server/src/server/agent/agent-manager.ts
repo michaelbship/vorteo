@@ -84,6 +84,7 @@ import {
   type LeadLaunchRecord,
 } from "./lead-launch/model.js";
 import { captureWorkspaceRootIdentity, type WorkspaceRootIdentity } from "../nodes/client.js";
+import { COMPUTER_USE_FEATURE_ID, withComputerUseFeature } from "../computer-use/feature.js";
 import {
   AGENT_LAUNCH_GUIDANCE,
   composeSystemPromptParts,
@@ -5936,13 +5937,19 @@ export class AgentManager {
       );
     }
 
+    const withHostFeatures = (features: AgentFeature[]): AgentFeature[] => {
+      const enabled = normalizedConfig.featureValues?.[COMPUTER_USE_FEATURE_ID] === true;
+      const hasAttachedNodes = (normalizedConfig.attachedNodeIds?.length ?? 0) > 0;
+      return hasAttachedNodes || enabled ? withComputerUseFeature(features, enabled) : features;
+    };
+
     if (client.listFeatures) {
-      return await client.listFeatures(normalizedConfig);
+      return withHostFeatures(await client.listFeatures(normalizedConfig));
     }
 
     const session = await client.createSession(normalizedConfig);
     try {
-      return session.features ?? [];
+      return withHostFeatures(session.features ?? []);
     } finally {
       try {
         await session.close();
@@ -9962,25 +9969,44 @@ export class AgentManager {
       throw new ImportHoldError("Lifting the hold needs your acknowledgement.");
     }
     return this.runLifecycleMutation(agentId, async () => {
-      const agent = this.requireAgent(agentId);
-      const hold = agent.config.importHold;
+      const agent = this.agents.get(agentId);
+      if (agent) {
+        const hold = agent.config.importHold;
+        if (!hold) return;
+        const lifted: ImportHoldLifted = {
+          since: hold.since,
+          at: new Date().toISOString(),
+          ...(hold.origin ? { origin: hold.origin } : {}),
+        };
+        // Turn admission can read the live config while this write is in flight.
+        const config = { ...agent.config, importHoldLifted: lifted };
+        delete config.importHold;
+        const updatedAt = this.nextAgentUpdatedAt(agent.updatedAt);
+        await this.persistSnapshot({ ...agent, config, updatedAt });
+        agent.config.importHoldLifted = lifted;
+        delete agent.config.importHold;
+        this.ownerQueuedMessages.delete(agentId);
+        if (agent.updatedAt < updatedAt) agent.updatedAt = updatedAt;
+        if (agent.session) agent.session.liftImportHold?.(lifted);
+        this.emitState(agent, { persist: false });
+        return;
+      }
+      // Lifting holds on unloaded imported threads must not wake their provider sessions.
+      const record = await this.readQueuedStoredRecord(agentId);
+      if (!record) {
+        throw new Error(`Agent not found: ${agentId}`);
+      }
+      const hold = record.config?.importHold;
       if (!hold) return;
       const lifted: ImportHoldLifted = {
         since: hold.since,
         at: new Date().toISOString(),
         ...(hold.origin ? { origin: hold.origin } : {}),
       };
-      // Turn admission can read the live config while this write is in flight.
-      const config = { ...agent.config, importHoldLifted: lifted };
-      delete config.importHold;
-      const updatedAt = this.nextAgentUpdatedAt(agent.updatedAt);
-      await this.persistSnapshot({ ...agent, config, updatedAt });
-      agent.config.importHoldLifted = lifted;
-      delete agent.config.importHold;
+      const registry = this.requireRegistry();
+      const updated = await registry.liftImportHold(agentId, lifted);
       this.ownerQueuedMessages.delete(agentId);
-      if (agent.updatedAt < updatedAt) agent.updatedAt = updatedAt;
-      if (agent.session) agent.session.liftImportHold?.(lifted);
-      this.emitState(agent, { persist: false });
+      if (updated) this.dispatchStoredAgentState(updated);
     });
   }
 
@@ -10459,6 +10485,18 @@ export class AgentManager {
     value: unknown,
     options?: AgentConfigEditOptions,
   ): Promise<void> {
+    if (featureId === COMPUTER_USE_FEATURE_ID) {
+      await this.runLifecycleMutation(agentId, async () => {
+        const agent = this.requireAgent(agentId);
+        agent.config.featureValues = {
+          ...agent.config.featureValues,
+          [COMPUTER_USE_FEATURE_ID]: Boolean(value),
+        };
+        this.touchUpdatedAt(agent);
+        this.emitState(agent);
+      });
+      return;
+    }
     return this.runLifecycleMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
         if (!agent.session.setFeature) {
@@ -11703,13 +11741,15 @@ export class AgentManager {
       ? this.registry?.getLoadedRecord(candidateId)
       : await this.registry?.get(candidateId);
     if (!live && !stored) return false;
-    const config = live ? live.config : stored?.config;
+    const { quotaPausedAt, usageLimitHold, importHold } =
+      (live ? live.config : stored?.config) ?? {};
     return isEligibleQuestionSupervisor({
       archivedAt: stored?.archivedAt,
       internal: live?.internal ?? stored?.internal,
       status: live ? live.lifecycle : (stored?.lastStatus ?? "closed"),
-      quotaPausedAt: config?.quotaPausedAt,
-      usageLimitHold: config?.usageLimitHold,
+      quotaPausedAt,
+      usageLimitHold,
+      importHold,
       providerOutOfUse: this.isProviderUnavailableForSupervisor(live?.provider ?? stored?.provider),
     });
   }
@@ -13432,7 +13472,7 @@ export class AgentManager {
     providers?: MutableDaemonConfig["providers"];
   }): Promise<string | null> {
     const live = this.agents.get(input.agentId);
-    const record = live ? null : await this.registry?.get(input.agentId);
+    const record = live ? null : await this.readQueuedStoredRecord(input.agentId);
     if (!live && !record) return null;
     const child = live
       ? snapshotRecord(live)
@@ -13625,7 +13665,7 @@ export class AgentManager {
     return this.runLifecycleMutation(input.agentId, async () => {
       if (this.agents.has(input.agentId)) return "became-live" as const;
       const registry = this.requireRegistry();
-      const record = await registry.get(input.agentId);
+      const record = await this.readQueuedStoredRecord(input.agentId);
       if (!record || record.archivedAt) return skippedProfileUpdateItem(input.agentId);
       const storedConfig = structuredClone(record.config) as AgentSessionConfig;
       const launchId = storedConfig.profileLaunch?.profile.id;
@@ -17111,6 +17151,7 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     turnId: string | undefined,
   ): void {
+    if (agent.config.importHold) return;
     const extractor = this.proseQuestionExtractor;
     if (!extractor || !this.timelineStore.has(agent.id)) return;
     const turnEpoch = this.timelineStore.getEpoch(agent.id);
@@ -17893,7 +17934,15 @@ export class AgentManager {
   }
 
   private syncFeaturesFromSession(agent: ManagedAgent): void {
-    if ("session" in agent && agent.session?.features) {
+    const base =
+      "session" in agent && agent.session?.features
+        ? agent.session.features
+        : (agent.features ?? []);
+    const enabled = agent.config.featureValues?.[COMPUTER_USE_FEATURE_ID] === true;
+    const hasAttachedNodes = (agent.config.attachedNodeIds?.length ?? 0) > 0;
+    if (hasAttachedNodes || enabled) {
+      agent.features = withComputerUseFeature(base, enabled);
+    } else if ("session" in agent && agent.session?.features) {
       agent.features = agent.session.features;
     }
   }

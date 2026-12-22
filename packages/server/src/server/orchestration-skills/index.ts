@@ -1,19 +1,9 @@
 import { assertInstallationSkillChange } from "../execution-installation/settings/skill-admission.js";
 import { InstallationSettingsAdmissionError } from "../execution-installation/settings/admission.js";
 import { SkillLibrary } from "./internal/library.js";
-import {
-  PrivateSkillsRepoService,
-  type PrivateSkillsRepoOperationResult,
-} from "./internal/private-repo.js";
 import { resolvePaseoHome } from "../paseo-home.js";
 import path from "node:path";
-import type {
-  AgentSkillSelection,
-  PrivateSkillsRepoConnectInput,
-  PrivateSkillsRepoProposeChangeInput,
-  PrivateSkillsRepoProposeChangeResult,
-  PrivateSkillsRepoStatus,
-} from "@getpaseo/protocol/messages";
+import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
 
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import {
@@ -27,14 +17,6 @@ import { createSkillSelectionStore } from "./internal/selection-store.js";
 
 export interface OrchestrationSkills {
   library: Pick<SkillLibrary, "read" | "change">;
-  privateRepo: {
-    getStatus(): Promise<PrivateSkillsRepoStatus>;
-    connect(input: PrivateSkillsRepoConnectInput): Promise<PrivateSkillsRepoOperationResult>;
-    sync(): Promise<PrivateSkillsRepoOperationResult>;
-    proposeChange(
-      input: PrivateSkillsRepoProposeChangeInput,
-    ): Promise<PrivateSkillsRepoProposeChangeResult>;
-  };
   getStatus(): Promise<SkillsSnapshot>;
   previewSelection(selection: AgentSkillSelection): Promise<SkillsSaveResult>;
   reconcile(): Promise<SkillsSnapshot>;
@@ -60,37 +42,29 @@ export function createOrchestrationSkills(
     resolveTargets,
     selectionStore: createSkillSelectionStore(configStore),
   });
-  const skillLibraryState = path.join(resolvePaseoHome(), "skill-library");
-  const library = new SkillLibrary(skillLibraryState, undefined, undefined, async (preview) => {
-    const admission = await configStore.readInstallationSettingsAuthority();
-    if (admission) assertInstallationSkillChange(admission, preview);
-    else if (process.env.VORTEO_INSTALLATION_CLIENT_CONFIG)
-      throw new InstallationSettingsAdmissionError(
-        "Complete installation migration before changing personal skills.",
-      );
-  });
-  const privateRepo = new PrivateSkillsRepoService(skillLibraryState);
+  const library = new SkillLibrary(
+    path.join(resolvePaseoHome(), "skill-library"),
+    undefined,
+    undefined,
+    async (preview) => {
+      const admission = await configStore.readInstallationSettingsAuthority();
+      if (admission) assertInstallationSkillChange(admission, preview);
+      else if (process.env.VORTEO_INSTALLATION_CLIENT_CONFIG)
+        throw new InstallationSettingsAdmissionError(
+          "Complete installation migration before changing personal skills.",
+        );
+    },
+  );
   let releaseGeneration = 1;
   async function countedRelease<T>(change: Promise<T>): Promise<T> {
     const result = await change;
     releaseGeneration += 1;
     return result;
   }
-  function runPrivateRepoMutation(
-    operation: () => Promise<PrivateSkillsRepoOperationResult>,
-  ): Promise<PrivateSkillsRepoOperationResult> {
-    return controller.runExclusive(operation);
-  }
   return {
     library: {
       read: (request) => controller.runExclusive(() => library.read(request)),
       change: (request) => controller.runExclusive(() => library.change(request)),
-    },
-    privateRepo: {
-      getStatus: () => controller.runExclusive(() => privateRepo.getStatus()),
-      connect: (input) => runPrivateRepoMutation(() => privateRepo.connect(input)),
-      sync: () => runPrivateRepoMutation(() => privateRepo.sync()),
-      proposeChange: (input) => controller.runExclusive(() => privateRepo.proposeChange(input)),
     },
     getStatus: () => controller.status(),
     previewSelection: (selection) => controller.preview(selection),

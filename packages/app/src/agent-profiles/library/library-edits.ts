@@ -4,7 +4,6 @@ import {
   type ProfileLibrary,
   type ProfileModelEntry,
 } from "@getpaseo/protocol/agent-profile";
-import { sharedProfileType } from "@getpaseo/protocol/profile-library-migration";
 
 export function findProfile(library: ProfileLibrary, id: string): AgentProfile | undefined {
   return library.profiles.find((profile) => profile.id === id);
@@ -33,25 +32,18 @@ export function makeDefault(library: ProfileLibrary, id: string): ProfileLibrary
 }
 
 /**
- * Why a model cannot be removed, or undefined when it can. A profile keeps at least one
- * model, and a shared profile keeps one from the provider its id names, because older
- * readers file it under that provider.
+ * Why a model cannot be removed, or undefined when it can. Every profile keeps at least one
+ * model; v2 shared profiles can move wholly off the provider named in their legacy id.
  */
 export function removeModelBlocker(
   profile: AgentProfile,
   index: number,
-  providerLabel?: string,
+  _providerLabel?: string,
 ): string | undefined {
   const models = profileModels(profile);
   if (index < 0 || index >= models.length) return "There is no such model.";
   if (models.length === 1) return "Keep at least one model.";
-  const type = sharedProfileType(profile.id);
-  if (type === undefined || models[index]?.provider !== type) return undefined;
-  const others = models.filter((entry, at) => at !== index && entry.provider === type);
-  // KNOWN-LIMITATION(profile-provider-fixed-by-id): the last model from the provider in a
-  // profile's id cannot be removed; accepted because ids stay unchanged for older readers;
-  // to close: record such a move as an alias once older readers are retired.
-  return others.length === 0 ? `Keep at least one ${providerLabel ?? type} model.` : undefined;
+  return undefined;
 }
 
 /** Both the agent profile list and each model list use the same order rule. */

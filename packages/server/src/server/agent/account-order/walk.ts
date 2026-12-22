@@ -1,9 +1,20 @@
 import type { AccountOrder } from "@getpaseo/protocol/account-order";
 import type { ProviderUsageWindow } from "@getpaseo/protocol/messages";
+import {
+  ANTIGRAVITY_MIN_POLL_INTERVAL_MS,
+  ANTIGRAVITY_USAGE_TIMEOUT_MS,
+} from "../../../services/quota-fetcher/providers/antigravity.js";
+import { HISTORY_SAMPLE_INTERVAL_MS } from "../../../services/quota-fetcher/service.js";
 import { ACCOUNT_READING_MAX_AGE_MS } from "../../factory/project/account-choice.js";
 
 const LOW_REMAINING_PCT = 1;
 export const NATURAL_RESET_WAIT_MS = 15 * 60_000;
+const GOOGLE_READING_MAX_AGE_MS =
+  ANTIGRAVITY_MIN_POLL_INTERVAL_MS + HISTORY_SAMPLE_INTERVAL_MS + ANTIGRAVITY_USAGE_TIMEOUT_MS;
+
+function readingMaxAgeMs(providerType: string): number {
+  return providerType === "antigravity" ? GOOGLE_READING_MAX_AGE_MS : ACCOUNT_READING_MAX_AGE_MS;
+}
 
 export interface RowFacts {
   readonly ref: string;
@@ -215,7 +226,7 @@ export function eligibleDestination(
 }
 
 export function capacityOf(row: RowFacts, nowMs: number): Capacity {
-  const windows = measuredWindows(row.usage, nowMs);
+  const windows = measuredWindows(row.usage, nowMs, row.providerType);
   const limits = windows.filter(({ remainingPct }) => remainingPct <= LOW_REMAINING_PCT);
   const binding = limits.reduce<Binding | null>(
     (current, window) =>
@@ -236,11 +247,11 @@ export function capacityOf(row: RowFacts, nowMs: number): Capacity {
   return { kind: fullyMeasured ? "room" : "unmeasured" };
 }
 
-function measuredWindows(usage: RowFacts["usage"], nowMs: number): Binding[] {
+function measuredWindows(usage: RowFacts["usage"], nowMs: number, providerType: string): Binding[] {
   if (!usage) return [];
   const observedAt = Date.parse(usage.fetchedAt);
   const age = nowMs - observedAt;
-  if (!Number.isFinite(age) || age < 0 || age > ACCOUNT_READING_MAX_AGE_MS) return [];
+  if (!Number.isFinite(age) || age < 0 || age > readingMaxAgeMs(providerType)) return [];
 
   const measured: Binding[] = [];
   for (const { id, label, remainingPct, usedPct, resetsAt } of usage.windows) {

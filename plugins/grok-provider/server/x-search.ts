@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -176,7 +176,7 @@ interface SearchRequest {
 const cancelled = { isError: true, text: "Grok search cancelled." };
 
 async function runSearch({ input, settings, signal }: SearchRequest): Promise<AgentToolResult> {
-  const cwd = await mkdtemp(join(tmpdir(), "grok-x-search-"));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "grok-x-search-")));
   try {
     if (signal.aborted) return cancelled;
     const env: NodeJS.ProcessEnv = {};

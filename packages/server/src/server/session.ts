@@ -1052,13 +1052,6 @@ function allowsPaidMoves(value: { nextModel?: boolean; gateways?: string } | und
   return value?.nextModel === true && value.gateways === "profile";
 }
 
-/**
- * Connecting a private skills repository, or pushing a skill to it, reaches outside this Host, so
- * it needs the same direct, password-authenticated owner app session as changing execution nodes.
- */
-const PRIVATE_SKILLS_REPO_OWNER_ONLY =
-  "Only a direct, password-authenticated owner app session can connect a private skills repository or propose a change to it.";
-
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly executionNodes?: ExecutionNodeRegistry;
@@ -3463,7 +3456,7 @@ export class Session {
       this.dispatchWorkspaceLifecycleMessage(msg) ??
       this.dispatchWorkspaceFileMessage(msg, source) ??
       this.dispatchProviderMessage(msg) ??
-      this.dispatchOrchestrationSkillsMessage(msg, source) ??
+      this.dispatchOrchestrationSkillsMessage(msg) ??
       this.dispatchPluginDirectoryMessage(msg) ??
       this.dispatchPluginMessage(msg) ??
       this.dispatchPluginRpcMessage(msg, source) ??
@@ -3587,7 +3580,6 @@ export class Session {
 
   private dispatchOrchestrationSkillsMessage(
     msg: SessionInboundMessage,
-    source: object | undefined,
   ): Promise<void> | undefined {
     if (!this.orchestrationSkills || !msg.type.startsWith("agent.skills.")) return undefined;
     const emitStatus = (
@@ -3617,123 +3609,6 @@ export class Session {
             payload: { requestId: msg.requestId, result },
           });
         });
-      case "agent.skills.repo.get_status.request":
-        return this.orchestrationSkills.privateRepo
-          .getStatus()
-          .then((status) => {
-            this.emit({
-              type: "agent.skills.repo.get_status.response",
-              payload: { requestId: msg.requestId, status },
-            });
-            return undefined;
-          })
-          .catch((error: unknown) => {
-            this.emit({
-              type: "agent.skills.repo.get_status.response",
-              payload: {
-                requestId: msg.requestId,
-                status: null,
-                error: error instanceof Error ? error.message : String(error),
-              },
-            });
-            return undefined;
-          });
-      case "agent.skills.repo.connect.request":
-        if (!this.canMutateExecutionNodes(source)) {
-          this.emit({
-            type: "agent.skills.repo.connect.response",
-            payload: {
-              requestId: msg.requestId,
-              status: null,
-              sync: null,
-              error: PRIVATE_SKILLS_REPO_OWNER_ONLY,
-            },
-          });
-          return Promise.resolve();
-        }
-        return this.orchestrationSkills.privateRepo
-          .connect(msg.input)
-          .then((result) => {
-            this.emit({
-              type: "agent.skills.repo.connect.response",
-              payload: {
-                requestId: msg.requestId,
-                status: result.status,
-                sync: result.sync,
-              },
-            });
-            return undefined;
-          })
-          .catch((error: unknown) => {
-            this.emit({
-              type: "agent.skills.repo.connect.response",
-              payload: {
-                requestId: msg.requestId,
-                status: null,
-                sync: null,
-                error: error instanceof Error ? error.message : String(error),
-              },
-            });
-            return undefined;
-          });
-      case "agent.skills.repo.sync.request":
-        return this.orchestrationSkills.privateRepo
-          .sync()
-          .then((result) => {
-            this.emit({
-              type: "agent.skills.repo.sync.response",
-              payload: {
-                requestId: msg.requestId,
-                status: result.status,
-                sync: result.sync,
-              },
-            });
-            return undefined;
-          })
-          .catch((error: unknown) => {
-            this.emit({
-              type: "agent.skills.repo.sync.response",
-              payload: {
-                requestId: msg.requestId,
-                status: null,
-                sync: null,
-                error: error instanceof Error ? error.message : String(error),
-              },
-            });
-            return undefined;
-          });
-      case "agent.skills.repo.propose_change.request":
-        if (!this.canMutateExecutionNodes(source)) {
-          this.emit({
-            type: "agent.skills.repo.propose_change.response",
-            payload: {
-              requestId: msg.requestId,
-              proposal: null,
-              error: PRIVATE_SKILLS_REPO_OWNER_ONLY,
-            },
-          });
-          return Promise.resolve();
-        }
-        return this.orchestrationSkills.privateRepo
-          .proposeChange(msg.input)
-          .then((proposal) => {
-            this.emit({
-              type: "agent.skills.repo.propose_change.response",
-              payload: { requestId: msg.requestId, proposal },
-            });
-            return undefined;
-          })
-          .catch((error: unknown) => {
-            this.emit({
-              type: "agent.skills.repo.propose_change.response",
-              payload: {
-                requestId: msg.requestId,
-                proposal: null,
-                error: error instanceof Error ? error.message : String(error),
-              },
-            });
-            return undefined;
-          });
       case "agent.skills.get_status.request":
         return emitStatus(
           "agent.skills.get_status.response",
@@ -4778,7 +4653,6 @@ export class Session {
       const admission = await this.daemonConfigStore.readInstallationSettingsAuthority();
       if (admission) assertInstallationProviderRemoval(msg.providerId, admission);
     }
-    this.assertProviderCanBeRemoved(msg.providerId);
     if (!this.providerSnapshotManager.hasProvider(msg.providerId)) {
       throw new ProviderRemovalError(
         "This provider was already removed. Refresh the provider list.",
@@ -4794,10 +4668,12 @@ export class Session {
       providerId: msg.providerId,
       ...defaultProviderAccountHomes(),
     };
+    const previewPlan = planProviderRemoval(input);
+    this.assertProviderCanBeRemoved(msg.providerId);
     if (msg.type === "provider.connection.preview_remove.request") {
       this.emit({
         type: "provider.connection.preview_remove.response",
-        payload: { requestId: msg.requestId, plan: planProviderRemoval(input) },
+        payload: { requestId: msg.requestId, plan: previewPlan },
       });
     } else {
       // Sign a full sign-in Claude account out first; its grant can outlive the directory.
@@ -7210,6 +7086,7 @@ export class Session {
           () => {},
         )
       : undefined;
+    let naming: ReturnType<typeof pendingFirstThread> | undefined;
     try {
       if (
         request.agent &&
@@ -7219,7 +7096,7 @@ export class Session {
         throw new Error("Session is not authorized to create an agent");
       }
       const agentInput = request.agent;
-      const naming = agentInput ? pendingFirstThread() : undefined;
+      naming = agentInput ? pendingFirstThread() : undefined;
       const creation = await this.creationService.create(
         {
           kind: "workspace",
@@ -7319,6 +7196,7 @@ export class Session {
         source,
       );
     } finally {
+      naming?.settle();
       await progress?.release();
     }
   }
@@ -7781,6 +7659,7 @@ export class Session {
 
     let createdWorktreeForCleanup: CreatePaseoWorktreeWorkflowResult | null = null;
     let createdAgentId: string | null = null;
+    const naming = pendingFirstThread();
     try {
       const requestedCwd = resolve(config.cwd);
       const needsRequestedDirectory = this.needsRequestedAgentDirectory(msg, worktree);
@@ -7814,7 +7693,6 @@ export class Session {
           await this.gitMutation.checkoutExistingBranch(config.cwd, legacyGit.baseBranch);
         }
       }
-      const naming = pendingFirstThread();
       const createdWorktree = await this.createAgentLifecycleDispatch.createWorktreeForRequest({
         firstThread: naming.firstThread,
         cwd: config.cwd,
@@ -7942,6 +7820,8 @@ export class Session {
         createdAgentId,
       });
       throw error;
+    } finally {
+      naming.settle();
     }
   }
 
@@ -9921,11 +9801,6 @@ export class Session {
       return;
     }
     try {
-      await ensureAgentLoaded(msg.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
       await this.agentManager.liftImportHold(msg.agentId, { acknowledged: true });
       reply(true, null, null);
     } catch (error) {
@@ -11755,7 +11630,7 @@ export class Session {
   private async createRequestedWorkspace(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     workspaceId?: string,
-    firstThread?: Promise<FirstThread>,
+    firstThread?: Promise<FirstThread | undefined>,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.internal)
       throw new Error(
@@ -11779,7 +11654,7 @@ export class Session {
   private async handleWorkspaceCreateLocal(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     workspaceId?: string,
-    firstThread?: Promise<FirstThread>,
+    firstThread?: Promise<FirstThread | undefined>,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.source.kind !== "directory") {
       throw new Error("Unexpected workspace source");
@@ -11837,7 +11712,7 @@ export class Session {
   private async handleWorkspaceCreateWorktree(
     request: Extract<SessionInboundMessage, { type: "workspace.create.request" }>,
     workspaceId?: string,
-    firstThread?: Promise<FirstThread>,
+    firstThread?: Promise<FirstThread | undefined>,
   ): Promise<WorkspaceDescriptorPayload> {
     if (request.source.kind !== "worktree") {
       throw new Error("Unexpected workspace source");
@@ -12764,7 +12639,7 @@ export class Session {
   private async createPaseoWorktreeWorkflow(
     input: CreatePaseoWorktreeInput,
     options?: {
-      firstThread?: Promise<FirstThread>;
+      firstThread?: Promise<FirstThread | undefined>;
       resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
     },
   ): Promise<CreatePaseoWorktreeWorkflowResult> {

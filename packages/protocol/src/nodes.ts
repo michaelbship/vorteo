@@ -75,6 +75,14 @@ export const NodeFairShareSchema = z.object({
 });
 export type NodeFairShare = z.infer<typeof NodeFairShareSchema>;
 
+export const NodeDesktopInfoSchema = z.object({
+  running: z.boolean(),
+  driverVersion: z.string().optional(),
+  controllerHostId: z.string().optional(),
+  tools: z.array(z.string()).optional(),
+});
+export type NodeDesktopInfo = z.infer<typeof NodeDesktopInfoSchema>;
+
 export const NodeSummarySchema = z.object({
   nodeId: z.string(),
   label: z.string(),
@@ -103,6 +111,7 @@ export const NodeSummarySchema = z.object({
   updateState: z.string().optional(),
   updateError: z.string().optional(),
   tailscaleWarning: z.string().optional(),
+  desktop: NodeDesktopInfoSchema.optional(),
   lastSeenAt: z.string().nullable(),
   error: z.string().nullable(),
 });

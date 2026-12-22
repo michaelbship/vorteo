@@ -903,60 +903,6 @@ test.each([
   expect(checkpoint).toHaveBeenCalledTimes(scenario.checkpoints);
 });
 
-test("a private skills repository needs a direct, password-authenticated owner session to connect or receive a proposal", async () => {
-  const attempts = [
-    { clientType: "cli", credential: "password", allowed: false },
-    { clientType: "browser", credential: "local", allowed: false },
-    { clientType: "browser", credential: "open", allowed: false },
-    { clientType: "browser", credential: "password", routed: true, allowed: false },
-    { clientType: "browser", credential: "password", allowed: true },
-  ] as const;
-  for (const attempt of attempts) {
-    const messages: SessionOutboundMessage[] = [];
-    const connect = vi.fn(async () => ({ status: { config: null }, sync: null }));
-    const proposeChange = vi.fn(async () => ({ skillName: "framing-guide" }));
-    const orchestrationSkills = {
-      privateRepo: { connect, proposeChange },
-    } as unknown as NonNullable<SessionOptions["orchestrationSkills"]>;
-    const session = createSessionForTest({
-      messages,
-      orchestrationSkills,
-      principalId: "owner",
-      clientType: attempt.clientType,
-    });
-    const source = {};
-    session.setSourceCredential(source, attempt.credential);
-    if ("routed" in attempt) session.setSourceRouted(source, true);
-
-    await session.handleMessage(
-      {
-        type: "agent.skills.repo.connect.request",
-        requestId: "connect-1",
-        input: { action: "disconnect" },
-      },
-      source,
-    );
-    await session.handleMessage(
-      {
-        type: "agent.skills.repo.propose_change.request",
-        requestId: "propose-1",
-        input: { skillName: "framing-guide", title: "Refine framing guide" },
-      },
-      source,
-    );
-
-    expect(connect).toHaveBeenCalledTimes(attempt.allowed ? 1 : 0);
-    expect(proposeChange).toHaveBeenCalledTimes(attempt.allowed ? 1 : 0);
-    const refused = messages.filter(
-      (message) =>
-        (message.type === "agent.skills.repo.connect.response" ||
-          message.type === "agent.skills.repo.propose_change.response") &&
-        typeof message.payload.error === "string",
-    );
-    expect(refused).toHaveLength(attempt.allowed ? 0 : 2);
-  }
-});
-
 test("routes host-scoped agent skills requests through the daemon owner", async () => {
   const messages: SessionOutboundMessage[] = [];
   const status = {

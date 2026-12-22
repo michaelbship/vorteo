@@ -290,6 +290,8 @@ const StoredAgentSnapshotSchema = z.strictObject({
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: IsoDateSchema.nullable().optional(),
   archivedAt: IsoDateSchema.nullable().optional(),
+  queuedMessageCount: z.number().int().nonnegative().optional(),
+  activeProviderSubagentCount: z.number().int().nonnegative().optional(),
 });
 
 const StoredAgentSchema = z.strictObject({
@@ -757,6 +759,18 @@ function serializeAgentNodeFields(
   };
 }
 
+function serializeActiveTurnField(turn: Agent["turn"]): {
+  activeTurn?: { turnId: string; startedAt: string | null };
+} {
+  if (turn.phase !== "open" || !turn.turnId) return {};
+  return {
+    activeTurn: {
+      turnId: turn.turnId,
+      startedAt: turn.startedAt?.toISOString() ?? null,
+    },
+  };
+}
+
 function serializeAgent(agent: Agent): StoredAgent {
   const snapshot = {
     id: agent.id,
@@ -770,14 +784,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
-    ...(agent.turn.phase === "open" && agent.turn.turnId
-      ? {
-          activeTurn: {
-            turnId: agent.turn.turnId,
-            startedAt: agent.turn.startedAt?.toISOString() ?? null,
-          },
-        }
-      : {}),
+    ...serializeActiveTurnField(agent.turn),
     capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: [],
@@ -800,6 +807,12 @@ function serializeAgent(agent: Agent): StoredAgent {
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
+    ...(agent.queuedMessageCount !== undefined
+      ? { queuedMessageCount: agent.queuedMessageCount }
+      : {}),
+    ...(agent.activeProviderSubagentCount !== undefined
+      ? { activeProviderSubagentCount: agent.activeProviderSubagentCount }
+      : {}),
   };
   return {
     snapshot,

@@ -38,7 +38,7 @@ interface WorkspaceAutoNameOptions {
 }
 
 interface ScheduleContext {
-  firstThread?: Promise<FirstThread>;
+  firstThread?: Promise<FirstThread | undefined>;
   currentSelection?: CurrentSelection;
 }
 
@@ -50,11 +50,22 @@ export interface FirstThread {
 
 /** Per creation operation. Never use the pre-profile provider from the request. */
 export function pendingFirstThread() {
-  let bind!: (thread: FirstThread) => void;
-  const firstThread = new Promise<FirstThread>((resolve) => {
-    bind = ({ provider, model }) => resolve({ provider, model });
+  let settled = false;
+  let resolveThread!: (thread: FirstThread | undefined) => void;
+  const firstThread = new Promise<FirstThread | undefined>((resolve) => {
+    resolveThread = resolve;
   });
-  return { firstThread, bind };
+  const bind = ({ provider, model }: FirstThread) => {
+    if (settled) return;
+    settled = true;
+    resolveThread({ provider, model });
+  };
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    resolveThread(undefined);
+  };
+  return { firstThread, bind, settle };
 }
 
 export class WorkspaceAutoName {
@@ -93,12 +104,15 @@ export class WorkspaceAutoName {
     context: ScheduleContext = {},
   ): void {
     this.schedule(
-      async () =>
-        this.maybeAutoNameWorkspaceBranchForFirstAgent({
+      async () => {
+        const firstThread = context.firstThread ? await context.firstThread : undefined;
+        if (context.firstThread && !firstThread) return;
+        return this.maybeAutoNameWorkspaceBranchForFirstAgent({
           ...input,
-          firstThread: await context.firstThread,
+          firstThread,
           currentSelection: context.currentSelection ?? null,
-        }),
+        });
+      },
       {
         cwd: input.workspace.cwd,
         message: "Failed to auto-name worktree branch",
@@ -115,12 +129,15 @@ export class WorkspaceAutoName {
     context: ScheduleContext = {},
   ): void {
     this.schedule(
-      async () =>
-        this.maybeAutoNameDirectoryWorkspaceTitle({
+      async () => {
+        const firstThread = context.firstThread ? await context.firstThread : undefined;
+        if (context.firstThread && !firstThread) return;
+        return this.maybeAutoNameDirectoryWorkspaceTitle({
           ...input,
-          firstThread: await context.firstThread,
+          firstThread,
           currentSelection: context.currentSelection ?? null,
-        }),
+        });
+      },
       { cwd: input.cwd, message: "Failed to auto-name directory workspace title" },
     );
   }

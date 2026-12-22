@@ -459,6 +459,21 @@ async function prepareCommand(
         }
       : undefined;
   const from = switchOrigin(target, record, live?.runtimeInfo, sourceConfig);
+  let admittedPreservedSettings: AgentProfileSwitchInput["preservedSettings"] | undefined;
+  let admitted = false;
+  const admitResolvedTarget = async (resolvedConfig: AgentSessionConfig) => {
+    admittedPreservedSettings = await effectiveSwitchAdmission({
+      agentManager,
+      agentId: record.id,
+      sourceProvider: sourceConfig.provider,
+      selection,
+      sourceFamilyContext,
+      preservedSettings,
+      options,
+      config: resolvedConfig,
+    });
+    admitted = true;
+  };
   const config = await resolveCommandTarget({
     dependencies,
     target,
@@ -468,6 +483,7 @@ async function prepareCommand(
     preservedSettings,
     crossProviderRescue,
     allowRoutedFamilyChange,
+    admitTarget: admitResolvedTarget,
   });
   // Recovery can use cached model sizes without waiting for catalog discovery.
   const targetModels = await dependencies.providerSnapshotManager
@@ -480,16 +496,18 @@ async function prepareCommand(
       if (!recordedContextOnly) throw error;
       return [];
     });
-  const effectivePreservedSettings = await effectiveSwitchAdmission({
-    agentManager,
-    agentId: record.id,
-    sourceProvider: sourceConfig.provider,
-    selection,
-    sourceFamilyContext,
-    preservedSettings,
-    options,
-    config,
-  });
+  const effectivePreservedSettings = admitted
+    ? admittedPreservedSettings
+    : await effectiveSwitchAdmission({
+        agentManager,
+        agentId: record.id,
+        sourceProvider: sourceConfig.provider,
+        selection,
+        sourceFamilyContext,
+        preservedSettings,
+        options,
+        config,
+      });
   const input = {
     validateScope: options.validateScope,
     expectedSource,
@@ -669,6 +687,7 @@ async function resolveCommandTarget(input: {
   preservedSettings: AgentProfileSwitchInput["preservedSettings"];
   crossProviderRescue?: CrossProviderRescueContext;
   allowRoutedFamilyChange: boolean;
+  admitTarget?: (config: AgentSessionConfig) => Promise<void>;
 }): Promise<AgentSessionConfig> {
   const {
     dependencies,
@@ -679,6 +698,7 @@ async function resolveCommandTarget(input: {
     preservedSettings,
     crossProviderRescue,
     allowRoutedFamilyChange,
+    admitTarget,
   } = input;
   if (options.workerRecovery && source.quotaReserve)
     throw new ProfileSwitchError(
@@ -711,6 +731,7 @@ async function resolveCommandTarget(input: {
           allowFamilyChange: allowRoutedFamilyChange,
         }
       : undefined,
+    admitTarget,
   );
 }
 

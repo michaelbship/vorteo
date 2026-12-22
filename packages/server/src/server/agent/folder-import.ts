@@ -374,19 +374,43 @@ interface DestinationRoots {
   roots: string[];
   /** Projects Vorteo already has; a destination may be one of them or lie inside one. */
   projectRoots: string[];
+  /** Unresolved lexical roots used to pre-filter untrusted folder labels before any stat/realpath. */
+  lexicalRoots: string[];
+  lexicalProjectRoots: string[];
+  /** True when fallback is the user's home directory rather than explicit Projects folders. */
+  usesHomeFallback: boolean;
 }
+
+const MAX_SAME_FOLDER_PROBES = 64;
+const SAME_FOLDER_PROBE_DEADLINE_MS = 2_000;
+const TCC_SENSITIVE_HOME_DIRS = new Set([
+  "Desktop",
+  "Documents",
+  "Downloads",
+  "Library",
+  "Movies",
+  "Music",
+  "Pictures",
+]);
 
 async function destinationRoots(deps: FolderImportDeps): Promise<DestinationRoots> {
   // With a Projects folder, new projects may only be made inside it, so a destination lies there
   // or in a project Vorteo has. Without one, the home folder takes its place.
   const projectsFolders = (await deps.projectsFolders?.()) ?? [];
+  const rawRoots = projectsFolders.length > 0 ? projectsFolders : [deps.home];
+  const rawProjectRoots = (await deps.projectRegistry.list())
+    .filter((project) => !project.archivedAt)
+    .map((project) => project.rootPath);
+  const roots = await realFolders(rawRoots);
+  const projectRoots = await realFolders(rawProjectRoots);
   return {
-    roots: await realFolders(projectsFolders.length > 0 ? projectsFolders : [deps.home]),
-    projectRoots: await realFolders(
-      (await deps.projectRegistry.list())
-        .filter((project) => !project.archivedAt)
-        .map((project) => project.rootPath),
-    ),
+    roots,
+    projectRoots,
+    lexicalRoots: [...new Set([...roots, ...rawRoots.map((entry) => path.resolve(entry))])],
+    lexicalProjectRoots: [
+      ...new Set([...projectRoots, ...rawProjectRoots.map((entry) => path.resolve(entry))]),
+    ],
+    usesHomeFallback: projectsFolders.length === 0,
   };
 }
 
@@ -395,6 +419,21 @@ function insideDestinationRoots(real: string, allowed: DestinationRoots): boolea
     allowed.roots.some((root) => strictlyInside(real, root)) ||
     allowed.projectRoots.some((root) => root === real || strictlyInside(real, root))
   );
+}
+
+function passesLexicalDestinationPrefilter(folder: string, allowed: DestinationRoots): boolean {
+  const normalized = path.resolve(folder);
+  const inProject = allowed.lexicalProjectRoots.some(
+    (root) => root === normalized || strictlyInside(normalized, root),
+  );
+  if (inProject) return true;
+  const matchingRoot = allowed.lexicalRoots.find((root) => strictlyInside(normalized, root));
+  if (!matchingRoot) return false;
+  if (allowed.usesHomeFallback) {
+    const firstSegment = path.relative(matchingRoot, normalized).split(path.sep)[0];
+    if (firstSegment && TCC_SENSITIVE_HOME_DIRS.has(firstSegment)) return false;
+  }
+  return true;
 }
 
 /** A Host folder at the same path as a project in the copy, offered and never applied. */
@@ -406,10 +445,15 @@ async function sameFoldersOnHost(
   const checker = new WorkingFolderChecker();
   const found = new Map<string, string | null>();
   const allowed = await destinationRoots(deps);
+  const deadline = Date.now() + SAME_FOLDER_PROBE_DEADLINE_MS;
+  let probes = 0;
   try {
     for (const folder of folders) {
       found.set(folder, null);
       if (!labelWorkingFolderText(folder)) continue;
+      if (!passesLexicalDestinationPrefilter(folder, allowed)) continue;
+      if (probes >= MAX_SAME_FOLDER_PROBES || Date.now() >= deadline) continue;
+      probes += 1;
       const check = await checker.check(folder);
       if (check.kind !== "folder") continue;
       if (!insideDestinationRoots(check.real, allowed)) continue;

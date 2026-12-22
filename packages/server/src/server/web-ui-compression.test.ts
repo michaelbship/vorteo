@@ -67,6 +67,7 @@ describe("final injected HTML content encoding", () => {
     ["br;q=0, gzip", "gzip"],
     ["gzip;q=0.5, identity;q=0", "gzip"],
     ["gzip;q=0.5", null],
+    ["br;q=0.8, *;q=0.1", "br"],
     ["*;q=0.5, identity;q=0", HAS_ZSTD ? "zstd" : "br"],
     ["br;q=invalid, gzip", "gzip"],
   ])("negotiates %s with explicit exclusions and quality", async (header, expected) => {

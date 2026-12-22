@@ -38,7 +38,12 @@ export const TOOL_LESS_CODEX_DISABLED_FEATURES = [
   "default_mode_request_user_input",
   "shell_tool",
   "unified_exec",
+  "unified_exec_tty",
   "view_image",
+  "image_generation",
+  "sleep_tool",
+  "browser_annotation_api",
+  "external_agent_memory_import",
 ] as const;
 
 /** Safe inference-only Codex config keys preserved when `toolAccess: "none"`. */

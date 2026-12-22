@@ -70,7 +70,7 @@ import { writeFileAtomic, writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentFeatureSchema, AgentStatusSchema } from "../messages.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
-import type { AgentSessionConfig, ImportHoldRefusal } from "./agent-sdk-types.js";
+import type { AgentSessionConfig, ImportHoldLifted, ImportHoldRefusal } from "./agent-sdk-types.js";
 import { withHeldRefusal } from "./import-hold.js";
 import { AgentProfileLaunchSchema } from "@getpaseo/protocol/messages";
 import {
@@ -616,6 +616,23 @@ export class AgentStorage {
       return { ...record, config: { ...record.config, importHold: withHeldRefusal(hold, sender) } };
     });
     return held;
+  }
+
+  /** Clears an active import hold on a saved thread without loading its provider session. */
+  async liftImportHold(
+    agentId: string,
+    lifted: ImportHoldLifted,
+  ): Promise<StoredAgentRecord | null> {
+    await this.load();
+    let committed: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(agentId, (record) => {
+      if (!record?.config?.importHold) return null;
+      const config = { ...record.config, importHoldLifted: lifted };
+      delete config.importHold;
+      committed = { ...record, config, updatedAt: new Date().toISOString() };
+      return committed;
+    });
+    return committed ? structuredClone(committed) : null;
   }
 
   async updateQueueGoalHold(

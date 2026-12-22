@@ -314,22 +314,28 @@ async function executeProvidersSnapshotUpdate(
   const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
   let announcement: typeof snapshot | undefined = snapshot;
   void input.queryClient.cancelQueries({ queryKey, exact: true });
-  const current = await input.queryClient.fetchQuery({
-    queryKey,
-    staleTime: 0,
-    structuralSharing: false,
-    retry: false,
-    queryFn: ({ signal }) => {
-      const incoming = announcement;
-      announcement = undefined;
-      return fetchProvidersSnapshot({
-        ...input,
-        cwd,
-        snapshot: incoming,
-        signal,
-      });
-    },
-  });
+  let current: { entries: ProviderSnapshotEntry[] };
+  try {
+    current = await input.queryClient.fetchQuery({
+      queryKey,
+      staleTime: 0,
+      structuralSharing: false,
+      retry: false,
+      queryFn: ({ signal }) => {
+        const incoming = announcement;
+        announcement = undefined;
+        return fetchProvidersSnapshot({
+          ...input,
+          cwd,
+          snapshot: incoming,
+          signal,
+        });
+      },
+    });
+  } catch (error) {
+    if (isSuperseded()) return;
+    throw error;
+  }
   if (isSuperseded()) return;
   void invalidateCommandsForProviderChange({
     queryClient: input.queryClient,
@@ -387,6 +393,27 @@ function flushProvidersSnapshotSlot({
       }
     }
   })();
+}
+
+function cancelProvidersSnapshotSlot(queryClient: QueryClient, slotKey: string): void {
+  const slots = providersSnapshotSlotsByClient.get(queryClient);
+  const slot = slots?.get(slotKey);
+  if (!slot) return;
+  slot.activeToken = null;
+  slot.latest = null;
+  const waiters = slot.waiters;
+  slot.waiters = [];
+  slots?.delete(slotKey);
+  for (const waiter of waiters) waiter.resolve();
+}
+
+function cancelProvidersSnapshotSlotsForServer(queryClient: QueryClient, serverId: string): void {
+  const slots = providersSnapshotSlotsByClient.get(queryClient);
+  if (!slots) return;
+  const prefix = `${serverId}\0`;
+  for (const key of slots.keys()) {
+    if (key.startsWith(prefix)) cancelProvidersSnapshotSlot(queryClient, key);
+  }
 }
 
 export async function applyProvidersSnapshotUpdate(
@@ -596,6 +623,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
           const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
           const query = input.queryClient.getQueryCache().find({ queryKey, exact: true });
           if (!query || !hasEnabledObserver(query)) {
+            cancelProvidersSnapshotSlot(input.queryClient, `${input.serverId}\0${cwd ?? ""}`);
             if (query) {
               void input.queryClient.invalidateQueries({
                 queryKey,
@@ -651,6 +679,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
 
   return () => {
     disposed = true;
+    cancelProvidersSnapshotSlotsForServer(input.queryClient, input.serverId);
     agentRefresh?.dispose();
     unsubscribeQueryCache();
     void events.release().catch(console.error);

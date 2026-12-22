@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -46,7 +46,7 @@ function sendHttp(
 }
 
 test("POST /api/installation/owner/bootstrap enforces origin, auth, no-store, and returns single-hop connections", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "vorteo-owner-bootstrap-"));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), "vorteo-owner-bootstrap-")));
   const passwordFile = path.join(dir, "owner-password");
   await writeFile(passwordFile, "owner-secret\n", "utf8");
 
@@ -359,7 +359,7 @@ test("POST /api/installation/owner/bootstrap enforces origin, auth, no-store, an
 });
 
 test("POST /api/installation/owner/boot-status/query forwards synchronous journal failures to Express without unhandledRejection", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "vorteo-boot-status-err-"));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), "vorteo-boot-status-err-")));
   const passwordFile = path.join(dir, "owner-password");
   await writeFile(passwordFile, "owner-secret\n", "utf8");
 

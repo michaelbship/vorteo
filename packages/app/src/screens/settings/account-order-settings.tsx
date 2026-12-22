@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
@@ -118,6 +118,7 @@ function DaemonChoices({
   const { t } = useTranslation();
   const { config, patchConfig } = useDaemonConfig(environment.serverId);
   const current = config?.usageRollover;
+  const [lastUpdatedField, setLastUpdatedField] = useState<"nextModel" | "gateways">("gateways");
   // Each control sends only its own field; the daemon merges it into its current choice, so
   // another screen's change to the other control is never overwritten.
   const { mutate, isPending, error } = useMutation({
@@ -128,17 +129,24 @@ function DaemonChoices({
     },
   });
   const disabled = busy || isPending || !enabled;
+  const isRoutedContainer = environment.kind !== "host";
   const changeModel = useCallback(
     (nextModel: boolean) => {
-      if (current && !disabled) mutate({ nextModel });
+      if (current && !disabled) {
+        setLastUpdatedField("nextModel");
+        mutate({ nextModel });
+      }
     },
     [current, disabled, mutate],
   );
   const changeGateway = useCallback(
     (gateways: UsageRolloverGatewayChoice) => {
-      if (current?.nextModel && !disabled) mutate({ gateways });
+      if (current?.nextModel && !disabled && !isRoutedContainer) {
+        setLastUpdatedField("gateways");
+        mutate({ gateways });
+      }
     },
-    [current, disabled, mutate],
+    [current, disabled, isRoutedContainer, mutate],
   );
   const options = useMemo(
     () => [
@@ -163,15 +171,21 @@ function DaemonChoices({
         disabled={disabled}
         onValueChange={changeModel}
         testID="usage-rollover-next"
+        error={lastUpdatedField === "nextModel" ? error?.message : undefined}
       />
       <SettingsSelect
         label={t("settings.rollover.gateways")}
+        hint={
+          isRoutedContainer
+            ? "Changing gateway moves requires a direct Host connection."
+            : undefined
+        }
         options={options}
         value={current.gateways}
-        disabled={disabled || !current.nextModel}
+        disabled={disabled || !current.nextModel || isRoutedContainer}
         onValueChange={changeGateway}
         testID="usage-rollover-gateways"
-        error={error?.message}
+        error={lastUpdatedField === "gateways" ? error?.message : undefined}
       />
     </View>
   );

@@ -85,6 +85,14 @@ function fromLadderCell(cell: LadderCell, steppedDown: boolean): ProfileLineMode
   };
 }
 
+const KNOWN_UNATTENDED_MODES = new Set([
+  "bypassPermissions",
+  "full-access",
+  "yolo",
+  "unattended",
+  "dangerouslySkipPermissions",
+]);
+
 function resolveUnverifiableMode(
   providerType: string,
   level: ProfilePermissionLevel,
@@ -101,6 +109,8 @@ function resolveUnverifiableMode(
     const narrower = offeredModes.find((mode) => !mode.isUnattended);
     if (!narrower) return { kind: "cannot-run" };
     return { kind: "provider-set", modeId: narrower.id };
+  } else if (!offeredModes && lineMode && KNOWN_UNATTENDED_MODES.has(lineMode)) {
+    return { kind: "cannot-run" };
   }
   return UNVERIFIABLE_LINE_RULE === "keep-marked"
     ? { kind: "provider-set", modeId: lineMode }

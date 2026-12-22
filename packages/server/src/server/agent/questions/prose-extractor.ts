@@ -14,6 +14,7 @@ import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import {
   generateStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
+  StructuredAgentCloseError,
   type StructuredAgentGenerationOptions,
   type StructuredGenerationLogger,
   type StructuredGenerationProvider,
@@ -22,7 +23,6 @@ import {
   resolveStructuredGenerationProviders,
   type StructuredGenerationDaemonConfig,
 } from "../structured-generation-providers.js";
-import { strictRepositoryIsolation } from "../../../utils/repository-isolation.js";
 
 export const AUTO_EXTRACT_ASKED_BY = "auto-extract";
 export const STAGE_A_TAIL_CHARS = 1200;
@@ -501,6 +501,7 @@ export interface ProseQuestionExtractorOptions {
     askedBy: string,
   ) => Promise<void>;
   isTurnStillLatest?: (agentId: string, turnEpoch: string, turnEndSeq: number) => boolean;
+  isAgentOwned?: (agentId: string) => boolean;
   timeoutMs?: number;
   maxConcurrent?: number;
   logger?: StructuredGenerationLogger & { debug?: (obj: object, msg?: string) => void };
@@ -523,6 +524,7 @@ export interface ProseQuestionExtractionOutcome {
 
 export class ProseQuestionExtractor {
   private activeCount = 0;
+  private readonly failedCloses = new Set<string>();
   private readonly processedTurns = new Set<string>();
   private readonly timeoutMs: number;
   private readonly maxConcurrent: number;
@@ -530,6 +532,16 @@ export class ProseQuestionExtractor {
   constructor(private readonly options: ProseQuestionExtractorOptions) {
     this.timeoutMs = options.timeoutMs ?? STAGE_B_TIMEOUT_MS;
     this.maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_EXTRACTIONS;
+  }
+
+  private releaseClosedAgentSlots(): void {
+    const isOwned = this.options.isAgentOwned;
+    if (!isOwned) return;
+    for (const agentId of this.failedCloses) {
+      if (isOwned(agentId)) continue;
+      this.failedCloses.delete(agentId);
+      this.activeCount = Math.max(0, this.activeCount - 1);
+    }
   }
 
   private isStillLatest(input: ProseQuestionTurnInput): boolean {
@@ -583,21 +595,36 @@ export class ProseQuestionExtractor {
     if (this.processedTurns.has(dedupKey)) {
       return { status: "skipped_duplicate_turn", filedCount: 0 };
     }
+    this.releaseClosedAgentSlots();
     if (this.activeCount >= this.maxConcurrent) {
       return { status: "skipped_busy", filedCount: 0 };
     }
     this.rememberProcessedTurn(dedupKey);
     this.activeCount += 1;
+    let slotManagedByRunner = false;
     try {
       const providers = await this.options.resolveProviders(input.cwd);
       if (providers.length === 0) {
         return { status: "skipped_no_provider", filedCount: 0 };
       }
       const prompt = buildProseQuestionExtractionPrompt(input.assistantReply, input.openQuestions);
-      const extraction = await runWithAbortTimeout(
-        (signal) => this.options.runStructuredExtraction({ providers, prompt, signal }),
-        this.timeoutMs,
-      );
+      const extraction = await runWithAbortTimeout((signal) => {
+        slotManagedByRunner = true;
+        return this.options.runStructuredExtraction({ providers, prompt, signal }).then(
+          (result) => {
+            this.activeCount = Math.max(0, this.activeCount - 1);
+            return result;
+          },
+          (error) => {
+            if (error instanceof StructuredAgentCloseError) {
+              this.failedCloses.add(error.agentId);
+            } else {
+              this.activeCount = Math.max(0, this.activeCount - 1);
+            }
+            throw error;
+          },
+        );
+      }, this.timeoutMs);
       if (!extraction.asksOwnerDecision || extraction.questions.length === 0) {
         return { status: "skipped_no_decision", filedCount: 0 };
       }
@@ -609,7 +636,9 @@ export class ProseQuestionExtractor {
       );
       return { status: "failed_open", filedCount: 0 };
     } finally {
-      this.activeCount = Math.max(0, this.activeCount - 1);
+      if (!slotManagedByRunner) {
+        this.activeCount = Math.max(0, this.activeCount - 1);
+      }
     }
   }
 
@@ -653,12 +682,14 @@ export function createProseQuestionExtractor(options: {
   const { agentManager, providerSnapshotManager, readDaemonConfig, logger, isEnabled } = options;
   return new ProseQuestionExtractor({
     isEnabled,
-    resolveProviders: (cwd) =>
-      resolveStructuredGenerationProviders({
+    resolveProviders: async (cwd) => {
+      const candidates = await resolveStructuredGenerationProviders({
         cwd,
         providerSnapshotManager,
         daemonConfig: readDaemonConfig(),
-      }),
+      });
+      return candidates.filter((entry) => agentManager.supportsToolLessLaunch(entry.provider));
+    },
     runStructuredExtraction: ({ providers, prompt, signal }) =>
       generateStructuredAgentResponseWithFallback({
         manager: agentManager,
@@ -667,8 +698,12 @@ export function createProseQuestionExtractor(options: {
         schemaName: "ProseQuestionExtraction",
         maxRetries: 0,
         persistSession: false,
-        lean: strictRepositoryIsolation(),
-        agentConfigOverrides: { title: "Prose question extractor", internal: true },
+        lean: true,
+        agentConfigOverrides: {
+          title: "Prose question extractor",
+          internal: true,
+          toolAccess: "none",
+        },
         prompt,
         signal,
         logger,
@@ -699,6 +734,7 @@ export function createProseQuestionExtractor(options: {
     },
     isTurnStillLatest: (agentId, turnEpoch, turnEndSeq) =>
       agentManager.isProseTurnStillLatest(agentId, turnEpoch, turnEndSeq),
+    isAgentOwned: (agentId) => Boolean(agentManager.getAgent(agentId)),
     logger,
   });
 }

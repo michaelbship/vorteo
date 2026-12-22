@@ -7,7 +7,7 @@ import contribute, { grokSignedIn } from "../index.server.js";
 import { grokSearchSettings } from "../shared/settings.js";
 import { createXSearch } from "./x-search.js";
 
-const settings = grokSearchSettings.schema.parse({});
+const settings = grokSearchSettings.schema.parse({ enabled: true });
 const result = {
   summary: "Search results",
   posts: [
@@ -212,6 +212,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it("attaches only to enabled interactive non-Grok sessions on a signed-in Host and rechecks before execution", async () => {
+  expect(grokSearchSettings.schema.parse({}).enabled).toBe(false);
   const values = { ...settings };
   const host = { signedIn: false };
   const remove = vi.fn();

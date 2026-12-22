@@ -31,6 +31,7 @@ function select(
   options: {
     ordered?: readonly string[];
     providerId?: string;
+    providerType?: string;
     enabled?: boolean;
     leftUntil?: ReadonlyMap<string, number>;
     chosenByOrder?: boolean;
@@ -48,7 +49,7 @@ function select(
     rows,
     thread: {
       providerId: options.providerId ?? "home",
-      providerType: "claude",
+      providerType: options.providerType ?? "claude",
       model: MODEL,
       leftUntil: options.leftUntil ?? new Map(),
       ...(options.chosenByOrder ? { chosenByOrder: true } : {}),
@@ -133,6 +134,24 @@ test("a measurement from before a known natural reset cannot force a move", () =
     kind: "stay",
     reason: "unmeasured",
   });
+});
+
+test("keeps Google/Antigravity readings fresh across its 5-minute poll floor", () => {
+  const home = account("home", 0, {
+    providerType: "antigravity",
+    stop: { resetsAt: at(60) },
+    usage: { fetchedAt: at(-6), windows: [window(0, 60)] },
+  });
+  const backup = account("backup", 80, {
+    providerType: "antigravity",
+    usage: { fetchedAt: at(-6), windows: [window(80, 60)] },
+  });
+  expect(
+    select([home, backup], {
+      providerType: "antigravity",
+      movesBeforeRefusal: false,
+    }),
+  ).toMatchObject({ kind: "move", toProviderId: "backup" });
 });
 
 test("skips excluded, incompatible, paid and unmeasured destinations", () => {

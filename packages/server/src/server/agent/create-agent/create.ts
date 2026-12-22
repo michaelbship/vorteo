@@ -423,6 +423,7 @@ export async function resolveProfileSwitchConfig(
   config: AgentSessionConfig,
   preservation?: SwitchPreservation,
   routing?: SwitchRouting,
+  admitTarget?: (config: AgentSessionConfig) => Promise<void>,
 ): Promise<AgentSessionConfig> {
   const bindings = observeLaunchBindings(dependencies);
   dependencies = await admitProfileDependencies(bindings.dependencies, config.profileId);
@@ -488,6 +489,9 @@ export async function resolveProfileSwitchConfig(
     featureValues: created.featureValues,
   };
   await validateSharedLaunch(dependencies, sessionConfig);
+  // Check switch admission (including access ceiling) before captureLaunchPolicy can spawn a
+  // draft skill-catalog session on the target provider.
+  await admitTarget?.(sessionConfig);
   await captureLaunchPolicy(dependencies, sessionConfig, { requestedProfileId: config.profileId });
   bindings.assertCurrent();
   return sessionConfig;

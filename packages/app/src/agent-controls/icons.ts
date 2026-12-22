@@ -4,6 +4,7 @@ import {
   Brain,
   Globe,
   ListTodo,
+  Monitor,
   Settings2,
   Shield,
   ShieldAlert,
@@ -40,6 +41,7 @@ const MODE_ICONS: Record<string, AgentControlIcon> = {
 const FEATURE_ICONS: Record<string, AgentControlIcon> = {
   globe: Globe,
   "list-todo": ListTodo,
+  monitor: Monitor,
   "shield-check": ShieldCheck,
   zap: Zap,
 };

@@ -255,6 +255,9 @@ test.each([1440, 900, 390])(
     expect(fake.saves).toBe(0);
     if (width === 1440) {
       await userEvent.dragAndDrop(byId(planner + "-move"), byId(reviewer + "-move"), { steps: 18 });
+      // dnd-kit keeps a capture-phase document click suppressor armed for 50ms after drop;
+      // on fast CPUs the next click lands inside that window unless we let it detach.
+      await new Promise((resolve) => setTimeout(resolve, 60));
     } else {
       await byId(planner + "-move").click();
       await byId(planner + "-down").click();

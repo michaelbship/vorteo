@@ -58,8 +58,8 @@ describe("profile library edits", () => {
     expect(moveRow(library.profiles, 0, 5)).toBe(library.profiles);
   });
 
-  it("keeps the last model from the provider the id names", () => {
-    expect(removeModelBlocker(planner, 0)).toBeDefined();
+  it("allows removing any model while keeping at least one model in the profile", () => {
+    expect(removeModelBlocker(planner, 0)).toBeUndefined();
     expect(removeModelBlocker(planner, 1)).toBeUndefined();
     expect(removeModelBlocker(fastWorker, 0)).toBeDefined();
   });

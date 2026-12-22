@@ -159,7 +159,11 @@ export async function ensureAntigravityAccountSkills(
     if (!entry.isSymbolicLink()) continue;
     const linkPath = path.join(accountSkills, entry.name);
     const rawTarget = await readlink(linkPath).catch(() => null);
-    if (!rawTarget || path.resolve(rawTarget) !== path.join(daemonSkills, entry.name)) continue;
+    if (
+      !rawTarget ||
+      path.resolve(path.dirname(linkPath), rawTarget) !== path.join(daemonSkills, entry.name)
+    )
+      continue;
     if (!(await directoryExists(linkPath))) {
       await unlink(linkPath).catch(() => {});
     }

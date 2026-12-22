@@ -70,7 +70,7 @@ export class CreateAgentLifecycleDispatch {
     git?: GitSetupOptions;
     worktreeName?: string;
     firstAgentContext: FirstAgentContext;
-    firstThread?: Promise<FirstThread>;
+    firstThread?: Promise<FirstThread | undefined>;
     background?: boolean;
     callerWorkspaceId?: string;
   }): Promise<CreatePaseoWorktreeWorkflowResult | null> {

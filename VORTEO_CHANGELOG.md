@@ -1,5 +1,285 @@
 # Vorteo changelog
 
+## 26.12.2000 - 2026-12-20
+
+Beta release 26.12.2000 ships web startup performance and idle-work reductions, addressable browser and Computer Use host tools, Metro transform cache reuse across approved Host web exports, Lab `live/main` alignment, Dev container retirement workspace preservation, and Waves 1 through 4 (usage-aware account recovery and provider sign-in, profile permissions and Node access with the unified composer, thread lifecycle locks, folder import, and Rewind, and open questions with answer media, escalation, and build queue views).
+
+### Fixes
+
+- Creating a workspace whose first agent has no tools is refused on a Host that does not advertise tool access support, as creating such an agent already was. Before, the request was sent, and an older Host would have started the agent with every tool.
+- Made prose question auto-extraction opt-in (`questionExtraction.enabled === true`), enforced lean tool-less extraction with close-aware concurrency slot retention, excluded import-held threads from both prose extraction and supervisor question triage, and documented `COMPAT(questionExtraction)`.
+- Lifted import holds on unloaded stored threads directly without waking provider sessions, pre-filtered and capped host folder probes in folder import listing, and settled pending first-thread naming promises on failed workspace or agent creation.
+- Added the missing Chinese `#thread-names` section to `public-docs/metadata-generation.zh-CN.md` and added `observePreviewChanges` to the mock client in `inline-artifact.browser.test.tsx`.
+- Fixed stored-thread profile switch and update ordering, ran switch access-ceiling admission before launch skill-catalog probing, allowed v2 shared profiles to remove the last model of their legacy ID provider, blocked unattended modes on unverifiable providers under narrower permission levels, fixed relative symlink resolution in skill link cleanup, and tightened Codex chat-only feature denials against Codex 0.179.0.
+- Fixed Google/Antigravity rollover reading freshness across its 5-minute poll floor, disabled unsupported gateway rollover edits on routed container daemons while surfacing next-model errors, made `grok_x_search` opt-in by default, fixed canonical `--cwd` paths on macOS, and rejected deletion of built-in providers before checking refresh state.
+- A top-level `create_agent` call that names a saved profile no longer has to name a provider as well: it may leave the provider out, or repeat the profile's provider or account. A call without a profile still needs a provider/model pair, and a bare provider without a profile is still refused.
+- Declared `supportsAgentProfileNodeAccess` on the `owner-account-pick` browser test fake client so draft node-access launch checks resolve cleanly.
+- A thread another thread starts detached, or as a confirmed lead, on a profile that selects Nodes no longer keeps a Node its caller lost while the new thread's provider was starting. Registration narrows it against the caller's current Nodes and chain, and clears its Nodes when the caller is gone.
+- Archived threads are no longer silently unarchived, and no thread is created inside an archived workspace, across prompts, resumes, refreshes and agent tool calls.
+- When a thread’s workspace is archived, the unarchive error asks you to restore the workspace first.
+- Archiving, restoring, creating threads in, moving threads between and unarchiving workspaces use the same lifecycle lock for each workspace involved. Archiving fails closed if any of its threads cannot be archived, and a workspace archived because its folder disappeared gets the full teardown. A workspace restored while its archive is still running keeps its folder.
+- Moving a thread waits for an archive of either workspace and refuses the move if the archive completes first.
+- A failed import keeps a workspace that another thread joined and preserves renames made while the import was running.
+- Startup repairs threads left unarchived inside archived workspaces without deleting anything, hides them from active lists, and shows threads whose parent is missing or archived as top-level threads.
+- Startup prunes stale project and archived workspace entries from the saved sidebar state after writing a backup, and keeps entries for remote and shared-folder projects.
+- Agent messages to an archived thread are refused, with an error that names it a thread, both on arrival and during the short coalescing window, so the sender gets a refusal.
+- The sidebar keeps loading after a cache miss until the host confirms which projects exist, and retries a failed first project fetch with back-off instead of needing a reload.
+- On web, a connection offer for a new or changed host always shows its confirmation: the sheet is part of the startup bundle again, so a slow download can no longer leave the request with nothing to answer or decline.
+- Choosing a language and then switching back before it downloads keeps the latest choice instead of the earlier language.
+- A Command Center opened just before entering Settings closes when Settings opens, even if its code was still downloading.
+- Publish the generated settings schema with profile Node access and the optional permission level.
+- Use the sanitized Git environment when syncing private skills through a Forge tool.
+- Account usage readings last their full two minutes again on installations with Claude accounts. The coordinator repeats each Claude account's full sign-in request about every five seconds, and the daemon cleared the whole usage list on every repeat, so `get_account_usage` reported no reading for any account and Claude's usage endpoint rate-limited the constant re-reads. A repeat for an account already on full sign-in now changes nothing.
+- A delivered or withdrawn provider key that arrives while a Claude account switches to full sign-in is kept as it is, instead of being lost or brought back.
+- Turning an account on or off updates its closed threads in every open window at once, without a reload, and threads on plugin providers no longer stay unavailable once the plugin has started.
+- `get_agent_status` and `list_agents` report a thread on a turned-off account as unavailable, as the app does.
+- Switching away from a turned-off account always continues with the thread's recorded context, as the confirmation says.
+- A thread switched to a provider that has no native session handle yet keeps its full history, timestamps, turn boundaries and timeline epoch when it is opened, searched, scrolled or woken.
+- Prompt index, timeline search, checklist and goal reads and the slash-command list read such a thread passively, without starting its provider.
+- Scrolling back through a switched thread survives a live wake, and the client adopts a new server epoch instead of stalling on an old one.
+- Reopening or resuming a stored thread waits for its earlier queued updates, so the runtime starts from the current record.
+- A macOS snapshot whose large-file clone fails part-way, for example on a full disk, now reports the clone's own error instead of "file exists".
+- Report signed-out accounts and their usage pools as unavailable for placement even when a cached reading shows remaining quota.
+- Stop asks the provider to interrupt a running Rewind. After two seconds it closes the session and reloads the same thread without archiving it, and a slow close can be retried. A stopped file rewind leaves a warning until you dismiss it.
+- A busy thread refuses Rewind without pausing its queue, a Rewind stopped before it starts leaves the queue as it was, and a closed or archived thread stays closed when an old Rewind returns.
+- On a phone, focus starts on Cancel in the Rewind confirmation, stays inside it, and returns to the Rewind button when it closes.
+- Keep the allowance percentages readable in Quotas when the account, reset, and next-account text compete for space.
+- An answer applies only to the version of the question the owner saw. If the question changes, the owner sees the new version before answering.
+- Retrying the same answer and photos preserves its queue position and repairs delivery after an error.
+- Agent-requested workspace archives refuse while an open question remains on a member thread. The archive also preserves the refusal for held imported threads.
+- Only the recorded creator reviews a subagent's questions. Asking the same question for the owner or adding pictures passes it on, and answering a closed subagent's question returns the saved answer.
+- The prose check makes at most one model call and recognizes full-width and Arabic question marks. It leaves recommendations unset when it cannot infer a choice.
+- Pictures in the Open question gallery can be pinched, panned and double-tapped to reset on the phone and the web, and dragging a zoomed picture no longer closes the sheet.
+- On desktop the question gallery fills almost the whole window and places its details beside or below the picture to suit its shape.
+- The All open questions modal, the artifact viewer and other modals keep their usual height limit; only the full-window question picture gallery grows past it.
+- A rewritten question opens a fresh answer box. Draft text and photos stay with the original question version and thread.
+- Words and photos in an open Other box are included with a multi-select answer.
+- A subagent whose question is under parent review stays out of Clear finished and the owner's inbox.
+- An agent can no longer archive a thread, or a parent whose archive would take a child with it, while that thread still has an open owner question or an answer not yet delivered. Archiving from the app is unchanged.
+- Agents are asked to weigh what waiting costs and how easily a default could be undone before they set a deadline on an owner question, and to ask only from the thread that owns the work.
+- Unsent answer photos are deleted once their question is rewritten, answered elsewhere, withdrawn or archived, instead of staying on the device until the app reloads.
+- System health no longer flags an unconnected, signed-out CLI as broken.
+- Clear the Home-off preference from direct chat-only launches along with the Node bindings they already drop.
+- Clear inherited Node access when a worker with no explicit launch selection reopens after its sharing ancestor was deleted.
+- Report a conflict if a stored thread starts opening while a saved profile change is being applied. The owner can retry once it opens.
+- Preserve `queuedMessageCount` and `activeProviderSubagentCount` in the local replica cache and across timeline sync updates so sidebar badges do not reset to zero after a reload.
+- Prevent `InstallationClient.unlock()` and `InstallationPanelModel.initialize()` from racing with an in-flight session restore, bound `owner-access` metadata reads with the startup timeout, handle legacy HTML responses on `boot-status/query`, and sanitize unexpected `liveDevError` failures.
+- Keep loaded overlay render errors propagating to `RootErrorBoundary` instead of reporting them as download failures, capture `Escape` while an overlay chunk is downloading, and add a `Reload` action to lazy panel load failures on web.
+- Clear the embedded-frame attention flag when a tab hides, clamp page-attention timers to non-negative delays, attach `visibilitychange` on `document`, and catch initial web locale preload errors.
+- Fix RFC 9110 wildcard quality weight handling for `identity` in `selectEncoding()`, keep `406` responses uncached, fence coalesced provider snapshot slots on router unmount/invalidation, notify queue count listeners from `MessageQueueService.read()`, and remove partial or locked macOS snapshot clones before reporting clone failures.
+- Tighten protocol AOT validation and codegen (`v.intersection` error reporting, atomic output writes, Windows-safe watcher invocation, prefault unknown-field scoping, and regex-complete string format allowlisting).
+- A background check that answers after the owner locks and unlocks again no longer swallows the new session's refresh: Installation controls load fresh details for the new session.
+- Installation controls no longer wait forever on a stalled startup read. The owner bootstrap and the light boot status give up after 15 seconds, body included: a stalled bootstrap leaves the controls locked with a password unlock available, and a stalled boot status falls back to the full refresh.
+- Opening Maintenance or Settings while a light check is running loads the admin details once instead of twice, and reopening after light-only checks reloads them once instead of showing the old snapshot.
+- Attaching execution Nodes when a thread is created now needs a direct, password-authenticated owner app session, the same rule as attaching them later. Command-line, service, plugin, passwordless, routed and host-linked sessions are refused. An empty Node list, and a thread started by another thread (held to that thread's Nodes), are unchanged.
+- A helper resumed under a stored parent that has no saved settings now ends with zero Nodes, as a later Node change already treated that parent. Before, the check stopped there and the helper kept its Nodes.
+- A Node removed from a parent while its helper was still starting no longer reaches the helper. The helper is checked against its parents just before it is listed.
+- Google accounts with Gemini usage left no longer show as out when Claude and GPT through Google run out, and the composer ring uses the active model's allowance.
+- When Claude reports only model limits, the account lane shows remaining usage while any family has room.
+- Managed accounts without their own icon show the provider's mark.
+- A thread moved to another workspace of the same project shows only in the workspace it moved to. Its tab leaves its parent's workspace tab bar instead of staying there as a stale copy. Only threads in an isolated worker worktree still roll up to their parent's workspace.
+- Keep Lab `live/main` aligned with `origin/main` by fast-forwarding `live-dev sync` when behind `origin/main`, automatically realigning diverged commit hashes onto `origin/main` with a `refs/vorteo/live-sync-backups/` safety ref when every file change is already present on `origin/main` (while preserving the `--no-ff` pre-commit hook gate on `live-dev promote`), and accepting tree-contained diverged revisions in Lab self-update containment checks.
+- A thread brought in from a folder never rewinds files, held or lifted, whichever provider it runs on after a switch. The app no longer offers file Rewind for such a thread.
+- Workspace Rename suggestions never use a held thread's text: the workspace's naming source skips threads brought in from a folder that are still held.
+- A thread brought in from a folder can, while held, use only tools that read or write its own journal, checklist and questions, and other threads' tools can only read it. Plugin tools and tools added later are refused until they are classified.
+- A thread brought in from a folder refuses, while it is held, any request that would copy its conversation into another thread, and takes changes to its model, thinking, features, voice mode or saved config, timeline additions, owner commands, usage-limit resumes and naming requests only from the owner's own app.
+- A held thread's owner-started turn no longer lends the owner's permission to work it spawns: a goal continuation, a usage-limit resume or a queued delivery that runs afterwards is refused, as for any other origin. Only a message the owner's app successfully queues, edits, sends now or retries can carry a queued permit. Opening an item or discarding a failed delivery does not authorize it. A marked message is delivered once, and after a daemon restart it is refused with a reason to send it again.
+- Status marks stop after five minutes without use even when the system clock is corrected meanwhile: the idle period is measured on the monotonic clock.
+- An installed but signed-out Grok shows in Settings › Accounts as installed and off, instead of missing.
+- Bringing in chats from a folder checks the installation again when a listing is used, and again, with the listing's age, when a run that waited behind another one starts, so an installation that gained a Dev container, or whose record can no longer be read, refuses the dry run and the import before anything is planned or copied.
+- Check names the account for the reviewed request, and Bring in sends only the threads approved on that screen. Changing a choice returns to the setup before another check. If the import stops or leaves threads out, the sheet shows what happened and lets the owner look again after a refusal or interruption.
+- The folder import sheet and held notice are translated. Check uses readable labels for the content left out of the copies.
+- A chat brought in from a folder keeps its conversation's own order even when the file lists records out of order, and a chat whose chain loops or repeats an id is not brought in.
+- Bringing in a chat never replaces a file another writer created at the same place a moment earlier.
+- A record of any kind is counted as a number in what a copy leaves out, also on the Check screen.
+- Keep every workspace when a legacy Dev container is retired. The migration folded Dev workspaces into any Host workspace that already used the same folder, so an installation whose project held many task workspaces arrived on Host as a handful of folder-level workspaces with every conversation piled into them. Each Dev workspace now keeps its own identity, title and conversations.
+- Resumed Claude and Claude-backed gateway threads run on the instructions the daemon passes at that launch. Claude Code 2.1.330+ records a thread's system prompt and tool descriptions on its first turn and replays the record on every later launch, so a resumed, forked, imported or moved thread kept the instructions, tool descriptions and memory folder of the day it was created.
+- Reopening Rename keeps regenerated suggestions, and naming recovers its capacity once a provider session finishes closing.
+- A short first message counts and clips whole characters, so an emoji is never cut in half.
+- `vorteo-artifact:` links now open from Open questions, checklist task details and journal entries, not only from the conversation.
+- Artifacts cards and Live previews update as soon as any thread publishes, rates or removes an artifact.
+- Antigravity's Paseo tool names are recognised, so its artifact tiles appear like the other providers'.
+- An Artifacts card or Live previews list catches up to a change even when its first load started before the change and finished after it.
+- A failed rating no longer brings back an artifact removed, or hides one published, while the rating was being saved.
+- A bare `vorteo-artifact:` link followed by punctuation of any script, such as a Japanese full stop, opens.
+- Prefer the headless browser host over a reconnecting desktop app when `browser_new_tab` does not pass an explicit `target`, preventing desktop reconnects from silently taking over background tabs. Browser tools remain off by default until explicitly enabled.
+- Google threads show the account and reset time when Antigravity reports a third-party usage limit, even after a tool ran, and quoting the warning in a longer reply leaves the turn complete. Workers and Factory profiles can still launch Gemini while the third-party allowance is out.
+- The usage-limit resume pass reports a wait only when the account order has no move, and fast mode blocks a move only on Claude.
+- Installation snapshots on macOS clone files of 64 KiB or more with APFS copy-on-write instead of copying every byte, as the installation guide already described. Node's `COPYFILE_FICLONE` clones only on Linux and silently made a full copy on macOS, so each of the five kept snapshots cost the full size of the Host's state.
+
+### Fixed
+
+- X search returns results. Grok joins its progress notes with the answer, and the search tool rejected the joined text as "could not return a structured result". When a reply does not end with an answer, the error now says whether Grok stopped early or its reply did not fit the answer format.
+- Keep the chooser scrollable in a narrow desktop pane, using the scroll view for the actual popover or bottom sheet.
+- Recheck profile Node access and the draft's Node selection before sending a new-workspace launch.
+- Keep the active thread's Nodes read-only when live edits are unavailable.
+- Re-pin a Node's certificate separately from attachment changes waiting for Apply.
+- Keep manual feature edits by clearing the draft's selected profile and retaining its other settings.
+- A manual setting change from the owner's app clears the saved profile on an ordinary thread. Supervisors and agent-created workers keep their profile.
+- Restore the remembered draft profile when the shared library maps its earlier ID to an available profile.
+- Switching a thread to a saved profile of the same provider family now applies that profile's effort instead of keeping the old thread's, and drops features the target model does not offer (such as a speed tier an older model lacks). The permission mode is still kept as the thread had it, and owner-only or approving features are never switched on by the switch.
+- When a message replaces a running turn, its sender receives the result of that attempt. Stop frees a pending replacement so queued messages can continue. Rewind leaves files and the queue alone if another message has reserved the thread.
+- ACP provider plugins that declare an unattended mode now open on an agent that reports no modes. Grok's session offers none, and opening one failed with "ACP session does not expose mode configuration" from the app, from `create_agent`, from the CLI and in provider inspection.
+
+### Improvements
+
+- A thread that runs out of usage now moves to the next account of its own provider for every provider, not only Claude, when "Move threads in this order" is on. Outside Claude it moves only after the provider has refused it at its limit, and only to an account with a fresh reading that shows room.
+- A new thread whose account refuses its first message at a usage limit before any work continues on the next account of the same provider with the same model, within about a minute.
+- With account moves on, a thread stopped on every account can continue on the next available model in its profile. Moves never land on a pay-per-use gateway unless the owner allows it and the profile names that gateway for the model.
+- A coordinator can rescue a thread held at a usage limit, or on an unavailable account, onto another provider, with its permission mode and features mapped fail-closed.
+- Settings › Accounts groups "When a thread runs out of usage" in one place: the "Move threads in this order" switch for all providers, continuing on the profile's next model, and whether a move may use pay-per-use gateways. Each daemon that supports the choices shows its own.
+- The usage panel's order line opens the Accounts settings.
+- A thread held at a usage limit shows an amber clock instead of the idle dot or a red failure cross, with its account and reset time on hover. Its row stays calm, because it continues by itself.
+- An idle workspace whose root thread is held shows the same clock, even before its threads load.
+- A thread whose account is turned off or not ready shows a recovery card above the composer. It explains why, offers a compatible profile on a ready account, and links to Account settings.
+- The interface calls one conversation a thread everywhere: New thread, Archive the current thread, Thread not found, No threads yet, Copy thread id and the other labels, dialogs, shortcuts and translations that said agent, session, chat or task. Agent now means only the AI worker that runs a thread's turns.
+- Grok signs in from the app on a Host with a password: its card shows the sign-in link and one-time code with a live status and Cancel, and turns on once the code is approved. The Host runs `grok login --device-auth` with fixed arguments, no shell, and time and output limits.
+- Add provider lists installed providers first; Add opens sign-in inside the card, Remove cancels unfinished setup, and saved connections keep their switch while signed out.
+- Settings › Accounts finds newly bundled providers such as Grok even when external plugins are off, and Grok's card opens its X search settings.
+- Usage shows every kind of limit an account has: a 5-hour burst, the 7-day week, a cap for one model family, prepaid credit and an out or waiting state. Each has its own glyph in the Quotas popover and the sidebar footer, spelled out on hover or touch hold, and stays quiet while the week is healthy.
+- The composer's usage capsule splits its ring between the account's limit and the active model's limit, beside the provider mark.
+- An out account shows a red floor line on its lane instead of a full-height bar, and labels under the footer previews stay neutral unless the account is out.
+- Best now shows badges for separate windows or a model cap, with the regular reading in the reason line. An out row reads “Out” and its hover detail gives the reset time.
+- Appearance › "Accounts shown by" picks App initials or Lab initials for the footer previews.
+- Auto-detected Host sign-ins are named "<Provider> on Host", and an untouched one that is signed out leaves Settings instead of showing as an error. Long names fade at the edge.
+- Grok Build runs as a bundled provider, with credit usage tracked across Grok homes. It replaces the separate Grok usage plugin.
+- While the Grok CLI that search runs is signed in (in the Grok home set for search, or the Host's default), other interactive agents can search X through it, with batched queries and a five-minute cache. Threads on a Host without a signed-in Grok do not get the tool. Settings choose the model, reasoning effort, web search default and timeout.
+- Agents can read cached account and model-pool usage with the read-only `get_account_usage` tool. Google accounts report Gemini and third-party models (Claude and GPT through Google) separately, with sample age, worker holds, model caps, reset times and prepaid credit. The tool draws no line below 100 percent.
+- Google usage checks refresh every five minutes under normal sampling, even when the previous check was slow.
+- An open Vorteo page that nobody is using no longer redraws the screen continuously. Working rings and review hourglasses hold still after five minutes without use, or as soon as the page is hidden. A window that only loses focus, such as one on a second screen or behind another window, keeps them moving until then. Use means moving the pointer over the page, clicking (including activation by assistive technology), typing or editing, using the mouse wheel, touching, the window gaining focus, or the page becoming visible again, such as unlocking a phone or returning to the tab; any of these starts them again at once. While the pointer rests over an embedded preview or focus is inside one, the page counts as in use, because input there never reaches the page.
+- Moving working rings and review hourglasses cost less: they step about 13 times a second instead of on every display refresh, all in the same frames.
+- Replace O(N²) full-stylesheet `innerText` rewrites in the `react-native-unistyles` web patch (`CSSState.add`, `CSSState.recreate`, `CSSState.remove`, `CSSState.reset`) with incremental `CSSStyleSheet.insertRule()` / `deleteRule()` updates in exact `getStyles()` media-bucket cascade order (cutting 400-style Chromium mount time from 1,306 ms to ~48 ms with zero DOM text mutations), verifying stylesheet identity, rule count, and cached `CSSRule` identity at touched indices and insertion boundaries.
+- Skip redundant `UnistyleDependency.Theme` subscriber restyling in web `UnistylesRuntime.updateTheme()` when updating an inactive theme that has no scoped consumers (`UnistylesShadowRegistry.hasScopedTheme`), while still refreshing CSS variables in place and notifying active, adaptive, and scoped theme consumers.
+- Keep `explorer-resize-performance.spec.ts` sensitive to CSSOM `insertRule()` / `deleteRule()` churn on `#unistyles-web` during drag measurements.
+- The web interface downloads less on a cold load. Build and publication now keep Brotli quality 11 and zstd level 19 copies of every script, style and data file beside the gzip copy. Browsers that accept zstd get it, and the others get Brotli or gzip. The main bundle shrinks from 5.07 MB (Brotli 6) to 4.35 MB (Brotli 11) or 4.55 MB (zstd 19).
+- The page template is kept in memory and checked against the file on every request, so a publication still shows at once. Each request's connection hint, installation name and indicator are added afterwards and are never shared between requests. Pages are sent as zstd when the browser accepts it.
+- In Live dev mode the daemon compresses bundles itself, with zstd level 3 or gzip level 1, and Metro sends them uncompressed. Compressing a 29.7 MB bundle takes 155 ms of CPU instead of 878 ms, and the zstd copy is also 6% smaller than Metro's gzip.
+- Added a cold hard-reload performance spec to `packages/app/perf`. It reports compressed script and style bytes, render-blocking stylesheets, main-thread blocking time, WebSocket messages sent during boot and the time until the composer is typable, each against a budget that can be set through environment variables.
+- The web app starts with less to download and run. What's new loads its release notes when it opens instead of carrying them in every page load. Languages other than English download when selected, the terminal and source editor load when first opened, and the voice-mode thinking cue loads when voice mode starts. KaTeX, unused because math rendering is off, leaves the web bundle. The terminal, clip player and image gallery styles no longer hold the first paint. On web, switching to another language later keeps the current words until the new language has downloaded.
+- Load web routes and secondary dialogs as needed. If a dialog fails to download, you can retry or dismiss it without losing your place in the workspace.
+- On web, the error screen's Reload now reloads the whole page when the error came from a route file that failed to download, or on a second press after any error; before, it only remounted the app's navigation. A page opened before an update asks for route files the update replaced, and only a full reload fetches the new ones. This is a visible change.
+- Approved Host web builds reuse unchanged Metro transforms across source revisions and report the exact commit and version of the page in use.
+
+### Added
+
+- Open one composer control to choose a saved profile or adjust account, model, effort, and permissions manually. The existing Node picker stays available in the chooser.
+- The Profiles menu shows the active account's session, weekly and model limits where available, with the next account or wait time when the order applies. Open account order from the menu.
+- A profile selected for an existing thread can use its next model in another provider family when the earlier models have no eligible account.
+- Open Setup & skills below Context to see thread setup and browse skills from the environment's inventory, grouped by source. Expand the skipped list for reasons a skill does not match.
+
+### Maintenance
+
+- Use subagent in question prompts, keep the advertised tool catalog compact, and verify that an owner's photo answer can reach an imported thread under a hold.
+- Check that provider snapshot updates refresh active command lists once and give the attachment summary's storage fake the synchronous settings read used at startup.
+- Cover the startup sidebar clean-up with a test that keeps keys it does not know, such as entries and containers added by later layout work.
+- Restore the question tool's guidance for non-blocking questions.
+- Keep question tests reliable when the whole suite runs under load.
+- Keep question ordering and existing-ID guidance in the advertised question tools.
+- Update the disposable Dev retirement end-to-end verification script and migration tests to cover conversation workspace retention and idempotent re-runs after removing folder-based workspace folding.
+- Bring the performance changes in line with the coding and testing standards. One behaviour changes: when the session-host status read fails, the boot status answers 500 instead of reporting nothing, and the app falls back to the full refresh.
+- Keep the updated sidebar footer layout together with the on-demand update check.
+- Cover lean naming calls under strict repository isolation: they run without tools, and only there unless a caller asks.
+- Test stubs of the agent manager answer the active provider subagent count that agent snapshots now carry.
+- Reduce client startup work by sharing repeated WebSocket validators and compiling message defaults ahead of time.
+
+### Features
+
+- New threads and subagents that follow a saved profile use its model order and the owner's account order. The owner's explicit account choice still takes precedence. Factory launches, quota-reserved launches, and frozen workers keep their existing account handling.
+- A new-thread schedule can name a saved profile. Each run resolves the profile when it fires and checks the selected account before sending the prompt. If the profile was deleted, the schedule reports why it could not start.
+- When a saved profile changes provider family, its unreserved schedules use the new provider and model on the next run.
+- Routed schedules keep their own instructions and MCP servers. Provider options carry across accounts in the same provider family.
+- Rewind closes its menu at once and asks before restoring files or removing later messages. Rewinding only the conversation at the latest prompt skips the question, even after a reply. Stop stays available while you type.
+- Rewind progress shows on every connected device, also when a thread is opened from its details.
+- A question from a subagent now goes first to its parent thread, which can answer technical or routing questions itself or pass the question up, so the owner sees only what needs the owner. A parent that is unavailable or slow passes it on automatically within five minutes.
+- When an agent asks the owner something in plain prose instead of with `update_questions`, the question is found at the end of the turn and filed in Open questions.
+- The daemon config can switch off finding questions asked in plain text (`questionExtraction.enabled: false`). It is on by default and takes effect at the next turn end.
+- A saved profile's changes can be checked against, and applied to, the threads already started on it, running or stored: custom instructions, skills, helper team, reserve policy, and the effort and permissions of each thread's own model line. The thread keeps its model and history.
+- A profile can carry Node access: **None (Chat only)**, or a selection of execution Nodes with an optional primary Node and Home off. A new thread on the profile starts with that selection, checked and pinned the same way as the app's Node picker. A chat-only profile launches without tools and without Nodes.
+- An explicit Node list in the create request still wins. A helper gets the profile's Nodes only where the thread starting it holds them, with that thread's certificate pins; a top-level start from anything but the owner's app gets none.
+- A profile switch keeps the thread's Nodes. A switch onto a chat-only profile turns tools off and clears the thread's Nodes and, through the ordinary update, its helpers' Nodes.
+- Parent sharing keeps a worker’s explicit or profile Node selection made at launch, including an empty list. Existing workers and workers launched without a selection keep receiving additive grants. Chat-only workers receive no Nodes.
+- The profile editor has a **Node access** row: **None (Chat only)**, or **Selected Nodes** with Home and each linked Node, its status and access, and a primary star. It uses the Nodes listed in Settings and saves the profile's optional `nodeAccess`.
+- On a Host that does not apply profile Node access, the row is read-only, and the app refuses to start or hand off a thread on a restricted profile, or to switch a thread onto one, instead of launching it without the restriction. A plain profile still works.
+- The same check runs before a thread continues with recorded context, and again before the app replays a creation the Host did not record during a disconnect. Verified plain profiles can still be retried on older Hosts.
+- Open questions are listed oldest first everywhere, with a live "Asked" time.
+- The global Open questions card has a Next button that opens the thread with the oldest waiting question.
+- On desktop only one question card is open at a time, and a thread's card folds away when its last question is answered.
+- Questions a parent thread is reviewing show "Under review by" in the chat with an Answer now choice; a parent's answer reads "Answered by".
+- Answers can carry photos and screenshots, pasted, dropped or picked, on the web and the phone.
+- Open questions can be opened as a full page from the All open questions modal: every waiting question, oldest first, with the same filters, outline and reply controls.
+- Owners can attach photos and screenshots to an Open question answer. The images reach the agent inline, in the same queued order as every other owner message.
+- Choosing permissions in Manual puts a new thread draft on Manual so the selected mode takes effect when the thread starts.
+- A thread on import hold still refuses messages from other threads, schedules and subagents' reports before any preparation, and the sender still gets the reason. The held thread now shows one line per sender with how many were refused, such as "1 message from Kitchen remodel was refused while this thread is on hold". Only who sent them and how many are kept; the refused text is never stored or shown. A sender with no title is named by its kind, such as "an untitled thread", never by an id. The lines clear when the hold is lifted.
+- The owner can bring in Claude Code chats from a folder inside the daemon user's home, such as a copy of another computer's `projects` folder. Vorteo lists the chats, shows a dry run, and brings in the chosen ones to the projects and accounts the owner picks.
+- Each chat is rebuilt from an allow-list of user and assistant messages, tool calls and tool results, so what the model reads is exactly what the owner sees.
+- Every thread brought in this way starts held in its asking mode. Only the owner's own app can prompt, steer, answer, schedule, rewind, copy or move it to another account; agents and tools cannot reach it, and its files are never rewound. The owner lifts the hold per thread, with an explicit acknowledgement; the hold stays active until the lift is saved, and the lift reaches a live Claude session at once, through the provider wrapper too. Reading a held thread stays open.
+- Saved profiles offer Read only, Ask first, Accept edits, Auto and No guardrails for their models. Each model shows its actual provider mode. When the chosen level is unavailable, the profile uses the nearest stricter mode the provider offers.
+- No guardrails is marked in the chooser. A model whose permissions its provider decides is marked on the model line. A model with no compatible mode prevents saving the profile.
+- Add addressable `computer_targets`, `computer_call`, and `computer_stop` MCP tools on the Host, gated behind an owner-only `computer_use` thread toggle that works across every provider without restarting sessions and is stripped from child agents and schedules.
+- Enforce a Host-wide one-controller lease per desktop target, structured audit logging, certificate-pin verification on attached Nodes, and binary `multipart/form-data` screenshot decoding from `POST /v1/desktop/call` into MCP image blocks.
+- Support node browser automation (such as named persistent browser profiles via `browser_prepare`, `browser_navigate`, and `page`) through `computer_call` on opted-in Nodes whose local browser sub-switch is enabled, and advertise optional `desktop` status in `NodeSummary`.
+- A thread without tools (`toolAccess: "none"`) can now run on a Codex account. Codex starts with its shell, file, plugin, browser, skill, goal, helper and MCP features off, reads no project documents or prompt files, uses a read-only sandbox and declines every approval request. A resumed thread stays without tools.
+- Antigravity, OpenCode, Copilot and other plugin providers refuse a thread without tools, because they cannot turn their built-in tools off.
+- The Build queue card has a Full page button that shows every computer's running and waiting jobs on one page.
+- A new thread names itself from its first message, and Rename offers three suggestions.
+- Rename shows which account and model wrote a suggestion and links to Metadata generation, which now shows open in Agents.
+- Claude title suggestions use a short prompt with no tools, MCP servers or settings sources when the provider can launch that way.
+- Antigravity's skills are inventoried and linked into its isolated account homes through its plugin, like other providers' skills.
+- Make `browser_new_tab` and `browser_list_tabs` addressable with an optional `target` (`headless`, `desktop`, an exact `hostId`, or `auto`), and report connected browser hosts and each tab's owning host visibly in tool output and structured content.
+- Claude threads on an account or model gateway see the user's personal skills, linked into the account's own Claude folder before they start. Running Claude and Codex threads take up changed built-in Vorteo skills at their next turn.
+
+### Security
+
+- Provider sign-in runs only from the owner's app connected to the Host with its password. Agents, MCP tools, the local CLI, service and plugin sessions, routed or host-link sockets and passwordless daemons are refused with a message to run the provider's sign-in command on the Host. A standalone desktop app on its own daemon signs in with that command too.
+- A Grok sign-in no longer outlives the plugin that started it. If the plugin exits abruptly after showing the code, the waiting `grok login` stops too, so approving that code later cannot sign the Host in after the app was told the sign-in failed.
+- A socket that resumes an existing session is now judged by the client type it declared itself. Before, it inherited the type of the socket that opened the session, so a command-line socket holding the password could pass as the owner's app, and the owner's app could be refused on a session a command-line client had opened.
+
+### Changes
+
+- On threads with Paseo tools attached, the providers' own ask tools (Claude `AskUserQuestion`, Codex `request_user_input`, ACP and Antigravity `ask_question`) point the agent to `update_questions`, so its questions reach Open questions.
+- Plugins can deny an ACP permission request through a new optional `AcpTransformer.permission` hook.
+
+### Changed
+
+- A shared profile can move all its models off the provider named in its id, and a new profile can use the provider-neutral id `shared-profile/any/<name>` (for example a gateway-only or cross-provider profile). Such profiles live only in the version 2 profile list; the per-provider groups older readers use skip them, and earlier aliases keep resolving.
+- The profile editor finds models, modes and effort for a shared Claude or Codex profile on installations with several accounts, where the base `claude` or `codex` entry is disabled. Pay-per-use gateway accounts keep their own catalog and cannot shadow a subscription account's.
+- Deleting a profile that other profiles or defaults use can be previewed first: the preview names every default that changes and every profile that loses one of its helper profiles. The delete must match that preview. A profile left with no helper profiles gets an explicit empty list, so it never inherits a wider choice.
+- A profile can set one permission level for all of its models: read-only, attended or unattended. Each model keeps its own effort. A model whose saved mode is at the level or tighter keeps it; a wider one launches with the mode Vorteo vouches for at that level on its provider.
+- A model whose provider decides permissions itself (Copilot, OpenCode, plugins) keeps its own mode. A model that no mode of its provider fits does not run: a routed launch passes over it, and a launch on that model alone is refused with the reason. A profile with a level this build does not know is refused rather than guessed.
+- A profile without a level launches exactly as before. Nothing is changed on upgrade.
+- Settings › Profiles opens each profile in one editor: models in order of preference with their own effort and speed, one Permissions row for the whole profile, Node access and details. It replaces the list editor. Delete profile sits in the editor on desktop and phone and asks for confirmation in a dialog that names the profile.
+- A profile saved before the permission level existed keeps its models' own permissions until the owner chooses a level; the row shows the tightest level they use today as a hint. Once a level is chosen, or the models change, saving writes the level and each model's launch mode. Saving only a name or details keeps every model exactly as stored. A model naming one account keeps that account.
+- A model whose AI tool decides its own permissions says so by name ("Permissions set by OpenCode"); one no mode fits says it cannot run at this level, and Save stays off, naming that model.
+- Availability in the profile details sits under Advanced, as in the per-provider form.
+- A profile's model line names one exact account only when naming it is the consent to spend: a model gateway, or an account the payer policy admits only when a profile names it. A line saved naming a subscription account (a plan or a metered sign-in) is now served by any account of that type, in the owner's account order.
+- A profile names no account for its helpers. The profile editor no longer shows **Worker account**, offers every eligible worker profile, and keeps a saved value as it is; launches ignore it, and the helper instruction tells the agent to let the daemon choose the account.
+- A thread whose profile turns delegation off (`workers: []`) can no longer start its provider's own hidden helper agents: Claude Code's Agent, Task and Workflow tools, Codex's multi-agent features and OpenCode's task permission are switched off for it.
+- Every non-internal launch tells the agent to delegate through a visible Vorteo thread with a saved profile rather than a provider's built-in helper.
+- A thread put on a saved profile of the same provider family now runs with the saved model, permissions, effort and features. The picker keeps the thread's effective value wherever the profile leaves a supported mode, effort or feature unset. Such a switch can widen or narrow the thread's permissions.
+- The switch checks the access limits of the agent that started the thread and the agent requesting the switch, including when the owner chooses a profile from the picker.
+- Moves with no profile chosen (usage rollover, account order, worker recovery) keep all of the thread's settings, as before. Switches to another provider family keep their mapping.
+- An agent can start a helper from a saved profile without naming a provider. The helper follows the profile's models and the owner's account order, like any new thread.
+- An agent that names neither a profile nor a provider gets the owner's default profile, but only when that gives the helper no more access than the agent has. Otherwise, or with no default set, the launch is refused with the reason. A supervisor with one configured worker is told to launch that worker.
+- The `create_agent` tool text and the built-in skills now say to pass `profileId` and leave `provider` out.
+- The Demo's Planner profile now has a Claude, a Codex and an OpenCode model saved with different modes, so the profile editor shows the Permissions row's proposal and the per-model marks.
+- Installation controls start with one owner request instead of three. `POST /api/installation/owner/bootstrap` answers the owner-access, session and connections reads together, but only for a live owner session cookie bound to the request's origin; an owner password alone is refused. It never caches (`Cache-Control: no-store`) and is listed as credentials in the owner front door. An older coordinator without the route answers 404, or, before late November, its web page (200 HTML); either way the app uses the three earlier requests.
+- `POST /api/installation/owner/boot-status/query` gives the boot a light read of whether Installation controls need attention and of the Lab live-dev status, so the 15 or more admin reads wait until Maintenance or Settings opens or something needs attention. Older coordinators answer 404 and the app does the full refresh.
+- When the app cannot tell whether the coordinator keeps owner sessions, it no longer assumes it does not: a password unlock checks first and refuses if it cannot, and Lock always asks the coordinator to revoke the session. Only a missing route (a 404, or an older coordinator's HTML page) before any successful bootstrap selects the earlier requests; any other answer that is not JSON is an error.
+- The coordinator's refusal of a host it does not serve is no longer cacheable either.
+- Add optional `queuedMessageCount` and `activeProviderSubagentCount` fields to `AgentSnapshotPayload` (gated behind `server_info.features.agentSnapshotBadgeCounts`), maintain O(1) parent-indexed active provider subagent counts, serialize live and stored badge updates per agent while refreshing authoritative counts at the ordered publication boundary, and compute sidebar workspace badges directly from `session.agents` without per-agent `watchSharedQueue`, `readSharedQueue`, or `refreshProviderSubagents` WebSocket RPCs at boot while keeping the legacy fallback intact for older daemons.
+- Coalesce burst `providers_snapshot_update` pushes per `(serverId, cwd)` with token supersession fencing across cache lookups so older pushes never cancel or overwrite newer inline snapshots.
+- Stop mounting automatic `useVortonUpdate()` GitHub diff fetches in `SidebarIdentityFooter` on boot; clicking the footer triggers `triggerVortonUpdateCheck` on demand and navigates to Maintenance.
+- Make `projectIconCache.restore()` non-blocking during host runtime boot while merging hydrated entries without overwriting in-memory writes and serializing `flush()` behind pending `restore()`, and seed web initial appearance synchronously in `AppearanceProvider` (through the shared synchronous storage read) while applying DOM/Unistyles updates in a pre-paint commit (`useLayoutEffect`).
+- Remove the 350 ms `BootHandoff` fade in `index.html`: the startup overlay disappears as soon as the style-ready probe passes. This is a visible change.
+
+### Fixes (built in, from an independent review)
+
+- A running thread is only reported as updated once its provider reports the new mode, effort and features back; a feature the profile no longer sets is switched off, not skipped. What the provider cannot confirm is saved and applies when the session restarts.
+- A batch asked for one profile skips a thread that moved to another profile while it waited.
+- Saving a changed reserve for a stored supervisor clears the previous usage reading, so its workers wait for a fresh reading before starting work.
+- Another account's line for the same model never reaches a thread; only the thread's own line or a generic line does, as at launch.
+- A thread another agent started cannot be raised above that agent by an update, also after it was detached. The check uses the access table's truthful assertions: an agent can answer such a thread's prompts, so a raise from read-only to an asking mode needs an unattended agent above it.
+
 ## 26.12.1900 - 2026-12-19
 
 - Hold work and send urgent notifications when an account signs out, open live preview links in your browser, preserve quota history and cache freshness, and improve compaction and Quotas display.

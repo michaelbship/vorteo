@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BrowserAutomationBrowserIdSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
-import type { BrowserToolsBroker } from "./broker.js";
+import type { BrowserHostDescriptor, BrowserToolsBroker } from "./broker.js";
 import type { BrowserToolsResponsePayload } from "./errors.js";
 import type {
   PaseoToolConfig,
@@ -24,7 +24,8 @@ export interface RegisterBrowserToolsOptions {
       context: PaseoToolExecutionContext,
     ) => Promise<PaseoToolResult>,
   ) => void;
-  broker: Pick<BrowserToolsBroker, "execute">;
+  broker: Pick<BrowserToolsBroker, "execute"> &
+    Partial<Pick<BrowserToolsBroker, "listHosts" | "getHostForBrowserId">>;
   callerAgentId?: string;
   resolveCallerAgent: () => CallerAgentContext | null;
 }
@@ -49,6 +50,13 @@ const BrowserHttpUrlInputSchema = z
     }
     return normalized;
   });
+const BrowserHostTargetInputSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .describe(
+    'Optional browser host target: "headless", "desktop", an exact hostId from browser_list_tabs, or "auto" (default prefers headless over desktop).',
+  );
 const BrowserRefInputSchema = z.string().regex(/^@e\d+$/);
 const BrowserClickButtonInputSchema = z.enum(["left", "right", "middle"]);
 const BrowserClickModifierInputSchema = z.enum(["Alt", "Control", "Meta", "Shift"]);
@@ -69,10 +77,12 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "List browser tabs",
       description:
-        "List open Vorteo browser tabs for this workspace. Use returned browserId values with tab-scoped browser_* tools.",
-      inputSchema: {},
+        "List open Vorteo browser tabs and connected browser hosts for this workspace. Pass optional target ('headless', 'desktop', or hostId) to filter by host.",
+      inputSchema: {
+        target: BrowserHostTargetInputSchema.optional(),
+      },
     },
-    async () => {
+    async ({ target }) => {
       const context = resolveBrowserToolContext(options);
       const missingWorkspace = requireWorkspaceContext(context);
       if (missingWorkspace) {
@@ -82,12 +92,20 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         agentId: context.agentId,
         cwd: context.cwd,
         ...(context.workspaceId ? { workspaceId: context.workspaceId } : {}),
+        ...(target ? { target } : {}),
         command: {
           command: "list_tabs",
           args: {},
         },
       });
-      return browserToolResult({ payload, context });
+      return browserToolResult({
+        payload,
+        context,
+        hosts: options.broker.listHosts?.(),
+        resolveHostForTab: options.broker.getHostForBrowserId
+          ? (id) => options.broker.getHostForBrowserId?.(id) ?? null
+          : undefined,
+      });
     },
   );
 
@@ -96,12 +114,13 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Create browser tab",
       description:
-        "Open a background Vorteo browser tab in this workspace (http/https or scheme-less host URL treated as http) and return its browserId.",
+        "Open a background Vorteo browser tab in this workspace (http/https or scheme-less host URL treated as http) and return its browserId and chosen browser host.",
       inputSchema: {
         url: BrowserHttpUrlInputSchema.optional(),
+        target: BrowserHostTargetInputSchema.optional(),
       },
     },
-    async ({ url }) => {
+    async ({ url, target }) => {
       const context = resolveBrowserToolContext(options);
       const missingWorkspace = requireWorkspaceContext(context);
       if (missingWorkspace) {
@@ -111,12 +130,17 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
         agentId: context.agentId,
         cwd: context.cwd,
         ...(context.workspaceId ? { workspaceId: context.workspaceId } : {}),
+        ...(target ? { target } : {}),
         command: {
           command: "new_tab",
           args: url ? { url } : {},
         },
       });
-      return browserToolResult({ payload, context });
+      const host =
+        payload.ok && payload.result.command === "new_tab"
+          ? (options.broker.getHostForBrowserId?.(payload.result.browserId) ?? null)
+          : null;
+      return browserToolResult({ payload, context, host });
     },
   );
 
@@ -757,14 +781,21 @@ function requireWorkspaceContext(context: {
 function browserToolResult(params: {
   payload: BrowserToolsResponsePayload;
   context: { agentId?: string; cwd?: string; workspaceId?: string; browserId?: string };
+  host?: BrowserHostDescriptor | null;
+  hosts?: readonly BrowserHostDescriptor[];
+  resolveHostForTab?: (browserId: string) => BrowserHostDescriptor | null;
 }): PaseoToolResult {
-  const { payload, context } = params;
+  const { payload, context, host, hosts, resolveHostForTab } = params;
   if (payload.ok) {
     return {
-      content: browserToolSuccessContent(payload),
+      content: browserToolSuccessContent(payload, { host, hosts, resolveHostForTab }),
       structuredContent: {
         ok: true,
         result: browserToolStructuredResult(payload.result),
+        ...(host ? { host: { id: host.id, hostKind: host.hostKind } } : {}),
+        ...(hosts && hosts.length > 0
+          ? { hosts: hosts.map((item) => ({ id: item.id, hostKind: item.hostKind })) }
+          : {}),
         ...(payload.dialogs ? { dialogs: payload.dialogs } : {}),
         context,
       },
@@ -800,8 +831,16 @@ function browserToolStructuredResult(
 
 function browserToolSuccessContent(
   payload: Extract<BrowserToolsResponsePayload, { ok: true }>,
+  hostInfo?: {
+    host?: BrowserHostDescriptor | null;
+    hosts?: readonly BrowserHostDescriptor[];
+    resolveHostForTab?: (browserId: string) => BrowserHostDescriptor | null;
+  },
 ): PaseoToolResult["content"] {
-  const textContent = { type: "text" as const, text: summarizeBrowserSuccess(payload) };
+  const textContent = {
+    type: "text" as const,
+    text: summarizeBrowserSuccess(payload, hostInfo),
+  };
   const imageContent = browserToolImageContent(payload.result);
   return imageContent ? [textContent, imageContent] : [textContent];
 }
@@ -822,6 +861,11 @@ function browserToolImageContent(
 
 function summarizeBrowserSuccess(
   payload: Extract<BrowserToolsResponsePayload, { ok: true }>,
+  hostInfo?: {
+    host?: BrowserHostDescriptor | null;
+    hosts?: readonly BrowserHostDescriptor[];
+    resolveHostForTab?: (browserId: string) => BrowserHostDescriptor | null;
+  },
 ): string {
   const withDialogs = (summary: string) => appendDialogSummary(summary, payload.dialogs);
   const controlSummary = summarizeBrowserControlSuccess(payload.result);
@@ -855,25 +899,15 @@ function summarizeBrowserSuccess(
   }
 
   if (payload.result.command === "list_tabs") {
-    const count = payload.result.tabs.length;
-    if (count === 0) {
-      return "No Vorteo browser tabs are open. Call browser_new_tab to create one.";
-    }
-    const tabLines = payload.result.tabs.map((tab) => {
-      const active = tab.isActive ? " active" : "";
-      return `- browserId=${tab.browserId}${active} title=${JSON.stringify(tab.title || "Untitled")} url=${tab.url}`;
-    });
-    return withDialogs(
-      [
-        `Found ${count} Vorteo browser tab${count === 1 ? "" : "s"}. Use these browserId values for tab-scoped browser tools.`,
-        ...tabLines,
-      ].join("\n"),
-    );
+    return withDialogs(summarizeBrowserListTabs(payload.result.tabs, hostInfo));
   }
 
   if (payload.result.command === "new_tab") {
+    const hostTag = hostInfo?.host
+      ? ` on host=${hostInfo.host.hostKind} (${hostInfo.host.id})`
+      : "";
     return withDialogs(
-      `Created browser tab browserId=${payload.result.browserId} url=${payload.result.url}. Use this browserId for tab-scoped browser tools.`,
+      `Created browser tab browserId=${payload.result.browserId}${hostTag} url=${payload.result.url}. Use this browserId for tab-scoped browser tools.`,
     );
   }
 
@@ -894,6 +928,40 @@ function summarizeBrowserSuccess(
   }
 
   return withDialogs(`Browser ${payload.result.command} complete.`);
+}
+
+function summarizeBrowserListTabs(
+  tabs: Extract<
+    Extract<BrowserToolsResponsePayload, { ok: true }>["result"],
+    { command: "list_tabs" }
+  >["tabs"],
+  hostInfo?: {
+    hosts?: readonly BrowserHostDescriptor[];
+    resolveHostForTab?: (browserId: string) => BrowserHostDescriptor | null;
+  },
+): string {
+  const hostsLine =
+    hostInfo?.hosts && hostInfo.hosts.length > 0
+      ? `Connected browser hosts: ${hostInfo.hosts.map((h) => `${h.hostKind} (${h.id})`).join(", ")}.`
+      : null;
+  const count = tabs.length;
+  if (count === 0) {
+    return [
+      ...(hostsLine ? [hostsLine] : []),
+      "No Vorteo browser tabs are open. Call browser_new_tab to create one.",
+    ].join("\n");
+  }
+  const tabLines = tabs.map((tab) => {
+    const active = tab.isActive ? " active" : "";
+    const tabHost = hostInfo?.resolveHostForTab?.(tab.browserId);
+    const hostTag = tabHost ? ` host=${tabHost.hostKind} (${tabHost.id})` : "";
+    return `- browserId=${tab.browserId}${active}${hostTag} title=${JSON.stringify(tab.title || "Untitled")} url=${tab.url}`;
+  });
+  return [
+    ...(hostsLine ? [hostsLine] : []),
+    `Found ${count} Vorteo browser tab${count === 1 ? "" : "s"}. Use these browserId values for tab-scoped browser tools.`,
+    ...tabLines,
+  ].join("\n");
 }
 
 function appendDialogSummary(

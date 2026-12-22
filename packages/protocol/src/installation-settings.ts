@@ -310,7 +310,7 @@ export function defaultPaidUsageChoice(_providerType: string): PaidUsageAccountC
  */
 export const USAGE_ROLLOVER_GATEWAY_CHOICES = ["never", "profile"] as const;
 export type UsageRolloverGatewayChoice = (typeof USAGE_ROLLOVER_GATEWAY_CHOICES)[number];
-export const UsageRolloverSchema = z.strictObject({
+export const UsageRolloverSchema = z.object({
   nextModel: z.boolean(),
   gateways: z.enum(USAGE_ROLLOVER_GATEWAY_CHOICES),
 });

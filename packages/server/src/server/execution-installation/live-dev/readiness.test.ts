@@ -155,6 +155,74 @@ describe("live checkout starting point", () => {
     ).resolves.toBe("no");
   });
 
+  it("treats a strict ancestor as contained", async () => {
+    const { source, published: ancestor } = installation();
+    writeFileSync(path.join(source, "feature.txt"), "v1\n");
+    git(source, "add", "feature.txt");
+    git(source, "commit", "--quiet", "-m", "feature");
+    const head = git(source, "rev-parse", "HEAD");
+    await expect(checkoutContainment(source, ancestor, head)).resolves.toBe("yes");
+  });
+
+  it("treats a diverged revision whose tree changes are fully in HEAD as contained", async () => {
+    const { source, published: base } = installation();
+    // Simulate a live/main commit that was installed, then cherry-picked / PR-merged onto main
+    // under a new commit hash with an additional unrelated commit on main.
+    git(source, "checkout", "--quiet", "-b", "installed-branch", base);
+    writeFileSync(path.join(source, "shared.txt"), "fixed\n");
+    git(source, "add", "shared.txt");
+    git(source, "commit", "--quiet", "-m", "fix on live branch");
+    const installed = git(source, "rev-parse", "HEAD");
+
+    git(source, "checkout", "--quiet", "main");
+    git(source, "cherry-pick", "--quiet", installed);
+    writeFileSync(path.join(source, "other.txt"), "extra main change\n");
+    git(source, "add", "other.txt");
+    git(source, "commit", "--quiet", "-m", "additional main commit");
+    const head = git(source, "rev-parse", "HEAD");
+
+    await expect(checkoutContainment(source, installed, head)).resolves.toBe("yes");
+  });
+
+  it("rejects a diverged revision with a file change missing from HEAD", async () => {
+    const { source, published: base } = installation();
+    git(source, "checkout", "--quiet", "-b", "installed-branch", base);
+    writeFileSync(path.join(source, "missing-from-head.txt"), "important fix\n");
+    git(source, "add", "missing-from-head.txt");
+    git(source, "commit", "--quiet", "-m", "fix not yet on main");
+    const installed = git(source, "rev-parse", "HEAD");
+
+    git(source, "checkout", "--quiet", "main");
+    writeFileSync(path.join(source, "unrelated.txt"), "other work\n");
+    git(source, "add", "unrelated.txt");
+    git(source, "commit", "--quiet", "-m", "unrelated main commit");
+    const head = git(source, "rev-parse", "HEAD");
+
+    await expect(checkoutContainment(source, installed, head)).resolves.toBe("no");
+  });
+
+  it("rejects a diverged revision with a conflicting change", async () => {
+    const { source } = installation();
+    writeFileSync(path.join(source, "conflict.txt"), "base\n");
+    git(source, "add", "conflict.txt");
+    git(source, "commit", "--quiet", "-m", "base file");
+    const base = git(source, "rev-parse", "HEAD");
+
+    git(source, "checkout", "--quiet", "-b", "installed-branch", base);
+    writeFileSync(path.join(source, "conflict.txt"), "installed version\n");
+    git(source, "add", "conflict.txt");
+    git(source, "commit", "--quiet", "-m", "installed edit");
+    const installed = git(source, "rev-parse", "HEAD");
+
+    git(source, "checkout", "--quiet", "main");
+    writeFileSync(path.join(source, "conflict.txt"), "main version\n");
+    git(source, "add", "conflict.txt");
+    git(source, "commit", "--quiet", "-m", "conflicting main edit");
+    const head = git(source, "rev-parse", "HEAD");
+
+    await expect(checkoutContainment(source, installed, head)).resolves.toBe("no");
+  });
+
   it("checks the reported checkout revision when HEAD moves after the status read", async () => {
     const { source, published: reportedHead } = installation();
     git(source, "commit", "--quiet", "--allow-empty", "-m", "new installed build");

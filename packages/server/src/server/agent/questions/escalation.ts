@@ -84,6 +84,7 @@ export interface SupervisorCandidateState {
   status: AgentLifecycleStatus;
   quotaPausedAt?: string | null;
   usageLimitHold?: Pick<UsageLimitHold, "releasedAt"> | null;
+  importHold?: unknown;
   providerOutOfUse?: boolean;
 }
 
@@ -97,6 +98,7 @@ export function isEligibleQuestionSupervisor(
   if (candidate.status === "error" || candidate.status === "closed") return false;
   if (candidate.quotaPausedAt) return false;
   if (candidate.usageLimitHold && !candidate.usageLimitHold.releasedAt) return false;
+  if (candidate.importHold) return false;
   return true;
 }
 

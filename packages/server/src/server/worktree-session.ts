@@ -92,7 +92,7 @@ export type CreatePaseoWorktreeWorkflowResult = CreatePaseoWorktreeResult & {
 export type CreatePaseoWorktreeWorkflowFn = (
   input: CreatePaseoWorktreeInput,
   options?: {
-    firstThread?: Promise<FirstThread>;
+    firstThread?: Promise<FirstThread | undefined>;
     deferSetup?: boolean;
     resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
   },
