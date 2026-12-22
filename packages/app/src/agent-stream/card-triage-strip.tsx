@@ -306,7 +306,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.statusDangerTint,
   },
   pillNeutral: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.countBadgeBackground,
   },
   label: {
     fontSize: theme.fontSize.sm,

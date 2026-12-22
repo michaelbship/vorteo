@@ -595,7 +595,8 @@ interface TaskCardActionProps extends Omit<
   selected?: boolean;
 }
 
-function taskCardActionStyle({
+/** One heading action's look, for the triggers that cannot be a `TaskCardAction`. */
+export function taskCardActionStyle({
   iconOnly,
   docked,
   hairline,
