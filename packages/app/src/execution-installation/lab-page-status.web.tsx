@@ -302,6 +302,35 @@ const TONES = {
   danger: "var(--vorteo-status-danger,#ef4444)",
 } as const;
 
+const TRIGGER_BASE = {
+  listStyle: "none",
+  cursor: "pointer",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: 32,
+  height: 32,
+  borderRadius: "50%",
+  background: "var(--vorteo-floating-background,#161110)",
+  border: "1px solid var(--vorteo-floating-border,#3b2a20)",
+  boxShadow: "0 4px 8px rgba(0,0,0,.2)",
+} as const;
+
+const PANEL_BASE = {
+  position: "absolute",
+  right: 0,
+  bottom: 44,
+  width: 300,
+  maxWidth: "85vw",
+  padding: "14px 16px",
+  borderRadius: 14,
+  background: "var(--vorteo-floating-background,#161110)",
+  border: "1px solid var(--vorteo-floating-border,#3b2a20)",
+  boxShadow: "0 4px 12px rgba(0,0,0,.28)",
+} as const;
+
+const TITLE_BASE = { fontWeight: 600, margin: "0 0 6px" } as const;
+
 const styles = {
   marker: {
     position: "fixed",
@@ -311,42 +340,6 @@ const styles = {
     color: "var(--vorteo-floating-foreground,#f2ece8)",
     font: "400 13px/1.45 var(--paseo-ui-font,system-ui),system-ui,sans-serif",
   },
-  trigger: {
-    listStyle: "none",
-    cursor: "pointer",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    width: 32,
-    height: 32,
-    borderRadius: "50%",
-    background: "var(--vorteo-floating-background,#161110)",
-    border: "1px solid var(--vorteo-floating-border,#3b2a20)",
-    boxShadow: "0 4px 8px rgba(0,0,0,.2)",
-  },
-  triggerWarning: {
-    border: `1px solid ${TONES.warning}`,
-    boxShadow: "0 0 0 2px rgba(245,158,11,.22), 0 4px 10px rgba(0,0,0,.28)",
-  },
-  triggerDanger: {
-    border: `1px solid ${TONES.danger}`,
-    boxShadow: "0 0 0 2px rgba(239,68,68,.24), 0 4px 10px rgba(0,0,0,.28)",
-  },
-  panel: {
-    position: "absolute",
-    right: 0,
-    bottom: 44,
-    width: 300,
-    maxWidth: "85vw",
-    padding: "14px 16px",
-    borderRadius: 14,
-    background: "var(--vorteo-floating-background,#161110)",
-    border: "1px solid var(--vorteo-floating-border,#3b2a20)",
-    boxShadow: "0 4px 12px rgba(0,0,0,.28)",
-  },
-  panelWarning: { border: `1px solid ${TONES.warning}` },
-  panelDanger: { border: `1px solid ${TONES.danger}` },
-  title: { fontWeight: 600, margin: "0 0 6px" },
   body: { margin: "0 0 8px", color: "var(--vorteo-floating-muted,#c9bbb2)" },
   recovery: { margin: "0 0 10px", color: "var(--vorteo-floating-foreground,#f2ece8)" },
   actions: { display: "flex", flexWrap: "wrap", gap: "6px 12px" },
@@ -367,21 +360,29 @@ const styles = {
 } as const;
 
 const TRIGGER_STYLES = {
-  success: styles.trigger,
-  warning: { ...styles.trigger, ...styles.triggerWarning },
-  danger: { ...styles.trigger, ...styles.triggerDanger },
+  success: TRIGGER_BASE,
+  warning: {
+    ...TRIGGER_BASE,
+    border: `1px solid ${TONES.warning}`,
+    boxShadow: "0 0 0 2px rgba(245,158,11,.22), 0 4px 10px rgba(0,0,0,.28)",
+  },
+  danger: {
+    ...TRIGGER_BASE,
+    border: `1px solid ${TONES.danger}`,
+    boxShadow: "0 0 0 2px rgba(239,68,68,.24), 0 4px 10px rgba(0,0,0,.28)",
+  },
 } as const;
 
 const PANEL_STYLES = {
-  success: styles.panel,
-  warning: { ...styles.panel, ...styles.panelWarning },
-  danger: { ...styles.panel, ...styles.panelDanger },
+  success: PANEL_BASE,
+  warning: { ...PANEL_BASE, border: `1px solid ${TONES.warning}` },
+  danger: { ...PANEL_BASE, border: `1px solid ${TONES.danger}` },
 } as const;
 
 const TITLE_STYLES = {
-  success: styles.title,
-  warning: { ...styles.title, color: TONES.warning },
-  danger: { ...styles.title, color: TONES.danger },
+  success: TITLE_BASE,
+  warning: { ...TITLE_BASE, color: TONES.warning },
+  danger: { ...TITLE_BASE, color: TONES.danger },
 } as const;
 
 function documentSource() {
