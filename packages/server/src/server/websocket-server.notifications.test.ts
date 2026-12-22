@@ -55,7 +55,11 @@ interface WebSocketServerInternals {
     session: unknown,
     socket: unknown,
   ): {
-    features: { coordinatorBootstrapSourceUpdateTooling: boolean; threadFolders?: boolean };
+    features: {
+      coordinatorBootstrapSourceUpdateTooling: boolean;
+      threadFolders?: boolean;
+      threadSpots?: boolean;
+    };
   };
   broadcastAgentAttention(params: {
     agentId: string;
@@ -462,6 +466,7 @@ it.each([
     };
     const { features } = internals.buildServerInfoStatusPayload(session, createOpenSocket());
     expect(features.threadFolders).toBe(advertised);
+    expect(features.threadSpots).toBe(advertised);
     await server.close();
   },
 );

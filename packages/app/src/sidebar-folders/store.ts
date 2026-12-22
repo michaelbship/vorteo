@@ -24,6 +24,7 @@ export const SidebarFolderStateSchema = z.object({
   treeCollapsed: wire.treeCollapsed.catch(undefined).optional(),
   treePinned: wire.treePinned.catch(undefined).optional(),
   treeArchived: wire.treeArchived.catch(undefined).optional(),
+  treeSpots: wire.treeSpots.catch(undefined).optional(),
   treeSetup: wire.treeSetup.catch(undefined).optional(),
   sidebarViewMode: wire.sidebarViewMode.catch(undefined).optional(),
   // The Host's record of the structural edits it applied. Shown as the Host sent it; never sent.

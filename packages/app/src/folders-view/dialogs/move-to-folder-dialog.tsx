@@ -13,7 +13,7 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { isWeb } from "@/constants/platform";
 import type { FolderSidebarActions, ThreadRef } from "@/folders-view/model/actions";
-import type { TreeState } from "@/folders-view/model/tree-wire";
+import { treeThreadEntry, type TreeState } from "@/folders-view/model/tree-wire";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
@@ -49,7 +49,7 @@ interface MoveToFolderDialogProps {
   title: string;
   moving: MovingEntry;
   from: string | null;
-  tree: Pick<TreeState, "treeFolders">;
+  tree: Pick<TreeState, "treeFolders" | "treeSpots">;
   parents: ReadonlyMap<string, string | null>;
   order: (folderId: string | null) => readonly string[];
   offered: boolean;
@@ -97,7 +97,11 @@ function MovePicker({
     if (selected === null || pending) return;
     const to = selected.folderId;
     const place = () => liveMovePlace(moving, thread);
-    const plan = prepareMove({ parents, moving, from, to, actions, thread, place });
+    const spot =
+      thread === null
+        ? undefined
+        : tree.treeSpots[treeThreadEntry(thread.serverId, thread.threadId)];
+    const plan = prepareMove({ parents, moving, from, to, actions, thread, place, spot });
     setError(null);
     await submitPreparedMove(plan, {
       isOpen: () => open.current,
@@ -106,7 +110,7 @@ function MovePicker({
       onMoved,
       onClose,
     });
-  }, [actions, from, moving, onClose, onMoved, parents, pending, selected, thread]);
+  }, [actions, from, moving, onClose, onMoved, parents, pending, selected, thread, tree.treeSpots]);
 
   const submit = useCallback(() => {
     void submitMove();

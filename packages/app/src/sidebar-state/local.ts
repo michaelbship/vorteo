@@ -74,6 +74,7 @@ function allThreadFolderRecords(source: ThreadFolderRecords) {
     treeCollapsed: source.treeCollapsed,
     treePinned: source.treePinned,
     treeArchived: source.treeArchived,
+    treeSpots: source.treeSpots,
     treeSetup: source.treeSetup,
     sidebarViewMode: source.sidebarViewMode,
     appliedEdits: source.appliedEdits,

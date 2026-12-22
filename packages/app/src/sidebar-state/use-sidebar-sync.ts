@@ -35,6 +35,11 @@ export const useSidebarSyncStatus = create<{
   /** Whether the sidebar authority files threads in folders and stores places for them. */
   threadFoldersSupported: boolean;
   /**
+   * Whether the sidebar authority stores the spots of dragged threads; `unknown` until its server
+   * info arrives.
+   */
+  threadSpotSupport: "unknown" | "supported" | "unsupported";
+  /**
    * Whether the sidebar authority applies `placeFirst`, so new rows can be placed race-free;
    * `unknown` until its server info arrives.
    */
@@ -46,6 +51,7 @@ export const useSidebarSyncStatus = create<{
   retrying: false,
   foldersSupported: false,
   threadFoldersSupported: false,
+  threadSpotSupport: "unknown",
   placementSupport: "unknown",
   hostSnapshotApplied: false,
 }));
@@ -140,6 +146,14 @@ export function useSidebarSync(): void {
       serverId !== undefined &&
       state.sessions[serverId]?.serverInfo?.features?.threadFolders === true,
   );
+  const threadSpotSupport = useSessionStore((state) => {
+    if (demo || serverId === undefined) return "unsupported" as const;
+    const serverInfo = state.sessions[serverId]?.serverInfo;
+    if (!serverInfo) return "unknown" as const;
+    return serverInfo.features?.threadSpots === true
+      ? ("supported" as const)
+      : ("unsupported" as const);
+  });
   const placementSupport = useSessionStore((state) => {
     if (demo || serverId === undefined) return "unsupported" as const;
     const serverInfo = state.sessions[serverId]?.serverInfo;
@@ -160,10 +174,11 @@ export function useSidebarSync(): void {
     useSidebarSyncStatus.setState({
       foldersSupported,
       threadFoldersSupported,
+      threadSpotSupport,
       placementSupport,
       serverId,
     });
-  }, [foldersSupported, threadFoldersSupported, placementSupport, serverId]);
+  }, [foldersSupported, threadFoldersSupported, threadSpotSupport, placementSupport, serverId]);
   const [sync, setSync] = useState<SidebarSync | null>(null);
   useEffect(() => {
     if (demo || !loaded || !serverId) return;

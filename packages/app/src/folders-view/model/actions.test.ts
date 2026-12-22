@@ -58,6 +58,9 @@ function harness(threadIds: string[], initial: SidebarState = emptySidebarState(
   const actions = createFolderSidebarActions({
     tree: () => readTreeState(state),
     entries: (folderId) => folderTreeEntries(built(), folderId),
+    pinned: () => built().pinned,
+    keepsSpots: () => false,
+    sortsAroundSpots: () => false,
     folderOfThread: (thread: ThreadRef) =>
       built().folderOfThread.get(treeThreadEntry(thread.serverId, thread.threadId)) ?? null,
     labelOfThread: (thread: ThreadRef) => labels.get(thread.threadId) ?? null,

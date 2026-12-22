@@ -2328,6 +2328,10 @@ export class VoiceAssistantWebSocketServer {
     return connection;
   }
 
+  private filesThreadsInFolders(): boolean {
+    return this.supportsSidebarState() && this.threadFoldersConfigured;
+  }
+
   private supportsSidebarState(): boolean {
     return (
       this.daemonConfigStore.get().sharedProviderPreferences?.installation?.environment !==
@@ -3184,7 +3188,9 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(sidebarPlacement): added 2026-11-03; retain until the client floor includes it.
         sidebarPlacement: this.supportsSidebarState(),
         // COMPAT(threadFolders): added 2026-12-19; retain until the client floor includes it.
-        threadFolders: this.supportsSidebarState() && this.threadFoldersConfigured,
+        threadFolders: this.filesThreadsInFolders(),
+        // COMPAT(threadSpots): added 2026-12-22; retain until the client floor includes it.
+        threadSpots: this.filesThreadsInFolders(),
         // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
         scheduleEvents: true,
         checklistReviewStatus: true,

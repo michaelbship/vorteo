@@ -3,6 +3,7 @@ import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import {
   DROP_HOST_OFFLINE,
   MOVE_FAILED,
+  DROP_HOST_KEEPS_NO_SPOTS,
   MOVE_INTO_ITSELF,
   MOVE_TARGET_GONE,
 } from "@/folders-view/dialogs/words";
@@ -123,10 +124,11 @@ describe("what a drop in the folder sidebar does", () => {
     placement: SidebarDropPlacement;
     parents?: ReadonlyMap<string, string | null>;
     topFolderId?: string;
+    threadsStay?: boolean;
     expected: FolderDrop | null;
   }[] = [
     {
-      name: "D1 a thread dropped on a folder is re-filed there, at its end, by a label write",
+      name: "D1 a thread dropped on a folder is re-filed there by a label write and sorts there",
       dragged: threadKey("permit"),
       placement: into(folderKey("roof")),
       expected: {
@@ -136,6 +138,7 @@ describe("what a drop in the folder sidebar does", () => {
             thread: { serverId: "host", threadId: "permit" },
             targetFolderId: "roof",
             position: { before: null },
+            sorts: true,
           },
         ],
       },
@@ -156,6 +159,7 @@ describe("what a drop in the folder sidebar does", () => {
             thread: { serverId: "host", threadId: "measure" },
             targetFolderId: null,
             position: { before: folderKey("roof") },
+            sorts: true,
           },
         ],
       },
@@ -174,6 +178,13 @@ describe("what a drop in the folder sidebar does", () => {
           },
         ],
       },
+    },
+    {
+      name: "D3b sorted threads on a Host that stores no spots are not reordered, and the words say why",
+      dragged: threadKey("tile"),
+      placement: between(folderKey("kitchen"), null),
+      threadsStay: false,
+      expected: { kind: "refused", words: DROP_HOST_KEEPS_NO_SPOTS },
     },
     {
       name: "D4 a folder dropped on another folder moves there with everything inside",
@@ -256,17 +267,21 @@ describe("what a drop in the folder sidebar does", () => {
     },
   ];
 
-  test.each(cases)("$name", ({ dragged, placement, parents, expected, topFolderId }) => {
-    expect(
-      planFolderDrop({
-        dragged: row(dragged),
-        placement,
-        parents: parents ?? BUILT.parents,
-        entries: (folderId) => folderTreeEntries(BUILT, folderId),
-        topFolderId: topFolderId ?? null,
-      }),
-    ).toEqual(expected);
-  });
+  test.each(cases)(
+    "$name",
+    ({ dragged, placement, parents, expected, topFolderId, threadsStay }) => {
+      expect(
+        planFolderDrop({
+          dragged: row(dragged),
+          placement,
+          parents: parents ?? BUILT.parents,
+          entries: (folderId) => folderTreeEntries(BUILT, folderId),
+          topFolderId: topFolderId ?? null,
+          threadsStay: threadsStay ?? true,
+        }),
+      ).toEqual(expected);
+    },
+  );
 });
 
 describe("where the existing drop resolver lands a folder-sidebar row", () => {
@@ -310,6 +325,7 @@ describe("where the existing drop resolver lands a folder-sidebar row", () => {
         parents: BUILT.parents,
         entries: (folderId) => folderTreeEntries(BUILT, folderId),
         topFolderId: null,
+        threadsStay: true,
       }),
     ).toMatchObject({
       kind: "thread",

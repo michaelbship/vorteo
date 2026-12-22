@@ -622,12 +622,13 @@ shows where the filing rule puts it, in its workspace's folder
 
 The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders
 above, which it never rewrites. A Host that stops advertising `threadFolders` therefore shows
-the earlier sidebar exactly as it was. The state gains seven more optional fields:
+the earlier sidebar exactly as it was. The state gains eight more optional fields:
 
 - `treeFolders`: folder id to `{ id, name, parentId, createdAt }`. No scope; a tree folder holds
   folders and threads.
 - `treeOrder`: `root` or `folder:<id>` to entries, each `folder:<id>` or
   `thread:<serverId>:<threadId>`.
+- `treeSpots`: a thread entry to `{ container, below, at }`, for a thread the owner dragged.
 - `treeCollapsed` and `treePinned`: folder id to a flag.
 - `treeArchived`: folder id to `{ at, threads }`.
 - `treeSetup`: daemon server id to `{ at }`, once that daemon's set-up has run.
@@ -759,6 +760,24 @@ order, then every saved entry the list did not mention, in saved order.
   well-formed `thread:<serverId>:<threadId>` is dropped.
 - `dropEntries` is the one way a thread entry leaves saved order. The owner's app sends it when
   the owner archives a thread. Sending it again changes nothing.
+
+#### Spots
+
+A thread the owner drags keeps the spot it was put in while the other threads sort. `treeOrder`
+does not say which of its entries were dragged, because a move saves the whole list as drawn, so
+`treeSpots` names them: `container` is the `treeOrder` key, `below` the id of the folder the thread
+stands below there (`null` above them all), and `at` its position among the threads between that
+folder and the next, pinned threads aside.
+
+- `server_info.features.threadSpots` advertises that the Host stores spots
+  (`COMPAT(threadSpots)`, added 2026-12-22). A client sends `treeSpots` only then. An older Host
+  strips the field and keeps the saved order.
+- Spots merge by thread, so two devices that place different threads keep both edits. A `null`
+  removes one: the thread sorts with the others again.
+- A spot goes with its entry. The Host drops one whose `container` no longer lists the thread. A
+  client that does not know the field rewrites `treeOrder` and leaves the spots of the threads it
+  kept there.
+- When `below` is no longer the folder above the entry, the saved order says where it stands.
 
 Names (`treeFolderEdits[id].name`), pins, folds, places, starting places and arrangements are not
 structural. They merge by key, names field by field.

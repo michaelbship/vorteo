@@ -1,5 +1,10 @@
 import type { FolderSidebarActions, ThreadRef } from "@/folders-view/model/actions";
-import { parseTreeFolderEntry, type TreeState } from "@/folders-view/model/tree-wire";
+import {
+  parseTreeFolderEntry,
+  treeContainerKey,
+  type ThreadSpot,
+  type TreeState,
+} from "@/folders-view/model/tree-wire";
 import { MOVE_FAILED, MOVE_INTO_ITSELF, MOVE_TARGET_GONE } from "./words";
 
 export const MOVE_UNDO_MS = 7000;
@@ -97,6 +102,8 @@ interface PrepareMoveInput extends CheckMoveInput {
    * names (null is the top); undefined when the folder is gone or the thread has no label.
    */
   place: () => string | null | undefined;
+  /** The spot the thread was dragged to before this move, if it has one; Undo gives it back. */
+  spot?: ThreadSpot;
 }
 
 type PreparedMove =
@@ -108,7 +115,7 @@ export function prepareMove(input: PrepareMoveInput): PreparedMove {
   if (refusal !== null) return { refusal };
   const before = input.place();
 
-  async function applyTo(targetFolderId: string | null): Promise<boolean> {
+  async function applyTo(targetFolderId: string | null, spot?: ThreadSpot): Promise<boolean> {
     try {
       if (input.moving.kind === "folder") {
         const { folderId } = input.moving;
@@ -116,7 +123,12 @@ export function prepareMove(input: PrepareMoveInput): PreparedMove {
       }
       if (input.thread === null) return false;
       return settleMove(
-        input.actions.moveThread({ thread: input.thread, targetFolderId, chosen: true }),
+        input.actions.moveThread({
+          thread: input.thread,
+          targetFolderId,
+          chosen: true,
+          ...(spot ? { spot } : {}),
+        }),
       );
     } catch {
       // An adapter can throw before it returns an outcome. The dialog and Undo share the refusal.
@@ -140,8 +152,10 @@ export function prepareMove(input: PrepareMoveInput): PreparedMove {
   async function undoMove(): Promise<boolean> {
     const now = input.place();
     // A thread filed by rule reads no label before its own move is heard: undefined both times.
-    if (now === input.to || now === before) return applyTo(input.from);
-    return false;
+    if (now !== input.to && now !== before) return false;
+    const { spot, from } = input;
+    const hadSpot = spot?.container === treeContainerKey(from);
+    return applyTo(from, hadSpot ? spot : undefined);
   }
 }
 

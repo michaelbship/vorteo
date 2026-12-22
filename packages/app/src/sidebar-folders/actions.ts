@@ -206,6 +206,13 @@ function threadFoldersSupported(): boolean {
   return status.threadFoldersSupported && status.hostSnapshotApplied;
 }
 
+/** Whether the sidebar authority stores the spot of a thread the owner drags. */
+export function threadSpotsSupported(): boolean {
+  return (
+    threadFoldersSupported() && useSidebarSyncStatus.getState().threadSpotSupport === "supported"
+  );
+}
+
 /**
  * The folders a thread may be moved into: the folder sidebar's tree
  * once it exists, because that sidebar draws no other folder, and until then today's folders,

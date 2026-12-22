@@ -23,7 +23,7 @@ import type {
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
 import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
-import { fileThreadInFolder } from "@/sidebar-folders/actions";
+import { fileThreadInFolder, threadSpotsSupported } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { commitSidebarPatch } from "@/sidebar-state/local";
 import { usePinnedThreadOptimisticStore } from "@/hooks/use-sidebar-thread-pins";
@@ -100,6 +100,7 @@ export function useFolderSidebar({
       treeCollapsed: state.treeCollapsed,
       treePinned: state.treePinned,
       treeArchived: state.treeArchived,
+      treeSpots: state.treeSpots,
       treeSetup: state.treeSetup,
       folderPlaces: state.folderPlaces,
       startingPlaces: state.startingPlaces,
@@ -183,6 +184,9 @@ export function useFolderSidebar({
     const editable = createFolderSidebarActions({
       tree: () => readTreeState(useSidebarFolderStore.getState()),
       entries: (folderId) => folderTreeEntries(latest.current.tree, folderId),
+      pinned: () => latest.current.tree.pinned,
+      keepsSpots: threadSpotsSupported,
+      sortsAroundSpots: () => latest.current.tree.sorted && threadSpotsSupported(),
       folderOfThread: (ref) =>
         latest.current.tree.folderOfThread.get(treeThreadEntry(ref.serverId, ref.threadId)) ?? null,
       labelOfThread(ref) {

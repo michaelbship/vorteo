@@ -12,6 +12,7 @@ import {
 import type {
   SidebarState,
   SidebarStatePatch,
+  SidebarThreadSpot,
   SidebarTreeArchive,
   SidebarTreeFolder,
   SidebarTreeSetup,
@@ -26,6 +27,7 @@ export { treeFolderIdForProject, treeFolderIdForSpace };
 export type TreeFolder = SidebarTreeFolder;
 export type TreeArchiveRecord = SidebarTreeArchive;
 export type TreeSetup = SidebarTreeSetup;
+export type ThreadSpot = SidebarThreadSpot;
 
 /**
  * The tree's records with every absent key read as empty. Keys of `treeOrder` are `root` or
@@ -40,6 +42,7 @@ export type TreeState = Required<
     | "treeCollapsed"
     | "treePinned"
     | "treeArchived"
+    | "treeSpots"
     | "treeSetup"
     | "folderPlaces"
     | "startingPlaces"
@@ -53,6 +56,7 @@ export const EMPTY_TREE_STATE: TreeState = {
   treeCollapsed: {},
   treePinned: {},
   treeArchived: {},
+  treeSpots: {},
   treeSetup: {},
   folderPlaces: {},
   startingPlaces: {},
@@ -80,6 +84,7 @@ export function readTreeState(state: Partial<SidebarState> | null | undefined): 
     treeCollapsed: state?.treeCollapsed ?? {},
     treePinned: state?.treePinned ?? {},
     treeArchived: state?.treeArchived ?? {},
+    treeSpots: state?.treeSpots ?? {},
     treeSetup: state?.treeSetup ?? {},
     folderPlaces: state?.folderPlaces ?? {},
     startingPlaces: state?.startingPlaces ?? {},
@@ -95,6 +100,7 @@ export type TreePatch = Pick<
   | "treeCollapsed"
   | "treePinned"
   | "treeArchived"
+  | "treeSpots"
   | "folderPlaces"
   | "createIfAbsent"
   | "treeFolderEdits"

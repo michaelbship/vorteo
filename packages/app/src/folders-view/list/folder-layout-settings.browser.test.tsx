@@ -164,6 +164,7 @@ function mountSidebar(
       kitchen: { id: "kitchen", name: "Kitchen", parentId: null, createdAt: day(1).toISOString() },
     },
     treeOrder: { "folder:kitchen": ["thread:host:placed"] },
+    treeSpots: { "thread:host:placed": { container: "folder:kitchen", below: null, at: 2 } },
     sidebarViewMode: viewMode,
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -232,11 +233,11 @@ const orderedThreads = [
   thread("pinned", 1, 1, { labels: { [THREAD_PINNED_AT_LABEL]: day(5).toISOString() } }),
 ];
 
-it("sorts a folder's threads newest first, or by recent activity, below pins and above the hand-made order", async () => {
+it("sorts a folder's threads newest first, or by recent activity, below pins and around a thread dragged to third", async () => {
   const container = mountSidebar(orderedThreads, { threadOrder: "newest" });
-  expect(drawnThreads(container)).toEqual(["pinned", "newest", "busy", "asking", "placed"]);
+  expect(drawnThreads(container)).toEqual(["pinned", "newest", "busy", "placed", "asking"]);
   await setClock("recent");
-  expect(drawnThreads(container)).toEqual(["pinned", "busy", "asking", "newest", "placed"]);
+  expect(drawnThreads(container)).toEqual(["pinned", "busy", "asking", "placed", "newest"]);
 });
 
 it("keeps the most urgent thread first until the setting asks for newest first", async () => {

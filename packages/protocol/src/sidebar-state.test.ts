@@ -1250,6 +1250,31 @@ describe("saved order: a client arranges, the Host keeps what each list holds", 
   });
 });
 
+describe("the spots of dragged threads", () => {
+  const one = "thread:host:one";
+  const two = "thread:host:two";
+  const spot = { container: "folder:jobs", below: null, at: 2 };
+  const placed = applyInOrder(treeOf(treeNode("jobs"), treeNode("other")), {
+    treeOrder: { "folder:jobs": [one, two] },
+    treeSpots: { [one]: spot },
+  });
+
+  test.each<[string, SidebarStatePatch, SidebarState["treeSpots"]]>([
+    ["merge by thread", { treeSpots: { [two]: spot } }, { [one]: spot, [two]: spot }],
+    ["go with a null", { treeSpots: { [one]: null } }, {}],
+    [
+      "outlast a client that knows none",
+      { treeOrder: { "folder:jobs": [two, one] } },
+      { [one]: spot },
+    ],
+    ["go when the thread is listed elsewhere", { treeOrder: { "folder:other": [one] } }, {}],
+    ["go when the thread is archived", { dropEntries: [one] }, {}],
+    ["go with their folder", edit({ treeFolders: { jobs: null } }), {}],
+  ])("%s", (_name, patch, kept) => {
+    expect(applySidebarStatePatch(placed, patch).treeSpots).toEqual(kept);
+  });
+});
+
 describe("edge cases of structural edits", () => {
   const node = treeNode;
   const t1 = "thread:s:t1";

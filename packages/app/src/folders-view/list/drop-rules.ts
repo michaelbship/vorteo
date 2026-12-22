@@ -1,6 +1,7 @@
 import type { DraggableTreeDropInput } from "@/components/draggable-list.types";
 import { checkMove, settleMove } from "@/folders-view/dialogs/move-policy";
 import {
+  DROP_HOST_KEEPS_NO_SPOTS,
   DROP_HOST_OFFLINE,
   MOVE_FAILED,
   MOVE_INTO_ITSELF,
@@ -145,6 +146,8 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
   entries: (folderId: string | null) => readonly string[];
   /** The folder the list's top level stands for: the focused folder, or null for the top. */
   topFolderId: string | null;
+  /** False when threads are sorted and the Host cannot store where the owner puts one. */
+  threadsStay: boolean;
 }): FolderDrop | null {
   const { dragged, placement, parents } = input;
   const to = landingFolder(placement.container, input.topFolderId);
@@ -158,12 +161,21 @@ export function planFolderDrop<T extends FolderViewThread>(input: {
     if (to === node.folderId && staysPut(input.entries(to), dragged.key, placement.beforeKey)) {
       return null;
     }
+    // Dropped on a folder's own row, the thread was given a folder and no place in it.
+    const placed = placement.mode === "between";
+    if (placed && to === node.folderId && !node.pinned && !input.threadsStay) {
+      return { kind: "refused", words: DROP_HOST_KEEPS_NO_SPOTS };
+    }
     const carried = to === node.folderId ? [node] : threadWithHelpers(node);
-    const moves = carried.map(({ thread }) => ({
-      thread: { serverId: thread.serverId, threadId: thread.id },
-      targetFolderId: to,
-      position,
-    }));
+    const moves = carried.map(({ thread }, index) => {
+      const move: MoveThreadInput = {
+        thread: { serverId: thread.serverId, threadId: thread.id },
+        targetFolderId: to,
+        position,
+      };
+      if (!placed || index > 0) move.sorts = true;
+      return move;
+    });
     return { kind: "thread", moves };
   }
   const folderId = dragged.node.folder.id;

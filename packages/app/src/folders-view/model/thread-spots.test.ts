@@ -1,0 +1,421 @@
+import { describe, expect, test } from "vitest";
+import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  applySidebarStatePatch,
+  emptySidebarState,
+  SidebarStateSchema,
+  type SidebarState,
+} from "@getpaseo/protocol/sidebar-state";
+import { prepareMove } from "@/folders-view/dialogs/move-policy";
+import { createFolderSidebarActions, type EntryPosition } from "./actions";
+import { buildFolderTree, folderTreeEntries, type FolderViewThread } from "./rows";
+import { readTreeState, treeThreadEntry, type ThreadSpot, type TreePatch } from "./tree-wire";
+
+const JOBS = "jobs";
+const FOLDERS = { [JOBS]: null, kitchen: JOBS, deck: JOBS, other: null };
+
+interface Times {
+  created: number;
+  active: number;
+}
+
+function ref(id: string) {
+  return { serverId: "host", threadId: id };
+}
+
+function entryOf(id: string): string {
+  return Object.hasOwn(FOLDERS, id) ? `folder:${id}` : treeThreadEntry("host", id);
+}
+
+function withFolders(): SidebarState {
+  const treeFolders = Object.fromEntries(
+    Object.entries(FOLDERS).map(([id, parentId], index) => [
+      id,
+      { id, name: id, parentId, createdAt: `2026-12-0${index + 1}T00:00:00.000Z` },
+    ]),
+  );
+  const treeOrder = { [entryOf(JOBS)]: [entryOf("kitchen"), entryOf("deck")] };
+  return applySidebarStatePatch(emptySidebarState(), { editId: "folders", treeFolders, treeOrder });
+}
+
+/** The folder sidebar over the Host's own patch rules: `a` is the newest thread, then `b`, `c`. */
+function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
+  let stored = state;
+  let nextId = 0;
+  let sort: "stock" | keyof Times = "created";
+  const times = new Map<string, Times>();
+  const labels = new Map<string, string>();
+  const pinned = new Set<string>();
+  const sent: TreePatch[] = [];
+
+  function add(id: string, created: number, folderId = JOBS): void {
+    times.set(id, { created, active: created });
+    labels.set(id, folderId);
+  }
+  add("a", 30);
+  add("b", 20);
+  add("c", 10);
+
+  function built() {
+    const clock = sort === "stock" ? null : sort;
+    const threads = [...times.keys()].map(
+      (id): FolderViewThread => ({
+        serverId: "host",
+        id,
+        title: id,
+        labels: { [THREAD_FOLDER_ID_LABEL]: labels.get(id) },
+        spaceId: null,
+        projectKey: null,
+        directoryKey: null,
+        worktree: false,
+        starterId: null,
+        archived: false,
+      }),
+    );
+    return buildFolderTree({
+      tree: readTreeState(stored),
+      threads,
+      pinnedThreads: new Set([...pinned].map(entryOf)),
+      ...(clock
+        ? { threadOrder: (left, right) => times.get(right.id)![clock] - times.get(left.id)![clock] }
+        : {}),
+    });
+  }
+  const actions = createFolderSidebarActions({
+    tree: () => readTreeState(stored),
+    entries: (folderId) => folderTreeEntries(built(), folderId),
+    pinned: () => built().pinned,
+    keepsSpots: () => keepsSpots,
+    sortsAroundSpots: () => keepsSpots && built().sorted,
+    folderOfThread: (thread) => built().folderOfThread.get(entryOf(thread.threadId)) ?? null,
+    labelOfThread: (thread) => labels.get(thread.threadId) ?? null,
+    commit: (patch) => {
+      sent.push(patch);
+      stored = applySidebarStatePatch(stored, patch);
+    },
+    fileThread: (thread, folderId) => {
+      labels.set(thread.threadId, folderId ?? "");
+      return Promise.resolve();
+    },
+    newId: () => `id-${(nextId += 1)}`,
+    now: () => "2026-12-22T00:00:00.000Z",
+  });
+
+  /** What one folder shows, top to bottom. */
+  function drawn(folderId = JOBS): string {
+    return folderTreeEntries(built(), folderId)
+      .map((entry) => entry.slice(entry.lastIndexOf(":") + 1))
+      .join(" ");
+  }
+  function position(before: string | null): EntryPosition {
+    return { before: before === null ? null : entryOf(before) };
+  }
+  return {
+    actions,
+    add,
+    drawn,
+    pinned,
+    sent,
+    read: () => stored,
+    apply: (patch: TreePatch) => {
+      stored = applySidebarStatePatch(stored, patch);
+    },
+    remove: (id: string) => times.delete(id),
+    touch: (id: string, active: number) => {
+      times.get(id)!.active = active;
+    },
+    sortBy: (next: typeof sort) => {
+      sort = next;
+    },
+    /** Lets a thread go just above another row, or below the last one. */
+    drag: (id: string, before: string | null, folderId = JOBS) =>
+      actions.moveThread({ thread: ref(id), targetFolderId: folderId, position: position(before) }),
+    /** Lets a thread go on the folder's own row, which names no place in it. */
+    dropOnFolder: (id: string, folderId: string) =>
+      actions.moveThread({
+        thread: ref(id),
+        targetFolderId: folderId,
+        position: { before: null },
+        sorts: true,
+      }),
+    dragFolder: (id: string, before: string | null, folderId = JOBS) =>
+      actions.moveFolder({
+        folderId: id,
+        targetFolderId: folderId,
+        position: { before: before === null ? null : entryOf(before) },
+      }),
+    moveTo: (id: string, folderId: string) => {
+      const from = labels.get(id)!;
+      const plan = prepareMove({
+        parents: built().parents,
+        moving: { kind: "thread" },
+        from,
+        to: folderId,
+        actions,
+        thread: ref(id),
+        place: () => labels.get(id),
+        spot: readTreeState(stored).treeSpots[entryOf(id)],
+      });
+      if (plan.refusal !== null) throw new Error("The move was refused");
+      return plan;
+    },
+  };
+}
+
+type Sidebar = ReturnType<typeof sidebar>;
+
+/** What the owner does, and what the folder shows after each step. */
+const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
+  {
+    name: "a dragged thread stays first while the others sort and a new one arrives",
+    steps: [
+      [(it) => it.drag("c", "a"), "c a b kitchen deck"],
+      [(it) => it.add("d", 25), "c a d b kitchen deck"],
+    ],
+  },
+  {
+    name: "a thread that becomes active moves up among the sorted ones",
+    steps: [
+      [(it) => it.sortBy("active"), "a b c kitchen deck"],
+      [(it) => it.drag("c", "a"), "c a b kitchen deck"],
+      [(it) => it.touch("b", 99), "c b a kitchen deck"],
+    ],
+  },
+  {
+    name: "a thread put third stays third",
+    steps: [
+      [(it) => it.drag("a", "kitchen"), "b c a kitchen deck"],
+      [(it) => it.add("d", 40), "d b a c kitchen deck"],
+      [(it) => it.add("e", 50), "e d a b c kitchen deck"],
+    ],
+  },
+  {
+    name: "two placed threads both keep their spots",
+    steps: [
+      [(it) => it.add("d", 5), "a b c d kitchen deck"],
+      [(it) => it.drag("a", "d"), "b c a d kitchen deck"],
+      [(it) => it.drag("d", "b"), "d b a c kitchen deck"],
+      [(it) => it.add("e", 50), "d e a b c kitchen deck"],
+    ],
+  },
+  {
+    name: "a thread dropped just above a placed one takes its spot and pushes it down one",
+    steps: [
+      [(it) => it.drag("c", "a"), "c a b kitchen deck"],
+      [(it) => it.drag("b", "c"), "b c a kitchen deck"],
+      [(it) => it.add("d", 50), "b c d a kitchen deck"],
+    ],
+  },
+  {
+    name: "a placed thread is last while too few are left, and back in its spot with them",
+    steps: [
+      [(it) => it.drag("a", "kitchen"), "b c a kitchen deck"],
+      [(it) => it.remove("b"), "c a kitchen deck"],
+      [(it) => it.remove("c"), "a kitchen deck"],
+      [(it) => (it.add("b", 20), it.add("c", 10), it.add("d", 5)), "b c a d kitchen deck"],
+    ],
+  },
+  {
+    name: "a dragged folder keeps its hand order and no thread stops sorting",
+    steps: [
+      [(it) => it.dragFolder("deck", "kitchen"), "a b c deck kitchen"],
+      [(it) => it.dragFolder("deck", "b"), "a deck b c kitchen"],
+      [(it) => it.sortBy("active"), "a deck b c kitchen"],
+      [(it) => it.touch("c", 99), "c deck a b kitchen"],
+    ],
+  },
+  {
+    name: "a folder dragged in beside a placed thread lands where it was dropped",
+    steps: [
+      [(it) => it.drag("c", "a"), "c a b kitchen deck"],
+      [(it) => it.dragFolder("other", "c"), "other c a b kitchen deck"],
+      [(it) => it.add("d", 40), "other c d a b kitchen deck"],
+    ],
+  },
+  {
+    name: "a thread put between two subfolders stays there while the others sort above them",
+    steps: [
+      [(it) => it.drag("c", "deck"), "a b kitchen c deck"],
+      [(it) => it.add("d", 50), "d a b kitchen c deck"],
+      [(it) => it.drag("d", "deck"), "a b kitchen c d deck"],
+      [(it) => it.add("e", 60), "e a b kitchen c d deck"],
+    ],
+  },
+  {
+    name: "a folder put among threads moves no placed thread, nor does its leaving",
+    steps: [
+      [(it) => it.drag("a", "kitchen"), "b c a kitchen deck"],
+      [(it) => it.dragFolder("deck", "c"), "b deck c a kitchen"],
+      [(it) => it.add("d", 50), "d b deck c a kitchen"],
+      [(it) => it.dragFolder("deck", null, "other"), "d b a c kitchen"],
+    ],
+  },
+  {
+    name: "a short list keeps the spots it cannot show yet",
+    steps: [
+      [(it) => (it.add("d", 5), it.add("e", 4)), "a b c d e kitchen deck"],
+      [(it) => it.drag("a", "kitchen"), "b c d e a kitchen deck"],
+      [(it) => (it.remove("b"), it.remove("c")), "d e a kitchen deck"],
+      [(it) => it.drag("e", "d"), "e d a kitchen deck"],
+      [(it) => (it.add("b", 20), it.add("c", 10)), "e b c d a kitchen deck"],
+    ],
+  },
+  {
+    name: "Move to folder sorts the thread in, and out of its old spot",
+    steps: [
+      [(it) => it.drag("c", "a"), "c a b kitchen deck"],
+      [(it) => it.moveTo("c", "kitchen").apply(), "a b kitchen deck"],
+      [(it) => it.moveTo("c", JOBS).apply(), "a b c kitchen deck"],
+    ],
+  },
+  {
+    name: "a thread dropped on a folder's row sorts in it",
+    steps: [
+      [(it) => it.add("x", 25, "other"), "a b c kitchen deck"],
+      [(it) => it.dropOnFolder("x", JOBS), "a x b c kitchen deck"],
+      [(it) => it.drag("c", "a"), "c a x b kitchen deck"],
+      [(it) => it.dropOnFolder("c", JOBS), "a x b c kitchen deck"],
+    ],
+  },
+  {
+    name: "a thread refiled by its label alone sorts in the new folder",
+    steps: [
+      [(it) => it.drag("a", "kitchen"), "b c a kitchen deck"],
+      [(it) => (it.add("x", 5, "other"), it.drag("x", null, "other")), "b c a kitchen deck"],
+      [(it) => it.add("x", 15, JOBS), "b x a c kitchen deck"],
+    ],
+  },
+  {
+    name: "filing or starting a thread, or making a folder, stops no thread from sorting",
+    steps: [
+      [(it) => (it.add("x", 15, "other"), it.moveTo("x", JOBS).apply()), "a b x c kitchen deck"],
+      [(it) => it.actions.newFolder({ parentId: JOBS, name: "New" }), "id-1 a b x c kitchen deck"],
+      [(it) => it.add("d", 25), "id-1 a d b x c kitchen deck"],
+      [(it) => (it.sortBy("active"), it.touch("c", 99)), "id-1 c a d b x kitchen deck"],
+      [
+        (it) => (it.add("y", 1, "other"), it.moveTo("y", JOBS).apply()),
+        "id-1 c a d b x y kitchen deck",
+      ],
+    ],
+  },
+  {
+    name: "pinned rows come first and spots count below them",
+    steps: [
+      [(it) => it.pinned.add("b"), "b a c kitchen deck"],
+      [(it) => it.drag("c", "a"), "b c a kitchen deck"],
+      [(it) => it.add("d", 40), "b c d a kitchen deck"],
+      [(it) => it.pinned.add("a"), "b a c d kitchen deck"],
+      [(it) => it.pinned.add("c"), "b c a d kitchen deck"],
+      [(it) => (it.pinned.delete("b"), it.pinned.delete("a")), "c d a b kitchen deck"],
+      [(it) => it.pinned.delete("c"), "c d a b kitchen deck"],
+    ],
+  },
+  {
+    name: "a placed thread stays through a change of the clock and of Thread order",
+    steps: [
+      [(it) => it.drag("c", "a"), "c a b kitchen deck"],
+      [(it) => (it.touch("b", 99), it.sortBy("active")), "c b a kitchen deck"],
+      [(it) => it.sortBy("stock"), "c a b kitchen deck"],
+      [(it) => it.sortBy("created"), "c a b kitchen deck"],
+    ],
+  },
+];
+
+describe("a thread you drag keeps the spot you put it in", () => {
+  test.each(CASES)("$name", async ({ steps }) => {
+    const it = sidebar();
+    expect(it.drawn()).toBe("a b c kitchen deck");
+    for (const [act, shown] of steps) {
+      await act(it);
+      expect(it.drawn()).toBe(shown);
+    }
+  });
+
+  test("a thread dragged between two subfolders stays there", async () => {
+    const it = sidebar();
+    await it.drag("a", null, "kitchen");
+    it.add("k", 50, "deck");
+    it.add("l", 40, "deck");
+    await it.drag("a", "l", "deck");
+    expect(it.drawn("deck")).toBe("k a l");
+    it.add("m", 60, "deck");
+    expect(it.drawn("deck")).toBe("m a k l");
+  });
+
+  test("Undo of a move puts a thread back in its old spot, or lets it sort again", async () => {
+    const it = sidebar();
+    await it.drag("a", "kitchen");
+    for (const id of ["a", "c"]) {
+      const move = it.moveTo(id, "deck");
+      await move.apply();
+      await expect(move.undo?.()).resolves.toBe(true);
+      expect(it.drawn()).toBe("b c a kitchen deck");
+    }
+    it.add("d", 50);
+    expect(it.drawn()).toBe("d b a c kitchen deck");
+  });
+
+  test("Undo gives a thread its spot back when another one has taken it since", async () => {
+    const it = sidebar();
+    await it.drag("c", "a");
+    const move = it.moveTo("c", "deck");
+    await move.apply();
+    await it.drag("b", "a");
+    await expect(move.undo?.()).resolves.toBe(true);
+    it.add("d", 50);
+    expect(it.drawn()).toBe("c b d a kitchen deck");
+  });
+
+  test("two devices that place a thread at once both keep their edit", async () => {
+    const one = sidebar();
+    const two = sidebar({ state: one.read() });
+    await one.drag("c", "a");
+    await two.drag("a", "kitchen");
+    for (const patch of two.sent) one.apply(patch);
+    one.add("d", 50);
+    expect(one.drawn()).toBe("c d a b kitchen deck");
+  });
+
+  test("a folder arranged before spots were kept sorts by the setting and keeps its order under the stock one", async () => {
+    const it = sidebar();
+    it.apply({ treeOrder: { "folder:jobs": ["c", "kitchen", "a", "b", "deck"].map(entryOf) } });
+    expect(it.drawn()).toBe("a kitchen b c deck");
+    await it.drag("b", "a");
+    expect(it.drawn()).toBe("b a kitchen c deck");
+    it.sortBy("stock");
+    expect(it.drawn()).toBe("b a kitchen c deck");
+  });
+
+  test("an older app's move is kept, and an older Host is sent no spot", async () => {
+    const it = sidebar();
+    await it.drag("c", "a");
+    it.apply({ treeOrder: { "folder:jobs": ["b", "c", "a", "deck", "kitchen"].map(entryOf) } });
+    expect(it.drawn()).toBe("c a b deck kitchen");
+    it.sortBy("stock");
+    expect(it.drawn()).toBe("b c a deck kitchen");
+
+    const older = sidebar({ keepsSpots: false });
+    await older.drag("c", "a");
+    expect(older.sent).toEqual([
+      { treeOrder: { "folder:jobs": ["c", "a", "b", "kitchen", "deck"].map(entryOf) } },
+    ]);
+  });
+
+  test("a full list is arranged and drawn without scanning it for each thread", async () => {
+    const it = sidebar();
+    for (let index = 0; index < 9_990; index += 1) it.add(`t${index}`, 100 + index);
+    const placed = Array.from({ length: 4_000 }, (_, index): [string, ThreadSpot] => [
+      entryOf(`t${index}`),
+      { container: "folder:jobs", below: null, at: index * 2 },
+    ]);
+    it.apply({
+      treeOrder: { "folder:jobs": placed.map(([entry]) => entry) },
+      treeSpots: Object.fromEntries(placed),
+    });
+    const start = performance.now();
+    await it.drag("c", "t0");
+    expect(it.drawn().split(" ").slice(0, 3)).toEqual(["c", "t0", "t1"]);
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(SidebarStateSchema.parse(it.read()).treeSpots?.[entryOf("c")]?.at).toBe(0);
+  });
+});

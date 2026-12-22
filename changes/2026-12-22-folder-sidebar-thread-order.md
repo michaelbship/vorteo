@@ -1,6 +1,6 @@
 ### Improvements
 
-- The folder sidebar follows the Thread order setting. With Newest first, a folder's threads run newest first, or by recent activity from the View menu's clock. Pinned threads still come first, and threads you placed by hand keep their place. By directory follows the same setting.
+- The folder sidebar follows the Thread order setting. With Newest first, a folder's threads run newest first, or by recent activity from the View menu's clock. Pinned threads still come first. By directory follows the same setting.
 
 ## Maintenance review
 

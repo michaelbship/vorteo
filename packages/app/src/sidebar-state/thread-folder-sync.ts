@@ -19,6 +19,7 @@ export const THREAD_FOLDER_STATE_KEYS = [
   "treeCollapsed",
   "treePinned",
   "treeArchived",
+  "treeSpots",
   "treeSetup",
   "sidebarViewMode",
   "appliedEdits",

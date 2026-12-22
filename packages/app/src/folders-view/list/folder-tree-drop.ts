@@ -11,6 +11,7 @@ import {
 import { drawnFolderParents, readTreeState } from "@/folders-view/model/tree-wire";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { sidebarQueueCanSend } from "../state/create-before-file";
 import { waitForSidebarSynced } from "../state/sidebar-acknowledgement";
 import { isFolderSetupInFlight } from "../state/use-folder-setup";
@@ -79,6 +80,8 @@ export function useFolderTreeDrop<T extends FolderViewThread>(
           parents: tree.parents,
           entries: (folderId) => folderTreeEntries(tree, folderId),
           topFolderId,
+          threadsStay:
+            !tree.sorted || useSidebarSyncStatus.getState().threadSpotSupport !== "unsupported",
         });
         if (drop === null) return;
         const ports: FolderDropPorts = {

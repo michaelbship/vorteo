@@ -57,6 +57,18 @@ export type SidebarTreeFolder = z.infer<typeof SidebarTreeFolderSchema>;
 /** An archived tree folder, with the thread entries that archive put away. */
 export const SidebarTreeArchiveSchema = z.object({ at: z.string(), threads: KeysSchema });
 export type SidebarTreeArchive = z.infer<typeof SidebarTreeArchiveSchema>;
+/**
+ * The spot the owner dragged a thread to in one container, pinned threads aside: its position
+ * among the threads below one of the container's folders, or above them all. It holds only while
+ * the container's saved order lists the thread.
+ */
+export const SidebarThreadSpotSchema = z.object({
+  /** A `treeOrder` key: `root` or `folder:<id>`. */
+  container: z.string().min(1).max(8192),
+  below: FolderIdSchema.nullable(),
+  at: z.number().int().nonnegative(),
+});
+export type SidebarThreadSpot = z.infer<typeof SidebarThreadSpotSchema>;
 const TreeSetupRecordSchema = z.object({ at: z.string() });
 
 export const SidebarStateSchema = z.object({
@@ -95,6 +107,10 @@ export const SidebarStateSchema = z.object({
   treeCollapsed: z.record(FolderIdSchema, z.boolean()).optional(),
   treePinned: z.record(FolderIdSchema, z.boolean()).optional(),
   treeArchived: z.record(FolderIdSchema, SidebarTreeArchiveSchema).optional(),
+  // COMPAT(threadSpots): added 2026-12-22. Keyed by `thread:<serverId>:<id>`: the threads the owner
+  // placed. `treeOrder` does not say which of its entries were placed. Absent until a client that
+  // sees `features.threadSpots` writes it.
+  treeSpots: z.record(ItemKeySchema, SidebarThreadSpotSchema).optional(),
   /** Keyed by daemon server id: the set-up has run for that daemon. */
   treeSetup: z.record(PlaceServerIdSchema, TreeSetupRecordSchema).optional(),
   /** A plain word, not `groupMode`: an older client cannot read a `groupMode` it does not know. */
@@ -150,6 +166,9 @@ export const SidebarStatePatchSchema = SidebarStateSchema.partial().extend({
   treeCollapsed: z.record(FolderIdSchema, z.boolean().nullable()).optional(),
   treePinned: z.record(FolderIdSchema, z.boolean().nullable()).optional(),
   treeArchived: z.record(FolderIdSchema, SidebarTreeArchiveSchema.nullable()).optional(),
+  // COMPAT(threadSpots): added 2026-12-22. Older Hosts strip it, so send it only when
+  // `features.threadSpots` is advertised.
+  treeSpots: z.record(ItemKeySchema, SidebarThreadSpotSchema.nullable()).optional(),
   treeSetup: z.record(PlaceServerIdSchema, TreeSetupRecordSchema.nullable()).optional(),
   // COMPAT(threadFolders): added 2026-12-19. Keyed by daemon server id. The Host applies a
   // daemon's set-up only while `treeSetup` does not name that daemon, and then only adds what is
@@ -255,6 +274,7 @@ function mergeTreeRecords(
   if (right.treeCollapsed) result.treeCollapsed = { ...left.treeCollapsed, ...right.treeCollapsed };
   if (right.treePinned) result.treePinned = { ...left.treePinned, ...right.treePinned };
   if (right.treeArchived) result.treeArchived = { ...left.treeArchived, ...right.treeArchived };
+  if (right.treeSpots) result.treeSpots = { ...left.treeSpots, ...right.treeSpots };
   if (right.treeSetup) result.treeSetup = { ...left.treeSetup, ...right.treeSetup };
   if (right.createIfAbsent)
     result.createIfAbsent = { ...left.createIfAbsent, ...right.createIfAbsent };
@@ -451,6 +471,7 @@ function applyOrdinaryPatch(state: SidebarState, patch: SidebarStatePatch): Side
         treeCollapsed: withoutRemovedKeys(merged.treeCollapsed),
         treePinned: withoutRemovedKeys(merged.treePinned),
         treeArchived: withoutRemovedKeys(merged.treeArchived),
+        treeSpots: withoutRemovedKeys(merged.treeSpots),
         treeSetup: withoutRemovedKeys(merged.treeSetup),
       },
       APPLIED_ORDER_RECORDS,

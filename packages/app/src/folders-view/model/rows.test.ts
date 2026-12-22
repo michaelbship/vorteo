@@ -216,7 +216,7 @@ describe("the folder sidebar's rows", () => {
       "folder:b",
       "thread:host:t1",
     ]);
-    // The thread-order setting arranges what nobody placed: not a pin, not the saved order.
+    // The thread-order setting sorts every thread nobody dragged; pins and folders stay.
     const sorted = flattenFolderTree(
       buildFolderTree({
         tree,
@@ -228,10 +228,10 @@ describe("the folder sidebar's rows", () => {
     expect(sorted.map((row) => row.key)).toEqual([
       "folder:a",
       "thread:host:t2",
-      "thread:host:new",
-      "thread:host:a-new",
       "folder:b",
       "thread:host:t1",
+      "thread:host:new",
+      "thread:host:a-new",
     ]);
   });
 

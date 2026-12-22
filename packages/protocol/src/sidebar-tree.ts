@@ -11,6 +11,7 @@ import {
   type SidebarFolderPlace,
   type SidebarState,
   type SidebarStatePatch,
+  type SidebarThreadSpot,
   type SidebarTreeArchive,
   type SidebarTreeFolder,
   type SidebarTreeFolderEdit,
@@ -327,6 +328,7 @@ interface TreeWork {
   pinned: Record<string, boolean>;
   collapsed: Record<string, boolean>;
   archived: Record<string, SidebarTreeArchive>;
+  spots: Record<string, SidebarThreadSpot>;
   places: Record<string, SidebarFolderPlace>;
   setups: NonNullable<SidebarState["treeSetup"]>;
 }
@@ -342,6 +344,7 @@ function startTreeWork(state: SidebarState): TreeWork {
     pinned: { ...state.treePinned },
     collapsed: { ...state.treeCollapsed },
     archived: { ...state.treeArchived },
+    spots: { ...state.treeSpots },
     places: { ...state.folderPlaces },
     setups: { ...state.treeSetup },
   };
@@ -363,6 +366,7 @@ function finishTreeWork(state: SidebarState, work: TreeWork): SidebarState {
     isUsed(work.collapsed) ||
     isUsed(work.pinned);
   const archived = state.treeArchived !== undefined || isUsed(work.archived);
+  const spots = state.treeSpots !== undefined || isUsed(work.spots);
   const forward = state.folderForward !== undefined || isUsed(work.forward);
   const places = state.folderPlaces !== undefined || isUsed(work.places);
   const setups = state.treeSetup !== undefined || isUsed(work.setups);
@@ -376,6 +380,7 @@ function finishTreeWork(state: SidebarState, work: TreeWork): SidebarState {
     ...state,
     ...(tree ? treeRecords : {}),
     ...(archived ? { treeArchived: work.archived } : {}),
+    ...(spots ? { treeSpots: work.spots } : {}),
     ...(forward ? { folderForward: work.forward } : {}),
     ...(places ? { folderPlaces: work.places } : {}),
     ...(setups ? { treeSetup: work.setups } : {}),
@@ -843,9 +848,7 @@ function arrangeLists(work: TreeWork, lists: Record<string, string[]>): void {
     const mentioned = new Set(wanted);
     const arranged = [...wanted, ...saved.filter((entry) => !mentioned.has(entry))];
     if (arranged.length > SIDEBAR_ORDER_LIMIT) continue;
-    const arriving = new Set(
-      wanted.filter((entry) => isThreadEntry(entry) && !saved.includes(entry)),
-    );
+    const arriving = new Set(wanted.filter((entry) => isThreadEntry(entry) && !here.has(entry)));
     for (const other of Object.keys(work.order))
       if (other !== container && arriving.size > 0)
         work.order[other] = work.order[other]!.filter((entry) => !arriving.has(entry));
@@ -923,6 +926,7 @@ const TREE_KEYS = [
   "treeCollapsed",
   "treePinned",
   "treeArchived",
+  "treeSpots",
   "treeSetup",
   "folderForward",
   "appliedEdits",
@@ -985,14 +989,25 @@ function wouldCreateCycle(folders: TreeFolders, id: string, parentId: string): b
  * its first folder by id, each live folder's entry sits once in its parent's list and nowhere
  * else, entries that are neither `folder:` nor `thread:` go, a thread entry is kept where it is
  * first listed, the thread entries of a list whose folder is gone go to the top, empty lists go,
- * and the pin, fold and archive of folders that are gone go. Nothing is added to a stored list
- * already at the limit.
+ * and the pin, fold and archive of folders that are gone go, as do spots without an entry. Nothing
+ * is added to a stored list already at the limit.
  */
 function keepTreeInvariants(work: TreeWork): void {
   settleParents(work.folders);
   work.order = settledOrder(work);
   for (const record of [work.pinned, work.collapsed, work.archived])
     for (const id of Object.keys(record)) if (!has(work.folders, id)) delete record[id];
+  dropLostSpots(work);
+}
+
+/** A spot goes with its saved entry: one whose container no longer lists the thread is dropped. */
+function dropLostSpots(work: TreeWork): void {
+  const listed = new Map<string, ReadonlySet<string>>();
+  for (const [entry, spot] of Object.entries(work.spots)) {
+    const members = listed.get(spot.container) ?? new Set(listOf(work, spot.container));
+    listed.set(spot.container, members);
+    if (!isThreadEntry(entry) || !members.has(entry)) delete work.spots[entry];
+  }
 }
 
 /** I1: a missing parent becomes the top, and a loop is cut at its first folder by id. */

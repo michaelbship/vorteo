@@ -12,6 +12,8 @@ export const MOVE_INTO_ITSELF = "A folder cannot move into itself or one of its 
 export const MOVE_FAILED = "That move could not be made.";
 export const DROP_HOST_OFFLINE =
   "The Host that keeps the sidebar is offline. Try the move again once it reconnects.";
+export const DROP_HOST_KEEPS_NO_SPOTS =
+  "Update the Host that keeps the sidebar to keep a thread where you put it.";
 export const MOVE_DONE = "Moved";
 export const MOVE_UNDO = "Undo";
 export const MOVE_UNDO_FAILED = "That could not be undone.";
