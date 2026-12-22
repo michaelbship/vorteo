@@ -4,4 +4,4 @@
 
 ## Maintenance review
 
-Adds the optional sidebar record `treeSpots` and the capability `threadSpots`; `treeOrder` is written as before, so older apps and Hosts keep their lists. Replaces the rule that a hand-made order stops a whole folder from sorting. The Thread order and drag and drop entries of the inventory and the protocol compatibility page describe it. README unaffected: it does not describe sorting inside folders.
+Adds the optional sidebar record `treeSpots` and the capability `threadSpots`; `treeOrder` is written as before, so older apps and Hosts keep their lists. Replaces the rule that a hand-made order stops a whole folder from sorting. The Thread order and drag and drop entries of the inventory and the protocol compatibility page describe it. The same rule in the stock thread order is a change of its own. README unaffected: it does not describe sorting inside folders.

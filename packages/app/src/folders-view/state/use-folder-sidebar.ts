@@ -26,6 +26,7 @@ import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/us
 import { fileThreadInFolder, threadSpotsSupported } from "@/sidebar-folders/actions";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { commitSidebarPatch } from "@/sidebar-state/local";
+import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { usePinnedThreadOptimisticStore } from "@/hooks/use-sidebar-thread-pins";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
@@ -148,9 +149,11 @@ export function useFolderSidebar({
     [pinOverrides, threads],
   );
   const threadOrder = useThreadOrder(threads);
+  // Until the Host says, a list is drawn as a current Host keeps it, so connecting moves nothing.
+  const keepsSpots = useSidebarSyncStatus((state) => state.threadSpotSupport !== "unsupported");
   const tree = useMemo(
-    () => buildFolderTree({ tree: treeState, threads, pinnedThreads, threadOrder }),
-    [pinnedThreads, threadOrder, treeState, threads],
+    () => buildFolderTree({ tree: treeState, threads, pinnedThreads, threadOrder, keepsSpots }),
+    [keepsSpots, pinnedThreads, threadOrder, treeState, threads],
   );
   const projectKeysByPlace = useMemo(() => {
     const byServer = new Map<string, Map<string, string>>();

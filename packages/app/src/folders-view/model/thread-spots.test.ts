@@ -46,6 +46,8 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
   const times = new Map<string, Times>();
   const labels = new Map<string, string>();
   const pinned = new Set<string>();
+  /** With the stock setting these come first, as threads that ask for something do. */
+  const urgent = new Set<string>();
   const sent: TreePatch[] = [];
 
   function add(id: string, created: number, folderId = JOBS): void {
@@ -58,7 +60,12 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
 
   function built() {
     const clock = sort === "stock" ? null : sort;
-    const threads = [...times.keys()].map(
+    const ids = [...times.keys()];
+    const byUrgency = [
+      ...ids.filter((id) => urgent.has(id)),
+      ...ids.filter((id) => !urgent.has(id)),
+    ];
+    const threads = byUrgency.map(
       (id): FolderViewThread => ({
         serverId: "host",
         id,
@@ -76,6 +83,7 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
       tree: readTreeState(stored),
       threads,
       pinnedThreads: new Set([...pinned].map(entryOf)),
+      keepsSpots,
       ...(clock
         ? { threadOrder: (left, right) => times.get(right.id)![clock] - times.get(left.id)![clock] }
         : {}),
@@ -115,6 +123,7 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
     add,
     drawn,
     pinned,
+    urgent,
     sent,
     read: () => stored,
     apply: (patch: TreePatch) => {
@@ -315,8 +324,26 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
     steps: [
       [(it) => it.drag("c", "a"), "c a b kitchen deck"],
       [(it) => (it.touch("b", 99), it.sortBy("active")), "c b a kitchen deck"],
-      [(it) => it.sortBy("stock"), "c a b kitchen deck"],
+      [(it) => (it.sortBy("stock"), it.urgent.add("b")), "c b a kitchen deck"],
       [(it) => it.sortBy("created"), "c a b kitchen deck"],
+    ],
+  },
+  {
+    name: "with nothing set, the most urgent threads keep coming first around a dragged one",
+    steps: [
+      [(it) => (it.sortBy("stock"), it.drag("a", "kitchen")), "b c a kitchen deck"],
+      [(it) => it.urgent.add("c"), "c b a kitchen deck"],
+      [(it) => (it.add("d", 5), it.urgent.add("d")), "c d a b kitchen deck"],
+      [(it) => it.urgent.clear(), "b c a d kitchen deck"],
+    ],
+  },
+  {
+    name: "with nothing set, filing a thread or arranging folders stops no thread from sorting",
+    steps: [
+      [(it) => (it.sortBy("stock"), it.dragFolder("deck", "kitchen")), "a b c deck kitchen"],
+      [(it) => (it.add("x", 5, "other"), it.moveTo("x", JOBS).apply()), "a b c x deck kitchen"],
+      [(it) => it.actions.newFolder({ parentId: JOBS, name: "New" }), "id-2 a b c x deck kitchen"],
+      [(it) => it.urgent.add("x"), "id-2 x a b c deck kitchen"],
     ],
   },
 ];
@@ -376,7 +403,7 @@ describe("a thread you drag keeps the spot you put it in", () => {
     expect(one.drawn()).toBe("c d a b kitchen deck");
   });
 
-  test("a folder arranged before spots were kept sorts by the setting and keeps its order under the stock one", async () => {
+  test("a folder arranged before spots were kept has no placed thread, and its folders stay", async () => {
     const it = sidebar();
     it.apply({ treeOrder: { "folder:jobs": ["c", "kitchen", "a", "b", "deck"].map(entryOf) } });
     expect(it.drawn()).toBe("a kitchen b c deck");
@@ -386,19 +413,20 @@ describe("a thread you drag keeps the spot you put it in", () => {
     expect(it.drawn()).toBe("b a kitchen c deck");
   });
 
-  test("an older app's move is kept, and an older Host is sent no spot", async () => {
+  test("an older app's move leaves the spots, and an older Host is sent none and keeps the saved order", async () => {
     const it = sidebar();
     await it.drag("c", "a");
     it.apply({ treeOrder: { "folder:jobs": ["b", "c", "a", "deck", "kitchen"].map(entryOf) } });
     expect(it.drawn()).toBe("c a b deck kitchen");
-    it.sortBy("stock");
-    expect(it.drawn()).toBe("b c a deck kitchen");
 
     const older = sidebar({ keepsSpots: false });
     await older.drag("c", "a");
     expect(older.sent).toEqual([
       { treeOrder: { "folder:jobs": ["c", "a", "b", "kitchen", "deck"].map(entryOf) } },
     ]);
+    older.sortBy("stock");
+    older.urgent.add("b");
+    expect(older.drawn()).toBe("c a b kitchen deck");
   });
 
   test("a full list is arranged and drawn without scanning it for each thread", async () => {

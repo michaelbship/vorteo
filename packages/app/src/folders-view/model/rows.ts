@@ -73,7 +73,7 @@ export interface FolderTree<T extends FolderViewThread> {
   folderOfThread: ReadonlyMap<FolderViewThreadKey, string | null>;
   /** Every pinned entry, threads and folders. */
   pinned: ReadonlySet<string>;
-  /** The threads are sorted by the thread-order setting, so only a spot holds one in place. */
+  /** The threads are sorted, so only a spot holds one in place. */
   sorted: boolean;
 }
 
@@ -84,10 +84,14 @@ export interface BuildFolderTreeInput<T extends FolderViewThread> {
   pinnedThreads?: ReadonlySet<FolderViewThreadKey>;
   /**
    * The thread-order setting. A comparator sorts every thread except the pinned ones and those
-   * the owner dragged, which keep their spots. Absent keeps the saved order, below the threads it
-   * does not mention in the order given.
+   * the owner dragged, which keep their spots. Absent, the order given is the sorted one.
    */
   threadOrder?: (left: T, right: T) => number;
+  /**
+   * The Host stores spots. Absent, a list without a comparator keeps the saved order instead,
+   * below the threads it does not mention.
+   */
+  keepsSpots?: boolean;
 }
 
 function byAge(left: TreeFolder, right: TreeFolder): number {
@@ -161,6 +165,10 @@ function nestedHelpers(
   return nested;
 }
 
+function sortsThreads<T extends FolderViewThread>(input: BuildFolderTreeInput<T>): boolean {
+  return input.threadOrder !== undefined || input.keepsSpots === true;
+}
+
 /**
  * The folder sidebar as a tree: folders and threads in one order at every level, pinned first,
  * subagents under their starter while both are filed in one folder, archived threads and archived
@@ -171,6 +179,7 @@ export function buildFolderTree<T extends FolderViewThread>(
   input: BuildFolderTreeInput<T>,
 ): FolderTree<T> {
   const { tree, threadOrder, pinnedThreads } = input;
+  const sorted = sortsThreads(input);
   const parents = drawnFolderParents(tree);
   const threadByKey = new Map<FolderViewThreadKey, T>();
   for (const thread of input.threads) {
@@ -197,10 +206,10 @@ export function buildFolderTree<T extends FolderViewThread>(
   }
   function sortThreads(keys: readonly FolderViewThreadKey[]): FolderViewThreadKey[] {
     if (!threadOrder) return [...keys];
-    const sorted = keys
+    const unpinned = keys
       .filter((key) => !isPinnedThread(key))
       .toSorted((left, right) => threadOrder(threadByKey.get(left)!, threadByKey.get(right)!));
-    return [...keys.filter(isPinnedThread), ...sorted];
+    return [...keys.filter(isPinnedThread), ...unpinned];
   }
 
   // Every thread's node first, then each subagent under its starter.
@@ -259,7 +268,7 @@ export function buildFolderTree<T extends FolderViewThread>(
         .map((folder) => treeFolderEntry(folder.id)),
       isPinned: isPinnedEntry,
     });
-    if (!threadOrder) return ordered;
+    if (!sorted) return ordered;
     const mentioned = new Set(saved);
     return [
       ...ordered.filter(isPinnedEntry),
@@ -290,7 +299,7 @@ export function buildFolderTree<T extends FolderViewThread>(
     pinned: new Set(
       [...threadNodes.keys(), ...[...folders.keys()].map(treeFolderEntry)].filter(isPinnedEntry),
     ),
-    sorted: threadOrder !== undefined,
+    sorted,
   };
 }
 

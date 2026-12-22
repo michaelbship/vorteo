@@ -243,7 +243,7 @@ it("sorts a folder's threads newest first, or by recent activity, below pins and
 it("keeps the most urgent thread first until the setting asks for newest first", async () => {
   const container = mountSidebar(orderedThreads, {});
   await setClock("recent");
-  expect(drawnThreads(container)).toEqual(["pinned", "asking", "busy", "newest", "placed"]);
+  expect(drawnThreads(container)).toEqual(["pinned", "asking", "busy", "placed", "newest"]);
 });
 
 it("sorts By directory's threads by the same setting", () => {
