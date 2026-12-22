@@ -154,10 +154,38 @@ const catalogCommand = join(catalogDirs.paseoHome, "catalog-claude.cjs");
 await writeFile(
   catalogCommand,
   `
+  const readline = require("node:readline");
   const command = process.argv.slice(2).join(" ");
   if (command === "auth status") console.log(JSON.stringify({ loggedIn: true }));
   else if (command === "--version") console.log("2.1.293 (Claude Code)");
-  else process.exit(1);
+  else if (process.argv.includes("--input-format")) {
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on("line", (line) => {
+      let msg;
+      try { msg = JSON.parse(line); } catch { return; }
+      if (msg?.type === "control_request" && msg?.request?.subtype === "initialize") {
+        console.log(JSON.stringify({
+          type: "control_response",
+          response: {
+            subtype: "success",
+            request_id: msg.request_id,
+            response: {
+              commands: [],
+              output_style: "default",
+              available_output_styles: ["default"],
+              models: [
+                { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default", description: "Opus 5.5", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: true, supportsThinkingOff: false },
+                { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5", description: "Latest release", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: true, supportsThinkingOff: false },
+                { value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet 5", description: "Everyday tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsThinkingOff: true }
+              ],
+              account: {},
+              agents: []
+            }
+          }
+        }));
+      }
+    });
+  } else process.exit(1);
 `,
 );
 await writeFile(

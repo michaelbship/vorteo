@@ -3,13 +3,16 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import type { ProviderCliUpdate } from "@getpaseo/protocol/messages";
 import { useHosts, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useMaintenanceTask } from "@/execution-installation/use-maintenance-task";
+import { buildCliUpgradePrompt } from "@/provider-selection/cli-upgrade-prompt";
 import storage from "@/storage/app-storage";
 import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
-import { newModelIds, releaseModels } from "./model-upgrades";
+import { newModelIds, releaseModels, shouldSurfaceHarnessNotice } from "./model-upgrades";
 import { ModelUpgradeReview } from "./model-upgrade-review";
 
 const HOUR = 3600000;
@@ -74,14 +77,17 @@ function HostCatalog({ serverId, label }: { serverId: string; label: string }) {
       {[...groups].map(([provider, accounts]) => {
         const group = config?.sharedProviderPreferences?.providers[provider];
         const models = releaseModels(accounts);
-        if (!models.length) return null;
+        const harnessUpdate = accounts.find((entry) =>
+          shouldSurfaceHarnessNotice(entry.cliUpdate),
+        )?.cliUpdate;
         return (
-          <ReleaseNotice
+          <ProviderNotices
             key={provider}
             serverId={serverId}
             label={label}
             provider={provider}
             models={models}
+            harnessUpdate={harnessUpdate}
             configured={(group?.workflows ?? []).map(
               (profile) => profile.model ?? group?.defaults.model,
             )}
@@ -89,6 +95,120 @@ function HostCatalog({ serverId, label }: { serverId: string; label: string }) {
         );
       })}
     </>
+  );
+}
+
+function ProviderNotices({
+  serverId,
+  label,
+  provider,
+  models,
+  harnessUpdate,
+  configured,
+}: {
+  serverId: string;
+  label: string;
+  provider: string;
+  models: AgentModelDefinition[];
+  harnessUpdate?: ProviderCliUpdate;
+  configured: (string | undefined)[];
+}) {
+  return (
+    <>
+      {harnessUpdate ? (
+        <HarnessUpdateNotice
+          serverId={serverId}
+          label={label}
+          provider={provider}
+          update={harnessUpdate}
+        />
+      ) : null}
+      {models.length ? (
+        <ReleaseNotice
+          serverId={serverId}
+          label={label}
+          provider={provider}
+          models={models}
+          configured={configured}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function HarnessUpdateNotice({
+  serverId,
+  label,
+  provider,
+  update,
+}: {
+  serverId: string;
+  label: string;
+  provider: string;
+  update: ProviderCliUpdate;
+}) {
+  const key = "harness-updates.v1/" + serverId + "/" + provider;
+  const targetVersion =
+    update.latestVersion ?? update.affectedModels[0]?.minimumVersion ?? update.installedVersion;
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const prepareTask = useMaintenanceTask();
+
+  useEffect(() => {
+    let active = true;
+    void storage
+      .getItem(key)
+      .then((value) => {
+        if (!active) return;
+        setDismissedVersion(value);
+        setLoaded(true);
+        return;
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [key]);
+
+  const upgrade = useCallback(() => {
+    prepareTask(buildCliUpgradePrompt(update, label), { inActiveProject: true });
+  }, [prepareTask, update, label]);
+
+  const dismiss = useCallback(() => {
+    setDismissedVersion(targetVersion);
+    void storage.setItem(key, targetVersion).catch(() => setDismissedVersion(dismissedVersion));
+  }, [dismissedVersion, key, targetVersion]);
+
+  if (!loaded || dismissedVersion === targetVersion) return null;
+
+  const title = update.latestVersion
+    ? `${update.cli} ${update.latestVersion}`
+    : `Update ${update.cli}`;
+  const hint = update.latestVersion
+    ? `${update.installedVersion} → ${update.latestVersion} on ${label}`
+    : `Update available on ${label}`;
+
+  return (
+    <View style={styles.notice} testID={`harness-update-notice-${provider}`}>
+      <View>
+        <Text style={settingsStyles.rowTitle} numberOfLines={2}>
+          {title}
+        </Text>
+        <Text style={settingsStyles.rowHint} numberOfLines={1}>
+          {hint}
+        </Text>
+      </View>
+      <View style={styles.actions}>
+        <Button size="sm" variant="outline" onPress={upgrade}>
+          Upgrade
+        </Button>
+        <Button size="sm" variant="ghost" onPress={dismiss}>
+          Dismiss
+        </Button>
+      </View>
+    </View>
   );
 }
 

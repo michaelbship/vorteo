@@ -195,10 +195,14 @@ function ProviderRow({
   const providerError = providerErrorText(entry, enabled);
   const modelCount = filterSelectableModels(entry.models ?? null)?.length ?? 0;
   const needsCliUpdate = enabled && Boolean(entry.cliUpdate);
+  const cliUpdateLabel =
+    entry.cliUpdate?.affectedModels.length === 0 && entry.cliUpdate.latestVersion
+      ? `Update ${entry.cliUpdate.latestVersion} available`
+      : "CLI update needed";
   const visibleStatus = useMemo<ProviderStatus>(() => {
     const status = getProviderStatus(entry.status, enabled, modelCount, t);
-    return needsCliUpdate ? { ...status, tone: "warning", label: "CLI update needed" } : status;
-  }, [entry.status, enabled, modelCount, t, needsCliUpdate]);
+    return needsCliUpdate ? { ...status, tone: "warning", label: cliUpdateLabel } : status;
+  }, [entry.status, enabled, modelCount, t, needsCliUpdate, cliUpdateLabel]);
 
   const handlePress = useCallback(() => {
     onPress(def.id);

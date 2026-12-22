@@ -33,7 +33,10 @@ test("old Claude CLI explains missing models and clears the warning after upgrad
           label: "CLI warning account",
           enabled: true,
           command,
-          env: { CATALOG_CLAUDE_VERSION: "2.1.267" },
+          env: {
+            CATALOG_CLAUDE_VERSION: "2.1.267",
+            PASEO_HARNESS_LATEST_VERSION: "2.1.293",
+          },
         },
       },
     });
@@ -46,12 +49,12 @@ test("old Claude CLI explains missing models and clears the warning after upgrad
     });
     for (const width of [1280, 402]) {
       await resizeAndSettle(page, { width, height: 1000 });
-      await expect(row).toContainText("CLI update needed");
+      await expect(row).toContainText("Update 2.1.293 available");
       await row.click();
       const warning = page.getByTestId("provider-cli-update");
       await expect(warning).toContainText("2.1.267");
-      await expect(warning).toContainText("Opus 5.5: 2.1.280 or later");
-      await expect(warning).toContainText("brew upgrade --cask claude-code");
+      await expect(warning).toContainText("2.1.293");
+      await expect(warning).toContainText("claude update");
       await expect(warning).toBeVisible();
       expect(await warning.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
         true,
@@ -62,14 +65,19 @@ test("old Claude CLI explains missing models and clears the warning after upgrad
     // Retired 2026-10-25: the Standard mode check that hid this warning went with the mode in
     // 471d7f22a.
     await resizeAndSettle(page, { width: 1280, height: 1000 });
-    await expect(row).toContainText("CLI update needed");
+    await expect(row).toContainText("Update 2.1.293 available");
     await client.patchDaemonConfig({
       providers: {
-        [provider]: { env: { CATALOG_CLAUDE_VERSION: "2.1.293" } },
+        [provider]: {
+          env: {
+            CATALOG_CLAUDE_VERSION: "2.1.293",
+            PASEO_HARNESS_LATEST_VERSION: "2.1.293",
+          },
+        },
       },
     });
     await client.refreshProvidersSnapshot({ providers: [provider] });
-    await expect(row).not.toContainText("CLI update needed");
+    await expect(row).not.toContainText("Update 2.1.293 available");
     await row.click();
     await expect(page.getByTestId("provider-cli-update")).toHaveCount(0);
     await expect(

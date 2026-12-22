@@ -583,6 +583,19 @@ export interface ProviderConfigState {
   settings?: readonly ProviderSetting[];
 }
 
+export interface ProviderCliUpdateInfo {
+  cli: string;
+  installedVersion: string;
+  latestVersion?: string;
+  checkedAt?: string;
+  affectedModels: Array<{
+    id: string;
+    label: string;
+    minimumVersion: string;
+  }>;
+  instructions: string;
+}
+
 export interface ProviderCatalog {
   models: readonly ProviderModel[];
   modes: readonly ProviderMode[];
@@ -590,6 +603,7 @@ export interface ProviderCatalog {
   defaultModel?: string;
   defaultMode?: string;
   defaultThinkingOption?: string;
+  cliUpdate?: ProviderCliUpdateInfo;
 }
 
 export interface ProviderSessionSummary {
