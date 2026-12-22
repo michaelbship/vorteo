@@ -1272,6 +1272,49 @@ describe("edge cases of structural edits", () => {
     ).toThrow(expect.objectContaining({ reason: "mixed", otherKeys: [key] }));
   });
 
+  const listed = (...ids: string[]) => ids.map((id) => `folder:${id}`);
+  const inA = { A: node("A"), B: node("B"), b: node("b", "A"), d: node("d", "A") };
+  test.each([
+    {
+      when: "each new folder goes before one placed earlier",
+      start: {},
+      patch: {
+        treeFolders: { a: node("a"), b: node("b"), c: node("c"), d: node("d") },
+        treeOrder: { root: listed("d", "c", "b", "a") },
+      },
+      container: "root",
+      order: listed("d", "c", "b", "a"),
+    },
+    {
+      when: "another list's plan names a folder placed a moment ago",
+      start: {},
+      patch: {
+        treeFolders: { a: node("a"), b: node("b"), c: node("c") },
+        treeOrder: { root: listed("a", "b"), "folder:x": listed("c", "a") },
+      },
+      container: "root",
+      order: listed("c", "a", "b"),
+    },
+    {
+      when: "the next folder in the plan left the list a moment ago",
+      start: {
+        treeFolders: { ...inA, e: node("e", "A"), a: node("a"), c: node("c") },
+        treeOrder: { root: listed("A", "B", "a", "c"), "folder:A": listed("b", "d", "e") },
+      },
+      patch: {
+        treeFolderEdits: { a: { parentId: "A" }, b: { parentId: "B" }, c: { parentId: "A" } },
+        treeOrder: { "folder:A": listed("a", "c", "b", "d", "e") },
+      },
+      container: "folder:A",
+      order: listed("a", "c", "d", "e"),
+    },
+  ])("folders of one patch keep the planned order when $when", (row) => {
+    const state = { ...emptySidebarState(), ...row.start };
+    expect(applySidebarStatePatch(state, edit(row.patch)).treeOrder?.[row.container]).toEqual(
+      row.order,
+    );
+  });
+
   test("E3: a tree edit that changes nothing leaves a state without a tree as it was", () => {
     const scoped = stateWith([folder("f1", null), folder("f2", null)]);
     for (const patch of [

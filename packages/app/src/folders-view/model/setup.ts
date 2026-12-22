@@ -78,7 +78,8 @@ function existingOrder(input: {
   for (let index = input.items.length - 1; index >= 0; index -= 1) {
     const key = input.items[index]!;
     if (placed.has(key)) continue;
-    const successor = input.items.slice(index + 1).find((next) => placed.has(next));
+    // Walking from the end, every later item is placed already.
+    const successor = input.items[index + 1];
     ordered.splice(successor === undefined ? ordered.length : ordered.indexOf(successor), 0, key);
     placed.add(key);
   }
@@ -237,7 +238,9 @@ function existingContainer(
 function setupOrder(made: MadeFolders, input: FolderSetupInput): Record<string, string[]> {
   const children = new Map<string | null, string[]>();
   for (const folder of Object.values(made.treeFolders)) {
-    children.set(folder.parentId, [...(children.get(folder.parentId) ?? []), folder.id]);
+    const siblings = children.get(folder.parentId);
+    if (siblings) siblings.push(folder.id);
+    else children.set(folder.parentId, [folder.id]);
   }
   const treeOrder: Record<string, string[]> = {};
   for (const [parentId, ids] of children) {

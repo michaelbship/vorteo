@@ -398,42 +398,129 @@ function landing(work: TreeWork, parentId: string | null): string | null {
   return followed.kind === "folder" ? followed.id : null;
 }
 
+/** Each entry of a hint list with every position it holds there, in order. */
+type HintPositions = ReadonlyMap<string, readonly number[]>;
+
+/** A list a batch places folders in: its own copy, what it holds, and where each hint has that. */
+interface OpenList {
+  entries: string[];
+  members: Set<string>;
+  /** For each hint used on this list, the sorted hint positions of the entries it holds. */
+  held: Map<readonly string[], number[]>;
+}
+
 /**
- * Puts an entry in a list by a hint: just before the first entry that follows it in the hint
- * and is already in the list, else at the end. Entries already in the list keep their places.
+ * The lists and hints of one patch, indexed once. A set-up can place thousands of folders in one
+ * list, so no placement may scan the list and its hint again.
  */
-function placeByHint(
-  list: readonly string[],
-  entry: string,
-  hint: readonly string[] | undefined,
-): string[] {
-  const at = hint ? hint.indexOf(entry) : -1;
-  const present = new Set(list);
-  const successor = hint?.slice(at + 1).find((next) => present.has(next));
-  if (at < 0 || successor === undefined) return [...list, entry];
-  const index = list.indexOf(successor);
-  return [...list.slice(0, index), entry, ...list.slice(index)];
+interface Placement {
+  work: TreeWork;
+  hints: Readonly<Record<string, string[]>>;
+  positions: Map<readonly string[], HintPositions>;
+  open: Map<string, OpenList>;
+}
+
+function startPlacement(work: TreeWork, hints: Readonly<Record<string, string[]>>): Placement {
+  return { work, hints, positions: new Map(), open: new Map() };
+}
+
+function positionsIn(placement: Placement, hint: readonly string[]): HintPositions {
+  const known = placement.positions.get(hint);
+  if (known) return known;
+  const positions = new Map<string, number[]>();
+  for (const [index, entry] of hint.entries()) {
+    const earlier = positions.get(entry);
+    if (earlier) earlier.push(index);
+    else positions.set(entry, [index]);
+  }
+  placement.positions.set(hint, positions);
+  return positions;
 }
 
 /** The hint list for an entry: the one for its container, else any that names it. */
 function hintFor(
-  hints: Readonly<Record<string, string[]>>,
+  placement: Placement,
   container: string,
   entry: string,
-): string[] | undefined {
+): readonly string[] | undefined {
+  const { hints } = placement;
   const own = has(hints, container) ? hints[container] : undefined;
-  if (own?.includes(entry)) return own;
-  return Object.values(hints).find((list) => list.includes(entry));
+  if (own && positionsIn(placement, own).has(entry)) return own;
+  return Object.values(hints).find((list) => positionsIn(placement, list).has(entry));
 }
 
-function insertEntry(work: TreeWork, container: string, entry: string, hint?: string[]): void {
-  const list = listOf(work, container).filter((listed) => listed !== entry);
-  work.order[container] = placeByHint(list, entry, hint);
+/** The index in a sorted list of the first number past `after`. */
+function firstPast(sorted: readonly number[], after: number): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (sorted[middle]! > after) high = middle;
+    else low = middle + 1;
+  }
+  return low;
 }
 
-function removeEntry(work: TreeWork, container: string, entry: string): void {
-  if (has(work.order, container))
-    work.order[container] = work.order[container]!.filter((listed) => listed !== entry);
+function openList(placement: Placement, container: string): OpenList {
+  const known = placement.open.get(container);
+  if (known) return known;
+  const entries = [...listOf(placement.work, container)];
+  const opened: OpenList = { entries, members: new Set(entries), held: new Map() };
+  placement.work.order[container] = entries;
+  placement.open.set(container, opened);
+  return opened;
+}
+
+function heldPositions(list: OpenList, hint: readonly string[]): readonly number[] {
+  const known = list.held.get(hint);
+  if (known) return known;
+  const held: number[] = [];
+  for (const [index, entry] of hint.entries()) if (list.members.has(entry)) held.push(index);
+  list.held.set(hint, held);
+  return held;
+}
+
+/**
+ * Puts an entry in a list by its hint: just before the first entry that follows it in the hint
+ * and is already in the list, else at the end. Entries already in the list keep their places.
+ */
+function insertEntry(placement: Placement, container: string, entry: string): void {
+  const list = openList(placement, container);
+  takeOut(placement, list, entry);
+  const hint = hintFor(placement, container, entry);
+  const successor = hint && successorIn(placement, list, hint, entry);
+  if (successor === undefined) list.entries.push(entry);
+  else list.entries.splice(list.entries.indexOf(successor), 0, entry);
+  list.members.add(entry);
+  for (const [used, held] of list.held)
+    for (const position of positionsIn(placement, used).get(entry) ?? [])
+      held.splice(firstPast(held, position), 0, position);
+}
+
+function successorIn(
+  placement: Placement,
+  list: OpenList,
+  hint: readonly string[],
+  entry: string,
+): string | undefined {
+  const at = positionsIn(placement, hint).get(entry)![0]!;
+  const held = heldPositions(list, hint);
+  const next = held[firstPast(held, at)];
+  return next === undefined ? undefined : hint[next];
+}
+
+function takeOut(placement: Placement, list: OpenList, entry: string): void {
+  if (!list.members.delete(entry)) return;
+  for (let index = list.entries.indexOf(entry); index >= 0; index = list.entries.indexOf(entry))
+    list.entries.splice(index, 1);
+  for (const [used, held] of list.held)
+    for (const position of positionsIn(placement, used).get(entry) ?? [])
+      held.splice(held.indexOf(position), 1);
+}
+
+function removeEntry(placement: Placement, container: string, entry: string): void {
+  if (has(placement.work.order, container))
+    takeOut(placement, openList(placement, container), entry);
 }
 
 /** Ids in an order where each folder comes after its parent when both are in the batch. */
@@ -452,17 +539,13 @@ function parentsFirst(records: TreeFolders): string[] {
 }
 
 /** Makes a folder live under its planned parent (or where that parent went), by the hint. */
-function placeNewFolder(
-  work: TreeWork,
-  folder: SidebarTreeFolder,
-  hints: Readonly<Record<string, string[]>>,
-): boolean {
+function placeNewFolder(placement: Placement, folder: SidebarTreeFolder): boolean {
+  const { work } = placement;
   const parentId = landing(work, folder.parentId);
   const container = containerKey(parentId);
   if (!hasRoom(work, container, 1)) return false;
-  const entry = sidebarFolderEntry(folder.id);
   work.folders[folder.id] = { ...folder, parentId };
-  insertEntry(work, container, entry, hintFor(hints, container, entry));
+  insertEntry(placement, container, sidebarFolderEntry(folder.id));
   return true;
 }
 
@@ -477,23 +560,22 @@ function applyCreates(
   hints: Readonly<Record<string, string[]>>,
 ): void {
   const refused = new Set<string>();
+  const placement = startPlacement(work, hints);
   for (const id of parentsFirst(records))
-    if (!isTaken(work, id)) placeInBatch({ work, folder: records[id]!, hints, refused });
+    if (!isTaken(work, id)) placeInBatch(placement, records[id]!, refused);
 }
 
 /**
  * Places one folder of a batch. A folder whose planned parent in the same batch was not placed
  * for lack of room is not placed either, rather than land at the top.
  */
-function placeInBatch(input: {
-  work: TreeWork;
-  folder: SidebarTreeFolder;
-  hints: Readonly<Record<string, string[]>>;
-  refused: Set<string>;
-}): boolean {
-  const { work, folder, hints, refused } = input;
+function placeInBatch(
+  placement: Placement,
+  folder: SidebarTreeFolder,
+  refused: Set<string>,
+): boolean {
   const parentRefused = folder.parentId !== null && refused.has(folder.parentId);
-  if (parentRefused || !placeNewFolder(work, folder, hints)) {
+  if (parentRefused || !placeNewFolder(placement, folder)) {
     refused.add(folder.id);
     return false;
   }
@@ -525,11 +607,12 @@ function applyRestores(
   for (const [id, record] of Object.entries(patch.treeFolders ?? {}))
     if (record !== null && named.has(id)) records[id] = record;
   const refused = new Set<string>();
+  const placement = startPlacement(work, hints);
   for (const id of parentsFirst(records)) {
     if (has(work.folders, id) || !has(work.forward, id)) continue;
     const forward = work.forward[id]!;
     delete work.forward[id];
-    if (!placeInBatch({ work, folder: records[id]!, hints, refused })) {
+    if (!placeInBatch(placement, records[id]!, refused)) {
       work.forward[id] = forward;
       continue;
     }
@@ -610,12 +693,8 @@ function applyRemovals(work: TreeWork, patch: SidebarStatePatch): void {
  * Rule 4, move: refused when the folder or its new parent is not live, or when the move would
  * make a loop. Never repaired into something else.
  */
-function moveFolder(
-  work: TreeWork,
-  id: string,
-  parentId: string | null,
-  hints: Readonly<Record<string, string[]>>,
-): void {
+function moveFolder(placement: Placement, id: string, parentId: string | null): void {
+  const { work } = placement;
   const folder = has(work.folders, id) ? work.folders[id] : undefined;
   if (!folder || folder.parentId === parentId) return;
   const parentMissing = parentId !== null && !has(work.folders, parentId);
@@ -623,9 +702,9 @@ function moveFolder(
   const container = containerKey(parentId);
   if (!hasRoom(work, container, 1)) return;
   const entry = sidebarFolderEntry(id);
-  removeEntry(work, containerKey(folder.parentId), entry);
+  removeEntry(placement, containerKey(folder.parentId), entry);
   work.folders[id] = { ...folder, parentId };
-  insertEntry(work, container, entry, hintFor(hints, container, entry));
+  insertEntry(placement, container, entry);
 }
 
 /**
@@ -638,9 +717,10 @@ function applyMoves(
   edits: Record<string, SidebarTreeFolderEdit>,
   hints: Readonly<Record<string, string[]>>,
 ): void {
+  const placement = startPlacement(work, hints);
   for (const id of Object.keys(edits).sort()) {
     const parentId = edits[id]!.parentId;
-    if (parentId !== undefined) moveFolder(work, id, parentId, hints);
+    if (parentId !== undefined) moveFolder(placement, id, parentId);
   }
 }
 
@@ -656,13 +736,12 @@ function applyOneSetup(
   setup: SidebarTreeSetup,
   hints: Readonly<Record<string, string[]>>,
 ): void {
-  const planned = { ...hints, ...setup.treeOrder };
+  const placement = startPlacement(work, { ...hints, ...setup.treeOrder });
   const created: string[] = [];
   const refused = new Set<string>();
   for (const id of parentsFirst(setup.treeFolders)) {
     const folder = setup.treeFolders[id]!;
-    if (!isTaken(work, id) && placeInBatch({ work, folder, hints: planned, refused }))
-      created.push(id);
+    if (!isTaken(work, id) && placeInBatch(placement, folder, refused)) created.push(id);
   }
   for (const id of created) {
     if (has(setup.treePinned, id)) work.pinned[id] = setup.treePinned![id]!;
