@@ -121,6 +121,7 @@ function FolderSidebarRows({
         serverId: thread.serverId,
         row: thread.row,
         indentLevel: item.depth + levelOffset,
+        nested: item.depth + levelOffset > 0,
         placeKey,
         placeName,
         onBeforeNavigate,

@@ -4,29 +4,33 @@ import { createRoot, type Root } from "react-dom/client";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
+import { i18n } from "@/i18n/i18next";
 import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { THREAD_PINNED_AT_LABEL } from "@/hooks/use-sidebar-thread-pins";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import type { SidebarViewMode } from "@/folders-view/directories/view-mode";
 import { FolderSidebarSwitch } from "./folder-sidebar-mount";
 
 const SERVER = "host";
+const { route } = vi.hoisted(() => ({ route: { params: {} as Record<string, string> } }));
 
 vi.mock("expo-router", () => {
   const router = { push: () => undefined, replace: () => undefined, back: () => undefined };
-  const params = {};
   return {
     router,
     useRouter: () => router,
     usePathname: () => "/",
-    useLocalSearchParams: () => params,
-    useGlobalSearchParams: () => params,
+    useLocalSearchParams: () => route.params,
+    useGlobalSearchParams: () => route.params,
   };
 });
 vi.mock("@/runtime/host-runtime", () => {
@@ -166,19 +170,21 @@ function mountSidebar(
   client.setQueryData(APP_SETTINGS_QUERY_KEY, { ...DEFAULT_CLIENT_SETTINGS, ...settings });
   return mount(
     <QueryClientProvider client={client}>
-      <PortalProvider>
-        <ToastProvider>
-          <FolderSidebarSwitch
-            structure="folders"
-            groupMode="project"
-            workspaceEntries={workspaceEntries}
-            projects={[]}
-            listTopComponent={null}
-          >
-            {null}
-          </FolderSidebarSwitch>
-        </ToastProvider>
-      </PortalProvider>
+      <I18nextProvider i18n={i18n}>
+        <PortalProvider>
+          <ToastProvider>
+            <FolderSidebarSwitch
+              structure="folders"
+              groupMode="project"
+              workspaceEntries={workspaceEntries}
+              projects={[]}
+              listTopComponent={null}
+            >
+              {null}
+            </FolderSidebarSwitch>
+          </ToastProvider>
+        </PortalProvider>
+      </I18nextProvider>
     </QueryClientProvider>,
   );
 }
@@ -200,7 +206,10 @@ async function setClock(mode: "created" | "recent"): Promise<void> {
 }
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
-beforeEach(() => vi.stubGlobal("React", React));
+beforeEach(async () => {
+  vi.stubGlobal("React", React);
+  await i18n.changeLanguage("en");
+});
 
 afterEach(async () => {
   for (const { root, container } of mounted.splice(0)) {
@@ -208,6 +217,8 @@ afterEach(async () => {
     container.remove();
   }
   await setClock("created");
+  route.params = {};
+  useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
   useSessionStore.getState().clearSession(SERVER);
   useSidebarFolderStore.setState(storedFolders, true);
   vi.unstubAllGlobals();
@@ -237,4 +248,57 @@ it("keeps the most urgent thread first until the setting asks for newest first",
 it("sorts By directory's threads by the same setting", () => {
   const container = mountSidebar(orderedThreads, { threadOrder: "newest" }, "directory");
   expect(drawnThreads(container)).toEqual(["placed", "newest", "busy", "asking", "pinned"]);
+});
+
+/** Puts a thread of the Space on screen, as opening it does. */
+function openThread(agentId: string): void {
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  const workspaceKey = buildWorkspaceTabPersistenceKey({
+    serverId: SERVER,
+    workspaceId: space.id,
+  })!;
+  useWorkspaceLayoutStore.setState({
+    pendingOpenByWorkspace: {
+      [workspaceKey]: { workspaceKey, target: { kind: "agent", agentId }, intent: "reveal" },
+    },
+  });
+}
+
+function find(container: HTMLDivElement, testId: string): HTMLElement | null {
+  return container.querySelector(`[data-testid="${testId}"]`);
+}
+
+const asking = thread("asking", 2, 10, { status: "error" });
+const loose = thread("loose", 3, 3, { labels: { [THREAD_FOLDER_ID_LABEL]: "" } });
+
+it.each<SidebarViewMode>(["folders", "directory"])(
+  "draws threads as marks on a tree line and lights the open one: %s",
+  (viewMode) => {
+    openThread("newest");
+    const container = mountSidebar(
+      [asking, thread("newest", 8, 9)],
+      { sidebarRows: "mark" },
+      viewMode,
+    );
+    const line = find(container, "sidebar-workspace-thread-asking")!;
+    expect(line.textContent).not.toContain("Failed");
+    expect(line.getAttribute("aria-label")).toContain("Failed");
+    expect(find(container, "sidebar-guide-asking")).not.toBeNull();
+    expect(find(container, "sidebar-selected-guide-newest")).not.toBeNull();
+  },
+);
+
+it("draws no tree line for a thread at the top level", () => {
+  const container = mountSidebar([asking, loose], { sidebarRows: "mark" });
+  expect(find(container, "sidebar-workspace-thread-loose")).not.toBeNull();
+  expect(find(container, "sidebar-guide-loose")).toBeNull();
+  expect(find(container, "sidebar-guide-asking")).not.toBeNull();
+});
+
+it("keeps the state word and draws no tree line until the setting asks for marks", () => {
+  openThread("asking");
+  const container = mountSidebar([asking], {});
+  const line = find(container, "sidebar-workspace-thread-asking")!;
+  expect(line.textContent).toContain("Failed");
+  expect(container.querySelector('[data-testid*="-guide-"]')).toBeNull();
 });

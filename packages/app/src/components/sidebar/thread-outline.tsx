@@ -287,6 +287,7 @@ function HelperLine({
  * A thread line drawn as part of an outline: the tree line beside it, lit for the open thread, a
  * count that unfolds the thread's helpers, and the helpers as an outline below. The line itself is
  * the stock thread line, passed as `children`, so whatever a thread line offers it offers here.
+ * Controls that sit beside the line go in `trailing`, after the count and flush with the edge.
  */
 export function ThreadOutlineRow({
   serverId,
@@ -294,6 +295,8 @@ export function ThreadOutlineRow({
   agentId,
   indentLevel,
   open,
+  rail = true,
+  trailing,
   onBeforeNavigate,
   children,
 }: {
@@ -302,6 +305,9 @@ export function ThreadOutlineRow({
   agentId: string;
   indentLevel: number;
   open: OpenThread;
+  /** False for a thread with nothing above it to hang from: no tree line is drawn. */
+  rail?: boolean;
+  trailing?: ReactNode;
   onBeforeNavigate?: () => void;
   children: (line: { lit: boolean }) => ReactNode;
 }) {
@@ -321,8 +327,14 @@ export function ThreadOutlineRow({
   });
   return (
     <View>
-      <View style={[styles.railWrapper, sidebarIndentStyle(indentLevel)]}>
-        <ThreadRail agentId={agentId} lit={lit} />
+      <View
+        style={[
+          styles.railWrapper,
+          trailing !== undefined && styles.railWrapperFlush,
+          rail && sidebarIndentStyle(indentLevel),
+        ]}
+      >
+        {rail ? <ThreadRail agentId={agentId} lit={lit} /> : null}
         <View style={styles.lineWithPill}>
           {children({ lit })}
           {pill ? (
@@ -333,6 +345,7 @@ export function ThreadOutlineRow({
               onToggle={setExpanded}
             />
           ) : null}
+          {trailing}
         </View>
       </View>
       {pill ? (
@@ -381,6 +394,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "stretch",
     paddingRight: theme.spacing[2],
   },
+  railWrapperFlush: { paddingRight: 0 },
   railColumn: {
     position: "relative",
     width: 10,

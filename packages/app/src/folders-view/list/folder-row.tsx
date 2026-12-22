@@ -14,9 +14,11 @@ import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import { StatusHint } from "@/components/sidebar/status-key";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { StatusMark } from "@/components/status-mark";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { FolderRollup } from "@/folders-view/model/rollup";
 import type { FolderTreeFolderNode } from "@/folders-view/model/rows";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarRowFocus } from "@/sidebar-focus/context";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
@@ -114,9 +116,7 @@ export function FolderRow({
             <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={16} />
           )}
         </SidebarLeadingSlot>
-        <Text style={sidebarContainerRowStyles.title} numberOfLines={1}>
-          {node.folder.name}
-        </Text>
+        <FolderName folderId={node.folder.id} name={node.folder.name} />
         {state === null ? null : (
           <StatusHint state={state} label={agentStateWord(state, t)}>
             <StatusMark state={state} />
@@ -139,7 +139,28 @@ export function FolderRow({
   );
 }
 
+/** With thread rows as marks a long name fades at its edge, as Project and Space names do. */
+function FolderName({ folderId, name }: { folderId: string; name: string }) {
+  if (useLayoutSetting("sidebarRows") === "mark") {
+    return (
+      <FadingSingleLineText
+        containerStyle={styles.nameClip}
+        style={sidebarContainerRowStyles.title}
+        testID={`folder-sidebar-folder-name-${folderId}`}
+      >
+        {name}
+      </FadingSingleLineText>
+    );
+  }
+  return (
+    <Text style={sidebarContainerRowStyles.title} numberOfLines={1}>
+      {name}
+    </Text>
+  );
+}
+
 const styles = StyleSheet.create({
+  nameClip: { flexShrink: 1, minWidth: 0 },
   row: { flexDirection: "row", alignItems: "center" },
   main: { flex: 1, minWidth: 0 },
   leadingHoverGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
