@@ -120,3 +120,83 @@ export function newModelIds(
         !available.some((other) => isSuccessor(id, other)),
   );
 }
+
+function baseReleaseModelId(id: string): string {
+  return id.replace(/\[\d+m\]$/i, "").toLowerCase();
+}
+
+/**
+ * Returns the model IDs to mark acknowledged after applying an upgrade: the applied model plus any
+ * context-window sibling (such as `claude-opus-5-6[1m]`) sharing the same base release ID.
+ * Unrelated new models remain unacknowledged so they stay visible until reviewed.
+ */
+export function acknowledgedReleaseModelIds(
+  appliedModelId: string,
+  additions: readonly { id: string }[],
+): string[] {
+  const base = baseReleaseModelId(appliedModelId);
+  const ids = new Set<string>([appliedModelId]);
+  for (const item of additions) {
+    if (baseReleaseModelId(item.id) === base) ids.add(item.id);
+  }
+  return [...ids];
+}
+
+/** Pre-select saved profiles whose effective model is an older version in the target family. */
+export function defaultSelectedProfileIds(
+  group: ProviderPreferences,
+  targetModelId: string,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const profile of group.workflows) {
+    const current = profile.model ?? group.defaults.model;
+    if (current && current !== targetModelId && isSuccessor(current, targetModelId)) {
+      ids.add(profile.id);
+    }
+  }
+  return ids;
+}
+
+const PROVIDER_RELEASE_PAGES: Record<string, { label: string; url: string }> = {
+  claude: {
+    label: "Claude release notes",
+    url: "https://platform.claude.com/docs/en/release-notes/overview",
+  },
+  codex: {
+    label: "OpenAI models",
+    url: "https://developers.openai.com/api/docs/models",
+  },
+  copilot: {
+    label: "Copilot models",
+    url: "https://docs.github.com/en/copilot/reference/ai-models/supported-models",
+  },
+  antigravity: {
+    label: "Gemini models",
+    url: "https://ai.google.dev/gemini-api/docs/models",
+  },
+  grok: {
+    label: "Grok models",
+    url: "https://docs.x.ai/docs/models",
+  },
+};
+
+function safeHttpsUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Official release notes or models documentation link for a provider/model, when known. */
+export function modelReleaseNotesUrl(
+  provider: string,
+  model?: AgentModelDefinition,
+): { label: string; url: string } | null {
+  const metadataUrl =
+    safeHttpsUrl(model?.metadata?.releaseNotesUrl) ?? safeHttpsUrl(model?.metadata?.docsUrl);
+  if (metadataUrl) return { label: "Release notes", url: metadataUrl };
+  return PROVIDER_RELEASE_PAGES[provider.toLowerCase()] ?? null;
+}

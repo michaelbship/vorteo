@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { attachDraggableMarker } from "./lab-page-status.web";
+import { attachDraggableMarker, LabPageStatus } from "./lab-page-status.web";
 
 const STORAGE_KEY = "vorteo.live-dev-marker.position";
 
@@ -167,5 +169,71 @@ describe("attachDraggableMarker", () => {
     const legacyAfter = marker.getBoundingClientRect();
     expect(Math.round(window.innerWidth - legacyAfter.right)).toBe(Math.round(legacyRightInset));
     expect(Math.round(window.innerHeight - legacyAfter.bottom)).toBe(Math.round(legacyBottomInset));
+  });
+});
+
+describe("LabPageStatus fallback warnings", () => {
+  it("intercepts unlock links on a coordinator-injected locked fallback marker", async () => {
+    const details = document.createElement("details");
+    details.id = "vorteo-live-dev-marker";
+    details.dataset.state = "locked";
+    const summary = document.createElement("summary");
+    summary.textContent = "Locked";
+    const link = document.createElement("a");
+    link.href = "/settings/general";
+    link.dataset.liveDevUnlock = "true";
+    link.textContent = "Unlock for Live dev";
+    details.append(summary, link);
+    document.body.appendChild(details);
+    marker = details;
+
+    const onUnlock = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<LabPageStatus ready={false} locked onUnlock={onUnlock} />);
+      });
+      details.open = true;
+      link.click();
+      expect(onUnlock).toHaveBeenCalledTimes(1);
+      expect(details.open).toBe(false);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("renders a clear fallback warning with recovery instructions when no coordinator marker is present", async () => {
+    const onUnlock = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <LabPageStatus
+            ready={false}
+            locked
+            httpsOrigin="https://lab.example.com"
+            onUnlock={onUnlock}
+          />,
+        );
+      });
+      const fallback = document.querySelector<HTMLDetailsElement>(
+        '[data-vorteo-lab-status="client"]',
+      );
+      expect(fallback).not.toBeNull();
+      expect(fallback!.textContent).toContain("Non-dev fallback:");
+      expect(fallback!.textContent).toContain("How to get Live dev back:");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
   });
 });

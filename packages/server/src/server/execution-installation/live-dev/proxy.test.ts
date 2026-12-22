@@ -9,7 +9,8 @@ import pino from "pino";
 import { afterEach, expect, test } from "vitest";
 import type { ExecutionInstallation } from "@getpaseo/protocol/execution-installation";
 import { INJECTED_BODY_HTML } from "../../web-ui.js";
-import { createLiveDevMiddleware } from "./proxy.js";
+import { createLiveDevMiddleware, OWNER_KNOWN_COOKIE } from "./proxy.js";
+import { liveDevIndicatorHtml } from "./indicator.js";
 import { changeLiveDevMode, readLiveDevMode, LiveDevStateError } from "./state.js";
 import { resolveTarget } from "./service.js";
 import type { InstallationConfig } from "../config.js";
@@ -113,6 +114,13 @@ test("only the owner gets live code, and only through allowlisted Metro paths", 
   const visitor = await app(metro, false);
   // Visitors never see the owner's Live dev indicator.
   expect((await get(visitor, "/", page)).body).toBe("static interface");
+  // Returning owners whose session cookie expired/locked still stay on static, but see the locked warning.
+  const locked = await get(visitor, "/", { ...page, cookie: `${OWNER_KNOWN_COOKIE}=1` });
+  expect(locked.body).toContain("static interface");
+  expect(locked.body).toContain('<details id="vorteo-live-dev-marker" data-state="locked">');
+  expect(locked.body).toContain("Non-dev fallback: Owner session locked");
+  expect(locked.body).toContain("How to get Live dev back:");
+  expect(locked.body).toContain('data-live-dev-unlock="true"');
   expect((await get(visitor, "/node_modules/entry.bundle?platform=web")).body).toBe(
     "static interface",
   );
@@ -413,4 +421,19 @@ test("a browser that goes away stops the live bundle stream at Metro", async () 
   });
   req.end();
   await closed;
+});
+
+test("every non-dev fallback indicator explains why it fell back and how to get Live dev back", () => {
+  for (const state of ["locked", "safe", "slow", "starting", "down", "local"] as const) {
+    const html = liveDevIndicatorHtml(
+      state,
+      state === "down" ? "Metro exited with code 1." : null,
+      state === "local" ? { httpsOrigin: "https://lab.example.com" } : undefined,
+    );
+    expect(html).toContain(`<details id="vorteo-live-dev-marker" data-state="${state}">`);
+    expect(html).toContain("Non-dev fallback:");
+    expect(html).toContain("How to get Live dev back:");
+    if (state === "down") expect(html).toContain("Metro exited with code 1.");
+    if (state === "local") expect(html).toContain('href="https://lab.example.com"');
+  }
 });

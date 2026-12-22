@@ -12,7 +12,12 @@ import { buildCliUpgradePrompt } from "@/provider-selection/cli-upgrade-prompt";
 import storage from "@/storage/app-storage";
 import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
-import { newModelIds, releaseModels, shouldSurfaceHarnessNotice } from "./model-upgrades";
+import {
+  acknowledgedReleaseModelIds,
+  newModelIds,
+  releaseModels,
+  shouldSurfaceHarnessNotice,
+} from "./model-upgrades";
 import { ModelUpgradeReview } from "./model-upgrade-review";
 
 const HOUR = 3600000;
@@ -263,31 +268,46 @@ function ReleaseNotice({
     setKnown(ids);
     void storage.setItem(key, JSON.stringify(ids)).catch(() => setKnown(known));
   }, [known, key, additions]);
+  const handleApplied = useCallback(
+    (appliedModelId: string) => {
+      const acknowledged = acknowledgedReleaseModelIds(appliedModelId, additions);
+      const ids = [...new Set([...(known ?? []), ...acknowledged])];
+      setKnown(ids);
+      void storage.setItem(key, JSON.stringify(ids)).catch(() => setKnown(known));
+    },
+    [known, key, additions],
+  );
   if (!additions.length && !review) return null;
   return (
     <View style={styles.notice}>
-      <View>
-        <Text style={settingsStyles.rowTitle} numberOfLines={2}>
-          {additions[0]?.label}
-          {additions.length > 1 ? " +" + (additions.length - 1) : ""}
-        </Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1}>
-          Available on {label}
-        </Text>
-      </View>
-      <View style={styles.actions}>
-        <Button size="sm" variant="outline" onPress={openReview}>
-          Review
-        </Button>
-        <Button size="sm" variant="ghost" onPress={dismiss}>
-          Dismiss
-        </Button>
-      </View>
+      {additions.length ? (
+        <>
+          <View>
+            <Text style={settingsStyles.rowTitle} numberOfLines={2}>
+              {additions[0]?.label}
+              {additions.length > 1 ? " +" + (additions.length - 1) : ""}
+            </Text>
+            <Text style={settingsStyles.rowHint} numberOfLines={1}>
+              Available on {label}
+            </Text>
+          </View>
+          <View style={styles.actions}>
+            <Button size="sm" variant="outline" onPress={openReview}>
+              Review
+            </Button>
+            <Button size="sm" variant="ghost" onPress={dismiss}>
+              Dismiss
+            </Button>
+          </View>
+        </>
+      ) : null}
       {review ? (
         <ModelUpgradeReview
           serverId={serverId}
           provider={provider}
           initialModel={additions[0]?.id}
+          onApplied={handleApplied}
+          remainingNoticeCount={additions.length}
           onClose={closeReview}
         />
       ) : null}

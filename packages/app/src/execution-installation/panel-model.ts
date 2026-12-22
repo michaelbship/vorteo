@@ -66,6 +66,8 @@ interface InstallationPanelState {
   maintenanceDelegationError: string | null;
   liveDev: LiveDevStatus | null;
   liveDevError: string | null;
+  /** Live dev delivery mode reported while locked so Lab tabs can warn about static fallback. */
+  liveDevFallbackMode: "live" | "reliable" | null;
   /** Null hides the Custom domain card: locked, or a coordinator without the route. */
   customDomain: CustomDomainStatus | null;
   customDomainError: string | null;
@@ -129,6 +131,7 @@ export class InstallationPanelModel {
     maintenanceDelegationError: null,
     liveDev: null,
     liveDevError: null,
+    liveDevFallbackMode: null,
     customDomain: null,
     customDomainError: null,
     maintenanceStatus: null,
@@ -196,6 +199,7 @@ export class InstallationPanelModel {
           | "maintenanceDelegation"
           | "changeMaintenanceDelegation"
           | "liveDev"
+          | "liveDevFallbackMode"
           | "bootStatus"
           | "changeLiveDev"
           | "customDomain"
@@ -267,6 +271,7 @@ export class InstallationPanelModel {
         unlocked: restored,
         passwordFile: this.client.passwordFile,
         sessionsSupported: this.client.sessionsSupported,
+        liveDevFallbackMode: this.client.liveDevFallbackMode ?? this.state.liveDevFallbackMode,
         ...(restored ? { visible: Boolean(this.options.openRequested) } : {}),
       });
       if (this.shouldRunBootOnlyRefresh()) {
@@ -314,6 +319,7 @@ export class InstallationPanelModel {
         maintenanceDelegationError: null,
         liveDev: null,
         liveDevError: null,
+        liveDevFallbackMode: this.state.liveDev?.mode ?? this.state.liveDevFallbackMode,
         customDomain: null,
         customDomainError: null,
         maintenanceStatus: null,
@@ -501,7 +507,11 @@ export class InstallationPanelModel {
       // Preserve the last known Lab status on read failure (matching loadLiveDev semantics).
       this.publish({ liveDevError: bootStatus.liveDevError });
     } else if (bootStatus.liveDev !== undefined) {
-      this.publish({ liveDev: bootStatus.liveDev, liveDevError: null });
+      this.publish({
+        liveDev: bootStatus.liveDev,
+        liveDevError: null,
+        ...(bootStatus.liveDev ? { liveDevFallbackMode: bootStatus.liveDev.mode } : {}),
+      });
     }
   }
 
@@ -1346,6 +1356,7 @@ export class InstallationPanelModel {
         maintenanceDelegationError: null,
         liveDev: null,
         liveDevError: null,
+        liveDevFallbackMode: this.state.liveDev?.mode ?? this.state.liveDevFallbackMode,
         customDomain: null,
         customDomainError: null,
         maintenanceStatus: null,

@@ -2,24 +2,45 @@ import { expect, test } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { OwnerSessions, OWNER_SESSION_MAX_AGE } from "./owner-sessions.js";
+import {
+  OwnerSessions,
+  OWNER_SESSION_MAX_AGE,
+  OWNER_SESSION_RENEW_INTERVAL_MS,
+} from "./owner-sessions.js";
 
-test("sessions survive service reload, expire absolutely, and revoke durably", () => {
+test("sessions survive service reload, renew on sliding activity, expire when unused, and revoke durably", () => {
   const root = mkdtempSync(path.join(tmpdir(), "owner-sessions-"));
   try {
     const file = path.join(root, "sessions.json");
     let now = 1000;
     const sessions = new OwnerSessions(file, () => now);
+    expect(OWNER_SESSION_MAX_AGE).toBe(400 * 24 * 60 * 60);
     const token = sessions.create();
     expect(readFileSync(file, "utf8")).not.toContain(token);
     const reloaded = new OwnerSessions(file, () => now);
     expect(reloaded.expiresAt(token)).toBeTruthy();
     expect(reloaded.expiresAt("forged-token")).toBeNull();
+    // Renewal within the throttle window does not rewrite disk.
+    now += OWNER_SESSION_RENEW_INTERVAL_MS - 1;
+    expect(reloaded.renew(token)).toEqual({
+      expiresAt: new Date(1000 + OWNER_SESSION_MAX_AGE * 1000).toISOString(),
+      renewed: false,
+    });
+    // Renewal once past the throttle window slides expiry forward by another 400 days.
+    now += 1;
+    const extended = reloaded.renew(token);
+    expect(extended).toEqual({
+      expiresAt: new Date(now + OWNER_SESSION_MAX_AGE * 1000).toISOString(),
+      renewed: true,
+    });
+    expect(new OwnerSessions(file, () => now).expiresAt(token)).toBe(extended?.expiresAt);
     reloaded.revoke(token);
     expect(sessions.expiresAt(token)).toBeNull();
+    expect(sessions.renew(token)).toBeNull();
     const another = sessions.create();
     now += OWNER_SESSION_MAX_AGE * 1000;
     expect(reloaded.expiresAt(another)).toBeNull();
+    expect(reloaded.renew(another)).toBeNull();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

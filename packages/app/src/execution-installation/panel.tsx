@@ -14,7 +14,7 @@ import {
   SYSTEM_HEALTH_TARGET,
 } from "@/screens/settings/settings-jump";
 import { usePanelOwnerAccess } from "./panel-owner-access";
-import { OwnerLockBadge } from "@/components/settings/owner-lock";
+import { OwnerLockBadge, OwnerUnlockDialog } from "@/components/settings/owner-lock";
 import type { CustomDomainStatus } from "@getpaseo/protocol/custom-domain";
 import type { LiveDevStatus } from "@getpaseo/protocol/live-dev";
 import { useToast } from "@/contexts/toast-api-context";
@@ -369,6 +369,9 @@ export function InstallationSessionHost() {
 
 function InstallationSession({ model }: { model: InstallationPanelModel }) {
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
+  const [labUnlockOpen, setLabUnlockOpen] = useState(false);
+  const openLabUnlock = useCallback(() => setLabUnlockOpen(true), []);
+  const closeLabUnlock = useCallback(() => setLabUnlockOpen(false), []);
   const router = useRouter();
   const pathname = usePathname();
   const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
@@ -403,8 +406,24 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
     model.close();
     if (!inSettings) router.replace(state.unlocked ? "/settings/general" : "/welcome");
   }, [inSettings, model, router, state.busy, state.initialized, state.visible, state.unlocked]);
-  return state.unlocked && state.liveDev?.mode === "live" && !isDemoSession() ? (
-    <LabPageStatus ready={state.liveDev.server.state === "ready"} />
+  const isLab = state.liveDev?.mode === "live" || state.liveDevFallbackMode === "live";
+  const showLabStatus =
+    !isDemoSession() && isLab && (state.unlocked || (state.initialized && !state.visible));
+  const installation = readExecutionInstallation();
+  const httpsOrigin =
+    installation?.origin.startsWith("https://") === true ? installation.origin : null;
+  return showLabStatus ? (
+    <>
+      <LabPageStatus
+        ready={state.liveDev?.server.state === "ready"}
+        locked={!state.unlocked}
+        serverState={state.liveDev?.server.state ?? null}
+        serverDetail={state.liveDev?.server.detail ?? null}
+        httpsOrigin={httpsOrigin}
+        onUnlock={openLabUnlock}
+      />
+      <OwnerUnlockDialog visible={labUnlockOpen} onClose={closeLabUnlock} />
+    </>
   ) : null;
 }
 
