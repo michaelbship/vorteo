@@ -395,6 +395,24 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
       [(it) => it.urgent.add("x"), "id-2 x a b c deck kitchen"],
     ],
   },
+  {
+    name: "a folder made while a placed thread's computer is asleep does not stand below it",
+    steps: [
+      [(it) => it.drag("c", "b"), "a c b kitchen deck"],
+      [(it) => it.remove("c"), "a b kitchen deck"],
+      [(it) => it.actions.newFolder({ parentId: JOBS, name: "New" }), "id-1 a b kitchen deck"],
+      [(it) => it.add("c", 10), "id-1 a c b kitchen deck"],
+    ],
+  },
+  {
+    name: "a placed thread too few are left for is back in its spot after a folder was made",
+    steps: [
+      [(it) => (it.add("d", 5), it.drag("a", "kitchen")), "b c d a kitchen deck"],
+      [(it) => it.remove("c"), "b d a kitchen deck"],
+      [(it) => it.actions.newFolder({ parentId: JOBS, name: "New" }), "id-1 b d a kitchen deck"],
+      [(it) => it.add("c", 10), "id-1 b c d a kitchen deck"],
+    ],
+  },
 ];
 
 describe("a thread you drag keeps the spot you put it in", () => {
@@ -476,6 +494,15 @@ describe("a thread you drag keeps the spot you put it in", () => {
     older.sortBy("stock");
     older.urgent.add("b");
     expect(older.drawn()).toBe("c a b kitchen deck");
+  });
+
+  test("a folder an older app makes stands above a placed thread it was made above", async () => {
+    const it = sidebar();
+    await it.drag("c", "b");
+    const made = { id: "n", name: "New", parentId: JOBS, createdAt: "2026-12-22T00:00:00.000Z" };
+    const order = ["folder:n", ...["a", "c", "b", "kitchen", "deck"].map(entryOf)];
+    it.apply({ editId: "older", treeFolders: { n: made }, treeOrder: { "folder:jobs": order } });
+    expect(it.drawn()).toBe("n a c b kitchen deck");
   });
 
   test("a full list is arranged and drawn without scanning it for each thread", async () => {

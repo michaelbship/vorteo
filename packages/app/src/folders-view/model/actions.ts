@@ -540,6 +540,7 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       spotsAfterFolderEdit({
         container: treeContainerKey(parentId),
         folderId,
+        before: ports.entries(parentId).filter((entry) => !pinned.has(entry)),
         entries: entries.filter((entry) => !pinned.has(entry)),
         spots: treeSpots,
       }),

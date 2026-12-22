@@ -71,9 +71,10 @@ function aroundSpots(placed: readonly Placed[], loose: readonly string[]): strin
 
 /**
  * One container's unpinned entries with its threads sorted around their spots. The saved order
- * says only where the folders stand, and how many threads sort in each run. A thread it does not
- * mention joins the first run whose threads sort, or the top. When the folder a placed thread
- * stood below is gone, as after an edit that knows no spots, its saved place counts instead.
+ * says where the folders stand, which run a placed thread is in, and how many threads sort in each
+ * run. A thread it does not mention joins the first run whose threads sort, or the top. When a
+ * placed thread stands below another folder than its spot names, an edit that did not know the
+ * spot came between, and its saved place counts instead.
  */
 export function sortAroundSpots(input: {
   container: string;
@@ -86,7 +87,6 @@ export function sortAroundSpots(input: {
   const { container, threads, spots } = input;
   const saved = runsOf(input.arranged);
   const runs = saved.map((run) => ({ below: run.below, placed: [] as Placed[], room: 0 }));
-  const runBelow = new Map(runs.map((run) => [run.below, run]));
   const settled = new Set<string>();
   for (const [index, run] of runs.entries()) {
     for (const [position, entry] of saved[index]!.threads.entries()) {
@@ -95,8 +95,7 @@ export function sortAroundSpots(input: {
         run.room += 1;
         continue;
       }
-      const own = runBelow.get(spot.below);
-      (own ?? run).placed.push({ entry, at: own ? spot.at : position });
+      run.placed.push({ entry, at: spot.below === run.below ? spot.at : position });
       settled.add(entry);
     }
   }
@@ -165,23 +164,32 @@ export function spotsAfterDrop(input: {
 
 /**
  * The spots to save after a folder came into a container, moved in it or left it: a thread whose
- * run changed with that keeps the place it is drawn at now, counted in its new run.
+ * run changed with that keeps the place it is drawn at now, counted in its new run. One that a
+ * short list drew above its number stays as many places short of it.
  */
 export function spotsAfterFolderEdit(input: {
   container: string;
   /** The folder made, moved or taken away. */
   folderId: string;
-  /** The container's unpinned entries as they are drawn after the edit. */
+  /** The container's unpinned entries as they are drawn before the edit, and after it. */
+  before: readonly string[];
   entries: readonly string[];
   spots: Spots;
 }): Record<string, ThreadSpot> {
   const { container, folderId, spots } = input;
+  const short = new Map<string, number>();
+  for (const { below, threads } of runsOf(input.before)) {
+    for (const [at, entry] of threads.entries()) {
+      const spot = spotOf(spots, container, entry);
+      if (spot?.below === below) short.set(entry, Math.max(0, spot.at - at));
+    }
+  }
   const changed: Record<string, ThreadSpot> = {};
   for (const { below, threads } of runsOf(input.entries)) {
     for (const [at, entry] of threads.entries()) {
       const spot = spotOf(spots, container, entry);
       if (spot && (spot.below !== below || below === folderId))
-        changed[entry] = { container, below, at };
+        changed[entry] = { container, below, at: at + (short.get(entry) ?? 0) };
     }
   }
   return changed;
