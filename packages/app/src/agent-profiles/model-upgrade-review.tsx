@@ -1,12 +1,20 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Platform, Text, View } from "react-native";
-import { CheckSquare, Info, Square, SquareMinus } from "lucide-react-native";
-import { StyleSheet } from "react-native-unistyles";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CheckSquare,
+  Info,
+  Square,
+  SquareMinus,
+} from "lucide-react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { ExternalLink } from "@/components/ui/external-link";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { SelectField } from "@/components/ui/select-field";
@@ -21,7 +29,14 @@ import {
   useSharedProviderProfiles,
   sharedProviderGroup,
 } from "./settings/use-shared-provider-profiles";
-import { isSuccessor, releaseModels, recommendedReasoning, upgradeGroup } from "./model-upgrades";
+import {
+  defaultSelectedProfileIds,
+  isSuccessor,
+  modelReleaseNotesUrl,
+  releaseModels,
+  recommendedReasoning,
+  upgradeGroup,
+} from "./model-upgrades";
 import {
   scanWorkspaces,
   applyWorkspaceChanges,
@@ -32,6 +47,8 @@ interface Props {
   serverId: string;
   provider: string;
   initialModel?: string;
+  onApplied?: (appliedModelId: string) => void;
+  remainingNoticeCount?: number;
   onClose: () => void;
 }
 
@@ -41,6 +58,21 @@ interface ReviewScope {
   plans: WorkspaceChange[];
   message: string;
 }
+
+interface UpgradeResult {
+  modelLabel: string;
+  targetSummary: string;
+  updatedProfileNames: string[];
+  workspaceResults: { id: number; line: string; warning: boolean }[];
+  hasWarnings: boolean;
+}
+
+const SuccessIcon = withUnistyles(CheckCircle2, (theme) => ({
+  color: theme.colors.statusSuccess,
+}));
+const WarningIcon = withUnistyles(AlertTriangle, (theme) => ({
+  color: theme.colors.statusWarning,
+}));
 
 const loadingHeader = { title: "Model upgrades" };
 function selectionLabel(count: number, label: string) {
@@ -56,6 +88,15 @@ function profileStatus(
     return "Reasoning change · " + level + " → " + reasoning;
   if (current === id) return "Already on this model";
   return isSuccessor(current, id) ? "Same family upgrade" : "Different model";
+}
+function isWorkspaceWarning(line: string): boolean {
+  return (
+    line.includes("Skipped") ||
+    line.includes("disconnected") ||
+    line.includes("unavailable") ||
+    line.includes("Check ") ||
+    line.includes("failed")
+  );
 }
 type Selection = React.Dispatch<React.SetStateAction<Set<string>>>;
 
@@ -184,6 +225,196 @@ function Checklist({
   );
 }
 
+function completionNoticeLine(fromNotice: boolean, remainingNoticeCount?: number): string | null {
+  if (!fromNotice) return null;
+  if (remainingNoticeCount) {
+    return `${selectionLabel(remainingNoticeCount, "other new model")} still available to review.`;
+  }
+  return "Release notice cleared — you're all set.";
+}
+
+function UpgradeCompletion({
+  results,
+  fromNotice,
+  remainingNoticeCount,
+}: {
+  results: UpgradeResult;
+  fromNotice: boolean;
+  remainingNoticeCount?: number;
+}) {
+  const headline = results.hasWarnings
+    ? `Upgraded to ${results.modelLabel} with warnings`
+    : `Upgraded to ${results.modelLabel}`;
+  const noticeLine = completionNoticeLine(fromNotice, remainingNoticeCount);
+
+  return (
+    <View style={styles.completion} testID="model-upgrade-completion">
+      <View style={styles.completionHeader}>
+        {results.hasWarnings ? <WarningIcon size={22} /> : <SuccessIcon size={22} />}
+        <View style={styles.completionHeadingText}>
+          <Text style={styles.completionTitle}>{headline}</Text>
+          <Text style={settingsStyles.rowHint}>{results.targetSummary}</Text>
+        </View>
+      </View>
+      {results.updatedProfileNames.length ? (
+        <View style={styles.completionCard}>
+          <Text style={settingsStyles.rowTitle}>
+            {selectionLabel(results.updatedProfileNames.length, "profile")} updated
+          </Text>
+          <Text style={settingsStyles.rowHint}>
+            {results.updatedProfileNames.join(", ")} · applies to new conversations
+          </Text>
+        </View>
+      ) : null}
+      {results.workspaceResults.length ? (
+        <View style={styles.completionCard}>
+          <Text style={settingsStyles.rowTitle}>Existing workspaces</Text>
+          {results.workspaceResults.map(({ id: resultId, line, warning }) => (
+            <Text key={resultId} style={warning ? styles.warningLine : settingsStyles.rowHint}>
+              {line}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+      {noticeLine ? <Text style={settingsStyles.rowHint}>{noticeLine}</Text> : null}
+    </View>
+  );
+}
+
+function ProfileUpgradeSection({
+  group,
+  targetModelId,
+  reasoning,
+  selected,
+  onChange,
+  busy,
+}: {
+  group: ReturnType<typeof sharedProviderGroup>;
+  targetModelId: string;
+  reasoning: string;
+  selected: Set<string>;
+  onChange: Selection;
+  busy: boolean;
+}) {
+  return (
+    <View style={styles.section}>
+      <View style={styles.heading}>
+        <Text style={settingsStyles.rowTitle}>Saved profiles</Text>
+        <DetailsButton
+          title="Saved profiles"
+          info="Profile changes apply to future conversations. Permissions, instructions and worker settings stay as saved."
+        />
+      </View>
+      {group.workflows.length ? (
+        <Checklist
+          label={group.workflows.length > 1 ? "Select all profiles" : undefined}
+          ids={group.workflows.map((profile) => profile.id)}
+          selected={selected}
+          onChange={onChange}
+          busy={busy}
+        >
+          {group.workflows.map((profile) => {
+            const current = profile.model ?? group.defaults.model;
+            const level = profile.thinkingOptionId ?? group.defaults.thinkingOptionId;
+            const status = profileStatus(current, targetModelId, level, reasoning);
+            const baseSummary = [current || "Provider default", level || "Model default"].join(
+              " · ",
+            );
+            const summary =
+              status === "Already on this model" ? "Already on this model" : baseSummary;
+            return (
+              <Choice
+                key={profile.id}
+                id={profile.id}
+                label={profile.name}
+                summary={summary}
+                info={[profile.name, baseSummary, status].join("\n")}
+                checked={selected.has(profile.id)}
+                busy={busy}
+                onChange={onChange}
+              />
+            );
+          })}
+        </Checklist>
+      ) : (
+        <Text style={settingsStyles.rowHint}>No saved profiles for this provider.</Text>
+      )}
+    </View>
+  );
+}
+
+function WorkspaceUpgradeSection({
+  scopes,
+  workspaceIds,
+  workspaces,
+  showEnvironment,
+  canScan,
+  busy,
+  onScan,
+  onChange,
+}: {
+  scopes: ReviewScope[];
+  workspaceIds: string[];
+  workspaces: Set<string>;
+  showEnvironment: boolean;
+  canScan: boolean;
+  busy: boolean;
+  onScan: () => void;
+  onChange: Selection;
+}) {
+  return (
+    <View style={styles.section}>
+      <View style={styles.heading}>
+        <Text style={settingsStyles.rowTitle}>Existing workspaces</Text>
+        <DetailsButton
+          title="Existing workspaces"
+          info="Review idle and closed conversations using older versions in this family. The scan skips modified profiles, workers, active turns and unavailable accounts."
+        />
+      </View>
+      <Button variant="outline" disabled={busy || !canScan} onPress={onScan}>
+        Scan workspaces
+      </Button>
+      {scopes.map((scope) => (
+        <Text key={scope.serverId} style={settingsStyles.rowHint}>
+          {scope.label + " · " + scope.message}
+        </Text>
+      ))}
+      {workspaceIds.length ? (
+        <Checklist
+          label="Select all workspaces"
+          ids={workspaceIds}
+          selected={workspaces}
+          onChange={onChange}
+          busy={busy}
+        >
+          {scopes.map((scope) =>
+            scope.plans.map((plan) => {
+              const key = scope.serverId + "/" + plan.id;
+              const details = plan.threads.map((thread) =>
+                [thread.title || thread.profile?.name, thread.model, thread.thinkingOptionId]
+                  .filter(Boolean)
+                  .join(" · "),
+              );
+              return (
+                <Choice
+                  key={key}
+                  id={key}
+                  label={showEnvironment ? scope.label + " · " + plan.name : plan.name}
+                  summary={selectionLabel(plan.threads.length, "thread")}
+                  info={[scope.label + " · " + plan.name, ...details].join("\n")}
+                  checked={workspaces.has(key)}
+                  busy={busy}
+                  onChange={onChange}
+                />
+              );
+            }),
+          )}
+        </Checklist>
+      ) : null}
+    </View>
+  );
+}
+
 export function ModelUpgradeReview(props: Props) {
   const { serverId, provider, onClose } = props;
   const { config } = useDaemonConfig(serverId);
@@ -231,6 +462,8 @@ function ReviewForm({
   models,
   accounts,
   initialModel,
+  onApplied,
+  remainingNoticeCount,
   onClose,
 }: Props & {
   shared: SharedProviderPreferences;
@@ -250,12 +483,12 @@ function ReviewForm({
   const model = models.find((item) => item.id === id);
   const [reasoning, setReasoning] = useState(() => (model ? recommendedReasoning(model) : ""));
   const [standardSpeed, setSpeed] = useState(false);
-  const [profiles, setProfiles] = useState(new Set<string>());
+  const [profiles, setProfiles] = useState(() => defaultSelectedProfileIds(group, id));
   const [scopes, setScopes] = useState<ReviewScope[]>([]);
   const [workspaces, setWorkspaces] = useState(new Set<string>());
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
-  const [results, setResults] = useState<{ id: number; line: string }[] | null>(null);
+  const [results, setResults] = useState<UpgradeResult | null>(null);
   const [error, setError] = useState("");
   const target = useMemo(
     () => ({ provider, model: id, reasoning, standardSpeed }),
@@ -268,6 +501,9 @@ function ReviewForm({
     value: level.id,
     label: level.label + (level.id === recommended ? " (model default)" : ""),
   }));
+  const reasoningLabel =
+    model?.thinkingOptions?.find((level) => level.id === reasoning)?.label ?? (reasoning || null);
+  const releaseNotes = modelReleaseNotesUrl(provider, model);
   const compatible = accounts.filter((account) =>
     account.models.some(
       (m) =>
@@ -332,15 +568,21 @@ function ReviewForm({
     () => scopes.flatMap((scope) => scope.plans.map((plan) => scope.serverId + "/" + plan.id)),
     [scopes],
   );
+  const targetSummary = [model?.label, reasoningLabel, standardSpeed ? "Standard speed" : ""]
+    .filter(Boolean)
+    .join(" · ");
   const apply = useCallback(async () => {
     if (locked.current || !model || !compatible.length) return;
     locked.current = true;
     setBusy(true);
-    const report: string[] = [];
+    const updatedProfileNames: string[] = [];
+    const workspaceLines: string[] = [];
     try {
       if (profiles.size) {
         await saveGroup(snapshot, upgradeGroup(group, profiles, id, reasoning, standardSpeed));
-        report.push("Saved " + profiles.size + " profiles");
+        for (const profile of group.workflows) {
+          if (profiles.has(profile.id)) updatedProfileNames.push(profile.name);
+        }
       }
       for (const scope of scopes) {
         const selected = scope.plans.filter((plan) =>
@@ -349,10 +591,28 @@ function ReviewForm({
         if (!selected.length) continue;
         const client = getHostRuntimeStore().getClient(scope.serverId);
         if (!client)
-          report.push(scope.label + " disconnected. Skipped " + selected.length + " workspaces.");
-        else report.push(...(await applyWorkspaceChanges(client, selected, target)));
+          workspaceLines.push(
+            scope.label +
+              " disconnected. Skipped " +
+              selectionLabel(selected.length, "workspace") +
+              ".",
+          );
+        else workspaceLines.push(...(await applyWorkspaceChanges(client, selected, target)));
       }
-      setResults(report.map((line, index) => ({ line, id: index })));
+      const workspaceResults = workspaceLines.map((line, index) => ({
+        id: index,
+        line,
+        warning: isWorkspaceWarning(line),
+      }));
+      const hasWarnings = workspaceResults.some((item) => item.warning);
+      setResults({
+        modelLabel: model.label,
+        targetSummary,
+        updatedProfileNames,
+        workspaceResults,
+        hasWarnings,
+      });
+      onApplied?.(id);
     } catch (reason) {
       setError(toErrorMessage(reason));
     } finally {
@@ -372,6 +632,8 @@ function ReviewForm({
     scopes,
     workspaces,
     target,
+    targetSummary,
+    onApplied,
   ]);
   const close = useCallback(() => {
     if (!locked.current) onClose();
@@ -382,11 +644,11 @@ function ReviewForm({
       if (!next) return;
       setId(value);
       setReasoning(recommendedReasoning(next));
-      setProfiles(new Set());
+      setProfiles(defaultSelectedProfileIds(group, value));
       setSpeed(false);
       resetScope();
     },
-    [models, resetScope],
+    [models, group, resetScope],
   );
   const changeReasoning = useCallback(
     (value: string) => {
@@ -412,9 +674,6 @@ function ReviewForm({
       snapshot.revision !== shared.revision,
     [busy, profiles.size, workspaces.size, compatible.length, snapshot.revision, shared.revision],
   );
-  const targetSummary = [model?.label, reasoning, standardSpeed ? "Standard speed" : ""]
-    .filter(Boolean)
-    .join(" · ");
   const footer = useMemo(
     () =>
       results ? (
@@ -444,11 +703,11 @@ function ReviewForm({
     >
       <View style={styles.body}>
         {results ? (
-          results.map(({ line, id: resultId }) => (
-            <Text key={resultId} style={settingsStyles.rowTitle}>
-              {line}
-            </Text>
-          ))
+          <UpgradeCompletion
+            results={results}
+            fromNotice={Boolean(onApplied)}
+            remainingNoticeCount={remainingNoticeCount}
+          />
         ) : (
           <>
             <SelectField
@@ -473,10 +732,19 @@ function ReviewForm({
                 onChange={changeReasoning}
               />
             ) : null}
-            <Text style={settingsStyles.rowHint}>
-              {"Available on " +
-                (compatible.map((account) => account.name).join(", ") || "no connected account")}
-            </Text>
+            <View style={styles.metaRow}>
+              <Text style={styles.metaText}>
+                {"Available on " +
+                  (compatible.map((account) => account.name).join(", ") || "no connected account")}
+              </Text>
+              {releaseNotes ? (
+                <ExternalLink
+                  href={releaseNotes.url}
+                  label={releaseNotes.label}
+                  testID="model-release-notes-link"
+                />
+              ) : null}
+            </View>
             {provider === "codex" ? (
               <SelectField
                 label="Speed"
@@ -489,103 +757,24 @@ function ReviewForm({
                 onChange={toggleSpeed}
               />
             ) : null}
-            <View style={styles.section}>
-              <View style={styles.heading}>
-                <Text style={settingsStyles.rowTitle}>Saved profiles</Text>
-                <DetailsButton
-                  title="Saved profiles"
-                  info="Profile changes apply to future conversations. Permissions, instructions and worker settings stay as saved."
-                />
-              </View>
-              {group.workflows.length ? (
-                <Checklist
-                  label={group.workflows.length > 1 ? "Select all profiles" : undefined}
-                  ids={group.workflows.map((profile) => profile.id)}
-                  selected={profiles}
-                  onChange={setProfiles}
-                  busy={busy}
-                >
-                  {group.workflows.map((profile) => {
-                    const current = profile.model ?? group.defaults.model;
-                    const level = profile.thinkingOptionId ?? group.defaults.thinkingOptionId;
-                    const summary = [current || "Provider default", level || "Model default"].join(
-                      " · ",
-                    );
-                    return (
-                      <Choice
-                        key={profile.id}
-                        id={profile.id}
-                        label={profile.name}
-                        summary={summary}
-                        info={[
-                          profile.name,
-                          summary,
-                          profileStatus(current, id, level, reasoning),
-                        ].join("\n")}
-                        checked={profiles.has(profile.id)}
-                        busy={busy}
-                        onChange={setProfiles}
-                      />
-                    );
-                  })}
-                </Checklist>
-              ) : (
-                <Text style={settingsStyles.rowHint}>No saved profiles for this provider.</Text>
-              )}
-            </View>
-            <View style={styles.section}>
-              <View style={styles.heading}>
-                <Text style={settingsStyles.rowTitle}>Existing workspaces</Text>
-                <DetailsButton
-                  title="Existing workspaces"
-                  info="Review idle and closed conversations using older versions in this family. The scan skips modified profiles, workers, active turns and unavailable accounts."
-                />
-              </View>
-              <Button variant="outline" disabled={busy || !compatible.length} onPress={scan}>
-                Scan workspaces
-              </Button>
-              {scopes.map((scope) => (
-                <Text key={scope.serverId} style={settingsStyles.rowHint}>
-                  {scope.label + " · " + scope.message}
-                </Text>
-              ))}
-              {workspaceIds.length ? (
-                <Checklist
-                  label="Select all workspaces"
-                  ids={workspaceIds}
-                  selected={workspaces}
-                  onChange={setWorkspaces}
-                  busy={busy}
-                >
-                  {scopes.map((scope) =>
-                    scope.plans.map((plan) => {
-                      const key = scope.serverId + "/" + plan.id;
-                      const details = plan.threads.map((thread) =>
-                        [
-                          thread.title || thread.profile?.name,
-                          thread.model,
-                          thread.thinkingOptionId,
-                        ]
-                          .filter(Boolean)
-                          .join(" · "),
-                      );
-                      return (
-                        <Choice
-                          key={key}
-                          id={key}
-                          label={showEnvironment ? scope.label + " · " + plan.name : plan.name}
-                          summary={selectionLabel(plan.threads.length, "thread")}
-                          info={[scope.label + " · " + plan.name, ...details].join("\n")}
-                          checked={workspaces.has(key)}
-                          busy={busy}
-                          onChange={setWorkspaces}
-                        />
-                      );
-                    }),
-                  )}
-                </Checklist>
-              ) : null}
-            </View>
+            <ProfileUpgradeSection
+              group={group}
+              targetModelId={id}
+              reasoning={reasoning}
+              selected={profiles}
+              onChange={setProfiles}
+              busy={busy}
+            />
+            <WorkspaceUpgradeSection
+              scopes={scopes}
+              workspaceIds={workspaceIds}
+              workspaces={workspaces}
+              showEnvironment={showEnvironment}
+              canScan={compatible.length > 0}
+              busy={busy}
+              onScan={scan}
+              onChange={setWorkspaces}
+            />
             {snapshot.revision !== shared.revision ? (
               <Text style={settingsStyles.rowHint}>
                 Profiles changed. Reopen this review to see the latest settings.
@@ -602,6 +791,18 @@ function ReviewForm({
 const styles = StyleSheet.create((theme) => ({
   section: { gap: theme.spacing[2] },
   heading: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  metaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+  },
+  metaText: {
+    flexShrink: 1,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
   list: { flexGrow: 0, maxHeight: 264 },
   row: {
     flexDirection: "row",
@@ -623,4 +824,26 @@ const styles = StyleSheet.create((theme) => ({
   checked: { color: theme.colors.accentBright },
   body: { gap: theme.spacing[3] },
   actions: { gap: theme.spacing[1], maxWidth: "100%" },
+  completion: { gap: theme.spacing[3] },
+  completionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+  },
+  completionHeadingText: { flex: 1, minWidth: 0, gap: theme.spacing[0.5] },
+  completionTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  completionCard: {
+    gap: theme.spacing[1],
+    padding: theme.spacing[3],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  warningLine: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.sm,
+  },
 }));
