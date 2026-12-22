@@ -141,6 +141,8 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.theme).toBe("starship-dark");
     expect(result.sendBehavior).toBe(DEFAULT_CLIENT_SETTINGS.sendBehavior);
     expect(result.sidebarRowItems.host).toBe(false);
+    // Settings saved before accounts could be shown by lab keep showing the app.
+    expect(result.providerMark).toBe("app");
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual(stored);
   });
   it("migrates a stored interrupt to steer and persists it", async () => {
@@ -458,13 +460,14 @@ describe("loadAppSettingsFromStorage", () => {
   it("loads configured workspace title source from app settings", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
-        [APP_SETTINGS_KEY]: JSON.stringify({ workspaceTitleSource: "branch" }),
+        [APP_SETTINGS_KEY]: JSON.stringify({ workspaceTitleSource: "branch", providerMark: "lab" }),
       }),
     });
 
     const result = await loadAppSettingsFromStorage(deps);
 
     expect(result.workspaceTitleSource).toBe("branch");
+    expect(result.providerMark).toBe("lab");
   });
 
   it("drops an unknown workspace title source back to title", async () => {

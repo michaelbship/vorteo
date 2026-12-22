@@ -51,6 +51,10 @@ export function asAgentStorage(stub: {
   return createStub<SessionOptions["agentStorage"]>({
     listByProviderSession: async () => [],
     listByWorkspace: async () => [],
+    readQueued(this: Pick<SessionOptions["agentStorage"], "get">, agentId: string) {
+      // This stub has no pending writes, so use the test's current stored-record read.
+      return this.get(agentId);
+    },
     ...stub,
   });
 }
@@ -67,8 +71,12 @@ export function asPushNotifications(
   return createStub<SessionOptions["pushNotifications"]>(stub);
 }
 
-export function asScheduleService(): SessionOptions["scheduleService"] {
-  return createStub<SessionOptions["scheduleService"]>({});
+export function asScheduleService(
+  stub: {
+    [K in keyof SessionOptions["scheduleService"]]?: unknown;
+  } = {},
+): SessionOptions["scheduleService"] {
+  return createStub<SessionOptions["scheduleService"]>(stub);
 }
 
 export function asCheckoutDiffManager(stub: {

@@ -49,6 +49,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
+import { startRealtimeVoiceIfAvailable } from "../realtime-voice-start";
 import {
   collectImageFilesFromClipboardData,
   filesToImageAttachments,
@@ -186,7 +187,9 @@ export interface MessageInputProps {
   beforeVoiceContent?: React.ReactNode;
   /** Auxiliary content to render on the right side after the voice button. */
   rightContent?: React.ReactNode;
-  /** Primary action to render when the agent is active and the composer has no sendable content. */
+  /** Keep Stop available even while the owner types the next draft. */
+  rewinding?: boolean;
+  /** Primary action while busy, normally replaced by Send for a draft. */
   activeActionContent?: React.ReactNode;
   voiceServerId?: string;
   voiceAgentId?: string;
@@ -1005,6 +1008,15 @@ function hasSendableComposerContent(input: {
   return input.hasText || input.attachments.length > 0 || input.hasExternalContent;
 }
 
+function resolveComposerActionKind(
+  rewinding: boolean | undefined,
+  fullscreen: boolean,
+  kind: PrimaryActionKind,
+): PrimaryActionKind {
+  if (rewinding) return "active";
+  return fullscreen ? "send" : kind;
+}
+
 function PrimaryAction({
   kind,
   activeActionContent,
@@ -1031,6 +1043,7 @@ interface ToggleRealtimeVoiceContext {
   isConnected: boolean;
   disabled: boolean;
   isAgentRunning: boolean;
+  voiceUnavailableMessage?: string | null;
   handleStopRealtimeVoice: () => Promise<unknown> | void;
   toast: { error: (msg: string) => void };
   interruptBeforeVoiceMessage: string;
@@ -1046,17 +1059,23 @@ function toggleRealtimeVoiceImpl(ctx: ToggleRealtimeVoiceContext): void {
     void ctx.handleStopRealtimeVoice();
     return;
   }
+  if (ctx.voiceUnavailableMessage) {
+    ctx.toast.error(ctx.voiceUnavailableMessage);
+    return;
+  }
   if (ctx.isAgentRunning) {
     ctx.toast.error(ctx.interruptBeforeVoiceMessage);
     return;
   }
-  ctx.exitFullscreen();
-  void ctx.voice.startVoice(ctx.voiceServerId, ctx.voiceAgentId).catch((error) => {
-    console.error("[MessageInput] Failed to start realtime voice", error);
-    const message = extractErrorMessage(error);
-    if (message && message.trim().length > 0) {
-      ctx.toast.error(message);
-    }
+  startRealtimeVoiceIfAvailable({
+    voice: ctx.voice,
+    serverId: ctx.voiceServerId,
+    agentId: ctx.voiceAgentId,
+    unavailableMessage: ctx.voiceUnavailableMessage,
+    logPrefix: "[MessageInput] Failed to start realtime voice",
+    formatError: extractErrorMessage,
+    onErrorToast: (message) => ctx.toast.error(message),
+    beforeStart: ctx.exitFullscreen,
   });
 }
 
@@ -1695,6 +1714,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       serverInfo,
       mode: "dictation",
     });
+    const voiceUnavailableMessage = resolveVoiceUnavailableMessage({
+      serverInfo,
+      mode: "voice",
+    });
 
     const canStartDictation = useCallback(
       () =>
@@ -1881,6 +1904,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isConnected,
         disabled,
         isAgentRunning,
+        voiceUnavailableMessage,
         handleStopRealtimeVoice,
         toast,
         interruptBeforeVoiceMessage: t("composer.voice.interruptBeforeVoice"),
@@ -1897,6 +1921,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voice,
       voiceAgentId,
       voiceServerId,
+      voiceUnavailableMessage,
     ]);
 
     const minimizeInputHeight = useCallback(() => {
@@ -2025,6 +2050,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const shouldHandleWebKeyPress = isWeb;
     const shouldSubmitOnEnter = isWeb && !isCompact;
 
+    const rewinding = props.rewinding;
     const hasSendableContent = hasSendableComposerContent({
       hasText: hasLiveText,
       attachments,
@@ -2427,10 +2453,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       () => (onQueue && !readOnly ? handleAcceptAndQueueRecording : undefined),
       [onQueue, readOnly, handleAcceptAndQueueRecording],
     );
+
     const sendButton = useMemo(
       () => (
         <PrimaryAction
-          kind={isFullscreen ? "send" : buttonKind}
+          kind={resolveComposerActionKind(rewinding, isFullscreen, buttonKind)}
           activeActionContent={activeActionContent}
           shouldShow={phoneRow.showSend}
           canPressLoadingButton={canPressLoadingButton}
@@ -2459,6 +2486,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         submitIcon,
         sendTooltipLabel,
         isFullscreen,
+        rewinding,
         buttonKind,
         buttonDisabled,
         buttonPresentation,

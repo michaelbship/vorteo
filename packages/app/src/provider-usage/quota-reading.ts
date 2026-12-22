@@ -28,12 +28,50 @@ function resetTime(window: ProviderUsageWindow): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
+/** Match the daemon's antigravityTargetGroup. An ambiguous model still considers both pools. */
+function antigravityGroup(model?: string | null): ProviderUsageWindow["antigravityModelGroup"] {
+  const id = model?.trim().toLowerCase();
+  if (!id || /\borchestrator\b/.test(id)) return undefined;
+  if (/^gemini(?:[-_./]|$)/.test(id)) return "gemini";
+  if (/^(?:claude|gpt|o[134])(?:[-_./]|$)/.test(id)) return "third_party";
+  return undefined;
+}
+
+/**
+ * Which pool can stop work? Only explicit provider tags separate pools.
+ *
+ * Provider            Account summary              Model reading
+ * Google              Gemini + shared              Selected pool + shared
+ * Direct Claude       Shared, then family fallback Shared + selected family
+ * Codex               Exclude code review          Same
+ * Other providers     Ordinary windows             Same
+ *
+ * Without a shared Claude limit, familyOnlyAccountWindow selects the fallback family.
+ * An unrecognized model keeps both Google pools. With no model, use Gemini alone plus shared.
+ */
+export function poolApplies(
+  window: Pick<ProviderUsageWindow, "id" | "antigravityModelGroup" | "claudeModelFamily">,
+  model?: string | null,
+  fallbackFamily?: ClaudeModelFamily | null,
+): boolean {
+  if (window.id === "code_review") return false;
+  if (window.claudeModelFamily && fallbackFamily !== undefined) {
+    return window.claudeModelFamily === fallbackFamily;
+  }
+  if (!window.antigravityModelGroup) return true;
+  const group = model?.trim() ? antigravityGroup(model) : "gemini";
+  return !group || window.antigravityModelGroup === group;
+}
+
 /** Code review has a separate allowance and must not limit ordinary agent work. */
-function readableWindows(usage: ProviderUsage | undefined): ReadableWindow[] {
+function readableWindows(
+  usage: ProviderUsage | undefined,
+  model?: string | null,
+): ReadableWindow[] {
   if (!usage || usage.authRecovery || usage.status !== "available") return [];
   return usage.windows.filter(
     (window): window is ReadableWindow =>
-      window.id !== "code_review" &&
+      poolApplies(window, model) &&
       typeof window.remainingPct === "number" &&
       Number.isFinite(window.remainingPct) &&
       window.remainingPct >= 0 &&
@@ -58,7 +96,7 @@ export function limitingWindow(usage: ProviderUsage | undefined) {
   return readableWindows(usage).sort(compareRemaining)[0] ?? null;
 }
 
-type ClaudeModelFamily = NonNullable<ProviderUsageWindow["claudeModelFamily"]>;
+export type ClaudeModelFamily = NonNullable<ProviderUsageWindow["claudeModelFamily"]>;
 
 const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   "opus",
@@ -68,16 +106,67 @@ const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   "mythos",
 ];
 
+/** What the model-limit rule needs to know about a window, whatever its shape. */
+export interface ModelLimitFacts {
+  family: ClaudeModelFamily | null | undefined;
+  /** Percent left. */
+  left: number;
+  resetsAt: string | null | undefined;
+}
+
+export interface ModelLimitSplit<Window> {
+  /** The windows that limit the whole account: those without a model, else all of them. */
+  accountWide: Window[];
+  /** Each model's own window that is strictly below the account's least left, least left first. */
+  modelLimits: Window[];
+  /** True when the account reports only per-model windows, so nothing stands for the whole. */
+  perModelOnly: boolean;
+}
+
+function compareTimes(left: number, right: number): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+/**
+ * The one rule for a Claude account's per-model limits, for any window shape. Pass only windows
+ * that limit ordinary work and state a percent left. A model's window counts against the whole
+ * account only when the account reports nothing account-wide; otherwise it is that model's own
+ * limit, worth showing only while it is below the account's.
+ */
+export function splitModelLimits<Window>(
+  windows: readonly Window[],
+  read: (window: Window) => ModelLimitFacts,
+): ModelLimitSplit<Window> {
+  const wide = windows.filter((window) => !read(window).family);
+  if (wide.length === 0) {
+    return { accountWide: [...windows], modelLimits: [], perModelOnly: windows.length > 0 };
+  }
+  const floor = Math.min(...wide.map((window) => read(window).left));
+  const resetOf = (window: Window) => {
+    const { resetsAt } = read(window);
+    const time = resetsAt ? Date.parse(resetsAt) : NaN;
+    return Number.isFinite(time) ? time : Infinity;
+  };
+  const modelLimits = windows
+    .filter((window) => read(window).family && read(window).left < floor)
+    .sort(
+      (left, right) =>
+        read(left).left - read(right).left || compareTimes(resetOf(left), resetOf(right)),
+    );
+  return { accountWide: wide, modelLimits, perModelOnly: false };
+}
+
 /**
  * The Claude model family a model id belongs to, such as "fable" for `claude-fable-5-2` or the
  * bare alias `opus`. Null for other providers' models and for ids that name no family.
  */
-function claudeModelFamilyOf(model: string | null | undefined): ClaudeModelFamily | null {
+export function claudeModelFamilyOf(model: string | null | undefined): ClaudeModelFamily | null {
   const words = model?.toLowerCase().split(/[^a-z]+/) ?? [];
   return CLAUDE_MODEL_FAMILIES.find((family) => words.includes(family)) ?? null;
 }
 
-interface ModelAwareLimits {
+export interface ModelAwareLimits {
   /** The window that limits this model: the account's, or the model's own when that is lower. */
   window: ReadableWindow | null;
   /** The account's own limit, ignoring any one model's limit. */
@@ -86,6 +175,8 @@ interface ModelAwareLimits {
   modelLimit: ReadableWindow | null;
   /** Family windows below the account limit, or all family windows if no account limit is known. */
   modelLimits: ReadableWindow[];
+  /** The selected family's own limit at any level, for showing beside the account's limit. */
+  modelWindow: ReadableWindow | null;
 }
 
 function familyOnlyAccountWindow(
@@ -121,7 +212,7 @@ export function modelAwareLimits(
   usage: ProviderUsage | undefined,
   model?: string | null,
 ): ModelAwareLimits {
-  const windows = readableWindows(usage).sort(compareRemaining);
+  const windows = readableWindows(usage, model).sort(compareRemaining);
   const accountWindow = windows.find((window) => !window.claudeModelFamily) ?? null;
   const modelLimits = windows.filter(
     (window) =>
@@ -142,10 +233,11 @@ export function modelAwareLimits(
     accountWindow,
     modelLimit,
     modelLimits,
+    modelWindow: familyWindow,
   };
 }
 
-function familyName(family: ClaudeModelFamily): string {
+export function familyName(family: ClaudeModelFamily): string {
   return family.charAt(0).toUpperCase() + family.slice(1);
 }
 
@@ -179,7 +271,7 @@ export function nextReset(
 ): NextReset | null {
   const family = claudeModelFamilyOf(model);
   const includeAllFamilies = !model?.trim();
-  const [window] = readableWindows(usage)
+  const [window] = readableWindows(usage, model)
     .filter(
       (entry) =>
         includeAllFamilies || !entry.claudeModelFamily || entry.claudeModelFamily === family,
@@ -246,8 +338,10 @@ export function quotaReading(
     window,
     remaining,
     accountRemaining: limits.accountWindow?.remainingPct ?? null,
+    accountWindow: limits.accountWindow,
     modelLimit: limits.modelLimit,
     modelLimits: limits.modelLimits,
+    modelWindow: limits.modelWindow,
     statusLabel,
   };
 }

@@ -22,19 +22,27 @@ export class AgentNotFoundError extends Error {
 }
 
 interface PendingAgentInitialization {
+  manager: AgentLoaderManager;
   promise: Promise<ManagedAgent | null>;
   options: { broadcastTimeline: boolean; allowCreateWithoutHistory: boolean };
 }
 
 const pendingAgentInitializations = new Map<string, PendingAgentInitialization>();
 
+export function isAgentInitializationPending(
+  manager: AgentLoaderManager,
+  agentId: string,
+): boolean {
+  return pendingAgentInitializations.get(agentId)?.manager === manager;
+}
+
 export type AgentLoaderManager = Pick<
   AgentManager,
-  | "createAgent"
   | "getAgent"
   | "getRegisteredProviderIds"
   | "hydrateTimelineFromProvider"
   | "needsTimelineHydration"
+  | "restoreAgentFromRecord"
   | "resumeAgentFromPersistence"
   | "retryTimelineHydration"
 > &
@@ -191,7 +199,8 @@ async function loadAgent(
   }
 
   return trackInitialization(agentId, deps, allowCreateWithoutHistory, async (pendingOptions) => {
-    const record = await deps.agentStorage.get(agentId);
+    const storage = deps.agentStorage;
+    const record = await (storage.readQueued?.(agentId) ?? storage.get(agentId));
     if (!record) {
       throw new AgentNotFoundError(agentId);
     }
@@ -221,22 +230,24 @@ async function loadAgent(
       );
       deps.logger.info({ agentId, provider: record.provider }, "Agent resumed from persistence");
     } else {
-      // No provider handle to resume: this starts the agent's first session rather than
-      // bringing one back, so it stamps activity and carries no stored attention. Records
-      // without a handle never got far enough to accumulate either.
+      // No provider handle to resume (unstarted or cross-vendor switched before its first turn):
+      // restore the stored record without discarding state, forging timestamps, or skipping
+      // switch-history hydration.
       const config = buildSessionConfig(record, {
         validProviders,
       });
       if (!config) {
         throw new Error(`Agent ${agentId} references unavailable provider '${record.provider}'`);
       }
-      snapshot = await deps.agentManager.createAgent(config, agentId, {
-        labels: record.labels,
+      snapshot = await deps.agentManager.restoreAgentFromRecord(config, agentId, {
+        ...extractTimestamps(record),
         workspaceId: record.workspaceId,
-        owner: record.owner,
+        createdByAgentId: record.createdByAgentId,
         env: record.launchEnv,
+        attention: extractAttention(record),
+        lastUsage: restoreStoredUsage(record),
       });
-      deps.logger.info({ agentId, provider: record.provider }, "Agent created from stored config");
+      deps.logger.info({ agentId, provider: record.provider }, "Agent restored from stored record");
     }
 
     await deps.agentManager.hydrateTimelineFromProvider(agentId, {
@@ -261,6 +272,6 @@ function trackInitialization(
         pendingAgentInitializations.delete(agentId);
       }
     });
-  pendingAgentInitializations.set(agentId, { promise, options });
+  pendingAgentInitializations.set(agentId, { manager: deps.agentManager, promise, options });
   return promise;
 }

@@ -6,6 +6,10 @@ import {
   type ReadProfileRouteFacts,
 } from "./profile-route-launch.js";
 import { readProjectExclusions } from "./project-exclusions.js";
+import { resolveProfileReference } from "@getpaseo/protocol/profile-library-migration";
+import type { ProfileLibrary } from "@getpaseo/protocol/agent-profile";
+import { buildComparison, withProviderType } from "../access-ceiling/admit.js";
+import { compareChildAccess } from "../access-ceiling/levels.js";
 import { randomUUID } from "node:crypto";
 import { QuotaReserveAdmissionError } from "../quota-reserve/admission.js";
 import { assertInstallationProviderLaunch } from "../../execution-installation/settings/provider-admission.js";
@@ -15,9 +19,19 @@ import {
 } from "../../execution-installation/settings/project-policies.js";
 import {
   readInstallationSettingsForLaunch,
+  type InstallationSettingsAdmission,
   type InstallationSettingsReader,
 } from "../../execution-installation/settings/admission.js";
-import { captureSkillPolicy } from "../../orchestration-skills/internal/policy.js";
+import {
+  captureSkillPolicy,
+  type InstallationSkillScope,
+} from "../../orchestration-skills/internal/policy.js";
+import {
+  refreshSkillSnapshot,
+  shippedSkillHashes,
+  type SkillRefresher,
+} from "../../orchestration-skills/internal/refresh.js";
+import type { InstallationProjectPolicy } from "@getpaseo/protocol/installation-settings";
 import {
   profilePolicyIdentity,
   resolveProviderType,
@@ -25,6 +39,7 @@ import {
 import { setAgentGoalWithContext } from "../agent-goal.js";
 import type { FinishSubscriptions } from "../finish-subscriptions/index.js";
 import type { AgentPromptSource } from "../agent-messages/index.js";
+import type { CrossProviderRescueContext } from "../profile-switch/cross-provider.js";
 import type { Logger } from "pino";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
@@ -58,7 +73,14 @@ import { buildAgentPrompt } from "../prompt-attachments.js";
 import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
 import { resolveCreateAgentIntent } from "./intent.js";
+import { savedLabelsForFiling } from "../thread-folder-filing.js";
 import { assertProfileEnvironment, ProfileLaunchError, resolveProfileLaunch } from "./profile.js";
+import {
+  applyProfileNodeSelection,
+  profileNodeSelection,
+  type ProfileNodeLaunch,
+} from "./node-request.js";
+import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { checkPresetFence } from "../lead-launch/fence.js";
 import {
   LEAD_LAUNCH_ID_LABEL,
@@ -75,6 +97,8 @@ import {
 } from "../../execution-installation/profiles/admission.js";
 import type { AgentProfile, MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
+import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
+import { WorkspaceArchivedError } from "../../workspace-lifecycle/lock.js";
 
 export interface TeamWorkerAccountRequest {
   worker: AgentProfile;
@@ -97,8 +121,8 @@ export interface CreateAgentCommandDependencies {
   getAgentProfiles?: () => readonly AgentProfile[];
   getSharedProviderConfig?: () => MutableDaemonConfig;
   /**
-   * Account facts for routing a new thread's profile. Used only for an input that sets
-   * `routeProfile`; absent keeps today's launch.
+   * Account facts for routing a new thread's saved profile: an agent's helper, or a session
+   * create that follows its profile (sessionRequest); absent keeps today's launch.
    */
   readProfileRouteFacts?: ReadProfileRouteFacts;
   installationProfileReader?: InstallationProfileReader;
@@ -116,8 +140,12 @@ export interface CreateAgentCommandDependencies {
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: EnsureWorkspaceForCreate;
+  /** Looks up an existing workspace to verify it exists and is not archived before attaching. */
+  getWorkspace?: (workspaceId: string) => Promise<PersistedWorkspaceRecord | null>;
   /** This daemon's server ID, so the preset fence can tell a remote parent from a missing one. */
   serverId?: string;
+  /** Registered execution Nodes, to pin the ones a launch profile selects. */
+  executionNodes?: Pick<ExecutionNodeRegistry, "listNodes">;
 }
 
 export type EnsureWorkspaceForCreate = (
@@ -130,11 +158,19 @@ export interface CreateAgentFromSessionInput {
   onCreated?: CreateAgentFromMcpInput["onCreated"];
   kind: "session";
   /**
-   * A brand-new thread the owner starts from the app: its profile picks the account and model
-   * by the owner's order. Only the app's own create requests set it; Factory, MCP, schedules,
-   * lead launches, re-creates and profile switches never do, so they keep their account.
+   * A brand-new thread the owner starts from the app (session.ts isOwnerAppNewThread). It follows
+   * its saved profile, and only here does `accountChosenByOwner` count as the owner's pick: that
+   * account is the only one tried, and its later turns may go past the plan.
    */
   routeProfile?: boolean;
+  /**
+   * Set only by session.ts for a create_agent_request: the owner's app, a command-line client, or
+   * an agent through a session. A saved profile then picks the account and model by the owner's
+   * order (an account the request names is not kept), except for a supervisor's frozen worker and
+   * a launch already admitted for quota. Factory and other daemon callers never set it, so they
+   * keep their account.
+   */
+  sessionRequest?: boolean;
   origin?: AgentRunOptions["origin"];
   onAgentReady?: (agent: ManagedAgent) => Promise<void>;
   agentId?: string;
@@ -151,6 +187,14 @@ export interface CreateAgentFromSessionInput {
   env?: Record<string, string>;
   provisionalTitle: string | null;
   firstAgentContext: FirstAgentContext;
+  /** Who starts the thread, for its profile's Node selection (applyProfileNodeSelection). */
+  nodeLaunch?: {
+    explicit: boolean;
+    callerAgentId?: string;
+    ownerApp: boolean;
+    /** The session's principal is the owner (assertMayRequestToolAccess). */
+    ownerPrincipal?: boolean;
+  };
 }
 
 export interface CreateAgentFromMcpInput {
@@ -158,6 +202,13 @@ export interface CreateAgentFromMcpInput {
   background?: boolean;
   kind: "mcp";
   profileId?: string;
+  /**
+   * Set only by schedule/service.ts for a run of a schedule that names a saved profile and holds
+   * no quota reservation: the profile's order picks the account, and the account the schedule
+   * stored is not kept (nobody pressed it for this run). A profile that no longer exists refuses
+   * the run.
+   */
+  scheduledProfile?: boolean;
   provider?: string;
   title: string;
   initialPrompt?: string;
@@ -167,6 +218,8 @@ export interface CreateAgentFromMcpInput {
   thinking?: string;
   features?: Record<string, unknown>;
   labels?: Record<string, string>;
+  /** The sidebar folder an agent named; checked by thread-folder-filing.ts. */
+  folderId?: string;
   mode?: string;
   unattended?: boolean;
   promptFailure?: CreateAgentPromptFailureMode;
@@ -249,6 +302,8 @@ function resolveProviderModel(providerValue: string): ResolvedProviderModel {
 }
 
 interface ResolvedCreateAgent {
+  /** A session create the saved profile's order placed (followsProfileOrder). */
+  followsProfileOrder?: boolean;
   accountChoiceReason?: string;
   accountChoiceCode?: string;
   config: AgentSessionConfig;
@@ -261,21 +316,127 @@ interface ResolvedCreateAgent {
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
+/**
+ * Carries source settings across an account move and fills omitted settings on a named profile.
+ * Cross-family rescue maps the source settings through `profile-switch/cross-provider.ts`.
+ */
+async function applyProfileSwitchPreservation(input: {
+  dependencies: CreateAgentCommandDependencies;
+  config: AgentSessionConfig;
+  resolved: AgentSessionConfig;
+  settings: MutableDaemonConfig | undefined;
+  preservation: SwitchPreservation;
+  /** Set when account order chose the account: the routed account and model stand. */
+  routing?: SwitchRouting;
+}): Promise<void> {
+  const { dependencies, config, resolved, settings, preservation, routing } = input;
+  if (!routing && resolved.provider !== config.provider)
+    throw new Error("The selected profile belongs to a different target account.");
+  const rescueContext: CrossProviderRescueContext = {
+    ...preservation.rescueContext,
+    sharedProviders: preservation.rescueContext?.sharedProviders ?? settings?.providers,
+  };
+  const sourceFamily = dependencies.agentManager.resolveStoredProviderFamily(
+    preservation.sourceProvider,
+    rescueContext,
+  );
+  const targetFamily = dependencies.agentManager.resolveStoredProviderFamily(resolved.provider, {
+    sharedProviders: rescueContext.sharedProviders,
+  });
+  const isSameFamily =
+    preservation.sourceProvider === resolved.provider ||
+    Boolean(sourceFamily && sourceFamily === targetFamily);
+  if (isSameFamily) {
+    const namedProfile = Boolean(config.profileId && !preservation.frozenWorker);
+    // The named profile's resolved model already includes the selected route.
+    const requestedModel = routing || namedProfile ? undefined : config.model;
+    resolved.model = requestedModel ?? resolved.model ?? preservation.sourceModel ?? undefined;
+    if (!resolved.model) {
+      throw new ProfileSwitchError(
+        "Cannot establish the source model. Load the source thread to record its runtime model, or select an explicit model or a profile with a model before switching accounts.",
+        "incompatible-target",
+      );
+    }
+    if (namedProfile) {
+      Object.assign(resolved, namedProfileSwitchSettings(preservation.settings, resolved));
+      resolved.featureValues =
+        await dependencies.agentManager.resolveSameFamilyProfileSwitchFeatures(
+          resolved,
+          preservation.settings.featureValues,
+        );
+      await dependencies.agentManager.validateProfileSwitchSettings(
+        preservation.sourceProvider,
+        {
+          modeId: resolved.modeId,
+          thinkingOptionId: resolved.thinkingOptionId,
+          featureValues: resolved.featureValues,
+          fromNamedProfile: true,
+        },
+        resolved,
+        undefined,
+        rescueContext,
+      );
+      return;
+    }
+    Object.assign(resolved, structuredClone(preservation.settings));
+    await dependencies.agentManager.validateProfileSwitchSettings(
+      preservation.sourceProvider,
+      preservation.settings,
+      resolved,
+      undefined,
+      rescueContext,
+    );
+    return;
+  }
+  // An ordinary owner switch to a named profile takes the routed line's settings.
+  // An explained rescue still has to map the source settings across providers.
+  if (routing?.allowFamilyChange) return;
+  await applyCrossProviderRescue({ dependencies, config, resolved, preservation, rescueContext });
+}
+
+async function applyCrossProviderRescue(input: {
+  dependencies: CreateAgentCommandDependencies;
+  config: AgentSessionConfig;
+  resolved: AgentSessionConfig;
+  preservation: SwitchPreservation;
+  rescueContext: CrossProviderRescueContext;
+}): Promise<void> {
+  const { dependencies, config, resolved, preservation, rescueContext } = input;
+  const targetProfileModeId = resolved.modeId;
+  const targetProfileThinkingOptionId = config.thinkingOptionId ?? resolved.thinkingOptionId;
+  const targetProfileFeatureValues = resolved.featureValues;
+  resolved.model = config.model ?? resolved.model;
+  const mapped = await dependencies.agentManager.resolveCrossProviderRescueSettings({
+    sourceProvider: preservation.sourceProvider,
+    preserved: preservation.settings,
+    target: resolved,
+    targetProfileModeId,
+    targetProfileThinkingOptionId,
+    targetProfileFeatureValues,
+    rescueContext,
+  });
+  resolved.modeId = mapped.modeId;
+  resolved.thinkingOptionId = mapped.thinkingOptionId;
+  resolved.featureValues = mapped.featureValues;
+}
+
 /** Resolves a profile switch target through the same admission as a new task. */
 export async function resolveProfileSwitchConfig(
   dependencies: CreateAgentCommandDependencies,
   config: AgentSessionConfig,
-  preservation?: {
-    sourceProvider: AgentSessionConfig["provider"];
-    sourceModel?: string | null;
-    settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
-    frozenWorker?: AgentSessionConfig["profileLaunch"];
-  },
+  preservation?: SwitchPreservation,
+  routing?: SwitchRouting,
+  admitTarget?: (config: AgentSessionConfig) => Promise<void>,
 ): Promise<AgentSessionConfig> {
   const bindings = observeLaunchBindings(dependencies);
   dependencies = await admitProfileDependencies(bindings.dependencies, config.profileId);
   const settings = dependencies.getSharedProviderConfig?.();
   const frozen = preservation?.frozenWorker;
+  if (routing && frozen)
+    throw new ProfileSwitchError(
+      "A frozen worker keeps its account selection.",
+      "incompatible-target",
+    );
   let resolved: AgentSessionConfig;
   if (frozen) {
     const { profileId: _, ...base } = config;
@@ -294,28 +455,28 @@ export async function resolveProfileSwitchConfig(
       Date.now(),
       settings,
       undefined,
-      { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
+      {
+        installationProfilesAdmitted: dependencies.installationProfilesAdmitted,
+        deferLineCheck: routing !== undefined,
+      },
     );
+    if (routing)
+      resolved = await routeSwitchProfile({ dependencies, config, resolved, settings, routing });
+    // A switch keeps the thread's Nodes and never applies the target profile's selection; a
+    // chat-only target only narrows: tools off, and the switch command clears the Nodes.
+    if (profileNodeSelection(resolved.profileLaunch?.profile)?.kind === "chat-only")
+      resolved.toolAccess = "none";
   }
   // Profile defaults must not replace the source settings before validation or policy capture.
   if (preservation) {
-    if (resolved.provider !== config.provider)
-      throw new Error("The selected profile belongs to a different target account.");
-    // Account moves continue the selected execution model, even when it was previously unset.
-    // Keep this precedence local: ordinary creation and app switches retain profile defaults.
-    resolved.model = config.model ?? resolved.model ?? preservation.sourceModel ?? undefined;
-    if (!resolved.model) {
-      throw new ProfileSwitchError(
-        "Cannot establish the source model. Load the source thread to record its runtime model, or select an explicit model or a profile with a model before switching accounts.",
-        "incompatible-target",
-      );
-    }
-    Object.assign(resolved, structuredClone(preservation.settings));
-    await dependencies.agentManager.validateProfileSwitchSettings(
-      preservation.sourceProvider,
-      preservation.settings,
+    await applyProfileSwitchPreservation({
+      dependencies,
+      config,
       resolved,
-    );
+      settings,
+      preservation,
+      routing,
+    });
   }
   const created = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: resolved.cwd,
@@ -331,9 +492,99 @@ export async function resolveProfileSwitchConfig(
     featureValues: created.featureValues,
   };
   await validateSharedLaunch(dependencies, sessionConfig);
+  // Check switch admission (including access ceiling) before captureLaunchPolicy can spawn a
+  // draft skill-catalog session on the target provider.
+  await admitTarget?.(sessionConfig);
   await captureLaunchPolicy(dependencies, sessionConfig, { requestedProfileId: config.profileId });
   bindings.assertCurrent();
   return sessionConfig;
+}
+
+interface SwitchRouting {
+  sourceProvider: string;
+  accountChosenByOwner: boolean;
+  allowFamilyChange: boolean;
+}
+
+interface SwitchPreservation {
+  sourceProvider: AgentSessionConfig["provider"];
+  sourceModel?: string | null;
+  settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+  frozenWorker?: AgentSessionConfig["profileLaunch"];
+  rescueContext?: CrossProviderRescueContext;
+}
+
+async function routeSwitchProfile(input: {
+  dependencies: CreateAgentCommandDependencies;
+  config: AgentSessionConfig;
+  resolved: AgentSessionConfig;
+  settings: MutableDaemonConfig | undefined;
+  routing: SwitchRouting;
+}): Promise<AgentSessionConfig> {
+  const { dependencies, config, settings, routing } = input;
+  let resolved = input.resolved;
+  const readRouteFacts = dependencies.readProfileRouteFacts;
+  const providers = settings?.providers ?? {};
+  const sourceType = resolveProviderType(routing.sourceProvider, providers);
+  if (
+    !readRouteFacts ||
+    !config.profileId ||
+    (!routing.allowFamilyChange && sourceType !== resolveProviderType(config.provider, providers))
+  ) {
+    throw new ProfileSwitchError(
+      "Choose an account from the thread's provider to route this profile.",
+      "incompatible-target",
+    );
+  }
+
+  resolved = await routeNewThreadProfile({
+    config: {
+      profileId: config.profileId,
+      provider: config.provider,
+      accountChosenByOwner: routing.accountChosenByOwner,
+    },
+    built: resolved,
+    settings,
+    readFacts: async (request) => {
+      const facts = await readRouteFacts(request);
+      return routing.allowFamilyChange
+        ? facts
+        : {
+            ...facts,
+            accounts: facts.accounts.filter((account) => account.providerType === sourceType),
+          };
+    },
+    readExclusions: (cwd) =>
+      readProjectExclusions(settings, dependencies.installationSettingsReader, cwd),
+    logger: dependencies.logger,
+  });
+  if (
+    !routing.allowFamilyChange &&
+    resolveProviderType(resolved.provider, providers) !== sourceType
+  ) {
+    throw new ProfileSwitchError(
+      "The routed account uses a different provider.",
+      "incompatible-target",
+    );
+  }
+  return resolved;
+}
+
+/**
+ * A thread put on a named saved profile of its own provider family runs with that profile's
+ * settings: its permission mode and effort (features: resolveSameFamilyProfileSwitchFeatures).
+ * Where the profile leaves one unset, the thread keeps its own. So such a switch may widen or
+ * narrow; the access ceiling still judges the result (profile-switch/command.ts). The only copy
+ * of this rule: the switch command reads the settings this produces.
+ */
+export function namedProfileSwitchSettings(
+  thread: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId">,
+  profile: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId">,
+): Pick<AgentSessionConfig, "modeId" | "thinkingOptionId"> {
+  return {
+    modeId: profile.modeId ?? thread.modeId,
+    thinkingOptionId: profile.thinkingOptionId ?? thread.thinkingOptionId,
+  };
 }
 
 async function validateSharedLaunch(
@@ -350,8 +601,10 @@ async function validateSharedLaunch(
 async function admitProfileDependencies(
   dependencies: CreateAgentCommandDependencies,
   profileId: string | undefined,
+  /** The launch uses the owner's default profile, so it reads the admitted settings too. */
+  defaultProfile = false,
 ): Promise<CreateAgentCommandDependencies> {
-  if (profileId && dependencies.getSharedProviderConfig) {
+  if ((profileId || defaultProfile) && dependencies.getSharedProviderConfig) {
     const local = dependencies.getSharedProviderConfig();
     const settings = await readInstallationProfileConfig(
       local,
@@ -485,10 +738,21 @@ async function admitAndCreateAgent(
   }
   const { resolved } = admitted;
   dependencies = admitted.dependencies;
+  const nodeLaunch = profileNodeLaunch(dependencies, input);
+  resolved.config = await applyProfileNodeSelection({
+    config: resolved.config,
+    launch: nodeLaunch,
+    registry: dependencies.executionNodes,
+    logger: dependencies.logger,
+  });
   const snapshot = await dependencies.agentManager.createAgent(
     resolved.config,
     input.kind === "session" ? input.agentId : undefined,
-    resolved.createOptions,
+    // The caller bounded these Nodes; registration checks it again (detached and lead launches).
+    // A thread that starts with no Nodes has nothing to narrow.
+    nodeLaunch.caller && resolved.config.attachedNodeIds?.length
+      ? { ...resolved.createOptions, launchCallerAgentId: nodeLaunch.caller.id }
+      : resolved.createOptions,
   );
   // The owner pressed this account for the new thread in his own app: its later turns may go past
   // the plan on readable paid usage under every "When a plan runs out" setting
@@ -497,12 +761,46 @@ async function admitAndCreateAgent(
   // command-line client, an agent (callerAgentId) or a schedule it must unlock nothing.
   if (
     input.kind === "session" &&
-    input.routeProfile === true &&
-    (input.config as { accountChosenByOwner?: boolean }).accountChosenByOwner === true &&
+    ownerPickedAccount(input) &&
     snapshot.provider === input.config.provider
   )
     dependencies.agentManager.markAccountChosenByOwner(snapshot.id, snapshot.provider);
+  // The profile route placed this new thread (nobody picked its account): if that account
+  // refuses its first turn for quota before any work, the route is asked again
+  // (account-order/refused-launch.ts). A manager that cannot remember it creates as before.
+  if (
+    input.kind === "session" &&
+    resolved.followsProfileOrder === true &&
+    input.config.profileId &&
+    !ownerPickedAccount(input)
+  )
+    dependencies.agentManager.markProfileRoutedLaunch?.(snapshot.id, {
+      profileId: input.config.profileId,
+      provider: snapshot.provider,
+    });
   return { dependencies, resolved, snapshot };
+}
+
+function profileNodeLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+): ProfileNodeLaunch {
+  const callerAgentId =
+    input.kind === "session" ? input.nodeLaunch?.callerAgentId : input.callerAgentId;
+  // A caller that is not loaded holds no Nodes the profile could be cut to.
+  const caller = callerAgentId
+    ? { id: callerAgentId, config: dependencies.agentManager.getAgent(callerAgentId)?.config ?? {} }
+    : null;
+  return {
+    explicit:
+      input.kind === "session"
+        ? input.nodeLaunch?.explicit === true
+        : input.config?.attachedNodeIds !== undefined,
+    caller,
+    ownerApp: input.kind === "session" && !callerAgentId && input.nodeLaunch?.ownerApp === true,
+    mayStartWithoutTools:
+      caller !== null || input.kind !== "session" || input.nodeLaunch?.ownerPrincipal === true,
+  };
 }
 
 /** The input both the preview and the launch of a confirmed lead resolve, so their bindings agree. */
@@ -649,6 +947,14 @@ async function fenceInheritedWorkerLaunch(
 const SIGNED_OUT_LAUNCH_MESSAGE =
   "This account is signed out, so nothing can start on it. Use another account, or ask the owner to sign it in again.";
 
+/**
+ * An agent that names neither a profile nor a provider launches on the owner's default profile,
+ * read from the same admitted settings as a named profile (one read for the whole launch).
+ */
+function launchesOnDefaultProfile(input: CreateAgentFromMcpInput): boolean {
+  return Boolean(input.callerAgentId && !input.provider && !input.profileId);
+}
+
 /** Admission, preset resolution and policy, without registering the agent. */
 async function admitAgent(
   dependencies: CreateAgentCommandDependencies,
@@ -658,6 +964,7 @@ async function admitAgent(
   dependencies = await admitProfileDependencies(
     bindings.dependencies,
     input.kind === "session" ? input.config.profileId : input.profileId,
+    input.kind !== "session" && launchesOnDefaultProfile(input),
   );
   const resolved =
     input.kind === "session"
@@ -809,9 +1116,35 @@ function ownerBrowserDefault(
   return available ? { ...features, chrome: true } : features;
 }
 
+/** The owner pressed this account in his own app (see routeProfile); no other client's claim counts. */
+function ownerPickedAccount(input: CreateAgentFromSessionInput): boolean {
+  return (
+    input.routeProfile === true &&
+    (input.config as { accountChosenByOwner?: boolean }).accountChosenByOwner === true
+  );
+}
+
+/**
+ * Whether a session create follows its saved profile's order (see sessionRequest). Refused by
+ * default: a caller this daemon does not hold, for example one delegated from another daemon,
+ * may supervise a frozen team, so it keeps the account it names.
+ */
+function followsProfileOrder(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromSessionInput & { expectedQuotaModel?: string },
+): boolean {
+  if (input.routeProfile === true) return true;
+  if (input.sessionRequest !== true || input.expectedQuotaModel) return false;
+  const callerId = input.nodeLaunch?.callerAgentId;
+  if (!callerId) return true;
+  const caller = dependencies.agentManager.getAgent(callerId);
+  const launch = caller?.config.profileLaunch;
+  return Boolean(caller) && !launch?.worker && launch?.workers === undefined;
+}
+
 async function resolveSessionCreateAgent(
   dependencies: CreateAgentCommandDependencies,
-  input: CreateAgentFromSessionInput,
+  input: CreateAgentFromSessionInput & { expectedQuotaModel?: string },
 ): Promise<ResolvedCreateAgent> {
   const trimmedPrompt = (input.initialGoal?.objective ?? input.initialPrompt)?.trim();
   if (input.initialGoal && !input.initialGoal.objective?.trim())
@@ -826,19 +1159,27 @@ async function resolveSessionCreateAgent(
       profileSettings,
       (id) => dependencies.agentManager.getRegisteredProviderIds().includes(id),
     );
+  const routed = followsProfileOrder(dependencies, input);
   const builtSessionConfig = await routeNewThreadProfile({
-    config: input.config,
+    config: {
+      profileId: input.config.profileId,
+      provider: input.config.provider,
+      accountChosenByOwner: ownerPickedAccount(input),
+    },
     built: resolveProfileLaunch(
       input.config,
       dependencies.getAgentProfiles?.() ?? [],
       Date.now(),
       profileSettings,
       undefined,
-      { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
+      {
+        installationProfilesAdmitted: dependencies.installationProfilesAdmitted,
+        deferLineCheck: routed,
+      },
     ),
     settings: profileSettings,
-    // Having a facts reader is not a reason to route; only the owner's opt-in is.
-    readFacts: input.routeProfile === true ? dependencies.readProfileRouteFacts : undefined,
+    // Having a facts reader is not a reason to route; only followsProfileOrder is.
+    readFacts: routed ? dependencies.readProfileRouteFacts : undefined,
     readExclusions: (cwd) =>
       readProjectExclusions(profileSettings, dependencies.installationSettingsReader, cwd),
     logger: dependencies.logger,
@@ -869,6 +1210,7 @@ async function resolveSessionCreateAgent(
 
   return {
     config: sessionConfig,
+    followsProfileOrder: routed,
     createOptions: {
       labels: input.labels,
       initialPrompt: trimmedPrompt,
@@ -976,10 +1318,235 @@ function validateCurrentWorkerPreset(
 }
 
 interface McpProfileInput {
+  /** The launch took the owner's default profile: it must stay within the caller's access. */
+  defaultProfile?: boolean;
   input: CreateAgentFromMcpInput & { provider: string };
   accountChoiceReason?: string;
   accountChoiceCode?: string;
   workerGovernance?: WorkerGovernance;
+}
+
+/**
+ * A helper that names a saved profile and no provider, or repeats the profile's own provider
+ * (repeatsProfileProvider), follows the profile's model and the owner's account order, like any
+ * thread (routeNewThreadProfile, with no account pressed and no paid-usage exemption). An agent
+ * that names neither gets the owner's default profile. The profile comes from this launch's one
+ * admitted settings read, and that object is what launches.
+ */
+async function routeHelperProfile(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  caller: ManagedAgent | null,
+  worker: AgentProfile | undefined,
+): Promise<McpProfileInput | null> {
+  const settings = dependencies.getSharedProviderConfig?.();
+  const profile = helperRouteProfile(input, caller, worker, settings);
+  if (!profile) return null;
+  const built = resolveProfileLaunch(
+    {
+      ...scheduleNeutralConfig(input),
+      provider: profile.provider,
+      cwd: input.cwd ?? caller?.cwd ?? "",
+      profileId: profile.id,
+    },
+    dependencies.getAgentProfiles?.() ?? [],
+    Date.now(),
+    settings,
+    undefined,
+    {
+      installationProfilesAdmitted: dependencies.installationProfilesAdmitted,
+      deferLineCheck: Boolean(dependencies.readProfileRouteFacts),
+    },
+  );
+  const routed = await routeNewThreadProfile({
+    config: { profileId: profile.id, provider: profile.provider },
+    built,
+    settings,
+    readFacts: dependencies.readProfileRouteFacts,
+    readExclusions: (cwd) =>
+      readProjectExclusions(settings, dependencies.installationSettingsReader, cwd),
+    logger: dependencies.logger,
+  });
+  if (!routed.model) throw new Error("MCP launches require a preset with an explicit model.");
+  const { cwd: _cwd, ...config } = withScheduleProviderOptions(routed, input, settings);
+  return {
+    defaultProfile: !input.profileId,
+    input: {
+      ...input,
+      profileId: profile.id,
+      provider: formatProviderModel(routed.provider, routed.model),
+      config,
+      ...(routed.modeId ? { mode: routed.modeId } : {}),
+      thinking: routed.thinkingOptionId,
+      features: routed.featureValues,
+    },
+  };
+}
+
+/**
+ * What a routed scheduled run keeps of its schedule's stored settings on any route: its
+ * instructions (after the profile's) and its MCP servers, whose shape every provider reads. An
+ * agent's helper takes none of its tool config; the profile decides.
+ */
+function scheduleNeutralConfig(
+  input: CreateAgentFromMcpInput,
+): Pick<AgentSessionConfig, "systemPrompt" | "mcpServers"> {
+  if (!input.scheduledProfile) return {};
+  const { systemPrompt, mcpServers } = input.config ?? {};
+  return { ...(systemPrompt ? { systemPrompt } : {}), ...(mcpServers ? { mcpServers } : {}) };
+}
+
+/**
+ * A routed scheduled run keeps its schedule's provider options only on an account of the type
+ * the schedule stored: each provider parses its options strictly (providers/*\/options.ts), so
+ * another type's would refuse the run.
+ */
+function withScheduleProviderOptions(
+  routed: AgentSessionConfig,
+  input: CreateAgentFromMcpInput,
+  settings: MutableDaemonConfig | undefined,
+): AgentSessionConfig {
+  const providerOptions = input.scheduledProfile ? input.config?.providerOptions : undefined;
+  if (!providerOptions || !input.provider) return routed;
+  const providers = settings?.providers ?? {};
+  const stored = resolveProviderType(resolveProviderModel(input.provider).provider, providers);
+  return resolveProviderType(routed.provider, providers) === stored
+    ? { ...routed, providerOptions }
+    : routed;
+}
+
+/** The saved profile a helper launch follows by the owner's order, or null for a pinned launch. */
+function helperRouteProfile(
+  input: CreateAgentFromMcpInput,
+  caller: ManagedAgent | null,
+  worker: AgentProfile | undefined,
+  settings: MutableDaemonConfig | undefined,
+): AgentProfile | null {
+  if (input.leadLaunch || (!input.profileId && (!caller || input.provider))) return null;
+  if (!input.profileId && worker)
+    throw new WorkerLaunchRefusal(
+      `This supervisor must launch its configured worker preset: ${worker.id}.`,
+      "preset-required",
+    );
+  if (input.profileId && worker) return null;
+  const profile = input.profileId
+    ? routableHelperProfile(settings, input.profileId)
+    : defaultHelperProfile(settings);
+  if (!profile && input.scheduledProfile)
+    throw new WorkerLaunchRefusal(
+      "This schedule's profile no longer exists. Edit the schedule to choose another.",
+      "scheduled-profile-gone",
+    );
+  if (!profile) return null;
+  // An unreserved schedule follows the live profile even if the stored provider is stale.
+  if (input.scheduledProfile || !input.provider) return profile;
+  // Only an agent's helper may repeat its profile's provider; any other named account is pinned.
+  return caller && repeatsProfileProvider(input.provider, profile, settings) ? profile : null;
+}
+
+/**
+ * A helper's provider names its saved profile's own provider (for a shared profile, its provider
+ * type) or that provider's type: it leaves the account to the route. An account of the same type
+ * is the helper's explicit choice and keeps today's pinned launch. Another type is refused before
+ * any account is read.
+ */
+function repeatsProfileProvider(
+  provider: string,
+  profile: AgentProfile,
+  settings: MutableDaemonConfig | undefined,
+): boolean {
+  const requested = resolveProviderModel(provider).provider;
+  const providers = settings?.providers ?? {};
+  const type = resolveProviderType(profile.provider, providers);
+  if (resolveProviderType(requested, providers) !== type)
+    throw new WorkerLaunchRefusal(
+      "The requested provider must match the preset provider.",
+      "provider-mismatch",
+    );
+  return requested === profile.provider || requested === type;
+}
+
+function profileLibraryOf(settings: MutableDaemonConfig | undefined): ProfileLibrary | undefined {
+  return (settings as { profileLibrary?: ProfileLibrary } | undefined)?.profileLibrary;
+}
+
+/** A named profile from the admitted list; a local daemon profile keeps today's launch. */
+function routableHelperProfile(
+  settings: MutableDaemonConfig | undefined,
+  profileId: string,
+): AgentProfile | undefined {
+  const library = profileLibraryOf(settings);
+  return library
+    ? resolveProfileReference(library, profileId, settings?.providers ?? {})
+    : undefined;
+}
+
+/** The owner's default profile ("Make default" in Settings, Profiles), or a refusal saying why. */
+function defaultHelperProfile(settings: MutableDaemonConfig | undefined): AgentProfile {
+  const library = profileLibraryOf(settings);
+  const id = library?.defaultProfileId;
+  if (!library || !id)
+    throw new WorkerLaunchRefusal(
+      "Set a default profile in Settings → Profiles, or pass profileId.",
+      "no-default-profile",
+    );
+  const profile = resolveProfileReference(library, id, settings?.providers ?? {});
+  if (!profile)
+    throw new WorkerLaunchRefusal(
+      "The default profile no longer exists. Set another in Settings → Profiles, or pass profileId.",
+      "default-profile-gone",
+    );
+  return profile;
+}
+
+/**
+ * A helper on the owner's default profile gets no more access than its caller has now (rows D5,
+ * D6, D11, D12). Judged after the workspace is resolved, on the final mode, features and folder,
+ * with the access table's truthful assertions: an agent can answer a helper's prompts, so an
+ * asking helper counts as unattended. Account ids are judged by their provider type.
+ */
+async function assertDefaultProfileWithinCaller(
+  dependencies: CreateAgentCommandDependencies,
+  caller: ManagedAgent,
+  config: AgentSessionConfig,
+): Promise<void> {
+  const providers = dependencies.getSharedProviderConfig?.()?.providers ?? {};
+  const child = withProviderType(
+    {
+      id: "default-profile-helper",
+      provider: config.provider,
+      cwd: config.cwd,
+      currentModeId: null,
+      runtimeInfo: undefined,
+      config,
+      features: undefined,
+    },
+    providers,
+  );
+  const comparison = await buildComparison(
+    {
+      serverId: dependencies.serverId,
+      paseoHome: dependencies.paseoHome,
+      worktreesRoot: dependencies.worktreesRoot,
+    },
+    withProviderType(caller, providers),
+    child,
+  );
+  const decision = compareChildAccess(
+    comparison.supervisor,
+    comparison.child,
+    comparison.asserted,
+    comparison.options,
+  );
+  if (decision.kind === "allowed") return;
+  dependencies.logger.info(
+    { callerAgentId: caller.id, decision },
+    "Default profile refused: it would give the helper more access than its caller",
+  );
+  throw new WorkerLaunchRefusal(
+    "This helper would get more access than you have. Name a profile or a provider/model.",
+    "default-profile-access",
+  );
 }
 
 async function resolveMcpProfileInput(
@@ -995,9 +1562,22 @@ async function resolveMcpProfileInput(
   const launch = confirmedLead ? undefined : caller?.config.profileLaunch;
   if (caller && launch?.workers !== undefined)
     return await resolveTeamWorkerInput(dependencies, input, launch.workers, caller);
+  return (
+    (await routeHelperProfile(dependencies, input, caller, launch?.worker)) ??
+    resolvePinnedMcpProfile(dependencies, input, caller, launch?.worker, confirmedLead)
+  );
+}
+
+/** A launch that names its provider/model, or a supervisor's configured worker. */
+function resolvePinnedMcpProfile(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  caller: ManagedAgent | null,
+  worker: AgentProfile | undefined,
+  confirmedLead: boolean,
+): McpProfileInput {
   if (!input.provider) throw new Error("provider/model is required outside worker team launches");
   let selected = { ...input, provider: input.provider };
-  const worker = launch?.worker;
   if (worker && input.profileId !== worker.id) {
     throw new WorkerLaunchRefusal(
       `This supervisor must launch its configured worker preset: ${worker.id}. To start a lead thread on another preset, use request_lead_launch; the owner confirms it.`,
@@ -1146,11 +1726,22 @@ async function resolveTeamWorkerInput(
   };
 }
 
+async function assertMcpWorkspaceActive(
+  getWorkspace: CreateAgentCommandDependencies["getWorkspace"],
+  workspaceId: string,
+): Promise<void> {
+  if (!getWorkspace) return;
+  const workspace = await getWorkspace(workspaceId);
+  if (!workspace || workspace.archivedAt) {
+    throw new WorkspaceArchivedError(workspaceId);
+  }
+}
+
 async function resolveMcpCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   requestedInput: CreateAgentFromMcpInput,
 ): Promise<ResolvedCreateAgent> {
-  const { input, accountChoiceReason, accountChoiceCode, workerGovernance } =
+  const { input, accountChoiceReason, accountChoiceCode, workerGovernance, defaultProfile } =
     await resolveMcpProfileInput(dependencies, requestedInput);
   const resolvedProviderModel = resolveProviderModel(input.provider);
   const provider = resolvedProviderModel.provider;
@@ -1167,27 +1758,12 @@ async function resolveMcpCreateAgent(
     callerWorkspaceId: parentAgent?.workspaceId,
   });
   if (createdWorktree) input.onWorktreeCreated?.(createdWorktree);
-  const intent = await resolveCreateAgentIntent({
-    explicitWorkspaceId: createdWorkspaceId ?? input.workspaceId,
-    caller: parentAgent
-      ? { id: parentAgent.id, cwd: parentAgent.cwd, workspaceId: parentAgent.workspaceId }
-      : null,
-    labels: input.labels,
-    childAgentDefaultLabels: input.callerContext?.childAgentDefaultLabels,
-    legacyDetached: input.detached ?? false,
-    resolveWorkspace: async (workspaceId) => ({ workspaceId, cwd: resolvedCwd }),
-    createWorkspace: async () => ({
-      workspaceId: requireResolvedWorkspaceId(
-        await ensureWorkspaceForMcpCreate(
-          dependencies,
-          resolvedCwd,
-          input.initialPrompt ?? "",
-          parentAgent?.workspaceId,
-          input.background,
-        ),
-      ),
-      cwd: resolvedCwd,
-    }),
+  const intent = await resolveMcpWorkspaceIntent({
+    dependencies,
+    input,
+    parentAgent,
+    resolvedCwd,
+    createdWorkspaceId,
   });
   const resolvedCreateConfig = await resolveMcpProviderCreateConfig({
     dependencies,
@@ -1198,16 +1774,19 @@ async function resolveMcpCreateAgent(
   });
 
   const trimmedPrompt = input.initialPrompt?.trim() ?? "";
+  const mcpSessionConfig = buildMcpSessionConfig({
+    input,
+    resolvedProviderModel,
+    provider,
+    resolvedCwd: intent.cwd,
+    trimmedPrompt,
+    resolvedMode: resolvedCreateConfig.modeId,
+    resolvedFeatures: resolvedCreateConfig.featureValues,
+  });
+  if (defaultProfile && parentAgent)
+    await assertDefaultProfileWithinCaller(dependencies, parentAgent, mcpSessionConfig);
   return {
-    config: buildMcpSessionConfig({
-      input,
-      resolvedProviderModel,
-      provider,
-      resolvedCwd: intent.cwd,
-      trimmedPrompt,
-      resolvedMode: resolvedCreateConfig.modeId,
-      resolvedFeatures: resolvedCreateConfig.featureValues,
-    }),
+    config: mcpSessionConfig,
     createOptions: {
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
@@ -1228,6 +1807,53 @@ async function resolveMcpCreateAgent(
     accountChoiceReason,
     accountChoiceCode,
   };
+}
+
+async function resolveMcpWorkspaceIntent(params: {
+  dependencies: CreateAgentCommandDependencies;
+  input: CreateAgentFromMcpInput;
+  parentAgent: ManagedAgent | null;
+  resolvedCwd: string;
+  createdWorkspaceId: string | undefined;
+}): ReturnType<typeof resolveCreateAgentIntent> {
+  const { dependencies, input, parentAgent, resolvedCwd, createdWorkspaceId } = params;
+  const intent = await resolveCreateAgentIntent({
+    explicitWorkspaceId: createdWorkspaceId ?? input.workspaceId,
+    caller: parentAgent
+      ? {
+          id: parentAgent.id,
+          cwd: parentAgent.cwd,
+          workspaceId: parentAgent.workspaceId,
+          labels: await savedLabelsForFiling(dependencies.agentStorage, parentAgent),
+        }
+      : null,
+    labels: input.labels,
+    folderId: input.folderId,
+    childAgentDefaultLabels: input.callerContext?.childAgentDefaultLabels,
+    legacyDetached: input.detached ?? false,
+    resolveWorkspace: async (workspaceId) => {
+      if (workspaceId !== createdWorkspaceId) {
+        await assertMcpWorkspaceActive(dependencies.getWorkspace, workspaceId);
+      }
+      return { workspaceId, cwd: resolvedCwd };
+    },
+    createWorkspace: async () => ({
+      workspaceId: requireResolvedWorkspaceId(
+        await ensureWorkspaceForMcpCreate(
+          dependencies,
+          resolvedCwd,
+          input.initialPrompt ?? "",
+          parentAgent?.workspaceId,
+          input.background,
+        ),
+      ),
+      cwd: resolvedCwd,
+    }),
+  });
+  if (!createdWorkspaceId && !input.workspaceId && intent.workspaceId) {
+    await assertMcpWorkspaceActive(dependencies.getWorkspace, intent.workspaceId);
+  }
+  return intent;
 }
 
 function resolveMcpInitialCwd(
@@ -1495,16 +2121,7 @@ async function captureLaunchPolicy(
       profileIds,
     });
   }
-  const installation = authority
-    ? {
-        definitions: authority.settings.skillLibrary ?? [],
-        // Project exclusions add to the environment's.
-        excludedIdentities: [
-          ...(authority.settings.resourceExclusions[authority.serverId]?.skillIdentities ?? []),
-          ...(projectPolicy?.skillIdentities ?? []),
-        ],
-      }
-    : undefined;
+  const installation = authority ? installationSkillScope(authority, projectPolicy) : undefined;
   let catalog: Promise<DraftSkillCatalog> | undefined;
   const readCatalog = () =>
     (catalog ??= dependencies.agentManager.listDraftSkillCatalog({
@@ -1515,9 +2132,71 @@ async function captureLaunchPolicy(
   await captureSkillPolicy(config, provider, {
     installation,
     codexHome: launchCodexHome(provider, settings, config.provider),
+    antigravityHome: launchAntigravityHome(provider, settings, config.provider),
     nativeDefaults: async () => (await readCatalog()).skills,
     providerBuiltins: async () => (await readCatalog()).builtinSkills,
   });
+}
+
+function installationSkillScope(
+  authority: InstallationSettingsAdmission,
+  projectPolicy: Required<InstallationProjectPolicy> | null,
+): InstallationSkillScope {
+  return {
+    definitions: authority.settings.skillLibrary ?? [],
+    // Project exclusions add to the environment's.
+    excludedIdentities: [
+      ...(authority.settings.resourceExclusions[authority.serverId]?.skillIdentities ?? []),
+      ...(projectPolicy?.skillIdentities ?? []),
+    ],
+  };
+}
+
+/**
+ * How running threads take up built-in Vorteo release skill changes before their next turn; see
+ * refreshSkillSnapshot. Automatic pre-turn refresh passes `shared: null` so only Vorteo's own
+ * bundled release skills refresh automatically on upgrade, while editable shared and personal
+ * skills stay steady on existing threads until explicitly applied.
+ */
+export function createSkillRefresher(
+  dependencies: Pick<CreateAgentCommandDependencies, "getSharedProviderConfig">,
+  generation: () => number,
+): SkillRefresher {
+  return {
+    generation,
+    async refresh(config) {
+      const settings = dependencies.getSharedProviderConfig?.();
+      const provider = resolveProviderType(config.provider, settings?.providers ?? {});
+      const trusted = { shipped: await shippedSkillHashes(), shared: null };
+      const refresh = await refreshSkillSnapshot(config, trusted, {
+        codexHome: launchCodexHome(provider, settings, config.provider),
+        antigravityHome: launchAntigravityHome(provider, settings, config.provider),
+      });
+      return { refresh, complete: true };
+    },
+  };
+}
+
+/**
+ * The HOME an Antigravity account session runs with (from the nearest provider override setting
+ * `env.HOME`), or undefined when running under the daemon user's own home.
+ */
+export function launchAntigravityHome(
+  provider: string,
+  settings: Pick<MutableDaemonConfig, "providers"> | undefined,
+  providerId: string,
+): string | undefined {
+  if (provider !== "antigravity") return undefined;
+  const visited = new Set<string>();
+  for (let current: string | undefined = providerId; current && !visited.has(current); ) {
+    visited.add(current);
+    const parsed = ProviderOverrideSchema.safeParse(settings?.providers?.[current]);
+    if (!parsed.success) break;
+    const home = parsed.data.env?.HOME;
+    if (home !== undefined) return home || undefined;
+    current = parsed.data.extends;
+  }
+  return undefined;
 }
 
 /**

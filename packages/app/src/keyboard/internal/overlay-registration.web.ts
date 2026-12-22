@@ -63,6 +63,12 @@ export function defaultDialogAction(
   scope: HTMLElement,
   focusable: readonly HTMLElement[],
 ): HTMLElement | null {
+  const requested = focusable.find(
+    (element) =>
+      element.dataset.dialogInitialFocus === "true" &&
+      element.getAttribute("aria-disabled") !== "true",
+  );
+  if (requested) return requested;
   if (scope.querySelector(ENTRY_SELECTOR)) return null;
   const actions = focusable.filter(
     (element) =>
@@ -155,7 +161,7 @@ function detachWebOverlayListeners(): void {
   webOverlayListenersAttached = false;
 }
 
-function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptions) => void {
+function addWebOverlay(entry: WebOverlayEntry) {
   const registration: OverlayEntry = {
     getLayer: entry.getLayer,
     getFocusBehavior: entry.getFocusBehavior,
@@ -166,15 +172,18 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
   const remove = overlays.register(registration);
   attachWebOverlayListeners();
 
-  const needsInitialFocus = entry.getFocusBehavior() !== "none" && entry.manageFocus;
+  // A compact sheet registers its keyboard handler before its portal mounts.
+  // Start the focus frame only once the dialog actually has a scope.
   let focusFrame: number | null = null;
-  if (needsInitialFocus) {
+  function focusOnMount() {
+    const scope = entry.getScope();
+    if (!scope || !entry.manageFocus || entry.getFocusBehavior() === "none" || focusFrame !== null)
+      return;
     focusFrame = window.requestAnimationFrame(() => {
-      const scope = entry.getScope();
       if (
         entry.getFocusBehavior() !== "none" &&
         getTopWebOverlay() === entry &&
-        scope &&
+        scope === entry.getScope() &&
         !scope.contains(document.activeElement)
       ) {
         focusFirstElement(scope);
@@ -182,7 +191,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
     });
   }
 
-  return (options) => {
+  function unregister(options?: RemoveWebOverlayOptions) {
     if (focusFrame !== null) window.cancelAnimationFrame(focusFrame);
     remove();
     detachWebOverlayListeners();
@@ -195,7 +204,8 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
     ) {
       entry.restoreFocus.focus();
     }
-  };
+  }
+  return { focusOnMount, unregister };
 }
 
 /**
@@ -220,9 +230,8 @@ export function useOverlayRegistration({
   const layerRef = useRef(layer);
   const keyHandlerRef = useRef(onKeyDown);
   const capturedRestoreFocusRef = useRef<HTMLElement | null>(null);
-  const removeEntryRef = useRef<((options?: RemoveWebOverlayOptions) => void) | null>(null);
+  const registrationRef = useRef<ReturnType<typeof addWebOverlay> | null>(null);
   const detachedRemoveEntryRef = useRef<((options?: RemoveWebOverlayOptions) => void) | null>(null);
-  const registeredRef = useRef(false);
   const activeRef = useRef(active);
   const wasActiveRef = useRef(false);
 
@@ -231,7 +240,9 @@ export function useOverlayRegistration({
   keyHandlerRef.current = onKeyDown;
   if (active && !wasActiveRef.current && typeof document !== "undefined") {
     const requestedRestoreTarget = preferredRestoreFocusRef?.current;
-    if (requestedRestoreTarget instanceof HTMLElement) {
+    if (preferredRestoreFocusRef === null) {
+      capturedRestoreFocusRef.current = null;
+    } else if (requestedRestoreTarget instanceof HTMLElement) {
       capturedRestoreFocusRef.current = requestedRestoreTarget;
     } else {
       capturedRestoreFocusRef.current =
@@ -244,18 +255,15 @@ export function useOverlayRegistration({
     const shouldRegister =
       activeRef.current && typeof window !== "undefined" && typeof document !== "undefined";
     if (!shouldRegister) {
-      const shouldRestoreFocus = !activeRef.current;
-      if (registeredRef.current || shouldRestoreFocus) {
-        removeEntryRef.current?.({ restoreFocus: shouldRestoreFocus });
-      }
-      registeredRef.current = false;
-      if (shouldRestoreFocus) {
-        removeEntryRef.current = null;
-        detachedRemoveEntryRef.current = null;
-      }
+      registrationRef.current?.unregister({ restoreFocus: !activeRef.current });
+      registrationRef.current = null;
+      if (!activeRef.current) detachedRemoveEntryRef.current = null;
       return;
     }
-    if (registeredRef.current) return;
+    if (registrationRef.current) {
+      registrationRef.current.focusOnMount();
+      return;
+    }
 
     detachedRemoveEntryRef.current = null;
     const entry: WebOverlayEntry = {
@@ -267,8 +275,8 @@ export function useOverlayRegistration({
       restoreFocus: focusBehaviorRef.current === "none" ? null : capturedRestoreFocusRef.current,
       manageFocus,
     };
-    removeEntryRef.current = addWebOverlay(entry);
-    registeredRef.current = true;
+    registrationRef.current = addWebOverlay(entry);
+    registrationRef.current.focusOnMount();
   }, [manageFocus]);
 
   const setScope = useCallback(
@@ -276,11 +284,10 @@ export function useOverlayRegistration({
       scopeRef.current =
         typeof HTMLElement !== "undefined" && node instanceof HTMLElement ? node : null;
       if (!scopeRef.current && activeRef.current) {
-        const removeEntry = removeEntryRef.current;
+        const removeEntry = registrationRef.current?.unregister;
         removeEntry?.({ restoreFocus: false });
-        detachedRemoveEntryRef.current = removeEntry;
-        removeEntryRef.current = null;
-        registeredRef.current = false;
+        detachedRemoveEntryRef.current = removeEntry ?? null;
+        registrationRef.current = null;
         return;
       }
       // Host refs attach before descendant layout effects and autofocus. Register
@@ -293,11 +300,10 @@ export function useOverlayRegistration({
   useLayoutEffect(() => {
     syncRegistration();
     return () => {
-      const removeEntry = removeEntryRef.current ?? detachedRemoveEntryRef.current;
+      const removeEntry = registrationRef.current?.unregister ?? detachedRemoveEntryRef.current;
       removeEntry?.();
-      removeEntryRef.current = null;
+      registrationRef.current = null;
       detachedRemoveEntryRef.current = null;
-      registeredRef.current = false;
     };
   }, [active, syncRegistration]);
 

@@ -133,6 +133,14 @@ export interface ProviderRegistration {
   /** How users install the provider's CLI and which version they run. Every member is optional. */
   installation?: ProviderInstallation;
   accounts?: ProviderAccountSupport;
+  /**
+   * Signs the provider's default CLI in on the Host, showing a link and code in the app. Run a
+   * fixed command and arguments written in the plugin, never built from settings, prompts or
+   * output, with no shell. The daemon calls it only when the owner's app asks, and cancels it on
+   * Cancel, expiry, disconnect and shutdown. Return only the link and code, never CLI output.
+   * A provider declares either this or `accounts`, not both.
+   */
+  openDeviceLoginSession?: ProviderAccountSupport["openLoginSession"];
   connect(request: ProviderConnectRequest): Promise<ProviderConnection>;
 }
 
@@ -243,7 +251,14 @@ export interface ProviderStatusRequest {
 
 export const ProviderStatusSchema = z.discriminatedUnion("available", [
   z.object({ available: z.literal(true), diagnostic: z.string().optional() }).strip(),
-  z.object({ available: z.literal(false), diagnostic: z.string().min(1) }).strip(),
+  z
+    .object({
+      available: z.literal(false),
+      diagnostic: z.string().min(1),
+      /** The provider is installed but needs an interactive sign-in before use. */
+      reason: z.enum(["sign_in_required"]).optional(),
+    })
+    .strip(),
 ]);
 
 export type ProviderStatus = z.infer<typeof ProviderStatusSchema>;
@@ -568,6 +583,19 @@ export interface ProviderConfigState {
   settings?: readonly ProviderSetting[];
 }
 
+export interface ProviderCliUpdateInfo {
+  cli: string;
+  installedVersion: string;
+  latestVersion?: string;
+  checkedAt?: string;
+  affectedModels: Array<{
+    id: string;
+    label: string;
+    minimumVersion: string;
+  }>;
+  instructions: string;
+}
+
 export interface ProviderCatalog {
   models: readonly ProviderModel[];
   modes: readonly ProviderMode[];
@@ -575,6 +603,7 @@ export interface ProviderCatalog {
   defaultModel?: string;
   defaultMode?: string;
   defaultThinkingOption?: string;
+  cliUpdate?: ProviderCliUpdateInfo;
 }
 
 export interface ProviderSessionSummary {

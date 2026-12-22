@@ -29,6 +29,10 @@
 
 import { realpath } from "node:fs/promises";
 import type { Logger } from "pino";
+import {
+  resolveProviderType,
+  type ProviderAncestry,
+} from "@getpaseo/protocol/provider-preferences";
 
 import type { ManagedAgent } from "../agent-manager.js";
 import { logRefusal } from "../create-agent/create.js";
@@ -75,6 +79,26 @@ export type CeilingAgentRecord = Pick<
   ManagedAgent,
   "id" | "provider" | "cwd" | "currentModeId" | "runtimeInfo" | "config" | "features"
 >;
+
+/**
+ * The record with its provider named by provider type. A thread's provider is an account id such
+ * as `claude-account-1`; the access table only knows types such as `claude`. An account is mapped
+ * through the settings it extends. A gateway or plugin provider with no type in the table keeps
+ * mapping to itself, so the comparison reads it as unmapped and fails closed.
+ */
+export function withProviderType(
+  record: CeilingAgentRecord,
+  providers: Readonly<Record<string, ProviderAncestry>>,
+): CeilingAgentRecord {
+  let provider: string;
+  try {
+    provider = resolveProviderType(record.provider, providers);
+  } catch {
+    // A cycle in the account's ancestry cannot be mapped; it stays unmapped.
+    return record;
+  }
+  return { ...record, provider, config: { ...record.config, provider } };
+}
 
 /** Live mode, in the same order the profile switch uses. */
 export function liveModeId(agent: CeilingAgentRecord): string | null {

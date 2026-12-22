@@ -7,7 +7,7 @@ import {
   type ProviderUsageListResult,
 } from "../../services/quota-fetcher/service.js";
 import type { AgentClient, AgentModelDefinition } from "../agent/agent-sdk-types.js";
-import { getClaudeManifestModels } from "../agent/providers/claude/model-manifest.js";
+import { buildThinkingOptions } from "../agent/providers/claude/model-manifest.js";
 import { DaemonClient } from "./daemon-client.js";
 import {
   createTestAgentClient,
@@ -122,8 +122,20 @@ export async function startAccountOrderHost(
   const staticDir = path.join(fixtureRoot, "static");
   await Promise.all([mkdir(workspace), mkdir(staticDir)]);
   const model = ACCOUNT_ORDER_FIXTURE_MODEL;
-  const modelSpec = getClaudeManifestModels().find(({ id }) => id === model);
-  if (!modelSpec) throw new Error("Fixture model is no longer in the local Claude manifest");
+  const modelSpec: AgentModelDefinition = {
+    provider: "claude",
+    id: model,
+    label: "Opus 5.5",
+    description: "Opus 5.5 · Latest release",
+    isDefault: true,
+    contextWindowMaxTokens: 1_000_000,
+    thinkingOptions: buildThinkingOptions(
+      ["low", "medium", "high", "xhigh", "max"],
+      false,
+      "medium",
+    ),
+    defaultThinkingOptionId: "medium",
+  };
   const quota: FixtureQuota = { homeRemaining: 5, studioRemaining: 30 };
   const sample = fixtureSamples(quota);
   vi.spyOn(ProviderUsageService.prototype, "peekCachedUsage").mockImplementation(sample);

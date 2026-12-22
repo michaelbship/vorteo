@@ -1,3 +1,8 @@
+export interface EdgeSwipe {
+  move?: (translation: number) => void;
+  finish: (open: boolean) => void;
+}
+
 export type MobilePanelGestureDirection = -1 | 1;
 export type MobilePanelGestureIntent = "activate" | "fail" | "wait";
 

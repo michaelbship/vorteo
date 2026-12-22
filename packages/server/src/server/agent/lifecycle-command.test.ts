@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { registerThreadArchivedListener } from "../thread-worktree-release/listener.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import {
   archiveAgentCommand,
@@ -302,6 +303,82 @@ describe("agent lifecycle commands", () => {
     expect(result.archivedAt).toEqual(expect.any(String));
     expect(result.record.archivedAt).toBe(result.archivedAt);
     expect(manager.archivedAgentIds).toEqual([]);
+  });
+
+  test("L1: an archived thread reaches the listener registered for its storage", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    manager.liveAgents.set("agent-1", managedAgent("agent-1", "idle"));
+    storage.records.set("agent-1", storedAgent("agent-1"));
+    const heard: StoredAgentRecord[] = [];
+    registerThreadArchivedListener(storage, (record) => {
+      heard.push(record);
+    });
+
+    const result = await archiveAgentCommand(
+      { agentManager: manager, agentStorage: storage, logger },
+      "agent-1",
+    );
+
+    expect(heard).toEqual([result.record]);
+    expect(heard[0]?.archivedAt).toBe("2026-05-10T10:00:00.000Z");
+  });
+
+  test("L2: a listener that throws does not fail the archive", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    manager.liveAgents.set("agent-1", managedAgent("agent-1", "idle"));
+    storage.records.set("agent-1", storedAgent("agent-1"));
+    registerThreadArchivedListener(storage, () => {
+      throw new Error("listener failed");
+    });
+
+    await expect(
+      archiveAgentCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1"),
+    ).resolves.toEqual({
+      agentId: "agent-1",
+      archivedAt: "2026-05-10T10:00:00.000Z",
+      record: { ...storedAgent("agent-1"), archivedAt: "2026-05-10T10:00:00.000Z" },
+    });
+  });
+
+  test("L3: an archived internal agent does not reach the listener", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    manager.liveAgents.set("agent-1", { ...managedAgent("agent-1", "idle"), internal: true });
+    const heard: StoredAgentRecord[] = [];
+    registerThreadArchivedListener(storage, (record) => {
+      heard.push(record);
+    });
+
+    await archiveAgentCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1");
+
+    expect(heard).toEqual([]);
+  });
+
+  test("L4: a stored internal or already archived thread does not reach the listener", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    storage.records.set("stored-internal", { ...storedAgent("stored-internal"), internal: true });
+    storage.records.set("already-archived", {
+      ...storedAgent("already-archived"),
+      archivedAt: "2026-05-09T10:00:00.000Z",
+    });
+    const heard: string[] = [];
+    registerThreadArchivedListener(storage, (record) => {
+      heard.push(record.id);
+    });
+
+    await archiveAgentCommand(
+      { agentManager: manager, agentStorage: storage, logger },
+      "stored-internal",
+    );
+    await archiveAgentCommand(
+      { agentManager: manager, agentStorage: storage, logger },
+      "already-archived",
+    );
+
+    expect(heard).toEqual([]);
   });
 
   test("normalizes metadata updates and rejects empty updates", async () => {

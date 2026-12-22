@@ -66,9 +66,9 @@ function resolveTarget(input: ResolveScheduleInput): ScheduleTargetResolution {
   if (schedule.target.type === "agent") {
     const agent = agentsByKey.get(agentKey(serverId, schedule.target.agentId));
     if (agent) {
-      return { label: agent.title?.trim() || "Untitled agent", provider: agent.provider };
+      return { label: agent.title?.trim() || "Untitled thread", provider: agent.provider };
     }
-    return { label: "Agent unavailable", provider: null };
+    return { label: "Thread unavailable", provider: null };
   }
   return {
     label: describeScheduleCwd({ serverId, cwd: schedule.target.config.cwd, projectNameByCwd }),

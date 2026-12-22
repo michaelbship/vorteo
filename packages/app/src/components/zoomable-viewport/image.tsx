@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { ViewportFitOptions, ViewportSize } from "./geometry";
@@ -13,6 +13,7 @@ interface ZoomableImageProps {
   fit?: ViewportFitOptions;
   maxScale?: number;
   minScale?: number;
+  onDimensions?: (size: ViewportSize) => void;
   onError?: () => void;
   onSwipe?: (step: number) => void;
   onPressOutsideContent?: () => void;
@@ -29,6 +30,7 @@ export function ZoomableImage({
   fit,
   maxScale,
   minScale = 1,
+  onDimensions,
   onError,
   onSwipe,
   onPressOutsideContent,
@@ -37,17 +39,36 @@ export function ZoomableImage({
   wheelActivation = "always",
 }: ZoomableImageProps) {
   const [loadedSize, setLoadedSize] = useState<ViewportSize | null>(null);
-  const resolvedSize = contentSize ?? loadedSize;
+  const onDimensionsRef = useRef(onDimensions);
+  useEffect(() => {
+    onDimensionsRef.current = onDimensions;
+  }, [onDimensions]);
+  const contentWidth = contentSize?.width;
+  const contentHeight = contentSize?.height;
+  const resolvedSize = useMemo(
+    () =>
+      contentWidth !== undefined && contentHeight !== undefined
+        ? { width: contentWidth, height: contentHeight }
+        : loadedSize,
+    [contentHeight, contentWidth, loadedSize],
+  );
   const source = useMemo(() => ({ uri }), [uri]);
 
   useEffect(() => {
-    if (contentSize) return;
+    if (contentWidth !== undefined && contentHeight !== undefined) {
+      onDimensionsRef.current?.({ width: contentWidth, height: contentHeight });
+      return;
+    }
     let active = true;
     setLoadedSize(null);
     Image.getSize(
       uri,
       (width, height) => {
-        if (active && width > 0 && height > 0) setLoadedSize({ width, height });
+        if (active && width > 0 && height > 0) {
+          const size = { width, height };
+          setLoadedSize(size);
+          onDimensionsRef.current?.(size);
+        }
       },
       () => {
         if (active) onError?.();
@@ -56,12 +77,13 @@ export function ZoomableImage({
     return () => {
       active = false;
     };
-  }, [contentSize, onError, uri]);
+  }, [contentHeight, contentWidth, onError, uri]);
 
   if (!resolvedSize) {
     return (
       <View style={[styles.root, style]} testID={testID}>
         <Image
+          accessibilityIgnoresInvertColors
           accessibilityLabel={accessibilityLabel}
           accessibilityRole="image"
           onError={onError}
@@ -89,6 +111,7 @@ export function ZoomableImage({
       wheelActivation={wheelActivation}
     >
       <Image
+        accessibilityIgnoresInvertColors
         onError={onError}
         resizeMode="contain"
         source={source}

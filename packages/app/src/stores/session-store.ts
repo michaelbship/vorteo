@@ -70,9 +70,13 @@ export interface AgentRuntimeInfo {
 }
 
 export interface Agent {
+  rewind?: import("@getpaseo/protocol/messages").AgentSnapshotPayload["rewind"];
+  rewindNotice?: import("@getpaseo/protocol/messages").AgentSnapshotPayload["rewindNotice"];
   tasks?: TodoEntry[];
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+  /** Open questions currently under quiet supervisor review, kept out of Global Open Questions. */
+  triageQuestions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
   /** Background commands and monitors the provider reports; runtime state, never cached. */
   backgroundWork?: import("@getpaseo/protocol/agent-background-work").AgentBackgroundWorkItem[];
   /** Durable queued message count supplied by daemons advertising agentSnapshotBadgeCounts. */
@@ -83,6 +87,8 @@ export interface Agent {
   profile?: { id: string; name: string };
   quotaPausedAt?: string;
   usageLimitHold?: import("@getpaseo/protocol/usage-limit").UsageLimitHold;
+  /** Brought in from a folder outside Vorteo; held in Always Ask while `liftedAt` is absent. */
+  importHold?: { since: string; liftedAt?: string; source?: string };
   /** The carried switch whose session had a turn fail before any turn completed on it. */
   failedCarrySwitchId?: string;
   /** What the session started by the latest switch may look up: all, this-provider or off. */
@@ -161,6 +167,7 @@ export interface WorkspaceDescriptor {
   projectDisplayName: string;
   projectCustomName?: string | null;
   projectCustomIconRevision?: string | null;
+  projectColor?: WorkspaceDescriptorPayload["projectColor"];
   projectRootPath: string;
   workspaceDirectory: string;
   worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
@@ -176,6 +183,8 @@ export interface WorkspaceDescriptor {
   labels?: string[];
   status: WorkspaceDescriptorPayload["status"];
   statusEnteredAt: Date | null;
+  /** COMPAT(workspaceQuotaHold): an idle workspace whose root thread waits on a usage limit. */
+  quotaHold?: WorkspaceDescriptorPayload["quotaHold"];
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
@@ -185,23 +194,23 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
 }
 
+function parseIsoDateOrNull(value: string | null | undefined): Date | null {
+  return typeof value === "string" && value.length > 0 ? new Date(value) : null;
+}
+
 export function normalizeWorkspaceDescriptor(
   payload: WorkspaceDescriptorPayload,
 ): WorkspaceDescriptor {
-  const statusEnteredAtRaw = payload.statusEnteredAt;
-  const statusEnteredAt: Date | null =
-    typeof statusEnteredAtRaw === "string" && statusEnteredAtRaw.length > 0
-      ? new Date(statusEnteredAtRaw)
-      : null;
   return {
     // COMPAT(workspaceSortTimes): added in v0.13.0, remove after 2027-04-22.
-    createdAt: payload.createdAt ? new Date(payload.createdAt) : null,
-    lastUserMessageAt: payload.lastUserMessageAt ? new Date(payload.lastUserMessageAt) : null,
+    createdAt: parseIsoDateOrNull(payload.createdAt),
+    lastUserMessageAt: parseIsoDateOrNull(payload.lastUserMessageAt),
     id: normalizeWorkspaceOpaqueId(payload.id) ?? payload.id,
     projectId: payload.projectId,
     projectDisplayName: payload.projectDisplayName,
     projectCustomName: payload.projectCustomName ?? null,
     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
+    projectColor: payload.projectColor ?? null,
     projectRootPath: payload.projectRootPath,
     projectMembership: payload.projectMembership,
     factoryMembership: payload.factoryMembership,
@@ -225,7 +234,8 @@ export function normalizeWorkspaceDescriptor(
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
     status: payload.status,
-    statusEnteredAt,
+    statusEnteredAt: parseIsoDateOrNull(payload.statusEnteredAt),
+    quotaHold: payload.quotaHold ?? null,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),
@@ -242,6 +252,7 @@ export interface ProjectDescriptor {
   projectDisplayName: string;
   projectCustomName: string | null;
   projectCustomIconRevision?: string | null;
+  projectColor?: WorkspaceProjectDescriptorPayload["projectColor"];
   projectIconRevision?: string;
   projectRootPath: string;
   projectKind: WorkspaceDescriptorPayload["projectKind"];
@@ -256,6 +267,8 @@ export function normalizeProjectDescriptor(
     projectDisplayName: payload.projectDisplayName,
     projectCustomName: payload.projectCustomName ?? null,
     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
+    // COMPAT(projectColors): no colour (null, or none from an older host) leaves no colour key.
+    ...(payload.projectColor ? { projectColor: payload.projectColor } : {}),
     projectIconRevision: payload.projectIconRevision,
     projectRootPath: payload.projectRootPath,
     projectKind: payload.projectKind,
@@ -419,6 +432,12 @@ export function selectAgentSentMessages(
     messages.push(item.text);
   }
   return messages;
+}
+
+// COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+export function selectRewindAgent(session: SessionState | undefined, agentId: string) {
+  if (!session?.serverInfo?.features?.rewindProgress) return null;
+  return session.agents.get(agentId) ?? session.agentDetails.get(agentId);
 }
 
 export function selectAgentTurnPresentation(

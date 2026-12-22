@@ -131,13 +131,14 @@ function catalogCandidates(
     }));
 }
 
-/** "Claude 1", or the default sign-in described by where it lives and its plan. */
+/** "Claude 1", or "<Provider> on Host" with its plan or sign-in confirmation status. */
 export function describeExistingConnection(
   connection: ExistingConnection,
   where: "Host" | "host",
 ): string {
   if (!connection.isDefault) return connection.name;
+  const label = `${connection.name} on ${where}`;
   const plan = connection.plan ? ` (${connection.plan})` : "";
-  if (connection.signedIn) return `${where} CLI sign-in${plan}`;
-  return `${where} CLI, sign-in not confirmed`;
+  if (connection.signedIn) return `${label}${plan}`;
+  return `${label} (sign-in not confirmed)`;
 }

@@ -61,7 +61,7 @@ export interface SettingsEnvironment {
   installationInstructions?: string;
   read(): Promise<MutableDaemonConfig>;
   prepareProviderAccounts(definitions: readonly InstallationProvider[]): Promise<void>;
-  readPlugins(): Promise<PluginListItem[]>;
+  readPlugins(options?: { includeBuiltinProviders?: boolean }): Promise<PluginListItem[]>;
   /**
    * Whether the daemon can hold a gateway account and receive its key. Optional: an environment
    * without it is never bound to a gateway by the coordinator.
@@ -432,12 +432,11 @@ export class InstallationSettingsService {
   private async enrollPluginProviders(): Promise<Set<string>> {
     const unavailable = new Set<string>();
     const previous = this.snapshot();
-    if (!previous.settings?.pluginsEnabled || !previous.settings.providerDefinitions)
-      return unavailable;
+    if (!previous.settings?.providerDefinitions) return unavailable;
     const settings = structuredClone(previous.settings);
     for (const environment of this.environments) {
       try {
-        const plugins = await environment.readPlugins();
+        const plugins = await environment.readPlugins({ includeBuiltinProviders: true });
         if (!plugins.some((plugin) => plugin.providers?.length)) continue;
         const local = await environment.read();
         settings.providerDefinitions = enrollInstallationPluginProviders({
@@ -447,6 +446,8 @@ export class InstallationSettingsService {
           providers: local.providers,
         });
       } catch {
+        // Projection will be skipped. Its one-use approval must not survive a reconnect.
+        delete this.skillRemovalConfirmations[environment.serverId];
         unavailable.add(environment.serverId);
       }
     }

@@ -1,3 +1,4 @@
+import { parseArtifactLink } from "@getpaseo/protocol/artifact-link";
 import { useCallback, useMemo } from "react";
 import {
   Text,
@@ -9,6 +10,7 @@ import {
 import { StyleSheet } from "react-native-unistyles";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import type { ForgeShorthand } from "@/git/forge-shorthand";
+import { useArtifactLinkOpener } from "@/previews/artifact-link-context";
 import { hoverStyle } from "@/styles/hover";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { splitLinkedText } from "./linked-text-segments";
@@ -26,8 +28,16 @@ interface InlineLinkProps {
 }
 
 function InlineLink({ href, label, linkStyle }: InlineLinkProps) {
+  const openArtifactLink = useArtifactLinkOpener();
+  const artifactVersionId = parseArtifactLink(href);
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
+      if (artifactVersionId) {
+        event.preventDefault();
+        event.stopPropagation();
+        openArtifactLink?.(artifactVersionId);
+        return;
+      }
       const native = event.nativeEvent as
         | { metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean }
         | undefined;
@@ -43,15 +53,31 @@ function InlineLink({ href, label, linkStyle }: InlineLinkProps) {
       event.stopPropagation();
       void openExternalUrl(href);
     },
-    [href],
+    [artifactVersionId, href, openArtifactLink],
+  );
+  const handleKeyDown = useCallback(
+    (event: { key?: string; preventDefault: () => void; stopPropagation: () => void }) => {
+      if (!artifactVersionId || !openArtifactLink) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        openArtifactLink(artifactVersionId);
+      }
+    },
+    [artifactVersionId, openArtifactLink],
   );
 
-  const webProps = isWeb
-    ? ({ href, hrefAttrs: { target: "_blank", rel: "noopener noreferrer" } } as Record<
-        string,
-        unknown
-      >)
-    : undefined;
+  // Outside an ArtifactLinkProvider, degrade artifact links to plain text instead of a dead link.
+  if (artifactVersionId && !openArtifactLink) {
+    return <Text>{label}</Text>;
+  }
+
+  let webProps: Record<string, unknown> | undefined;
+  if (isWeb) {
+    webProps = artifactVersionId
+      ? { tabIndex: 0, onKeyDown: handleKeyDown }
+      : { href, hrefAttrs: { target: "_blank", rel: "noopener noreferrer" } };
+  }
 
   return (
     <Text
@@ -66,8 +92,9 @@ function InlineLink({ href, label, linkStyle }: InlineLinkProps) {
 }
 
 /**
- * Renders user-facing prose with embedded HTTP(S) URLs and Markdown links turned into inline
- * clickable links that open safely through `openExternalUrl`.
+ * Renders user-facing prose with embedded HTTP(S) URLs, Markdown links, and `vorteo-artifact:`
+ * links turned into inline clickable links. HTTP(S) links open safely through `openExternalUrl`;
+ * `vorteo-artifact:` links route through `useArtifactLinkOpener` when inside a provider.
  */
 export function LinkedText({ children, linkStyle, shorthand, ...props }: LinkedTextProps) {
   const segments = useMemo(

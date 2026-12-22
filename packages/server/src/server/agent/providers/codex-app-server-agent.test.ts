@@ -689,6 +689,42 @@ test.skipIf(process.platform !== "darwin").each(["no-tool-effects", "checkout-wr
   },
 );
 
+test("a profile with delegation off also switches Codex's own sub-agents off", async () => {
+  const startedWith = async (workers: [] | undefined) => {
+    const appServer = createFakeCodexAppServer({
+      "thread/start": () => ({ thread: { id: "thread-1" } }),
+      "turn/start": () => ({ turn: { id: "turn-1" } }),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const internals = castInternals<{
+      spawnAppServer(env: unknown, options: object): Promise<ChildProcessWithoutNullStreams>;
+    }>(provider);
+    const spawn = vi.fn(async (_env: unknown, _options: object) => appServer.child);
+    internals.spawnAppServer = spawn;
+    const session = await provider.createSession(
+      createConfig({
+        profileLaunch: { profile: { id: "solo", name: "Solo", provider: "codex" }, workers },
+      }),
+    );
+    try {
+      await session.startTurn("work");
+      const thread = appServer.requests().find(({ method }) => method === "thread/start");
+      const config = (thread?.params as { config?: { features?: object } } | undefined)?.config;
+      return { spawn: spawn.mock.calls[0]?.[1], features: config?.features };
+    } finally {
+      await session.close();
+    }
+  };
+
+  expect(await startedWith([])).toMatchObject({
+    spawn: { helpersDisabled: true },
+    features: { multi_agent: false, multi_agent_v2: false },
+  });
+  const ordinary = await startedWith(undefined);
+  expect(ordinary.spawn).not.toMatchObject({ helpersDisabled: true });
+  expect(ordinary.features ?? {}).not.toMatchObject({ multi_agent: false });
+});
+
 test("uses native metadata before listing or importing a private Acceptance thread", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "codex-acceptance-import-"));
   vi.stubEnv("PASEO_HOME", home);
@@ -5550,6 +5586,55 @@ describe("Codex app-server provider", () => {
         },
       },
     ]);
+  });
+
+  test("disables default_mode_request_user_input and redirects request_user_input when Paseo MCP is attached", async () => {
+    const session = createSession({
+      mcpServers: {
+        paseo: {
+          type: "http",
+          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+        },
+      },
+    });
+    const threadConfig = (
+      session as unknown as { buildCodexInnerConfig(): Record<string, unknown> | null }
+    ).buildCodexInnerConfig();
+    expect(threadConfig?.features).toMatchObject({
+      default_mode_request_user_input: false,
+    });
+
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await expect(
+      asInternals(session).handleToolApprovalRequest({
+        itemId: "call-question-redirect",
+        threadId: "thread-1",
+        turnId: "turn-1",
+        questions: [
+          {
+            id: "confirm_ship",
+            header: "Ship",
+            question: "Ship now?",
+            options: [{ label: "Yes" }, { label: "No" }],
+          },
+        ],
+      }),
+    ).rejects.toThrow(/update_questions/i);
+
+    expect(events.some((event) => event.type === "permission_requested")).toBe(false);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "call-question-redirect",
+          name: "request_user_input",
+          status: "failed",
+        }),
+      }),
+    );
   });
 
   test("converts Codex collab agent notifications through the normal timeline path", async () => {

@@ -2,6 +2,7 @@ import {
   BUILTIN_PROVIDER_ICON_NAMES,
   KNOWN_PROVIDER_ICON_NAMES,
 } from "@getpaseo/protocol/provider-icon-names";
+import { quotaProviderFamily } from "@/provider-usage/quota-timeline";
 
 export type ProviderIconName =
   | { kind: "builtin"; id: string }
@@ -20,6 +21,11 @@ export function resolveProviderIconName(provider: string, iconSvg?: string): Pro
   }
   if (KNOWN_PROVIDER_IDS.has(provider)) {
     return { kind: "catalog", id: provider };
+  }
+  const family = quotaProviderFamily(provider);
+  const prefix = `${family}-account-`;
+  if (provider.startsWith(prefix) && provider.length > prefix.length) {
+    return resolveProviderIconName(family);
   }
   return { kind: "bot" };
 }

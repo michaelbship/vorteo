@@ -44,13 +44,17 @@ export const STATUS_BUCKET_ORDER: readonly SidebarStateBucket[] = [
 
 /**
  * A state anything you can talk to again can be in: a thread, a workspace, a sub-agent or a
- * Factory role. The five a status mark draws, plus waiting on something that is not you.
+ * Factory role. The five a status mark draws, plus waiting on something that is not you, held
+ * at a usage limit until its account resets (it then continues by itself), and stopped with open
+ * tasks and no confirmed wait. All three sort with the bucket they belong to (Idle), so none is a
+ * bucket of its own.
  */
-export type SidebarStatusKeyState = SidebarStateBucket | "waiting";
+export type SidebarStatusKeyState = SidebarStateBucket | "waiting" | "quota_held" | "unfinished";
 
 /**
- * Every state, in the order the hover key lists them. Waiting (an idle thread held up by someone
- * else's review) sits with the states that ask nothing of the owner.
+ * Every state, in the order the hover key lists them. Waiting (an idle thread held up by a review,
+ * an owner answer or another thread) and Unfinished (open tasks, nothing confirmed to wake it) sit
+ * with the states that ask nothing of the owner.
  */
 export const STATUS_KEY_ORDER: readonly SidebarStatusKeyState[] = [
   "needs_input",
@@ -58,6 +62,8 @@ export const STATUS_KEY_ORDER: readonly SidebarStatusKeyState[] = [
   "attention",
   "running",
   "waiting",
+  "quota_held",
+  "unfinished",
   "done",
 ] as const;
 
@@ -67,6 +73,8 @@ export const AGENT_STATE_WORD_KEYS = {
   attention: "sidebar.statusBucket.readyToReview",
   running: "sidebar.statusBucket.working",
   waiting: "sidebar.statusBucket.waiting",
+  quota_held: "sidebar.statusBucket.usageLimit",
+  unfinished: "sidebar.statusBucket.unfinished",
   done: "sidebar.statusBucket.done",
 } as const satisfies Record<SidebarStatusKeyState, string>;
 
@@ -100,14 +108,15 @@ export function agentStateFromStatus(status: string): SidebarStateBucket | null 
 }
 
 /** What a status mark looks like, without the colours a theme gives it. */
-export type StatusMarkShape = "alert" | "cross" | "dot" | "ring" | "hourglass";
+export type StatusMarkShape = "alert" | "cross" | "dot" | "ring" | "hourglass" | "clock" | "list";
 
 /**
  * What a mark's colour says. Colour reports an outcome or a request: amber needs the owner, red
- * failed, green went well. Everything that asks nothing of the owner is grey, and the accent is
- * never a status.
+ * failed, green went well. A thread held at a usage limit is amber too, but drawn as a clock, so
+ * it never reads as a request or a failure. Everything that asks nothing of the owner is grey,
+ * and the accent is never a status.
  */
-export type StatusMarkTone = "needs_you" | "failed" | "went_well" | "quiet" | "faint";
+export type StatusMarkTone = "needs_you" | "failed" | "went_well" | "held" | "quiet" | "faint";
 
 export interface StatusMark {
   shape: StatusMarkShape;
@@ -126,6 +135,9 @@ const STATUS_MARKS = {
   attention: { shape: "dot", tone: "went_well", live: false },
   running: { shape: "ring", tone: "quiet", live: true },
   waiting: { shape: "hourglass", tone: "quiet", live: false },
+  quota_held: { shape: "clock", tone: "held", live: false },
+  // A short grey list: open tasks are left, but nothing asks the owner and nothing will wake it.
+  unfinished: { shape: "list", tone: "quiet", live: false },
   done: { shape: "dot", tone: "faint", live: false },
 } as const satisfies Record<SidebarStatusKeyState, StatusMark>;
 
@@ -169,4 +181,55 @@ export function aggregateSidebarStateBuckets(
     }
   }
   return STATUS_BUCKET_PRIORITY[bestRank] ?? "done";
+}
+
+// Most urgent first, for folding thread and workspace states that include Waiting into one mark.
+// Waiting asks nothing of the owner, so it sits just above Idle: it never hides Ready to review,
+// and a set that only waits never reads as Ready. Unfinished is the quietest state above Idle.
+const STATUS_KEY_ROLLUP_PRIORITY: readonly SidebarStatusKeyState[] = [
+  "needs_input",
+  "failed",
+  "running",
+  "attention",
+  "waiting",
+  "quota_held",
+  "unfinished",
+  "done",
+];
+
+/** Collapses many states into the single most urgent one, Waiting included. */
+export function aggregateSidebarStatusKeyStates(
+  states: Iterable<SidebarStatusKeyState>,
+): SidebarStatusKeyState {
+  let bestRank = STATUS_KEY_ROLLUP_PRIORITY.length - 1;
+  for (const state of states) {
+    const rank = STATUS_KEY_ROLLUP_PRIORITY.indexOf(state);
+    if (rank !== -1 && rank < bestRank) bestRank = rank;
+  }
+  return STATUS_KEY_ROLLUP_PRIORITY[bestRank] ?? "done";
+}
+
+/**
+ * The state a workspace is shown in: its row, its hover card and its place in a folded project.
+ * Working, Needs input and Failed come from the workspace's own status. An idle status (Ready to
+ * review or Idle) follows the workspace's threads: a thread that needs input, failed or is working
+ * shows through, then Ready to review when any thread is ready, otherwise Waiting when a thread or
+ * a review item waits, then Usage limit, then Unfinished when a thread stopped with open
+ * tasks. One rule for every surface, so a folded project never shows Ready over workspaces that
+ * only wait, nor Idle over work that is running, failed or unfinished.
+ */
+export function resolveWorkspaceStatusState(input: {
+  bucket: SidebarStateBucket;
+  threadStates: Iterable<SidebarStatusKeyState>;
+  reviewTaskCount: number;
+}): SidebarStatusKeyState {
+  const { bucket } = input;
+  if (bucket !== "attention" && bucket !== "done") return bucket;
+  const threads = aggregateSidebarStatusKeyStates(input.threadStates);
+  if (threads === "needs_input" || threads === "failed" || threads === "running") return threads;
+  if (threads === "attention") return "attention";
+  if (threads === "waiting" || input.reviewTaskCount > 0) return "waiting";
+  if (threads === "quota_held") return "quota_held";
+  if (threads === "unfinished") return "unfinished";
+  return bucket;
 }

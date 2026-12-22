@@ -108,6 +108,17 @@ Local Pi models with an explicit private or loopback HTTP endpoint can report TC
 
 The active Vorteo composer preloads preset catalogs, usage, and reset credits before the picker opens. It reveals the menu only after the initial reads settle, including explicit unavailable states for failed reads. Local endpoint status refreshes at most once per minute. Catalog discovery failures offer Retry in the profile chooser. Local rows also show running child agents for that configured provider in this Vorteo instance. The daemon samples its live agent manager when responding to usage requests, independently of cached subscription balances. The active composer polls this read every fifteen seconds and marks activity older than thirty seconds stale. Counts include children with an admitted active run before a provider reports running. They exclude supervisors, idle or initializing children without a run, native provider subagents, and other instances. They are provider-wide counts, not model-specific slots or MTPLX queue capacity.
 
+## Account usage for agents
+
+The read-only `get_account_usage` MCP tool reads the quota cache and the daemon's active worker usage holds. Calls never refresh providers. Leave both filters out to see enabled accounts, or pass a provider family as `provider` or a local `accountId` from `list_providers`. An unmatched filter returns empty lists.
+
+- Use `pools` for placement. Each installation account groups its local aliases, even when you filter by one alias. For Google, choose `gemini` or `third_party` (Claude and GPT via Google). Both `accounts` and `pools` have a separate row for each group. Other providers use a null `modelGroup`.
+- Each row shows `fiveHour` and `weekly` utilization as percentages and reset times in ISO format. Missing values are null. A pool uses the highest measured utilization for each window. Its `weeklyHeadroomPct` is null if any member lacks a usable weekly reading. Check the account's Claude `modelCaps` separately.
+- `status` is `waiting` if every exhausted window and usage hold ends within 15 minutes, otherwise `out`. With no exhausted window or hold, `unknown` means a weekly reading is missing, stale or past its reset, and `ok` means measured capacity remains. There is no threshold below 100 percent: an account is used until it is used up. A measured limit or hold takes precedence over missing data. If sign-in is required, the account and its pool report `unknown` with reason `signed_out`, even if an earlier usage reading showed room or a hold has a reset time.
+- `reason` explains a stop or unavailable reading. `holdUntil` gives the latest applicable hold expiry, separate from the provider's reset. Account-wide holds apply to both Google pools. A hold identified as third-party applies only to `third_party`.
+- The top-level `fetchedAt` dates the cached list. `ageMs` dates each sample, using the list time when a provider omits its timestamp. A pool shows the oldest age or null if any age is unknown. Account `source` distinguishes provider data from Claude's last limit message. The daemon samples every minute. Google refreshes at most once every five minutes during routine polling. Its freshness limit includes another sample interval and the 15-second command timeout. Other readings expire after five minutes.
+- `credits` reports measured Codex prepaid credit and otherwise says `unavailable`. Cursor and Grok report included plan balances separately under `planAllowance`, with the limit and reset when known.
+
 ## Account reset credits
 
 On supported hosts, preset rows and provider Usage cards show the number of reset credits reported for that account. Unknown availability is not zero. Credit details include the account identity, grant date, expiry when reported, and last refresh time. The reported total remains authoritative when the provider supplies only a partial list of credits.
@@ -119,6 +130,10 @@ Reset management uses separate account-scoped RPCs so older hosts and clients ca
 Aliases for the same account share a persistent operation record under the Vorteo home. An interrupted confirmation retains its operation key across daemon restarts. Explicit retry reconciles that same operation, including when the available count has already fallen to zero. It does not allocate a new key to resolve uncertainty. Back up these records together with the person's Vorteo home.
 
 Results distinguish applied, already redeemed, no credit, and nothing to reset. A failed balance refresh does not turn a confirmed result into an unknown redemption. Redemption neither buys credits nor switches accounts or resumes work. A successful reset unlocks earlier quota-stopped threads on the selected provider. Newer quota stops remain locked, and duplicate confirmation uses the original operation cutoff. Grant schedules and availability remain provider-controlled.
+
+## Switching to a named profile in the same provider family
+
+A thread put on a named `profileId` within the same provider family runs with that profile's permission mode, effort and features. Where the profile leaves one unset, the thread keeps its own value when the target supports it. When the target advertises features, the switch uses the advertised definitions to check support. When the target advertises none, the switch carries only the features explicitly saved on the selected profile. The result must stay within the access of the thread's creator and the agent requesting the switch. Moves without a `profileId` (usage rollover, account order, worker recovery, a frozen worker) keep the thread's mode, effort and features, and switches across provider families keep their existing mapping.
 
 ## Review boundaries
 
@@ -158,7 +173,13 @@ The third borderless composer control follows permissions and shows both thresho
 
 Acceptance includes threshold equality, multiple windows, stale data, manual stops, worker completion races, restart recovery, and duplicate wake prevention. Deploy through the [instance continuity workflow](instance-continuity.md); source and web publication alone cannot activate daemon enforcement.
 
+### Delegation off disables native helpers
+
+A profile with delegation turned off (`workers: []`) also turns off each provider's own built-in helper agents (Claude Code's `Agent`, `Task` and `Workflow` tools, Codex's `multi_agent` and `multi_agent_v2` features, OpenCode's `task` permission), so delegated work stays visible as Vorteo threads. Every non-internal launch also tells the agent to delegate through Vorteo threads with a saved profile rather than a provider's hidden helper.
+
 ### Explicit worker accounts
+
+A profile names no account for its helpers: a helper gets its account the way every thread does, from the owner's account order. The editor no longer shows **Worker account**, and launches ignore a saved `workerAccount` value (`COMPAT(workerAccountIgnored)`, added 2026-12-19); the value stays on disk so an older build still reads it. Likewise a profile's model line names one exact account only when naming it is the consent to spend: a model gateway, or an account the payer policy admits only when a profile names it. A line saved naming a subscription (a plan or a metered sign-in) is served by any account of that provider type, in the owner's account order. An older Host keeps honouring saved values until the profile is saved again. The rest of this section describes the field for older builds.
 
 `workerProfileId` identifies the shared worker definition. The optional `workerAccount` field binds it to a specific account; installation edits use a portable installation account reference so each environment can resolve its own local account ID. Existing profiles without this field keep their previous account resolution. Launch refuses a missing, disabled or mismatched explicit account instead of substituting another account. That applies when the supervisor launches. At worker dispatch the explicit account is the default, not a pin, when it has the supervisor's provider type: see [supervision](#supervision). The `explicitWorkerAccounts` daemon capability and the installation snapshot's `workerAccounts` flag gate editing during mixed-version updates.
 

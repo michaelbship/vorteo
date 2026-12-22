@@ -102,7 +102,7 @@ An existing setup-token Claude account can switch to full sign-in without becomi
 1. **Start.** The coordinator requires a managed, non-removed setup-token definition bound to its deterministic provider ID in every environment, with no setup-token or full sign-in attempt running. It asks the Host daemon for the account's exact directory through `/api/installation/claude/oauth/upgrade-binding`, which answers only for a setup-token definition whose local binding uses the managed home. It then runs `claude auth login --claudeai` in that directory, with the same session machinery and states as any full sign-in. While it runs, the setup-token connect flow refuses to start.
 2. **Verify.** After the CLI saves the grant, the coordinator reads the account’s credential storage and identity metadata from its own `.claude.json`, without starting another CLI process. It refuses an account without a readable grant or identity. If the coordinator already records an email for this definition from an earlier full sign-in, a different email, compared without case, is refused. Setup tokens expose no identity, so an account that has only ever used one has nothing of its own to compare; the coordinator then refuses an email that another Claude definition already records, so a first upgrade cannot land on a login another account uses. It also checks again that every daemon advertises the upgrade before switching. A refusal or any failure before the switch runs that directory's `auth logout` and leaves the definition unchanged.
 3. **Switch.** One revisioned settings update sets `accountSetup.signIn` to `"full"`. A stale revision fails the attempt and changes nothing. Cancelling while the attempt is verifying is ignored so a half-reported switch cannot occur.
-4. **Follow-up.** The coordinator records the identity for Host-owned refresh, then reconciles settings, setup tokens and refresh. Each daemon applies `provider.claude.upgrade_account`, which adds `VORTEO_CLAUDE_SIGN_IN=full` and the full-account isolation env to the existing binding, keeps other env entries such as delivered provider keys, invalidates its usage cache and refreshes the provider. A daemon applies it only when its installation authority already records `signIn: "full"`, so no client can drop a working setup token without a verified sign-in. The setup-token authority treats an upgraded definition as holding no token: it clears its canonical copy and delivers withdrawals, which Host and Dev accept for full definitions once their own binding has switched to full sign-in, and use to delete `claude-setup-token.json`. Until then an environment refuses the withdrawal and keeps its token, because it cannot accept access projections yet, and the authority retries. Dev refuses access projections until its own binding has switched, then receives them like any full sign-in account.
+4. **Follow-up.** The coordinator records the identity for Host-owned refresh, then reconciles settings, setup tokens and refresh. Each daemon applies `provider.claude.upgrade_account`, which adds `VORTEO_CLAUDE_SIGN_IN=full` and the full-account isolation env to the existing binding, keeps other env entries such as delivered provider keys, invalidates its usage cache and refreshes the provider. The coordinator repeats the request on every settings pass, about every five seconds; a repeat for a binding already on full sign-in changes nothing and leaves the usage cache and the provider as they are. If the provider catalog fails right after a real switch, the daemon retries it after 1 and 5 minutes, then every 15 minutes while the request keeps coming. A daemon applies it only when its installation authority already records `signIn: "full"`, so no client can drop a working setup token without a verified sign-in. The setup-token authority treats an upgraded definition as holding no token: it clears its canonical copy and delivers withdrawals, which Host and Dev accept for full definitions once their own binding has switched to full sign-in, and use to delete `claude-setup-token.json`. Until then an environment refuses the withdrawal and keeps its token, because it cannot accept access projections yet, and the authority retries. Dev refuses access projections until its own binding has switched, then receives them like any full sign-in account.
 
 A cancelled, failed or expired sign-in changes nothing; the setup token keeps working. An offline environment catches up through the settings, setup-token and refresh reconcilers, and its old binding cannot use the setup token once that binding switches, because full sign-in bindings never inject one. The delivery journal, the `.vorteo-auth/secure` storage directory and conversation history stay in place.
 
@@ -244,6 +244,36 @@ The optional snapshot field also survives compact encoding; older clients ignore
 daemons can omit it. This check describes known model compatibility, not whether every installed
 CLI matches its vendor's latest release. An unreadable version does not establish that a CLI is
 outdated. Providers with replacement model catalogs retain their existing discovery behavior.
+
+## Claude instructions across resumes
+
+Claude Code records a thread's system prompt and tool descriptions on the thread's first request
+and sends that record on every later request and resume, whatever a later launch passes. Claude
+Code 2.1.330+ does this by default; 2.1.246 does not record. The record travels with the
+transcript, so a fork, an account move, a LiteLLM gateway thread, an import, and a thread moved
+to another folder keep it too. Left alone, the instructions the daemon appends at launch
+would reach only new threads, and a resumed thread would keep its first day's instructions, tool
+descriptions, and memory folder until a compaction in a launch that already had the new ones.
+
+Every Claude and Claude-backed gateway thread launch therefore passes Claude Code's own
+`--system-prompt-snapshot off`. Claude Code then renders the prompt from the current launch on
+each request and leaves a record already in the transcript unread. Nothing in the transcript is
+edited. The argument must be on every launch: one launch without it brings the first record back.
+
+- **Cost.** A prompt that is unchanged stays byte-identical across turns and across a resume, so
+  the prompt cache is unaffected. After an update that changes the appended instructions, or a
+  Claude Code update, each open thread's next turn reads its context uncached once.
+- **Older Claude Code.** An executable that does not know the argument refuses to start when
+  given it. The daemon reads the executable's own help once per executable file, shares the
+  answer between launches, and sends the argument only when the help lists it. An executable that
+  cannot be read, fails, or takes longer than five seconds counts as not accepting it, launches
+  as before, and is named once in the daemon log; an unreadable answer is asked again after a
+  minute.
+- **Opting out.** A `system-prompt-snapshot` entry in a provider's `extraArgs` wins, so `on`
+  restores Claude Code's default for that provider.
+- **Later.** `systemPrompt.snapshot: false` in the Claude Agent SDK does the same from 0.3.330
+  and is ignored by older Claude Code. When the SDK dependency reaches that version the option
+  can replace the argument and the help check.
 
 ## Provider-native session options
 

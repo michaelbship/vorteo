@@ -52,7 +52,7 @@ Script proxy URLs and ports are local routing details. To show a running app to 
 
 ## Agents
 
-**`create_agent`** — required: `title`, `provider` (`claude/opus`, `codex/gpt-5.4`, …), `initialPrompt`. Optional: `workspaceId`, `notifyOnFinish`, `settings` (`modeId`, `thinkingOptionId`, provider-specific `features`, e.g., `{ "fast_mode": true }` for Codex), `labels`. Agent profiles are the preferred source for `settings`. Returns `{ agentId, workspaceId, … }`.
+**`create_agent`** — required: `title`, `initialPrompt`. Preferred: a saved `profileId` with `provider` left out, to follow the profile's model and account order. Optional: `provider` (`claude/opus`, `codex/gpt-5.4`, … when the job needs a manual model or account), `workspaceId`, `notifyOnFinish`, `settings` (`modeId`, `thinkingOptionId`, provider-specific `features`, e.g., `{ "fast_mode": true }` for Codex), `labels`. Returns `{ agentId, workspaceId, … }`.
 
 Agent-scoped creation always creates your subagent (`notifyOnFinish` defaults to `true`; set `false` for explicit reporting or no callback). Omit `workspaceId` on your own host to reuse your workspace; on another host, list or create a workspace with that `serverId` first and pass both `workspaceId` and `serverId`. Placement never changes parentage; detach is a user UI action, and cross-workspace children remain your subagent.
 
@@ -66,9 +66,9 @@ Agent-scoped creation always creates your subagent (`notifyOnFinish` defaults to
 
 ## Agent profiles and provider discovery
 
-**`list_profiles`** — named launch bundles configured by the human. Call this before launching a delegated agent and read every profile's `notes`. Launch a saved preset with `create_agent.profileId` set to its `id`, `provider` set to its explicit `provider/model` pair, and `settings.modeId` copied when present; the daemon freezes the preset's model, reasoning, features, instructions, and worker config for this task.
+**`list_profiles`** — named launch bundles configured by the human. Call this before launching a delegated agent and read every profile's `notes`. Launch a saved preset with `create_agent.profileId` set to its `id`, with `provider` left out so the profile's model and account order apply (set `provider` to an explicit `provider/model` pair only for a manual choice); the daemon freezes the preset's model, reasoning, features, instructions, and worker config for this task.
 
-If your launch instructions name a configured worker preset, use that exact `profileId` and `provider/model` pair — never substitute another profile or omit `profileId`. Without a worker constraint, if no profile fits, use provider discovery below and tell the user when falling back to a direct launch. If the installed `create_agent` schema lacks `profileId`, a preset launch requires a host update; do not flatten the preset into individual fields.
+Start helpers from a saved profile by default: pass `profileId` and omit `provider`. A manual `provider/model` is always allowed when the job needs it; say why in the brief. With neither, `create_agent` uses the installation's default profile when the owner has set one in Settings → Profiles. If your launch instructions name a configured worker preset, use that exact `profileId` and `provider/model` pair — never substitute another profile or omit `profileId`. When a profile disables delegation, provider-native subagent helpers are also turned off so delegated work stays visible in Vorteo threads. If the installed `create_agent` schema lacks `profileId`, a preset launch requires a host update; do not flatten the preset into individual fields.
 
 - **`list_providers`** — compact provider availability and modes.
 - **`list_models`** — full model list for one provider (can be large; call only when needed).
@@ -76,7 +76,7 @@ If your launch instructions name a configured worker preset, use that exact `pro
 
 ## Schedules and heartbeats
 
-- **`create_schedule`** — starts a new agent on a cron cadence (`prompt`, `cron`, `provider`; optional `timezone`, `name`, `cwd`, `maxRuns`, `expiresIn`). Full list/inspect/update/pause/resume/run-once/log/delete surface.
+- **`create_schedule`** — starts a new agent on a cron cadence. Pass `prompt` and `cron`. In an agent-scoped session, `provider` defaults to the caller's provider. Other calls require it. Pass an optional saved `profileId` to resolve the profile when each run starts. Other optional fields include `timezone`, `name`, `cwd`, `maxRuns` and `expiresIn`. Full list/inspect/update/pause/resume/run-once/log/delete surface.
 - **`create_heartbeat`** — sends you a prompt on a cron cadence (`prompt`, `cron`; optional `timezone`, `name`, `maxRuns`, `expiresIn`) for reminders and babysitting in this thread. **`delete_heartbeat`** stops it; there is intentionally no update tool (delete and recreate to change).
 
 ## Waiting

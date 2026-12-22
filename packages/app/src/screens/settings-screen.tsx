@@ -1,10 +1,10 @@
+import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { OwnerLockBadge } from "@/components/settings/owner-lock";
 import { SettingsCloseGesture } from "./settings/close-gesture";
 import {
   SettingsAdvancedGroup,
   SettingsCard,
   SettingsDetailRow,
-  SettingsGroup,
   SettingsSectionTrailing,
 } from "@/components/settings";
 import { ResetGroupButton } from "@/screens/settings/appearance/reset-group-button";
@@ -23,12 +23,16 @@ import { SystemPane } from "@/screens/settings/system/system-pane";
 import { InstallationControls, InstallationSystemAdvanced } from "@/execution-installation/panel";
 import { UpstreamUpdatesSection } from "@/vorton-updates/upstream-section";
 import { SystemProjectCard } from "@/execution-installation/system-project-card";
-import { WorkspaceDefaultsSection } from "@/screens/settings/general/workspace-defaults-section";
+import { InstallationConnectionCheck } from "@/execution-installation/connection-check-wrapper";
+import {
+  NewThreadProviderSection,
+  WorkspaceDefaultsSection,
+} from "@/screens/settings/general/workspace-defaults-section";
 import { SystemHealthSection } from "@/screens/settings/general/attention-section";
 import { registerSettingsJump, type SettingsJumpTarget } from "@/screens/settings/settings-jump";
 import { EnvironmentsPane } from "./settings/environments-page";
 import { SkillLibraryContent } from "@/agent-skills/library";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
@@ -41,19 +45,23 @@ import {
   Settings,
   Palette,
   Server,
-  Bot,
+  KeyRound,
   Plus,
   FolderGit2,
   Sparkles,
   Mic,
   Wrench,
+  MessageSquare,
+  Plug,
   ChevronRight,
   ExternalLink,
 } from "lucide-react-native";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { SidebarNavSection } from "@/screens/settings/sidebar/sidebar-nav-section";
+import { FolderSidebarSettings } from "@/folders-view/settings/folder-sidebar-settings";
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -112,7 +120,9 @@ import { isNative, isWeb } from "@/constants/platform";
 import { InstallationSettingsContent } from "@/screens/settings/installation-sections";
 import { readExecutionInstallation } from "@/execution-installation/policy";
 import {
+  METADATA_SETTING_UNDER_ADVANCED,
   SETTINGS_ENTRIES,
+  SETTINGS_GROUPS,
   SETTINGS_GROUP_LABEL_KEYS,
   SETTINGS_SECTIONS,
   type SettingsGroupName,
@@ -120,6 +130,7 @@ import {
   getSection,
   isAvailable,
   panesForSection,
+  resolveSettingsTarget,
   type SettingsAvailabilityContext,
   type SettingsSectionId,
 } from "@/settings-catalog/catalog";
@@ -132,6 +143,8 @@ import {
   type SettingsSearchControls,
 } from "@/screens/settings/settings-scroll-page";
 import { useSettingsNavigation } from "@/screens/settings/use-settings-navigation";
+import { CombinedSettingsContext, type CombinedLayout } from "@/screens/settings/combined-layout";
+import { visibleSettingsSections } from "@/screens/settings/navigation-model";
 import { useSettingsSearchShortcut } from "@/screens/settings/use-settings-search-shortcut";
 
 // ---------------------------------------------------------------------------
@@ -145,19 +158,35 @@ type IconComponent = ComponentType<{
 }>;
 
 const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
-  interface: Palette,
-  general: Settings,
-  providers: Bot,
-  agents: Sparkles,
+  profiles: Sparkles,
+  accounts: KeyRound,
   voice: Mic,
+  nodes: Server,
   projects: FolderGit2,
-  system: Wrench,
+  tools: Wrench,
+  appearance: Palette,
+  chat: MessageSquare,
+  connection: Plug,
+  system: Settings,
 };
+
+type ToolsDrillIn = "skills" | "plugins";
+
+function drillInForPane(paneId: string | null | undefined): ToolsDrillIn | null {
+  if (paneId === "agents.skills") return "skills";
+  if (paneId === "plugins.plugins") return "plugins";
+  return null;
+}
+
+function initialToolsDrillIn(view: SettingsView): ToolsDrillIn | null {
+  if (view.kind !== "section") return null;
+  return drillInForPane(resolveSettingsTarget(view.section).pane);
+}
 
 /** The section a drill-in page belongs to, for the sidebar highlight. */
 function sectionForView(view: SettingsView): SettingsSectionId | null {
   if (view.kind === "project") return "projects";
-  if (view.kind === "plugin") return "projects";
+  if (view.kind === "plugin") return "tools";
   return null;
 }
 
@@ -231,10 +260,10 @@ function useSearchEntries(
       const label = entry.labelKey ? t(entry.labelKey, { defaultValue: entry.label }) : entry.label;
       return {
         id: entry.id,
-        // Rows that render in System's Advanced group jump to the pane that hosts it, so
+        // Rows that render in Host & Updates' Advanced group jump to the pane that hosts it, so
         // native jumps (which land on panes, not rows) reach them.
         pane: (SYSTEM_ADVANCED_SETTINGS as readonly string[]).includes(entry.id)
-          ? systemAdvancedHost(context.hasInstallation)
+          ? systemAdvancedHost()
           : entry.pane,
         section: getPane(entry.pane)!.section,
         label,
@@ -251,9 +280,9 @@ function useSearchEntries(
         entries.push({
           id: `environment:${host.serverId}`,
           pane: "environments.environments",
-          section: "system",
+          section: "nodes",
           label: host.label,
-          keywords: ["environment", "host", host.serverId],
+          keywords: ["node", "environment", "host", host.serverId],
           context: contextFor("environments.environments"),
           scope: "device",
           breadcrumb: breadcrumbFor("environments.environments"),
@@ -527,7 +556,7 @@ function ConnectedHostsSection({ context }: { context: PaneContext }) {
   return (
     <SettingsSection
       title={t("settings.about.connectedHosts")}
-      info="Host versions for each environment. Diagnostics are under Advanced at the end of System."
+      info="Host versions for each environment. Diagnostics are under Advanced at the end of Host & Updates."
     >
       <View style={settingsStyles.card}>
         {hosts.map((host, index) => (
@@ -543,7 +572,7 @@ function ConnectedHostsSection({ context }: { context: PaneContext }) {
   );
 }
 
-/** This device's diagnostics, inside System's Advanced group. */
+/** This device's diagnostics, inside Host & Updates' Advanced group. */
 function DiagnosticsSection({ context }: { context: PaneContext }) {
   return (
     <SettingsSection title="Diagnostics">
@@ -561,11 +590,11 @@ function DiagnosticsSection({ context }: { context: PaneContext }) {
 }
 
 /**
- * System's single Advanced group: device diagnostics, plus Installation controls when there is
- * an installation. It renders at the end of whichever of the two panes comes last, and opens
- * for jumps and search hits in either.
+ * Host & Updates' single collapsed Advanced group: installation controls (domain, live dev,
+ * upstream updates, owner approvals, system project) when an installation exists, plus this
+ * device's diagnostics. Opens automatically for jumps and search hits inside it.
  */
-const SYSTEM_ADVANCED_PANES = ["general.hosts", "maintenance.installation"] as const;
+const SYSTEM_ADVANCED_PANES = ["maintenance.installation"] as const;
 // System overview rows that live in the group rather than in the overview itself.
 const SYSTEM_ADVANCED_SETTINGS = [
   "system.overview.customDomain",
@@ -586,17 +615,18 @@ function SystemAdvancedGroup({
       settingIds={SYSTEM_ADVANCED_SETTINGS}
       testID="settings-system-advanced"
     >
-      {/* Domain, live development and upstream merges, formerly behind System's own toggle. */}
-      <InstallationSystemAdvanced />
-      <SettingsSection title="Installation overview">
-        <Text selectable style={settingsStyles.rowHint}>
-          Read-only projects, workspaces and agents on this installation are available at
-          /api/installation/overview. Scripts need a dedicated observer credential issued by Host.
-        </Text>
-      </SettingsSection>
-      <UpstreamUpdatesSection />
       {installationControls ? (
         <>
+          {/* Domain, live development and upstream merges, formerly behind System's own toggle. */}
+          <InstallationSystemAdvanced />
+          <SettingsSection title="Installation overview">
+            <Text selectable style={settingsStyles.rowHint}>
+              Read-only projects, workspaces and agents on this installation are available at
+              /api/installation/overview. Scripts need a dedicated observer credential issued by
+              Host.
+            </Text>
+          </SettingsSection>
+          <UpstreamUpdatesSection />
           <InstallationControls requestId={context.restartRequestId} />
           <SystemProjectCard />
         </>
@@ -665,8 +695,11 @@ function HostVersionRow({
 interface SidebarSectionButtonProps {
   sectionId: SettingsSectionId;
   label: string;
+  subtitle?: string;
   icon: IconComponent;
   isSelected: boolean;
+  layout: "desktop" | "mobile";
+  bordered?: boolean;
   onSelect: (section: SettingsSectionId) => void;
 }
 
@@ -675,21 +708,27 @@ const SIDEBAR_ICON_STROKE_WIDTH = 1.5;
 function SidebarSectionButton({
   sectionId,
   label,
+  subtitle,
   icon: Icon,
   isSelected,
+  layout,
+  bordered = false,
   onSelect,
 }: SidebarSectionButtonProps) {
   const { theme } = useUnistyles();
   const compact = useIsCompactFormFactor();
-  const itemStyle = useMemo(
-    () => [
+  const isMobileList = layout === "mobile";
+  const itemStyle = useMemo(() => {
+    if (isMobileList) {
+      return [sidebarStyles.mobileItem, bordered && sidebarStyles.mobileItemBorder];
+    }
+    return [
       isSelected
         ? [sidebarStyles.item, sidebarStyles.itemSelected]
         : [sidebarStyles.item, sidebarStyles.itemHoverable],
       compact && sidebarStyles.touchItem,
-    ],
-    [compact, isSelected],
-  );
+    ];
+  }, [bordered, compact, isMobileList, isSelected]);
   const handlePress = useCallback(() => {
     onSelect(sectionId);
   }, [onSelect, sectionId]);
@@ -701,8 +740,11 @@ function SidebarSectionButton({
     [isSelected],
   );
   const labelStyle = useMemo(
-    () => [sidebarStyles.label, isSelected && { color: theme.colors.foreground }],
-    [isSelected, theme.colors.foreground],
+    () => [
+      isMobileList ? sidebarStyles.mobileLabel : sidebarStyles.label,
+      isSelected && { color: theme.colors.foreground },
+    ],
+    [isMobileList, isSelected, theme.colors.foreground],
   );
   return (
     <Pressable
@@ -715,12 +757,28 @@ function SidebarSectionButton({
     >
       <Icon
         size={theme.iconSize.md}
-        color={isSelected ? theme.colors.foreground : theme.colors.foregroundMuted}
+        color={isSelected || isMobileList ? theme.colors.foreground : theme.colors.foregroundMuted}
         strokeWidth={SIDEBAR_ICON_STROKE_WIDTH}
       />
-      <Text style={labelStyle} numberOfLines={1}>
-        {label}
-      </Text>
+      {isMobileList ? (
+        <>
+          <View style={sidebarStyles.mobileText}>
+            <Text style={labelStyle} numberOfLines={1}>
+              {label}
+            </Text>
+            {subtitle ? (
+              <Text style={sidebarStyles.mobileSubtitle} numberOfLines={1}>
+                {subtitle}
+              </Text>
+            ) : null}
+          </View>
+          <ChevronRight size={theme.iconSize.sm} color={trailingGlyphColor(theme)} />
+        </>
+      ) : (
+        <Text style={labelStyle} numberOfLines={1}>
+          {label}
+        </Text>
+      )}
     </Pressable>
   );
 }
@@ -783,33 +841,55 @@ function SettingsSidebar({
 
   const sidebarBody = (
     <View style={sidebarStyles.list}>
-      {/* The owner lock sits first, above This device, centered across the sidebar. */}
+      {/* The owner lock sits first, above the groups, centered across the sidebar. */}
       <View style={sidebarStyles.ownerSlot} testID="settings-owner-slot">
         <OwnerLockBadge reserveErrorSpace={false} />
       </View>
       <View {...navigationProps(t("settings.title"))}>
-        {(["This device", "Vorteo"] as const).map((group) => (
-          <View key={group}>
-            <Text {...sidebarGroupHeading} style={sidebarStyles.groupLabel} numberOfLines={1}>
-              {t(SETTINGS_GROUP_LABEL_KEYS[group])}
-            </Text>
-            <View {...listProps}>
-              {sections
-                .filter((section) => getSection(section.id).group === group)
-                .map((section) => (
+        {SETTINGS_GROUPS.map((group, groupIndex) => {
+          const groupSections = sections.filter(
+            (section) => getSection(section.id).group === group,
+          );
+          if (groupSections.length === 0) return null;
+          return (
+            <View
+              key={group}
+              testID={`settings-nav-group-${group.toLowerCase().replace(/\s+/g, "-")}`}
+            >
+              <View
+                style={[
+                  sidebarStyles.groupHeader,
+                  groupIndex === 0 && sidebarStyles.groupHeaderFirst,
+                ]}
+              >
+                <Text {...sidebarGroupHeading} style={sidebarStyles.groupLabel} numberOfLines={1}>
+                  {t(SETTINGS_GROUP_LABEL_KEYS[group])}
+                </Text>
+                {group === "This Device" ? (
+                  <View testID="settings-group-badge-local">
+                    <StatusBadge label={t("settings.hostPicker.local")} size="xs" variant="muted" />
+                  </View>
+                ) : null}
+              </View>
+              <View {...listProps} style={isDesktop ? undefined : settingsStyles.card}>
+                {groupSections.map((section, sectionIndex) => (
                   <View key={section.id} {...listItemProps}>
                     <SidebarSectionButton
                       sectionId={section.id}
                       label={section.label}
+                      subtitle={getSection(section.id).subtitle}
                       icon={SECTION_ICONS[section.id]}
                       isSelected={selectedSection === section.id}
+                      layout={layout}
+                      bordered={!isDesktop && sectionIndex > 0}
                       onSelect={onSelectSection}
                     />
                   </View>
                 ))}
+              </View>
             </View>
-          </View>
-        ))}
+          );
+        })}
       </View>
       {hasHosts ? null : (
         <View>
@@ -927,7 +1007,9 @@ interface PaneContext {
   onOpenPane: (paneId: string) => void;
   onJump: (target: SettingsJumpTarget) => void;
   onOpenShortcuts: () => void;
-  /** Whether Installation controls render, which decides where System's Advanced group goes. */
+  onOpenToolsDrillIn: (target: ToolsDrillIn) => void;
+  hasHosts: boolean;
+  /** Whether Installation controls render inside Host & Updates' Advanced group. */
   hasInstallation: boolean;
 }
 
@@ -945,37 +1027,74 @@ function VoicePane() {
   return serverId ? <HostVoicePage serverId={serverId} /> : null;
 }
 
+/** Connection check needs an installation with a valid origin URL. */
+function hasValidInstallationOrigin(): boolean {
+  const origin = readExecutionInstallation()?.origin;
+  if (!origin) return false;
+  try {
+    return Boolean(new URL("/api/installation/health", origin).href);
+  } catch {
+    return false;
+  }
+}
+
 function installationPane(section: InstallationPaneSection) {
   return (context: PaneContext) => (
     <InstallationSettingsContent section={section} onAddHost={context.onAddHost} />
   );
 }
 
-const DESKTOP_ADVANCED_PANES = ["agents.browserData", "agents.permissions"] as const;
-
 /**
- * The panes that host matching rows for a search: Browser data renders in Permissions, and
- * System's Advanced group (diagnostics, installation controls, domain, live development and
- * upstream rows) renders in Installation controls with an installation, otherwise in
- * Connected hosts.
+ * Top Libraries hub inside Work › Tools & Skills: tapping Skills library or Plugins pushes its
+ * full dedicated screen so Tools & Skills stays one clean scroll tall.
  */
-/** The pane that renders System's Advanced group. */
-function systemAdvancedHost(hasInstallation: boolean): string {
-  return hasInstallation ? "maintenance.installation" : "general.hosts";
+function ToolsLibrariesSection({ context }: { context: PaneContext }) {
+  const openSkills = useCallback(() => context.onOpenToolsDrillIn("skills"), [context]);
+  const openPlugins = useCallback(() => context.onOpenToolsDrillIn("plugins"), [context]);
+  return (
+    <SettingsSection title="Libraries" testID="settings-tools-libraries">
+      <SettingsCard>
+        <SettingsDetailRow
+          label="Skills library"
+          hint="Search, orchestration skills, discovery paths & GitHub install"
+          onPress={openSkills}
+          testID="settings-tools-open-skills"
+        />
+        {context.hasHosts ? (
+          <SettingsDetailRow
+            label="Plugins"
+            hint="Enable plugins, install extensions & open plugin screens"
+            onPress={openPlugins}
+            testID="settings-tools-open-plugins"
+          />
+        ) : null}
+      </SettingsCard>
+    </SettingsSection>
+  );
 }
 
-function advancedHostPanes(
-  panes: ReadonlySet<string>,
-  entryIds: ReadonlySet<string>,
-  hasInstallation: boolean,
-): Set<string> {
+const DESKTOP_ADVANCED_PANES = ["agents.browserData", "agents.permissions"] as const;
+
+/** The pane that renders Host & Updates' collapsed Advanced group. */
+function systemAdvancedHost(): string {
+  return "maintenance.installation";
+}
+
+/**
+ * Panes that render rows indexed under another pane:
+ * - Browser data renders inside Permissions' desktop Advanced group.
+ * - Plugins drill-in row renders inside the Libraries card owned by `agents.skills`.
+ * - Host & Updates' Advanced group hosts domain, live development, upstream updates,
+ *   installation controls, and device diagnostics.
+ */
+function advancedHostPanes(panes: ReadonlySet<string>, entryIds: ReadonlySet<string>): Set<string> {
   const hosts = new Set<string>();
   if (panes.has("agents.browserData")) hosts.add("agents.permissions");
+  if (panes.has("plugins.plugins")) hosts.add("agents.skills");
   const systemHit =
-    panes.has("general.hosts") ||
     panes.has("maintenance.installation") ||
     SYSTEM_ADVANCED_SETTINGS.some((id) => entryIds.has(id));
-  if (systemHit) hosts.add(systemAdvancedHost(hasInstallation));
+  if (systemHit) hosts.add(systemAdvancedHost());
   return hosts;
 }
 
@@ -1016,25 +1135,29 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   ),
   "general.hosts": (context) => (
     <>
+      {context.hasInstallation && hasValidInstallationOrigin() ? (
+        <InstallationConnectionCheck />
+      ) : null}
       <ConnectedHostsSection context={context} />
-      {context.hasInstallation ? null : (
-        <SystemAdvancedGroup context={context} installationControls={false} />
-      )}
     </>
   ),
   "accounts.providers": installationPane("providers"),
+  "accounts.newThread": () => <NewThreadProviderSection />,
   "accounts.profiles": installationPane("profiles"),
   "accounts.usage": installationPane("usage"),
   "agents.tools": installationPane("agents"),
-  "agents.skills": () => <SkillLibraryContent />,
+  "agents.skills": (context) => <ToolsLibrariesSection context={context} />,
   "voice.voice": () => <VoicePane />,
-  "agents.metadata": (context) => (
-    <SettingsAdvancedGroup testID="settings-agents-advanced">
-      {installationPane("metadata")(context)}
-    </SettingsAdvancedGroup>
-  ),
+  "agents.metadata": (context) =>
+    METADATA_SETTING_UNDER_ADVANCED ? (
+      <SettingsAdvancedGroup testID="settings-agents-advanced">
+        {installationPane("metadata")(context)}
+      </SettingsAdvancedGroup>
+    ) : (
+      installationPane("metadata")(context)
+    ),
   // Browser data and Permissions are desktop-only and rarely changed, so they share one
-  // Advanced group at the end of Interface, rendered from the later of the two panes.
+  // Advanced group at the end of Chat & Input, rendered from the later of the two panes.
   "agents.browserData": () => null,
   "agents.permissions": () => (
     <SettingsAdvancedGroup panes={DESKTOP_ADVANCED_PANES} testID="settings-interface-advanced">
@@ -1071,7 +1194,12 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   ),
   "terminal.profiles": installationPane("terminals"),
   "appearance.appearance": () => <AppearanceSection />,
-  "appearance.sidebar": () => <SidebarNavSection />,
+  "appearance.sidebar": () => (
+    <>
+      <SidebarNavSection />
+      <FolderSidebarSettings />
+    </>
+  ),
   "appearance.language": (context) => (
     <LanguageSection settings={context.settings} handleLanguageChange={context.onLanguageChange} />
   ),
@@ -1082,21 +1210,19 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   ),
   "workspaces.importConversations": () => <ImportConversationsSection />,
   "workspaces.workspaces": installationPane("workspaces"),
-  // Unified Nodes group inside System (replaces rigid Environments).
+  // Unified Nodes section under Work (retires the colliding Workers / legacy Environments labels).
+  // The section title already reads "Nodes", so the pane body needs no duplicate heading.
   "environments.environments": (context) => (
-    <SettingsGroup
-      title="Nodes"
-      style={settingsStyles.section}
-      testID="settings-environments-group"
-    >
+    <View style={settingsStyles.section} testID="settings-environments-group">
       <EnvironmentsPane onHostRemoved={context.onHostRemoved} />
-    </SettingsGroup>
+    </View>
   ),
   "environments.connections": installationPane("connections"),
-  "plugins.plugins": installationPane("plugins"),
+  // Plugins renders as a drill-in from the Libraries card in Tools & Skills (`agents.skills`).
+  "plugins.plugins": () => null,
   "plugins.integrations": () => <IntegrationsSection />,
   "maintenance.installation": (context) => (
-    <SystemAdvancedGroup context={context} installationControls />
+    <SystemAdvancedGroup context={context} installationControls={context.hasInstallation} />
   ),
   "system.health": (context) => <SystemHealthSection onFix={context.onJump} />,
   // One view of Host and Dev status, restarts, updates and their technical details.
@@ -1158,6 +1284,148 @@ function SettingsDetailOverlay({
     </AdaptiveModalSheet>
   );
 }
+function ToolsDrillInView({
+  target,
+  isCompactLayout,
+  bottomInset,
+  headerSearch,
+  onBack,
+  onAddHost,
+}: {
+  target: ToolsDrillIn;
+  isCompactLayout: boolean;
+  bottomInset: number;
+  headerSearch?: ReactNode;
+  onBack: () => void;
+  onAddHost: () => void;
+}) {
+  const contentStyle = useMemo(
+    () => [styles.drillInContent, { paddingBottom: (isCompactLayout ? 0 : bottomInset) + 32 }],
+    [bottomInset, isCompactLayout],
+  );
+  return (
+    <>
+      {!isCompactLayout ? (
+        <View style={desktopStyles.chrome}>
+          <TitlebarDragRegion />
+          <WindowChromeSafeArea placement="below" />
+        </View>
+      ) : null}
+      <BackHeader
+        title={target === "skills" ? "Skills library" : "Plugins"}
+        onBack={onBack}
+        rightContent={headerSearch}
+      />
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={contentStyle}
+        keyboardShouldPersistTaps="handled"
+        testID={`settings-tools-drillin-${target}`}
+      >
+        <View style={styles.drillInColumn}>
+          {target === "skills" ? (
+            <SkillLibraryContent />
+          ) : (
+            <InstallationSettingsContent section="plugins" onAddHost={onAddHost} />
+          )}
+        </View>
+      </ScrollView>
+    </>
+  );
+}
+
+function SettingsDetailPane({
+  view,
+  activeToolsDrillIn,
+  isCompactLayout,
+  hasBackHeader,
+  bottomInset,
+  searching,
+  activeLabel,
+  settingsTitle,
+  headerSearch,
+  children,
+  shortcutsOpen,
+  onCloseToolsDrillIn,
+  onCloseShortcuts,
+  onBackFromDetail,
+  onBackFromSection,
+  onBackToWorkspace,
+  onAddHost,
+}: {
+  view: SettingsView;
+  activeToolsDrillIn: ToolsDrillIn | null;
+  isCompactLayout: boolean;
+  hasBackHeader: boolean;
+  bottomInset: number;
+  searching: boolean;
+  activeLabel: string | undefined;
+  settingsTitle: string;
+  headerSearch?: ReactNode;
+  children: ReactNode;
+  shortcutsOpen: boolean;
+  onCloseToolsDrillIn: () => void;
+  onCloseShortcuts: () => void;
+  onBackFromDetail: () => void;
+  onBackFromSection: () => void;
+  onBackToWorkspace: () => void;
+  onAddHost: () => void;
+}) {
+  const [bounds, setBounds] = useState<Omit<CombinedLayout, "hasBackHeader"> | null>(null);
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    if (width > 0 && height > 0) {
+      setBounds((current) =>
+        current?.width === width && current.height === height ? current : { width, height },
+      );
+    }
+  }, []);
+  const layout = useMemo(
+    () => (bounds ? { ...bounds, hasBackHeader } : null),
+    [bounds, hasBackHeader],
+  );
+  return (
+    <CombinedSettingsContext.Provider value={layout}>
+      <View style={styles.container} onLayout={handleLayout}>
+        {activeToolsDrillIn ? (
+          <ToolsDrillInView
+            target={activeToolsDrillIn}
+            isCompactLayout={isCompactLayout}
+            bottomInset={bottomInset}
+            headerSearch={headerSearch}
+            onBack={onCloseToolsDrillIn}
+            onAddHost={onAddHost}
+          />
+        ) : (
+          <>
+            {hasBackHeader ? (
+              <BackHeader
+                title={view.kind === "section" && !searching ? activeLabel : settingsTitle}
+                onBack={view.kind === "section" ? onBackFromSection : onBackToWorkspace}
+                rightContent={headerSearch}
+              />
+            ) : (
+              // The sidebar owns the top-left corner, so a desktop header would hold nothing but
+              // height. Reserve space only where window controls overlap the page, and keep the drag
+              // region over that space.
+              <View style={desktopStyles.chrome}>
+                <TitlebarDragRegion />
+                <WindowChromeSafeArea placement="below" />
+              </View>
+            )}
+            {children}
+          </>
+        )}
+        <SettingsDetailOverlay
+          view={view}
+          shortcutsOpen={shortcutsOpen}
+          onClose={shortcutsOpen ? onCloseShortcuts : onBackFromDetail}
+        />
+      </View>
+    </CombinedSettingsContext.Provider>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Main screen
 // ---------------------------------------------------------------------------
@@ -1192,6 +1460,52 @@ function useSettingsJumpListener(
   );
 }
 
+function useToolsDrillIn(view: SettingsView) {
+  const routeToolsDrillIn = initialToolsDrillIn(view);
+  const [toolsDrillIn, setToolsDrillIn] = useState<ToolsDrillIn | null>(routeToolsDrillIn);
+  useEffect(() => {
+    setToolsDrillIn(routeToolsDrillIn);
+  }, [routeToolsDrillIn]);
+  const openToolsDrillIn = useCallback((target: ToolsDrillIn) => {
+    setToolsDrillIn(target);
+  }, []);
+  const closeToolsDrillIn = useCallback(() => {
+    setToolsDrillIn(null);
+  }, []);
+  return { toolsDrillIn, openToolsDrillIn, closeToolsDrillIn };
+}
+
+const EDITOR_MIN = 520;
+
+function useSettingsLayout(
+  view: SettingsView,
+  navigation: ReturnType<typeof useSettingsNavigation>,
+  isCompactLayout: boolean,
+) {
+  const { query, request } = navigation;
+  const { width } = useWindowDimensions();
+  const foldMenu =
+    view.kind === "section" &&
+    !isCompactLayout &&
+    width < SETTINGS_DESKTOP_SIDEBAR_WIDTH + EDITOR_MIN;
+  const [menuRequest, setMenuRequest] = useState<typeof request | null>(null);
+  if (menuRequest && (!foldMenu || menuRequest !== request)) setMenuRequest(null);
+  const menuOpen = foldMenu && menuRequest === request;
+  const openMenu = useCallback(() => setMenuRequest(request), [request]);
+  const back = (leave: () => void, standard: () => void) => {
+    if (menuOpen) return leave;
+    return foldMenu ? openMenu : standard;
+  };
+
+  return {
+    foldMenu,
+    hasBackHeader: isCompactLayout || foldMenu,
+    showIndex: menuOpen && !query.trim(),
+    menuOpen,
+    back,
+  };
+}
+
 export default function SettingsScreen({
   view,
   preserveAddress = false,
@@ -1206,6 +1520,7 @@ export default function SettingsScreen({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  const { toolsDrillIn, openToolsDrillIn, closeToolsDrillIn } = useToolsDrillIn(view);
   const [isPlaybackTestRunning, setIsPlaybackTestRunning] = useState(false);
   const [playbackTestResult, setPlaybackTestResult] = useState<string | null>(null);
   const isDesktopApp = isElectronRuntime();
@@ -1229,37 +1544,89 @@ export default function SettingsScreen({
     sections,
     entries,
   });
+  const { foldMenu, hasBackHeader, showIndex, menuOpen, back } = useSettingsLayout(
+    view,
+    navigation,
+    isCompactLayout,
+  );
   const {
     query,
-    search,
+    search: navigationSearch,
     results,
     request,
-    activeSection,
     handleSelectSection,
     handleSelectResult,
   } = navigation;
   const selectSection = useCallback(
     (section: SettingsSectionId) => {
+      closeToolsDrillIn();
       closeShortcuts();
       handleSelectSection(section);
     },
-    [closeShortcuts, handleSelectSection],
+    [closeShortcuts, closeToolsDrillIn, handleSelectSection],
   );
   const selectResult = useCallback(
     (entry: ResolvedSettingsEntry) => {
       closeShortcuts();
+      const drillIn = drillInForPane(entry.pane);
+      if (drillIn) {
+        if (view.kind === "section") {
+          handleSelectResult(entry);
+          openToolsDrillIn(drillIn);
+        } else {
+          const href = buildSettingsSectionRoute(drillIn);
+          if (isCompactLayout) router.push(href);
+          else router.replace(href);
+        }
+        return;
+      }
+      closeToolsDrillIn();
       handleSelectResult(entry);
     },
-    [closeShortcuts, handleSelectResult],
+    [
+      closeShortcuts,
+      closeToolsDrillIn,
+      handleSelectResult,
+      isCompactLayout,
+      openToolsDrillIn,
+      router,
+      view.kind,
+    ],
+  );
+  // Enter picks the highlighted result the same way a tap does, drill-ins included.
+  const search = useMemo<SettingsSearchControls>(
+    () => ({
+      ...navigationSearch,
+      onSubmit: () => {
+        const chosen =
+          results.find((result) => result.entry.id === navigationSearch.activeResultId) ??
+          results[0];
+        if (chosen) selectResult(chosen.entry);
+      },
+    }),
+    [navigationSearch, results, selectResult],
+  );
+  const jumpTo = useCallback(
+    (target: SettingsJumpTarget) => {
+      const drillIn = drillInForPane(target.pane);
+      if (drillIn) {
+        navigation.jumpTo(target);
+        openToolsDrillIn(drillIn);
+        return;
+      }
+      closeToolsDrillIn();
+      navigation.jumpTo(target);
+    },
+    [closeToolsDrillIn, navigation, openToolsDrillIn],
   );
   const headerSearch = useMemo(
     () =>
-      isCompactLayout ? (
+      hasBackHeader ? (
         <View style={styles.headerSearch} testID="settings-header-search">
           <SettingsSearchBox search={search} fitPlaceholder />
         </View>
       ) : undefined,
-    [isCompactLayout, search],
+    [hasBackHeader, search],
   );
   useSettingsSearchShortcut();
   const searching = query.trim().length > 0;
@@ -1320,13 +1687,17 @@ export default function SettingsScreen({
     if (isCompactLayout) {
       router.replace("/settings");
     } else {
-      router.replace(buildSettingsSectionRoute("general"));
+      router.replace(buildSettingsSectionRoute("connection"));
     }
   }, [isCompactLayout, router]);
 
   const handleBackFromDetail = useCallback(() => {
+    if (view.kind === "plugin") {
+      router.dismissTo(buildSettingsSectionRoute("plugins"));
+      return;
+    }
     returnFromSettings(view);
-  }, [view]);
+  }, [router, view]);
 
   const handleBackToWorkspace = useCallback(() => {
     returnFromSettings({ kind: "root" });
@@ -1348,8 +1719,10 @@ export default function SettingsScreen({
       onPlaybackTest: handlePlaybackTest,
       onUseLegacyTerminalRendererChange: handleUseLegacyTerminalRendererChange,
       onOpenPane: navigation.openPane,
-      onJump: navigation.jumpTo,
+      onJump: jumpTo,
       onOpenShortcuts: openShortcuts,
+      onOpenToolsDrillIn: openToolsDrillIn,
+      hasHosts: availability.hasHosts,
       hasInstallation: availability.hasInstallation,
     }),
     [
@@ -1363,7 +1736,9 @@ export default function SettingsScreen({
       isDesktopApp,
       isPlaybackTestRunning,
       navigation.openPane,
-      navigation.jumpTo,
+      jumpTo,
+      openToolsDrillIn,
+      availability.hasHosts,
       availability.hasInstallation,
       openShortcuts,
       playbackTestResult,
@@ -1372,15 +1747,12 @@ export default function SettingsScreen({
       voiceAudioEngine,
     ],
   );
-  // The ruled This device and Vorteo headings say where a setting applies, so panes carry no
-  // per-header scope label, and Advanced panes render their own disclosure.
-  // Advanced groups that render rows indexed under another pane keep their host pane visible
-  // when those rows match a search.
-  const hasInstallation = availability.hasInstallation;
+  // Advanced groups and Libraries cards that render rows indexed under another pane keep their
+  // host pane visible when those rows match a search.
   const searchHostPanes = useCallback(
     (panes: ReadonlySet<string>, entryIds: ReadonlySet<string>) =>
-      advancedHostPanes(panes, entryIds, hasInstallation),
-    [hasInstallation],
+      advancedHostPanes(panes, entryIds),
+    [],
   );
   const groupLabel = useCallback(
     (group: SettingsGroupName) => t(SETTINGS_GROUP_LABEL_KEYS[group]),
@@ -1391,12 +1763,17 @@ export default function SettingsScreen({
     [paneContext],
   );
 
-  useSettingsJumpListener(
-    { view, shortcutsOpen, searching, loading: settingsLoading },
-    navigation.jumpTo,
-  );
+  useSettingsJumpListener({ view, shortcutsOpen, searching, loading: settingsLoading }, jumpTo);
 
   const focus = view.kind === "section" ? (view.focus ?? null) : null;
+  const activeToolsDrillIn = !searching && view.kind === "section" ? toolsDrillIn : null;
+
+  // A jump can name a section whose panes have yet to mount.
+  const pageSection = request.section;
+  const displayedSections = useMemo(
+    () => visibleSettingsSections(sections, pageSection, view, searching),
+    [pageSection, searching, sections, view],
+  );
 
   if (settingsLoading) {
     return (
@@ -1406,10 +1783,24 @@ export default function SettingsScreen({
     );
   }
 
+  const sectionIndex = (
+    <ScrollView style={styles.scrollView} keyboardShouldPersistTaps="handled">
+      <SettingsSidebar
+        sections={sections}
+        selectedSection={null}
+        onSelectSection={selectSection}
+        onAddHost={handleAddHost}
+        onBackToWorkspace={handleBackToWorkspace}
+        search={search}
+        layout="mobile"
+      />
+    </ScrollView>
+  );
   const scrollPage = (
     <SettingsFocusContext.Provider value={focus}>
       <SettingsScrollPage
-        sections={sections}
+        hidden={showIndex}
+        sections={displayedSections}
         renderPane={renderPane}
         request={request}
         onActiveSectionChange={navigation.handleActiveSectionChange}
@@ -1425,34 +1816,38 @@ export default function SettingsScreen({
     </SettingsFocusContext.Provider>
   );
 
-  const activeLabel = sections.find((section) => section.id === activeSection)?.label;
+  const activeLabel = menuOpen
+    ? t("settings.title")
+    : sections.find((section) => section.id === pageSection)?.label;
   const detailPage = (
-    <View style={styles.container}>
-      {isCompactLayout ? (
-        <BackHeader
-          title={view.kind === "section" && !searching ? activeLabel : t("settings.title")}
-          onBack={view.kind === "section" ? handleBackFromDetail : handleBackToWorkspace}
-          rightContent={headerSearch}
-        />
-      ) : (
-        // The sidebar owns the top-left corner, so a desktop header would hold nothing but
-        // height. Reserve space only where window controls overlap the page, and keep the drag
-        // region over that space.
-        <View style={desktopStyles.chrome}>
-          <TitlebarDragRegion />
-          <WindowChromeSafeArea placement="below" />
-        </View>
-      )}
+    <SettingsDetailPane
+      view={view}
+      activeToolsDrillIn={activeToolsDrillIn}
+      isCompactLayout={isCompactLayout}
+      hasBackHeader={hasBackHeader}
+      bottomInset={insets.bottom}
+      searching={searching}
+      activeLabel={activeLabel}
+      settingsTitle={t("settings.title")}
+      headerSearch={headerSearch}
+      shortcutsOpen={shortcutsOpen}
+      onCloseToolsDrillIn={closeToolsDrillIn}
+      onCloseShortcuts={closeShortcuts}
+      onBackFromDetail={handleBackFromDetail}
+      onBackFromSection={back(handleBackToWorkspace, handleBackFromDetail)}
+      onBackToWorkspace={handleBackToWorkspace}
+      onAddHost={handleAddHost}
+    >
+      {showIndex ? sectionIndex : null}
       {scrollPage}
-      <SettingsDetailOverlay
-        view={view}
-        shortcutsOpen={shortcutsOpen}
-        onClose={shortcutsOpen ? closeShortcuts : handleBackFromDetail}
-      />
-    </View>
+    </SettingsDetailPane>
   );
 
-  const selectedSection = selectedSidebarSection(view, searching, activeSection);
+  const selectedSection = selectedSidebarSection(
+    view,
+    searching,
+    activeToolsDrillIn ? "tools" : pageSection,
+  );
 
   // Keep the phone header mounted while results replace the index, preserving input focus.
   if (isCompactLayout) {
@@ -1467,21 +1862,7 @@ export default function SettingsScreen({
                 onBack={handleBackToWorkspace}
                 rightContent={headerSearch}
               />
-              {searching ? (
-                scrollPage
-              ) : (
-                <ScrollView style={styles.scrollView} keyboardShouldPersistTaps="handled">
-                  <SettingsSidebar
-                    sections={sections}
-                    selectedSection={null}
-                    onSelectSection={selectSection}
-                    onAddHost={handleAddHost}
-                    onBackToWorkspace={handleBackToWorkspace}
-                    search={search}
-                    layout="mobile"
-                  />
-                </ScrollView>
-              )}
+              {searching ? scrollPage : sectionIndex}
             </>
           ) : (
             detailPage
@@ -1498,18 +1879,20 @@ export default function SettingsScreen({
   return (
     <View style={styles.container}>
       <View style={desktopStyles.row}>
-        <WindowChromeRegion corners="top-left">
-          <SettingsSidebar
-            sections={sections}
-            selectedSection={selectedSection}
-            onSelectSection={selectSection}
-            onAddHost={handleAddHost}
-            onBackToWorkspace={handleBackToWorkspace}
-            search={search}
-            layout="desktop"
-          />
-        </WindowChromeRegion>
-        <WindowChromeRegion corners="top-right">
+        {!foldMenu ? (
+          <WindowChromeRegion corners="top-left">
+            <SettingsSidebar
+              sections={sections}
+              selectedSection={selectedSection}
+              onSelectSection={selectSection}
+              onAddHost={handleAddHost}
+              onBackToWorkspace={handleBackToWorkspace}
+              search={search}
+              layout="desktop"
+            />
+          </WindowChromeRegion>
+        ) : null}
+        <WindowChromeRegion corners={foldMenu ? "both" : "top-right"}>
           <View
             {...mainLandmarkProps}
             style={desktopStyles.contentPane}
@@ -1544,6 +1927,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   scrollView: {
     flex: 1,
+  },
+  drillInContent: {
+    paddingTop: theme.spacing[4],
+  },
+  drillInColumn: {
+    width: "100%",
+    maxWidth: 720,
+    alignSelf: "center",
+    paddingHorizontal: theme.spacing[4],
   },
   aboutInstallation: { marginBottom: theme.spacing[3] },
   aboutValue: {
@@ -1676,24 +2068,62 @@ const sidebarStyles = StyleSheet.create((theme) => ({
     gap: theme.spacing[0.5],
   },
   // Every group label gets the same room above it, whatever precedes it (#671).
-  groupLabel: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-    color: theme.colors.foregroundExtraMuted,
+  groupHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
-    marginTop: theme.spacing[4],
+    marginTop: theme.spacing[3],
+  },
+  groupHeaderFirst: {
+    marginTop: theme.spacing[1],
+  },
+  groupLabel: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    letterSpacing: 0.5,
+    textTransform: "uppercase",
+    color: theme.colors.foregroundExtraMuted,
+    flexShrink: 1,
   },
   item: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: 28,
+    minHeight: 30,
     paddingVertical: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
   },
   touchItem: { minHeight: 44 },
+  mobileItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    minHeight: 46,
+    paddingVertical: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+  },
+  mobileItemBorder: {
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.border,
+  },
+  mobileText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  mobileLabel: {
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+  mobileSubtitle: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   itemHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   // Distinct from hover, so the current section reads as current, not as under the pointer.
   itemSelected: {

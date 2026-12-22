@@ -4,10 +4,18 @@ import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { expect, test } from "vitest";
 import {
   MAX_ACCEPT_LINES,
-  visibleText,
+  SHORT_COMMAND_MAX_CHARS,
+  SHORT_COMMAND_MAX_LINES,
+  classifyApprovalCommand,
+  collectGlobalOpenQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
+  extractSafetyDetails,
   globalOpenQuestionCount,
+  selectNextGlobalQuestionTarget,
+  hasOwnerVisibleSafetyStop,
+  isBypassSafetyStop,
+  visibleText,
   type QuestionHostInput,
 } from "./global-model";
 
@@ -92,33 +100,54 @@ test("lists only open questions from active threads, labeled by project", () => 
   expect(globalOpenQuestionCount(threads)).toBe(2);
 });
 
-test("puts threads blocking the most tasks first, then the longest waiting", () => {
+test("orders threads and global open questions strictly FIFO (oldest asked first, never jumping for blocks)", () => {
   const threads = collectThreadQuestions([
     host("host", [
       {
         id: "recent",
-        title: "Recent",
+        title: "Oak St Kitchen Remodel",
         workspaceId: "w1",
         archivedAt: null,
-        questions: [question("r", { askedAt: "2026-10-19T10:00:00.000Z" })],
+        questions: [
+          question("r", {
+            question: "Tile grout colors",
+            askedAt: "2026-10-19T10:00:00.000Z",
+          }),
+        ],
       },
       {
         id: "blocking",
-        title: "Blocking",
-        workspaceId: "w1",
+        title: "Redwood Homes",
+        workspaceId: "w2",
         archivedAt: null,
-        questions: [question("b", { blocks: ["t1", "t2"], askedAt: "2026-10-20T10:00:00.000Z" })],
+        questions: [
+          question("b", {
+            question: "Countertop edge profile",
+            blocks: ["t1", "t2"],
+            askedAt: "2026-10-20T10:00:00.000Z",
+          }),
+        ],
       },
       {
         id: "waiting",
-        title: "Waiting",
+        title: "Cabinet measurements",
         workspaceId: "w1",
         archivedAt: null,
-        questions: [question("w", { askedAt: "2026-10-17T10:00:00.000Z" })],
+        questions: [
+          question("w", {
+            question: "Confirm island overhang clearance",
+            askedAt: "2026-10-17T10:00:00.000Z",
+          }),
+        ],
       },
     ]),
   ]);
-  expect(threads.map((thread) => thread.agentId)).toEqual(["blocking", "waiting", "recent"]);
+  expect(threads.map((thread) => thread.agentId)).toEqual(["waiting", "recent", "blocking"]);
+  expect(collectGlobalOpenQuestions(threads).map((entry) => entry.question.id)).toEqual([
+    "w",
+    "r",
+    "b",
+  ]);
 });
 
 test("names hosts only when questions come from more than one", () => {
@@ -337,4 +366,461 @@ test.each([
 ])("%s shows as visible escapes", (_label, command, shown) => {
   expect(visibleText(command)).toBe(shown);
   expect(MAX_ACCEPT_LINES).toBe(200);
+});
+
+test("clearQuestionHighlight clears answered question highlights without disturbing permissions or other threads", async () => {
+  const { openConversationTarget, useConversationTargetStore } =
+    await import("./conversation-target");
+  const navigate = () => undefined;
+
+  openConversationTarget(
+    { serverId: "host", agentId: "lead", kind: "question", id: "q-2", seq: 72, epoch: "e1" },
+    navigate,
+  );
+  // Different question id or different thread leaves the highlight intact.
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "lead", "q-1");
+  expect(useConversationTargetStore.getState().highlight?.id).toBe("q-2");
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "other-agent", "q-2");
+  expect(useConversationTargetStore.getState().highlight?.id).toBe("q-2");
+
+  // Matching question id clears both highlight and target.
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "lead", "q-2");
+  expect(useConversationTargetStore.getState().highlight).toBeNull();
+  expect(useConversationTargetStore.getState().target).toBeNull();
+
+  // Thread-wide clear clears question highlights on that thread, never permission highlights.
+  openConversationTarget(
+    { serverId: "host", agentId: "lead", kind: "permission", id: "perm-1", seq: null, epoch: null },
+    navigate,
+  );
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "lead");
+  expect(useConversationTargetStore.getState().highlight?.id).toBe("perm-1");
+
+  openConversationTarget(
+    { serverId: "host", agentId: "lead", kind: "question", id: "q-3", seq: 80, epoch: "e1" },
+    navigate,
+  );
+  useConversationTargetStore.getState().clearQuestionHighlight("host", "lead");
+  expect(useConversationTargetStore.getState().highlight).toBeNull();
+  expect(useConversationTargetStore.getState().target).toBeNull();
+});
+
+// A thread may have several pending approvals, including ones without recorded positions.
+
+test("collectGlobalOpenQuestions interleaves multi-question threads strictly FIFO so newer questions never jump older ones", () => {
+  const threads = collectThreadQuestions([
+    host("host", [
+      {
+        id: "oak-kitchen",
+        title: "Oak St Kitchen Remodel",
+        workspaceId: "w1",
+        archivedAt: null,
+        // Intentionally provided newest-first with blocks on the newer question.
+        questions: [
+          question("q-new-blocking", {
+            question: "Countertop edge profile",
+            blocks: ["t-1", "t-2"],
+            askedAt: "2026-12-15T10:30:00.000Z",
+          }),
+          question("q-oldest", {
+            question: "Cabinet measurements",
+            askedAt: "2026-12-15T10:00:00.000Z",
+          }),
+        ],
+      },
+      {
+        id: "redwood-tile",
+        title: "Redwood Homes",
+        workspaceId: "w2",
+        archivedAt: null,
+        questions: [
+          question("q-middle", {
+            question: "Tile grout colors",
+            askedAt: "2026-12-15T10:05:00.000Z",
+          }),
+        ],
+      },
+    ]),
+  ]);
+
+  // Inside the thread, questions are sorted FIFO oldest-first.
+  expect(threads[0]?.questions.map((item) => item.id)).toEqual(["q-oldest", "q-new-blocking"]);
+
+  // Globally, q-new-blocking (10:30) stays queued behind q-middle (10:05).
+  expect(collectGlobalOpenQuestions(threads).map((entry) => entry.question.id)).toEqual([
+    "q-oldest",
+    "q-middle",
+    "q-new-blocking",
+  ]);
+});
+
+test("selectNextGlobalQuestionTarget picks the oldest FIFO open question first, or falls back to waiting approval", () => {
+  expect(selectNextGlobalQuestionTarget([], [])).toBeNull();
+
+  const threads = collectThreadQuestions([
+    host("host", [
+      {
+        id: "oak-kitchen",
+        title: "Oak St Kitchen Remodel",
+        workspaceId: "w1",
+        archivedAt: null,
+        questions: [
+          question("q-later", {
+            question: "Countertop edge profile",
+            askedAt: "2026-12-15T10:30:00.000Z",
+            askedSeq: 45,
+            askedEpoch: "ep-1",
+          }),
+        ],
+      },
+      {
+        id: "redwood-tile",
+        title: "Redwood Homes",
+        workspaceId: "w2",
+        archivedAt: null,
+        questions: [
+          question("q-first", {
+            question: "Tile grout colors",
+            askedAt: "2026-12-15T10:00:00.000Z",
+            askedSeq: 12,
+            askedEpoch: "ep-2",
+          }),
+        ],
+      },
+    ]),
+  ]);
+  const fifo = collectGlobalOpenQuestions(threads);
+  const approval = {
+    key: "host:oak-kitchen:perm-1",
+    serverId: "host",
+    agentId: "oak-kitchen",
+    threadTitle: "Oak St Kitchen Remodel",
+    projectLabel: "Vorteo · main",
+    modeLabel: "Bypass",
+    cwd: "/work",
+    request: {
+      id: "perm-1",
+      provider: "claude" as const,
+      kind: "tool" as const,
+      name: "Bash",
+      description: "Safety check stopped this command.",
+      metadata: { askedSeq: 88, askedEpoch: "ep-9" },
+    },
+  };
+
+  // Prefers the oldest-waiting FIFO open question when both questions and approvals exist.
+  expect(selectNextGlobalQuestionTarget(fifo, [approval])).toEqual({
+    kind: "question",
+    serverId: "host",
+    agentId: "redwood-tile",
+    id: "q-first",
+    seq: 12,
+    epoch: "ep-2",
+    threadTitle: "Redwood Homes",
+    summary: "Tile grout colors",
+  });
+
+  // Falls back to the first waiting thread approval when no open questions exist.
+  expect(selectNextGlobalQuestionTarget([], [approval])).toEqual({
+    kind: "permission",
+    serverId: "host",
+    agentId: "oak-kitchen",
+    id: "perm-1",
+    seq: 88,
+    epoch: "ep-9",
+    threadTitle: "Oak St Kitchen Remodel",
+    summary: "Safety check stopped this command.",
+  });
+});
+
+test("isBypassSafetyStop matches genuine safety stops and rejects ordinary Claude decisionReason", () => {
+  expect(
+    isBypassSafetyStop({
+      id: "p1",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason: "Dangerous rmdir operation on statically-unresolvable target: $DIR",
+      },
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p1b",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason: "\u001b[33mDangerous rm operation on critical path /etc\u001b[0m",
+      },
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p1c",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason: "This shell -c script runs rm and could not be checked",
+      },
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p2",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: { deleteFinding: "rm -rf build" },
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p3",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      description: "A safety check stopped this command before it ran.",
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p4",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      description: "Bypass mode does not skip destructive command checks.",
+    }),
+  ).toBe(true);
+  // Non-tool approvals, ordinary Claude decisionReason values, matchedAskRule, and blank deleteFinding do not match.
+  expect(
+    isBypassSafetyStop({
+      id: "p5",
+      provider: "claude",
+      name: "ExitPlanMode",
+      kind: "plan",
+      metadata: { decisionReason: "Dangerous rm operation on critical path /" },
+    }),
+  ).toBe(false);
+  expect(
+    isBypassSafetyStop({
+      id: "p6",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      description: "One of your permission rules denies a command inside this script.",
+      metadata: { decisionReason: "A permission rule denies a command in this shell -c script" },
+    }),
+  ).toBe(false);
+  expect(
+    isBypassSafetyStop({
+      id: "p7",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: { decisionReason: "Path is outside allowed working directories" },
+    }),
+  ).toBe(false);
+  expect(
+    isBypassSafetyStop({
+      id: "p8",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      description: "One of your permission rules asks before this command runs.",
+      metadata: {
+        matchedAskRule: { toolName: "Bash" },
+        decisionReason: "Dangerous rm operation on critical path /",
+      },
+    }),
+  ).toBe(false);
+  expect(
+    isBypassSafetyStop({
+      id: "p9",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: { deleteFinding: "   " },
+    }),
+  ).toBe(false);
+});
+
+test("supervised subagent bypass safety stops surface immediately while ordinary decisionReason stays behind creator-watch", () => {
+  const safetyStop = {
+    id: "perm-safety",
+    provider: "claude" as const,
+    name: "Bash",
+    kind: "tool" as const,
+    input: { command: "rm -rf build/cache" },
+    description: "A safety check stopped this command.",
+    metadata: { deleteFinding: "build/cache" },
+  };
+  const ordinaryWithDecisionReason = {
+    id: "perm-ordinary-reason",
+    provider: "claude" as const,
+    name: "Bash",
+    kind: "tool" as const,
+    input: { command: "git status" },
+    metadata: { decisionReason: "Path is outside allowed working directories" },
+  };
+  const matchedAskRulePrompt = {
+    id: "perm-ask-rule",
+    provider: "claude" as const,
+    name: "Bash",
+    kind: "tool" as const,
+    input: { command: "npm publish" },
+    metadata: {
+      matchedAskRule: { toolName: "Bash" },
+      decisionReason: "Matched user ask rule",
+    },
+  };
+  const agents = [
+    {
+      id: "worker",
+      title: "Worker",
+      workspaceId: "w1",
+      archivedAt: null,
+      questions: [],
+      status: "running" as const,
+      createdByAgentId: "lead",
+      permissionWatchedByCreator: true,
+      pendingPermissions: [safetyStop, ordinaryWithDecisionReason, matchedAskRulePrompt],
+    },
+    {
+      id: "lead",
+      title: "Lead",
+      workspaceId: "w1",
+      archivedAt: null,
+      questions: [],
+      status: "running" as const,
+      createdByAgentId: null,
+      pendingPermissions: [],
+    },
+  ];
+  const hosts = [{ ...host("host", agents as never), approvalsSupported: true }];
+  const approvals = collectThreadApprovals(hosts);
+  expect(approvals.map((item) => item.request.id)).toEqual(["perm-safety"]);
+  expect(hasOwnerVisibleSafetyStop(hosts)).toBe(true);
+
+  // Without a genuine safety stop, closed-drawer safety dot stays off.
+  const ordinaryOnlyHosts = [
+    {
+      ...host("host", [
+        { ...agents[0], pendingPermissions: [ordinaryWithDecisionReason, matchedAskRulePrompt] },
+        agents[1],
+      ] as never),
+      approvalsSupported: true,
+    },
+  ];
+  expect(collectThreadApprovals(ordinaryOnlyHosts)).toEqual([]);
+  expect(hasOwnerVisibleSafetyStop(ordinaryOnlyHosts)).toBe(false);
+
+  // Pending-archive threads do not trigger the safety dot.
+  const archivedHosts = [{ ...hosts[0], pendingArchive: new Set(["worker"]) }];
+  expect(hasOwnerVisibleSafetyStop(archivedHosts)).toBe(false);
+});
+
+function classifyTool(command: string) {
+  return classifyApprovalCommand(command, "tool", { command });
+}
+
+test("classifyApprovalCommand enforces short-command security boundaries", () => {
+  expect(SHORT_COMMAND_MAX_LINES).toBe(4);
+  expect(SHORT_COMMAND_MAX_CHARS).toBe(220);
+
+  // Clean short commands (1-4 lines, <= 220 chars) show in full immediately.
+  const fourLines = "line 1\nline 2\nline 3\nline 4";
+  expect(classifyTool(fourLines)).toMatchObject({
+    escaped: false,
+    tooLong: false,
+    answerableHere: true,
+    isShortCommand: true,
+    showFullImmediately: true,
+  });
+  expect(classifyTool("x".repeat(220)).showFullImmediately).toBe(true);
+
+  // 5 lines or 221 chars require expanding and reading to the end.
+  expect(classifyTool(`${fourLines}\nline 5`)).toMatchObject({
+    isShortCommand: false,
+    showFullImmediately: false,
+  });
+  expect(classifyTool("x".repeat(221))).toMatchObject({
+    isShortCommand: false,
+    showFullImmediately: false,
+  });
+
+  // Hidden/control/bidi characters never allow immediate Accept.
+  for (const sneaky of ["ls\rrm -rf /", "echo \u202Eevil", "r\u200Bm -rf /", "ls\r\npwd"]) {
+    expect(classifyTool(sneaky)).toMatchObject({
+      escaped: true,
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+  }
+  // Tabs and unusual spaces can keep a long run from wrapping, hiding its end.
+  for (const unbroken of ["echo a\u00A0b", "ls\t-la", "echo\u3000x"]) {
+    expect(classifyTool(unbroken)).toMatchObject({
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+  }
+
+  // A blank command, or a command beside other input the card does not show, is not short.
+  for (const blank of ["", "   ", "\n"])
+    expect(classifyTool(blank)).toMatchObject({ isShortCommand: false });
+  for (const input of [undefined, {}, { command: "ls", cwd: "/" }, { file_path: "a.txt" }])
+    expect(classifyApprovalCommand("ls", "tool", input)).toMatchObject({
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+
+  // >200 lines stays tooLong and non-tool approvals stay non-answerable here.
+  expect(classifyTool(Array.from({ length: 201 }, () => "echo hi").join("\n"))).toMatchObject({
+    tooLong: true,
+    showFullImmediately: false,
+  });
+  expect(classifyApprovalCommand("rm -rf tmp", "plan", { command: "rm -rf tmp" })).toMatchObject({
+    answerableHere: false,
+    showFullImmediately: false,
+  });
+});
+
+test("extractSafetyDetails trims deleteFinding and sanitizes raw ANSI/bidi decisionReason fallback", () => {
+  expect(
+    extractSafetyDetails({
+      id: "s1",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason:
+          "\u001b[31mDangerous rm operation on statically-unresolvable target: a\u202Eb\r\u001b[0m",
+        deleteFinding: "  build/\u200Btmp  ",
+      },
+    }),
+  ).toEqual({
+    isSafetyStop: true,
+    safetyReason: "Dangerous rm operation on statically-unresolvable target: a⟨U+202E⟩b⟨U+000D⟩",
+    deleteFinding: "build/⟨U+200B⟩tmp",
+  });
+
+  // Blank/whitespace deleteFinding is omitted, and ordinary decisionReason does not surface as safetyReason.
+  expect(
+    extractSafetyDetails({
+      id: "s2",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason: "Path is outside allowed working directories",
+        deleteFinding: "   ",
+      },
+    }),
+  ).toEqual({
+    isSafetyStop: false,
+    safetyReason: "",
+    deleteFinding: null,
+  });
 });

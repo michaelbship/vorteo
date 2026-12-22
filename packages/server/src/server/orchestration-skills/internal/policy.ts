@@ -26,17 +26,22 @@ export function isRestricted(policy: SkillPolicy | undefined): boolean {
   return policy.mode !== "inherit" || policy.include.length > 0 || policy.exclude.length > 0;
 }
 
+/** The installation's shared definitions and the exclusions that apply to one launch. */
+export interface InstallationSkillScope {
+  definitions: readonly InstallationSkill[];
+  excludedIdentities: readonly string[];
+}
+
 interface SkillCaptureOptions {
   home?: string;
   /** The CODEX_HOME a Codex session will launch with; defaults to ~/.codex under `home`. */
   codexHome?: string;
+  /** The HOME an Antigravity session will launch with; defaults to `home`. */
+  antigravityHome?: string;
   nativeDefaults?: string[] | (() => Promise<string[]>);
   /** Skills the provider labels as bundled with its own binary; read only for inherited restrictions. */
   providerBuiltins?: () => Promise<string[]>;
-  installation?: {
-    definitions: readonly InstallationSkill[];
-    excludedIdentities: readonly string[];
-  };
+  installation?: InstallationSkillScope;
 }
 const INHERITED_SKILLS: SkillPolicy = { mode: "inherit", include: [], exclude: [] };
 
@@ -51,6 +56,32 @@ export function sessionSkillSnapshot(config: AgentSessionConfig): SkillSnapshot 
   );
 }
 
+/** Records a refreshed selection in the field the session's selection was captured into. */
+export function replaceSessionSkillSnapshot(
+  config: AgentSessionConfig,
+  snapshot: SkillSnapshot,
+): void {
+  localSkillSnapshots.delete(config);
+  const launch = config.profileLaunch;
+  if (!config.skillSnapshot && launch?.skillSnapshot) {
+    config.profileLaunch = { ...launch, skillSnapshot: snapshot };
+    return;
+  }
+  config.skillSnapshot = snapshot;
+}
+
+/** Shared definitions a launch may use: neither excluded nor identical to an excluded one. */
+export function availableInstallationDefinitions(
+  installation: InstallationSkillScope,
+): InstallationSkill[] {
+  const excludedHashes = new Set(
+    installation.definitions
+      .filter((definition) => installation.excludedIdentities.includes(definition.identity))
+      .map((definition) => definition.sha256),
+  );
+  return installation.definitions.filter((definition) => !excludedHashes.has(definition.sha256));
+}
+
 function installationCandidates(
   candidates: SkillInstallation[],
   options: SkillCaptureOptions,
@@ -58,14 +89,7 @@ function installationCandidates(
 ) {
   const installation = options.installation;
   if (!installation) return { candidates, restricted: false };
-  const excludedHashes = new Set(
-    installation.definitions
-      .filter((definition) => installation.excludedIdentities.includes(definition.identity))
-      .map((definition) => definition.sha256),
-  );
-  const definitions = installation.definitions.filter(
-    (definition) => !excludedHashes.has(definition.sha256),
-  );
+  const definitions = availableInstallationDefinitions(installation);
   if (policy.mode === "inherit") {
     for (const definition of definitions)
       if (!candidates.some((skill) => skill.sha256 === definition.sha256))
@@ -293,11 +317,20 @@ async function verifyClaudeSelectors(
   );
   await verifyRemappedClaudeSelectors(remapped, current, claudeRoots);
 
-  // For packages with a retained launch-time selector, keep the original verification scope.
+  // Of the config folder, only skills directly in its skills folder join the package selector
+  // check: Vorteo's links to the daemon's skills sit there (the same package), and so would an
+  // account's own skill that Claude lists under a selected name instead. Claude's synced
+  // skills often share a shared package's name and stay out.
   const baseline = baselineRoots.map((root) => root.path);
+  const accountSkills = options.claudeConfigDir
+    ? path.join(path.resolve(options.claudeConfigDir), "skills")
+    : null;
   for (const candidate of current.skills) {
     if (!candidate.providers.includes("claude")) continue;
-    if (!baseline.some((root) => candidate.path.startsWith(root + path.sep))) continue;
+    const inBaseline = baseline.some((root) => candidate.path.startsWith(root + path.sep));
+    const inAccountSkills =
+      accountSkills !== null && path.dirname(candidate.path) === accountSkills;
+    if (!inBaseline && !inAccountSkills) continue;
     const selected = snapshot.skills.find((skill) => skill.name === candidate.name);
     if (selected && candidate.sha256 !== selected.sha256)
       throw new SkillLibraryError(

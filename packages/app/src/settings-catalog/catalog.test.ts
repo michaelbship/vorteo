@@ -19,12 +19,14 @@ const SRC = path.resolve(__dirname, "..");
  * these files, so a new row without a catalog entry fails here.
  */
 const PANE_SOURCES: Record<string, readonly string[]> = {
+  "accounts.providers": ["screens/settings/account-order-settings.tsx"],
   "general.installation": [
     "screens/settings/general/installation-name-section.tsx",
     "screens/settings/general/installation-type-section.tsx",
     "screens/settings/general/time-zone-row.tsx",
   ],
   "general.about": ["screens/settings/general/help-section.tsx"],
+  "accounts.newThread": ["screens/settings/general/workspace-defaults-section.tsx"],
   "workspaces.newWorkspace": ["screens/settings/general/workspace-defaults-section.tsx"],
   "workspaces.importConversations": ["screens/settings/import-conversations-section.tsx"],
   "chat.sending": ["screens/settings/general/sending-section.tsx"],
@@ -133,22 +135,66 @@ describe("settings catalog", () => {
     expect(unindexed).toEqual([]);
   });
 
-  it("routes every previous settings address to a pane", () => {
+  it("routes every previous settings address to a valid section or pane", () => {
     for (const slug of SETTINGS_SECTION_SLUGS) {
       const target = resolveSettingsTarget(slug);
-      if (slug === "general") continue;
-      expect(target.pane ?? target.section, slug).not.toBe("general");
+      expect(SETTINGS_SECTION_IDS, slug).toContain(target.section);
     }
-    expect(resolveSettingsTarget("providers")).toEqual({
-      section: "providers",
+    expect(resolveSettingsTarget("general")).toEqual({
+      section: "profiles",
       pane: null,
+    });
+    expect(resolveSettingsTarget("interface")).toEqual({
+      section: "appearance",
+      pane: "appearance.appearance",
+    });
+    expect(resolveSettingsTarget("providers")).toEqual({
+      section: "accounts",
+      pane: "accounts.providers",
+    });
+    expect(resolveSettingsTarget("accounts")).toEqual({
+      section: "accounts",
+      pane: null,
+    });
+    expect(resolveSettingsTarget("profiles")).toEqual({
+      section: "profiles",
+      pane: null,
+    });
+    expect(resolveSettingsTarget("agents")).toEqual({
+      section: "tools",
+      pane: "agents.tools",
+    });
+    expect(resolveSettingsTarget("skills")).toEqual({
+      section: "tools",
+      pane: "agents.skills",
+    });
+    expect(resolveSettingsTarget("plugins")).toEqual({
+      section: "tools",
+      pane: "plugins.plugins",
+    });
+    expect(resolveSettingsTarget("workers")).toEqual({
+      section: "nodes",
+      pane: "environments.environments",
+    });
+    expect(resolveSettingsTarget("environments")).toEqual({
+      section: "nodes",
+      pane: "environments.environments",
+    });
+    expect(resolveSettingsTarget("execution-nodes")).toEqual({
+      section: "nodes",
+      pane: "environments.environments",
+    });
+    expect(resolveSettingsTarget("connections")).toEqual({
+      section: "connection",
+      pane: "environments.connections",
     });
     expect(resolveSettingsTarget("diagnostics")).toEqual({
       section: "system",
-      pane: "general.hosts",
+      pane: "maintenance.installation",
     });
     expect(resolveSettingsTarget("about")).toEqual({ section: "system", pane: "general.about" });
-    expect(resolveSettingsTarget("unknown")).toEqual({ section: "general", pane: null });
+    expect(resolveSettingsTarget("host-updates")).toEqual({ section: "system", pane: null });
+    expect(resolveSettingsTarget("unknown")).toEqual({ section: "profiles", pane: null });
   });
 
   it("has an entry for every row label a pane renders", () => {
@@ -191,24 +237,27 @@ it("offers keyboard shortcuts for hardware keyboards independently of Electron",
   expect(isAvailable(pane, { ...context, hardwareKeyboardPresent: true })).toBe(true);
 });
 
-it("groups the sections by scope and preserves renamed section links", () => {
+it("groups the 10 sections across 4 plain-English groups and preserves legacy links", () => {
   expect(SETTINGS_SECTIONS.map(({ label, group }) => [group, label])).toEqual([
-    ["This device", "Interface"],
-    ["Vorteo", "General"],
-    ["Vorteo", "Providers"],
-    ["Vorteo", "Agents"],
-    ["Vorteo", "Voice"],
-    ["Vorteo", "Projects & integrations"],
-    ["Vorteo", "System"],
+    ["AI", "Profiles"],
+    ["AI", "Accounts"],
+    ["AI", "Voice"],
+    ["Work", "Nodes"],
+    ["Work", "Projects"],
+    ["Work", "Tools & Skills"],
+    ["This Device", "Appearance"],
+    ["This Device", "Chat & Input"],
+    ["This Device", "Host Connection"],
+    ["System", "Host & Updates"],
   ]);
-  // Retired sections keep their addresses: Privacy in Interface, Environments and the old
-  // General status row in System.
+  // Retired sections keep their addresses: Privacy in Chat & Input, Environments/Workers in Nodes,
+  // and the old General status row in Host & Updates.
   expect(resolveSettingsTarget("privacy")).toEqual({
-    section: "interface",
+    section: "chat",
     pane: "general.notifications",
   });
   expect(resolveSettingsTarget("environments")).toEqual({
-    section: "system",
+    section: "nodes",
     pane: "environments.environments",
   });
   expect(resolveSettingsTarget("general.attention")).toEqual({
@@ -216,27 +265,47 @@ it("groups the sections by scope and preserves renamed section links", () => {
     pane: "system.health",
   });
   expect(resolveSettingsTarget("accounts")).toEqual({
-    section: "providers",
-    pane: "accounts.providers",
+    section: "accounts",
+    pane: null,
   });
   expect(resolveSettingsTarget("maintenance")).toEqual({
     section: "system",
     pane: "maintenance.installation",
   });
   expect(resolveSettingsTarget("workspaces")).toEqual({
-    section: "general",
+    section: "projects",
     pane: "workspaces.workspaces",
   });
   expect(resolveSettingsTarget("appearance")).toEqual({
-    section: "interface",
-    pane: "appearance.appearance",
+    section: "appearance",
+    pane: null,
+  });
+  expect(resolveSettingsTarget("sidebar")).toEqual({
+    section: "appearance",
+    pane: "appearance.sidebar",
+  });
+  expect(resolveSettingsTarget("terminal")).toEqual({
+    section: "chat",
+    pane: "terminal.terminal",
+  });
+  expect(resolveSettingsTarget("notifications")).toEqual({
+    section: "chat",
+    pane: "general.notifications",
+  });
+  expect(resolveSettingsTarget("usage")).toEqual({
+    section: "accounts",
+    pane: "accounts.usage",
   });
   // Upstream's per-host voice links land on the top-level Voice section.
   expect(resolveSettingsTarget("voice")).toEqual({ section: "voice", pane: null });
-  // There is no default profile per account in New workspace, and so no "Default profile" row for search to find.
+  // There is no default profile per account or default environment in New workspace.
   expect(SETTINGS_ENTRIES.filter((entry) => entry.label === "Default profile")).toEqual([]);
+  expect(SETTINGS_ENTRIES.filter((entry) => entry.label === "Default environment")).toEqual([]);
   expect(SETTINGS_ENTRIES.map((entry) => entry.id)).not.toContain("accounts.profiles.default");
   expect(SETTINGS_ENTRIES.map((entry) => entry.id)).not.toContain(
     "workspaces.newWorkspace.profile",
+  );
+  expect(SETTINGS_ENTRIES.map((entry) => entry.id)).not.toContain(
+    "workspaces.newWorkspace.environment",
   );
 });

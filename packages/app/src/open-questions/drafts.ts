@@ -1,11 +1,48 @@
+import {
+  QUESTION_ANSWER_MAX_ATTACHMENTS,
+  questionFingerprint,
+  type AgentQuestion,
+} from "@getpaseo/protocol/agent-questions";
 import { useCallback, useId, useRef } from "react";
 import { create } from "zustand";
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
+import { deleteAttachments } from "@/attachments/service";
+import type { AttachmentMetadata } from "@/attachments/types";
+import { useSessionStore, type Agent } from "@/stores/session-store";
+
+const EMPTY_ATTACHMENTS: AttachmentMetadata[] = [];
+const draftRetainers = new Map<string, () => void>();
+
+function retainDraftAttachment(draftKey: string, attachmentId: string): void {
+  const key = `${draftKey}:${attachmentId}`;
+  if (draftRetainers.has(key)) return;
+  draftRetainers.set(key, retainAttachmentForGarbageCollection(attachmentId));
+}
+
+function releaseDraftAttachment(draftKey: string, attachmentId: string): void {
+  const key = `${draftKey}:${attachmentId}`;
+  const release = draftRetainers.get(key);
+  if (!release) return;
+  draftRetainers.delete(key);
+  release();
+}
+
+function disposeDraftAttachments(
+  draftKey: string,
+  attachments: readonly AttachmentMetadata[] | undefined,
+): void {
+  if (!attachments?.length) return;
+  for (const attachment of attachments) {
+    releaseDraftAttachment(draftKey, attachment.id);
+  }
+  void deleteAttachments(attachments);
+}
 
 /**
  * Unsent answers, shared by every card that shows the same question. The left sidebar and the
  * thread's own card show one question twice; typing, notes, Other answers and selections in
- * either appear in the other. Drafts live in memory and are keyed by question ID, which is a
- * UUID, so questions from different threads and hosts never collide.
+ * either appear in the other. Drafts live in memory, keyed by `questionDraftKey` (host, asking
+ * thread, time, id and version), so questions from different threads and hosts never collide.
  */
 
 /**
@@ -39,22 +76,144 @@ export interface QuestionDraft {
   composerText?: TextField;
   /** The card that opened the box; only it takes the cursor. */
   composerOpener?: string;
+  /** Unsent local photos attached to this question's reply. */
+  attachments?: AttachmentMetadata[];
 }
 
 interface DraftStore {
   drafts: Record<string, QuestionDraft>;
-  update: (questionId: string, change: (draft: QuestionDraft) => QuestionDraft) => void;
+  update: (draftKey: string, change: (draft: QuestionDraft) => QuestionDraft) => void;
 }
 
 export const useQuestionDraftStore = create<DraftStore>((set) => ({
   drafts: {},
-  update: (questionId, change) =>
+  update: (draftKey, change) => {
+    watchQuestionThreads();
     set((state) => ({
-      drafts: { ...state.drafts, [questionId]: change(state.drafts[questionId] ?? {}) },
-    })),
+      drafts: { ...state.drafts, [draftKey]: change(state.drafts[draftKey] ?? {}) },
+    }));
+  },
 }));
 
 export const EVERY_CARD = "*";
+
+/**
+ * A draft belongs to one version of one question on one thread of one host. Agents may reuse a
+ * question id on another thread, so the asking thread and time are part of the key; a question
+ * rewritten while the owner composes starts a fresh draft, so nothing chosen for the earlier
+ * wording is sent as the answer to the new one.
+ */
+export function questionDraftKey(serverId: string | undefined, question: AgentQuestion): string {
+  return [
+    serverId ?? "",
+    question.askedBy,
+    question.askedAt,
+    question.id,
+    questionFingerprint(question),
+  ].join("|");
+}
+
+type QuestionThread = Pick<Agent, "questions" | "triageQuestions" | "archivedAt">;
+
+/** The thread each draft's question was last seen open on; only that thread's record prunes it. */
+const draftThreads = new Map<string, string>();
+let unwatchQuestionThreads: (() => void) | null = null;
+
+function openDraftKeys(serverId: string, thread: QuestionThread): string[] {
+  if (thread.archivedAt) return [];
+  return [...(thread.questions ?? []), ...(thread.triageQuestions ?? [])]
+    .filter((question) => question.status === "open")
+    .map((question) => questionDraftKey(serverId, question));
+}
+
+/**
+ * Drops the drafts, and deletes the photos, of questions a host's threads no longer hold open:
+ * rewritten, answered elsewhere, withdrawn, or on an archived thread. A draft is pruned only by
+ * its own thread's record, so a thread that is missing (still loading, or its host offline) keeps
+ * its drafts. `previous` is the host's earlier thread list, which names the thread of a draft
+ * whose question vanished in this same change.
+ */
+export function pruneQuestionDrafts(
+  serverId: string,
+  threads: ReadonlyMap<string, QuestionThread>,
+  previous?: ReadonlyMap<string, QuestionThread>,
+): void {
+  const drafts = useQuestionDraftStore.getState().drafts;
+  const prefix = `${serverId}|`;
+  if (!Object.keys(drafts).some((key) => key.startsWith(prefix))) return;
+  const open = new Set<string>();
+  const remember = (list: ReadonlyMap<string, QuestionThread>, keep?: Set<string>) => {
+    for (const [agentId, thread] of list) {
+      for (const key of openDraftKeys(serverId, thread)) {
+        keep?.add(key);
+        if (key in drafts) draftThreads.set(key, agentId);
+      }
+    }
+  };
+  if (previous) remember(previous);
+  remember(threads, open);
+  const stale = Object.keys(drafts).filter((key) => {
+    if (!key.startsWith(prefix) || open.has(key)) return false;
+    const agentId = draftThreads.get(key);
+    return agentId !== undefined && threads.has(agentId);
+  });
+  if (stale.length === 0) return;
+  for (const key of stale) {
+    draftThreads.delete(key);
+    disposeDraftAttachments(key, drafts[key]?.attachments);
+  }
+  useQuestionDraftStore.setState((state) => {
+    const next = { ...state.drafts };
+    for (const key of stale) delete next[key];
+    return { drafts: next };
+  });
+}
+
+/** Prunes drafts whenever any host's thread list changes; started by the first draft. */
+function watchQuestionThreads(): void {
+  if (unwatchQuestionThreads) return;
+  unwatchQuestionThreads = useSessionStore.subscribe((state, prior) => {
+    for (const [serverId, session] of Object.entries(state.sessions)) {
+      const before = prior.sessions[serverId]?.agents;
+      if (session.agents !== before) pruneQuestionDrafts(serverId, session.agents, before);
+    }
+  });
+}
+
+/** Releases and deletes any unsent draft images for a question after a successful answer. */
+export function clearQuestionDraftAttachments(draftKey: string): void {
+  const current = useQuestionDraftStore.getState().drafts[draftKey]?.attachments;
+  if (!current?.length) return;
+  useQuestionDraftStore
+    .getState()
+    .update(draftKey, (draft) => ({ ...draft, attachments: undefined }));
+  disposeDraftAttachments(draftKey, current);
+}
+
+/** Adds saved photos to a draft, retaining them; photos past the per-answer limit are deleted. */
+export function addQuestionDraftAttachments(
+  draftKey: string,
+  incoming: readonly AttachmentMetadata[],
+): void {
+  if (incoming.length === 0) return;
+  let overflow: AttachmentMetadata[] = [];
+  useQuestionDraftStore.getState().update(draftKey, (current) => {
+    const existing = current.attachments ?? [];
+    const existingIds = new Set(existing.map((item) => item.id));
+    const unique = incoming.filter((item) => !existingIds.has(item.id));
+    const room = Math.max(0, QUESTION_ANSWER_MAX_ATTACHMENTS - existing.length);
+    const accepted = unique.slice(0, room);
+    overflow = unique.slice(room);
+    for (const item of accepted) {
+      retainDraftAttachment(draftKey, item.id);
+    }
+    if (accepted.length === 0) return current;
+    return { ...current, attachments: [...existing, ...accepted] };
+  });
+  if (overflow.length > 0) {
+    void deleteAttachments(overflow);
+  }
+}
 
 function nextField(previous: TextField | undefined, value: string, writer: string): TextField {
   return { value, writer, version: (previous?.version ?? 0) + 1 };
@@ -70,9 +229,9 @@ function useForeignVersion(field: TextField | undefined, me: string): number {
   return foreign.current;
 }
 
-export function useQuestionDraft(questionId: string, recommended: string) {
+export function useQuestionDraft(draftKey: string, recommended: string) {
   const me = useId();
-  const draft = useQuestionDraftStore((state) => state.drafts[questionId]) ?? {};
+  const draft = useQuestionDraftStore((state) => state.drafts[draftKey]) ?? {};
   const update = useQuestionDraftStore((state) => state.update);
   // A revised recommendation replaces the draft, so the owner never accepts a stale default.
   const text = draft.text?.basis === recommended ? draft.text : undefined;
@@ -81,44 +240,78 @@ export function useQuestionDraft(questionId: string, recommended: string) {
 
   const setText = useCallback(
     (value: string, writer: string = me) =>
-      update(questionId, (current) => {
+      update(draftKey, (current) => {
         const previous = current.text?.basis === recommended ? current.text : undefined;
         if (writer === me && previous?.value === value) return current;
         return { ...current, text: { ...nextField(previous, value, writer), basis: recommended } };
       }),
-    [me, questionId, recommended, update],
+    [me, draftKey, recommended, update],
   );
   const setSelected = useCallback(
     (change: (current: string[] | undefined) => string[]) =>
-      update(questionId, (current) => ({ ...current, selected: change(current.selected) })),
-    [questionId, update],
+      update(draftKey, (current) => ({ ...current, selected: change(current.selected) })),
+    [draftKey, update],
   );
   const setComposer = useCallback(
-    (change: (current: DraftComposer) => DraftComposer) =>
-      update(questionId, (current) => {
+    (change: (current: DraftComposer) => DraftComposer) => {
+      let clearedAttachments: AttachmentMetadata[] | undefined;
+      update(draftKey, (current) => {
         const composer = change(current.composer ?? null);
         if (sameComposer(composer, current.composer ?? null)) return current;
-        // Moving to another box keeps the words typed so far; closing a box clears them everywhere.
+        // Moving to another box keeps the words and photos added so far; closing clears them everywhere.
+        if (composer === null && current.attachments?.length) {
+          clearedAttachments = current.attachments;
+        }
         return {
           ...current,
           composer,
           composerOpener: me,
           ...(composer === null
-            ? { composerText: nextField(current.composerText, "", EVERY_CARD) }
+            ? {
+                composerText: nextField(current.composerText, "", EVERY_CARD),
+                attachments: undefined,
+              }
             : {}),
         };
-      }),
-    [me, questionId, update],
+      });
+      if (clearedAttachments?.length) {
+        disposeDraftAttachments(draftKey, clearedAttachments);
+      }
+    },
+    [me, draftKey, update],
   );
   const setComposerText = useCallback(
     (value: string) =>
-      update(questionId, (current) =>
+      update(draftKey, (current) =>
         current.composerText?.value === value
           ? current
           : { ...current, composerText: nextField(current.composerText, value, me) },
       ),
-    [me, questionId, update],
+    [me, draftKey, update],
   );
+  const addAttachments = useCallback(
+    (incoming: readonly AttachmentMetadata[]) => addQuestionDraftAttachments(draftKey, incoming),
+    [draftKey],
+  );
+  const removeAttachment = useCallback(
+    (attachmentId: string) => {
+      let removed: AttachmentMetadata | undefined;
+      update(draftKey, (current) => {
+        const existing = current.attachments ?? [];
+        removed = existing.find((item) => item.id === attachmentId);
+        if (!removed) return current;
+        const remaining = existing.filter((item) => item.id !== attachmentId);
+        return { ...current, attachments: remaining.length > 0 ? remaining : undefined };
+      });
+      if (removed) {
+        disposeDraftAttachments(draftKey, [removed]);
+      }
+    },
+    [draftKey, update],
+  );
+  const clearAttachments = useCallback(() => {
+    clearQuestionDraftAttachments(draftKey);
+  }, [draftKey]);
 
   const composer = draft.composer ?? null;
   return {
@@ -133,6 +326,10 @@ export function useQuestionDraft(questionId: string, recommended: string) {
     composerOpenedHere: draft.composerOpener === me,
     composerResetKey: `${composerKey(composer)}:${composerVersion}`,
     setComposerText,
+    attachments: draft.attachments ?? EMPTY_ATTACHMENTS,
+    addAttachments,
+    removeAttachment,
+    clearAttachments,
   };
 }
 

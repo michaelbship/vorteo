@@ -9,6 +9,8 @@ export interface AgentStateBucketInput {
   pendingPermissionCount?: number;
   requiresAttention?: boolean;
   attentionReason?: AgentAttentionReason;
+  /** Active usage-limit hold (not released, opted out, or gave up) or team quota pause. */
+  usageLimitHeld?: boolean;
 }
 
 const WORKSPACE_STATE_BUCKET_PRIORITY = {
@@ -23,11 +25,14 @@ export function deriveAgentStateBucket(input: AgentStateBucketInput): WorkspaceS
   if ((input.pendingPermissionCount ?? 0) > 0 || input.attentionReason === "permission") {
     return "needs_input";
   }
-  if (input.status === "error" || input.attentionReason === "error") {
+  if (!input.usageLimitHeld && (input.status === "error" || input.attentionReason === "error")) {
     return "failed";
   }
   if (input.status === "running") {
     return "running";
+  }
+  if (input.usageLimitHeld) {
+    return "done";
   }
   if (input.requiresAttention) {
     return "attention";
@@ -43,7 +48,7 @@ export function getAgentStatusPriority(input: AgentStateBucketInput): number {
   if ((input.pendingPermissionCount ?? 0) > 0 || input.attentionReason === "permission") {
     return 0;
   }
-  if (input.status === "error" || input.attentionReason === "error") {
+  if (!input.usageLimitHeld && (input.status === "error" || input.attentionReason === "error")) {
     return 1;
   }
   if (input.status === "running") {

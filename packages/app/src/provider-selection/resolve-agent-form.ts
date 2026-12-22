@@ -121,6 +121,7 @@ export type AgentFormAction =
       providerPrefs: ProviderPrefs | undefined;
     }
   | { type: "CLEAR_PROVIDER_SELECTION_FROM_USER" }
+  | { type: "CLEAR_PROFILE_FROM_USER" }
   | { type: "SET_THINKING_OPTION_FROM_USER"; thinkingOptionId: string }
   | { type: "RESET" };
 
@@ -688,7 +689,7 @@ export function resolveAgentForm(
     case "SET_MODE_FROM_USER":
       return {
         ...state,
-        form: { ...state.form, modeId: action.modeId },
+        form: { ...state.form, profileId: undefined, modeId: action.modeId },
         userModified: { ...state.userModified, modeId: true },
       };
 
@@ -734,6 +735,9 @@ export function resolveAgentForm(
           thinkingOptionId: true,
         },
       };
+
+    case "CLEAR_PROFILE_FROM_USER":
+      return { ...state, form: { ...state.form, profileId: undefined } };
 
     case "SET_THINKING_OPTION_FROM_USER":
       return {

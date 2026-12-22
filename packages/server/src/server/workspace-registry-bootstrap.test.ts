@@ -9,7 +9,10 @@ import { AgentStorage } from "./agent/agent-storage.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "./workspace-registry.js";
-import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
+import {
+  bootstrapWorkspaceRegistries,
+  reconcileOrphanedWorkspaceAgents,
+} from "./workspace-registry-bootstrap.js";
 import { deriveProjectKey } from "./project-key.js";
 
 let NON_GIT_PROJECT: string;
@@ -576,5 +579,320 @@ describe("bootstrapWorkspaceRegistries", () => {
     const projects = await projectRegistry.list();
     expect(projects).toHaveLength(1);
     expect(projects[0]?.projectId).toBe(NON_GIT_PROJECT);
+  });
+
+  test("reconciles closed unarchived orphans in archived workspaces while preserving journal and tasks, and restores recoverable workspaces for open-question orphans", async () => {
+    await projectRegistry.initialize();
+    await workspaceRegistry.initialize();
+    await agentStorage.initialize();
+
+    await projectRegistry.upsert({
+      projectId: "prj_active",
+      rootPath: NON_GIT_PROJECT,
+      kind: "non_git",
+      displayName: "non-git-project",
+      projectKey: `host:srv_local:${NON_GIT_PROJECT}`,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+      archivedAt: null,
+    });
+    await workspaceRegistry.upsert({
+      workspaceId: "wks_archived_closed",
+      projectId: "prj_active",
+      cwd: NON_GIT_PROJECT,
+      kind: "directory",
+      displayName: "Archived closed",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-02T00:00:00.000Z",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    });
+    await workspaceRegistry.upsert({
+      workspaceId: "wks_archived_question",
+      projectId: "prj_active",
+      cwd: NON_GIT_PROJECT,
+      kind: "directory",
+      displayName: "Archived with open question",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-02T00:00:00.000Z",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    });
+
+    await agentStorage.upsert({
+      id: "agent-closed-orphan",
+      provider: "codex",
+      cwd: NON_GIT_PROJECT,
+      workspaceId: "wks_archived_closed",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-03T00:00:00.000Z",
+      lastActivityAt: "2026-03-03T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Closed orphan",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: null,
+      requiresAttention: true,
+      attentionReason: "finished",
+      journal: [
+        {
+          id: "00000000-0000-4000-8000-000000000001",
+          sequence: 1,
+          timestamp: "2026-03-01T01:00:00.000Z",
+          text: "Recorded decision.",
+        },
+      ],
+      tasks: [
+        {
+          id: "task-1",
+          text: "Preserve task",
+          status: "completed",
+          source: "vorteo",
+        },
+      ],
+    });
+    await agentStorage.upsert({
+      id: "agent-question-orphan",
+      provider: "codex",
+      cwd: NON_GIT_PROJECT,
+      workspaceId: "wks_archived_question",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-03T00:00:00.000Z",
+      lastActivityAt: "2026-03-03T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Open question orphan",
+      labels: {},
+      lastStatus: "idle",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: null,
+      questions: [
+        {
+          id: "00000000-0000-4000-8000-000000000002",
+          question: "Proceed with release?",
+          why: "Owner decision required.",
+          recommendedDefault: "Wait",
+          status: "open",
+          askedAt: "2026-03-03T00:00:00.000Z",
+          updatedAt: "2026-03-03T00:00:00.000Z",
+        },
+      ],
+    });
+
+    const warnings: Array<Record<string, unknown>> = [];
+    const auditLogger = {
+      ...logger,
+      warn: (obj: Record<string, unknown>) => {
+        warnings.push(obj);
+      },
+      info: () => {},
+      error: () => {},
+      debug: () => {},
+      trace: () => {},
+      child: () => auditLogger,
+    } as unknown as typeof logger;
+
+    await bootstrapWorkspaceRegistries({
+      paseoHome,
+      agentStorage,
+      projectRegistry,
+      workspaceRegistry,
+      workspaceGitService,
+      logger: auditLogger,
+    });
+
+    const reconciledClosed = await agentStorage.get("agent-closed-orphan");
+    expect(reconciledClosed?.archivedAt).toEqual(expect.any(String));
+    expect(reconciledClosed?.requiresAttention).toBe(false);
+    expect(reconciledClosed?.journal).toHaveLength(1);
+    expect(reconciledClosed?.tasks).toHaveLength(1);
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        agentId: "agent-closed-orphan",
+        workspaceId: "wks_archived_closed",
+        action: "cascade_archived",
+      }),
+    );
+
+    const restoredWorkspace = await workspaceRegistry.get("wks_archived_question");
+    expect(restoredWorkspace?.archivedAt).toBeNull();
+    expect((await agentStorage.get("agent-question-orphan"))?.archivedAt).toBeNull();
+  });
+
+  test("reconcileOrphanedWorkspaceAgents is deterministic for mixed closed and open-question orphans regardless of order, handles unrecoverable Case B, and preserves missing-workspace agents", async () => {
+    await projectRegistry.initialize();
+    await workspaceRegistry.initialize();
+    await agentStorage.initialize();
+
+    await projectRegistry.upsert({
+      projectId: "prj_active",
+      rootPath: NON_GIT_PROJECT,
+      kind: "non_git",
+      displayName: "non-git-project",
+      projectKey: `host:srv_local:${NON_GIT_PROJECT}`,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+      archivedAt: null,
+    });
+    const missingDir = path.join(tmpDir, "deleted-workspace-dir");
+    await workspaceRegistry.upsert({
+      workspaceId: "wks_mixed_a_first",
+      projectId: "prj_active",
+      cwd: NON_GIT_PROJECT,
+      kind: "directory",
+      displayName: "Mixed A first",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-02T00:00:00.000Z",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    });
+    await workspaceRegistry.upsert({
+      workspaceId: "wks_mixed_b_first",
+      projectId: "prj_active",
+      cwd: NON_GIT_PROJECT,
+      kind: "directory",
+      displayName: "Mixed B first",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-02T00:00:00.000Z",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    });
+    await workspaceRegistry.upsert({
+      workspaceId: "wks_unrecoverable_running",
+      projectId: "prj_active",
+      cwd: missingDir,
+      kind: "directory",
+      displayName: "Unrecoverable running",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-02T00:00:00.000Z",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    });
+
+    const openQuestion = {
+      id: "00000000-0000-4000-8000-000000000099",
+      question: "Keep going?",
+      why: "Owner decision pending.",
+      recommendedDefault: "Wait",
+      status: "open" as const,
+      askedAt: "2026-03-03T00:00:00.000Z",
+      updatedAt: "2026-03-03T00:00:00.000Z",
+    };
+
+    const baseRecord = {
+      provider: "codex" as const,
+      cwd: NON_GIT_PROJECT,
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-03T00:00:00.000Z",
+      lastActivityAt: "2026-03-03T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Orphan",
+      labels: {},
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex" as const, sessionId: null },
+      persistence: null,
+      archivedAt: null,
+    };
+
+    // Order 1: closed id sorts before question id
+    await agentStorage.upsert({
+      ...baseRecord,
+      id: "a-closed-first",
+      workspaceId: "wks_mixed_a_first",
+      lastStatus: "closed",
+    });
+    await agentStorage.upsert({
+      ...baseRecord,
+      id: "z-question-second",
+      workspaceId: "wks_mixed_a_first",
+      lastStatus: "idle",
+      questions: [openQuestion],
+    });
+
+    // Order 2: question id sorts before closed id
+    await agentStorage.upsert({
+      ...baseRecord,
+      id: "a-question-first",
+      workspaceId: "wks_mixed_b_first",
+      lastStatus: "idle",
+      questions: [openQuestion],
+    });
+    await agentStorage.upsert({
+      ...baseRecord,
+      id: "z-closed-second",
+      workspaceId: "wks_mixed_b_first",
+      lastStatus: "closed",
+    });
+
+    // Unrecoverable Case B: running orphan whose directory no longer exists
+    await agentStorage.upsert({
+      ...baseRecord,
+      id: "agent-unrecoverable-running",
+      cwd: missingDir,
+      workspaceId: "wks_unrecoverable_running",
+      lastStatus: "running",
+    });
+
+    // Missing workspace record: must be preserved untouched
+    await agentStorage.upsert({
+      ...baseRecord,
+      id: "agent-missing-workspace",
+      workspaceId: "wks_does_not_exist",
+      lastStatus: "closed",
+    });
+
+    const warnings: Array<Record<string, unknown>> = [];
+    const errors: Array<Record<string, unknown>> = [];
+    const auditLogger = {
+      ...logger,
+      warn: (obj: Record<string, unknown>) => warnings.push(obj),
+      error: (obj: Record<string, unknown>) => errors.push(obj),
+      info: () => {},
+      debug: () => {},
+      trace: () => {},
+      child: () => auditLogger,
+    } as unknown as typeof logger;
+
+    const result = await reconcileOrphanedWorkspaceAgents({
+      agentStorage,
+      projectRegistry,
+      workspaceRegistry,
+      logger: auditLogger,
+    });
+
+    // Both mixed workspaces restore once and leave BOTH siblings unarchived deterministically.
+    expect(result.restoredWorkspaceIds.sort()).toEqual(["wks_mixed_a_first", "wks_mixed_b_first"]);
+    expect((await workspaceRegistry.get("wks_mixed_a_first"))?.archivedAt).toBeNull();
+    expect((await workspaceRegistry.get("wks_mixed_b_first"))?.archivedAt).toBeNull();
+    expect((await agentStorage.get("a-closed-first"))?.archivedAt).toBeNull();
+    expect((await agentStorage.get("z-question-second"))?.archivedAt).toBeNull();
+    expect((await agentStorage.get("a-question-first"))?.archivedAt).toBeNull();
+    expect((await agentStorage.get("z-closed-second"))?.archivedAt).toBeNull();
+
+    // Unrecoverable Case B is cascade-archived with explicit audit action.
+    expect(result.cascadeArchivedAgentIds).toEqual(["agent-unrecoverable-running"]);
+    expect((await agentStorage.get("agent-unrecoverable-running"))?.archivedAt).toEqual(
+      expect.any(String),
+    );
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        agentId: "agent-unrecoverable-running",
+        workspaceId: "wks_unrecoverable_running",
+        action: "cascade_archived_unrecoverable",
+      }),
+    );
+
+    // Missing workspace orphan is preserved without deletion or archival.
+    expect(result.missingWorkspaceAgentIds).toEqual(["agent-missing-workspace"]);
+    expect((await agentStorage.get("agent-missing-workspace"))?.archivedAt).toBeNull();
+    expect(errors).toContainEqual(
+      expect.objectContaining({
+        agentId: "agent-missing-workspace",
+        workspaceId: "wks_does_not_exist",
+        action: "missing_workspace_preserved",
+      }),
+    );
   });
 });

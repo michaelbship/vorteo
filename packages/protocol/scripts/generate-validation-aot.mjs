@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -57,7 +57,7 @@ export function checkDefaults(file, source) {
     if (ts.isElementAccessExpression(method) && ts.isStringLiteral(method.argumentExpression)) {
       key = method.argumentExpression.text;
     }
-    if (["default", "prefault", "catch"].includes(key) && !isLiteral(node.arguments[0])) {
+    if (["default", "prefault"].includes(key) && !isLiteral(node.arguments[0])) {
       const { line } = ast.getLineAndCharacterOfPosition(node.getStart(ast));
       throw new Error(`${file}:${line + 1}: expected a JSON literal default`);
     }
@@ -143,12 +143,37 @@ function compatibility(inputs, visit) {
   };
 }
 
+const REGEX_COMPLETE_STRING_FORMATS = new Set([
+  "regex",
+  "uuid",
+  "guid",
+  "email",
+  "datetime",
+  "date",
+  "time",
+  "duration",
+  "ipv4",
+  "cidrv4",
+  "ulid",
+  "cuid",
+  "cuid2",
+  "nanoid",
+  "e164",
+  "emoji",
+  "mac",
+]);
+
 function stringFormat(check) {
   if (check.format === "url" && !check.hostname && !check.protocol && !check.normalize)
     return "v.url";
   if (check.format === "starts_with")
     return `v.check(x=>x.startsWith(${literal(check.prefix)}),"Invalid prefix")`;
-  if (check.pattern instanceof RegExp && !check.pattern.global && !check.pattern.sticky)
+  if (
+    REGEX_COMPLETE_STRING_FORMATS.has(check.format) &&
+    check.pattern instanceof RegExp &&
+    !check.pattern.global &&
+    !check.pattern.sticky
+  )
     return `v.check(x=>${check.pattern}.test(x),"Invalid format")`;
   throw new Error(`Unsupported string format: ${check.format}`);
 }
@@ -220,7 +245,7 @@ function modelListGuard(schema, slow) {
     usedHelpers: new Set(),
   };
   const guard = generateFast(extractSchema(schema), createFastGen("x", ctx));
-  if (guard === null) return slow;
+  if (guard === null || ctx.usedHelpers.size > 0) return slow;
   return `(() => { ${ctx.preamble.join("\n")} return (x,c)=>c.preserveUnknown&&(${guard})?x:${slow}(x,c); })()`;
 }
 
@@ -283,10 +308,14 @@ export function compilerFor(inputs) {
         return `v.intersection(${visit(d.left)},${visit(d.right)})`;
       case "default":
         return `(x,c)=>x===undefined?${literal(d.defaultValue)}:${visit(d.innerType)}(x,c)`;
-      case "prefault":
-        // The timeline prefault used to delegate the entire payload to Zod. Keep its
-        // strip policy when a future item kind is normalized to a comment.
-        return `(x,c)=>${visit(d.innerType)}(x===undefined?${literal(d.defaultValue)}:x,{...c,preserveUnknown:false})`;
+      case "prefault": {
+        // Only the pull request timeline payload retains Zod's strip policy; any other prefault
+        // preserves unknown fields so newer daemons stay wire-compatible.
+        const stripsUnknown =
+          inputs && schema === inputs.messages.PullRequestTimelineResponseSchema.shape.payload;
+        const nextCtx = stripsUnknown ? "{...c,preserveUnknown:false}" : "c";
+        return `(x,c)=>${visit(d.innerType)}(x===undefined?${literal(d.defaultValue)}:x,${nextCtx})`;
+      }
       case "catch":
         if (String(d.catchValue) !== "() => catchValue")
           throw new Error("Unsupported wire catch factory");
@@ -465,7 +494,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const files = await generate();
   await mkdir(output, { recursive: true });
   for (const [name, source] of Object.entries(files)) {
-    await writeFile(join(output, name), source);
+    const target = join(output, name);
+    const tmp = `${target}.${process.pid}.tmp`;
+    await writeFile(tmp, source);
+    await rename(tmp, target);
     console.info(`generated ${name}: ${Buffer.byteLength(source)} bytes`);
   }
 }

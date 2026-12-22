@@ -12,6 +12,7 @@ import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
 import { ensureAgentLoaded } from "../agent/agent-loading.js";
+import { HELD_MESSAGE_REFUSAL, ImportHoldError } from "../agent/import-hold.js";
 import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
 import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
@@ -181,6 +182,18 @@ function countCompletedRuns(schedule: StoredSchedule): number {
   return schedule.runs.filter((run) => run.status !== "running").length;
 }
 
+/**
+ * A run of this schedule is placed by its saved profile and the owner's account order
+ * (create.ts scheduledProfile). A schedule with a quota reservation keeps its account.
+ */
+function routesScheduledProfile(schedule: StoredSchedule): boolean {
+  return (
+    schedule.target.type === "new-agent" &&
+    Boolean(schedule.target.config.profileId) &&
+    !isProtectedSchedule(schedule)
+  );
+}
+
 function isProtectedSchedule(schedule: StoredSchedule): boolean {
   return (
     Boolean(schedule.governorPreparation) ||
@@ -326,6 +339,7 @@ type ScheduleAgentManager = Pick<
     | "getRegisteredProviderIds"
     | "hydrateTimelineFromProvider"
     | "needsTimelineHydration"
+    | "restoreAgentFromRecord"
     | "resumeAgentFromPersistence"
     | "retryTimelineHydration"
     | "runAgent"
@@ -335,7 +349,11 @@ type ScheduleAgentManager = Pick<
   Partial<
     Pick<
       AgentManager,
-      "usageLimitedUntil" | "resolveProviderType" | "accountOrderWouldHold" | "queueOwnerMessage"
+      | "usageLimitedUntil"
+      | "resolveProviderType"
+      | "accountOrderWouldHold"
+      | "queueOwnerMessage"
+      | "noteHeldRefusal"
     >
   >;
 
@@ -1540,7 +1558,7 @@ export class ScheduleService {
     if (this.checkAccountQuota) {
       return this.checkAccountQuota({ provider, model });
     }
-    const limitedUntil = await this.agentManager.usageLimitedUntil?.(provider);
+    const limitedUntil = await this.agentManager.usageLimitedUntil?.(provider, model);
     return limitedUntil ? { allowed: false, resetsAt: limitedUntil } : { allowed: true };
   }
 
@@ -1567,6 +1585,8 @@ export class ScheduleService {
       targetAgentId = record.id;
       targetRecord = record;
     } else if (schedule.target.type === "new-agent") {
+      // The profile places the run; the account it gets is checked before the prompt is sent.
+      if (routesScheduledProfile(schedule)) return true;
       provider = schedule.target.config.provider;
       model = schedule.target.config.model ?? null;
     }
@@ -1682,6 +1702,24 @@ export class ScheduleService {
       );
   }
 
+  /** A held thread refuses the schedule before it is loaded; its owner sees who and how often. */
+  private async refuseHeldTarget(
+    schedule: StoredSchedule,
+    record: StoredAgentRecord,
+  ): Promise<void> {
+    if (!record.config?.importHold) return;
+    await this.agentManager
+      .noteHeldRefusal?.(record.id, {
+        kind: "schedule",
+        id: schedule.id,
+        from: schedule.name ?? "",
+      })
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error, scheduleId: schedule.id }, "A held refusal was not counted");
+      });
+    throw new ImportHoldError(HELD_MESSAGE_REFUSAL);
+  }
+
   private async executeSchedule(
     schedule: StoredSchedule,
     runId: string,
@@ -1695,6 +1733,7 @@ export class ScheduleService {
       if (record.archivedAt) {
         throw new ScheduleTargetGoneError(`Agent ${schedule.target.agentId} is archived`);
       }
+      await this.refuseHeldTarget(schedule, record);
 
       const agent = await ensureAgentLoaded(schedule.target.agentId, {
         agentManager: this.agentManager,
@@ -1727,9 +1766,12 @@ export class ScheduleService {
         agentId: null,
       });
       const runConfig = { ...config, cwd: workspace.cwd };
+      const routed = routesScheduledProfile(schedule);
       const created = await this.createAgent({
         kind: "mcp",
         provider: formatScheduleProviderModel(runConfig),
+        ...(config.profileId ? { profileId: config.profileId } : {}),
+        ...(routed ? { scheduledProfile: true } : {}),
         config: buildScheduleAgentConfig(runConfig),
         cwd: workspace.cwd,
         workspaceId: workspace.workspaceId,
@@ -1756,6 +1798,8 @@ export class ScheduleService {
       if (created.initialPromptError) {
         throw created.initialPromptError;
       }
+      if (routed)
+        await this.assertAccountHasRoom(agent.id, agent.provider, this.threadQuotaModel(agent));
       const result = await this.agentManager.runAgent(agent.id, schedule.prompt);
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,

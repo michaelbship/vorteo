@@ -119,7 +119,9 @@ try {
     // Only exact reviewed icon aliases may change. Open clients retain every old chunk.
     if (!reviewedIcon && existing && digest(existing) !== files[name])
       throw new Error(`Asset URL collision: ${name}. Export a new content-addressed filename.`);
-    if ([".js", ".css", ".json", ".svg", ".map"].includes(path.extname(name))) {
+    if (
+      [".js", ".mjs", ".css", ".json", ".svg", ".map"].includes(path.extname(name).toLowerCase())
+    ) {
       verifiedSidecars.set(name, await compressFile(path.join(staging, name)));
     }
   }

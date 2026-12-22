@@ -110,7 +110,7 @@ export interface ConversationImportRunHooks {
   onWorkspaceCreated?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
 }
 
-interface ExistingThread {
+export interface ExistingThread {
   agentId: string;
   archived: boolean;
   /** Internal threads count as held but are never named to a client. */
@@ -127,7 +127,7 @@ interface AddedThread {
   conversation: FoundConversation;
 }
 
-const runningBatches = new WeakMap<ConversationImportAgentManager, Promise<unknown>>();
+const runningBatches = new WeakMap<object, Promise<unknown>>();
 
 /**
  * Batches that can still be asked to stop, by the id of the request that started
@@ -254,14 +254,24 @@ export async function importConversations(
     );
   }
   if (request.dryRun) return planAndRun(deps, request, hooks);
-  // One batch at a time, so two runs cannot both decide a conversation is new.
-  const previous = runningBatches.get(deps.agentManager) ?? Promise.resolve();
-  const run = previous.catch(() => undefined).then(() => planAndRun(deps, request, hooks));
-  runningBatches.set(deps.agentManager, run);
+  return runOneImportBatch(deps.agentManager, () => planAndRun(deps, request, hooks));
+}
+
+/**
+ * Runs a real import batch after any other one on this daemon, so two runs, of either kind of
+ * import, cannot both decide a conversation is new.
+ */
+export async function runOneImportBatch<T>(
+  agentManager: object,
+  run: () => Promise<T>,
+): Promise<T> {
+  const previous = runningBatches.get(agentManager) ?? Promise.resolve();
+  const current = previous.catch(() => undefined).then(run);
+  runningBatches.set(agentManager, current);
   try {
-    return await run;
+    return await current;
   } finally {
-    if (runningBatches.get(deps.agentManager) === run) runningBatches.delete(deps.agentManager);
+    if (runningBatches.get(agentManager) === current) runningBatches.delete(agentManager);
   }
 }
 
@@ -469,7 +479,10 @@ async function verifyImportedThread(
   };
 }
 
-function isPlannedProject(placement: ImportPlacement, project: PersistedProjectRecord): boolean {
+export function isPlannedProject(
+  placement: ImportPlacement,
+  project: PersistedProjectRecord,
+): boolean {
   if (placement.kind === "new_project") {
     return areEquivalentPaths(logicalProjectsPath(project.rootPath), placement.rootPath);
   }
@@ -578,7 +591,7 @@ async function countThreadsByProject(deps: ConversationImportDeps): Promise<Map<
  * alone decides: a conversation carried between accounts keeps its id in each
  * folder, and a deleted account's archived threads keep theirs.
  */
-async function collectExistingThreads(
+export async function collectExistingThreads(
   deps: Pick<ConversationImportDeps, "agentManager" | "agentStorage">,
 ): Promise<Map<string, ExistingThread>> {
   const threads = new Map<string, ExistingThread>();
@@ -628,7 +641,7 @@ async function collectExistingThreads(
   return threads;
 }
 
-function toPlacementPayload(placement: ImportPlacement): AgentImportPlacementPayload {
+export function toPlacementPayload(placement: ImportPlacement): AgentImportPlacementPayload {
   if (placement.kind === "new_project") {
     return { projectId: null, projectName: placement.displayName, placement: placement.kind };
   }

@@ -76,6 +76,7 @@ import { claudeProjectDirSync } from "./agent/providers/claude/project-dir.js";
 import type { ProviderSubagentDescriptor } from "./agent/provider-subagents/store.js";
 
 import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 
 import type {
   AgentClient,
@@ -628,6 +629,7 @@ function createSessionForWorkspaceTests(
       newName: string,
     ) => Promise<{ previousBranch: string | null; currentBranch: string | null }>;
     generateWorkspaceName?: () => Promise<GeneratedWorkspaceName | null>;
+    workspaceLock?: SessionOptions["workspaceLock"];
   } = {},
 ): TestSession {
   const logger = {
@@ -773,6 +775,7 @@ function createSessionForWorkspaceTests(
         remove: async () => {},
       },
       workspaceRegistry,
+      workspaceLock: options.workspaceLock,
       filesystem: { isDirectory: async () => true },
       scheduleService: asScheduleService(),
       checkoutDiffManager: asCheckoutDiffManager({
@@ -3592,6 +3595,7 @@ test.each([false, true])(
         waitForAgentClose: async () => {},
         needsTimelineHydration: () => false,
         createAgent: startSession,
+        restoreAgentFromRecord: startSession,
         resumeAgentFromPersistence: startSession,
       },
     });
@@ -3606,18 +3610,17 @@ test.each([false, true])(
 
     if (previousLoadFailed) {
       await session.handleMessage({
-        type: "agent.timeline.list_prompts.request",
+        type: "agent.context.get_breakdown.request",
         requestId: "initial-load",
         agentId: record.id,
       });
       expect(startSession).toHaveBeenCalledTimes(1);
       expect(emitted).toContainEqual({
-        type: "agent.timeline.list_prompts.response",
+        type: "agent.context.get_breakdown.response",
         payload: {
           requestId: "initial-load",
           agentId: record.id,
-          epoch: "",
-          prompts: [],
+          breakdown: null,
           error: "thread not loaded",
         },
       });
@@ -7235,6 +7238,119 @@ test("archive_workspace_request hides non-destructive workspace records", async 
     | { payload: Record<string, unknown> }
     | undefined;
   expect(response?.payload.error).toBeNull();
+});
+
+function createRequireEmptyArchiveHarness(input: {
+  listByWorkspace?: (threads: StoredAgentRecord[]) => StoredAgentRecord[];
+  threads?: StoredAgentRecord[];
+}) {
+  const emitted: SessionOutboundMessage[] = [];
+  const threads = input.threads ?? [];
+  const archivedThreadIds: string[] = [];
+  let listCalls = 0;
+  const session = createSessionForWorkspaceTests({
+    workspaceLock: createWorkspaceLifecycleLock(),
+    agentManager: {
+      archiveAgentForWorkspaceTeardown: async (agentId: string, archivedAt: string) => {
+        archivedThreadIds.push(agentId);
+        const thread = threads.find((candidate) => candidate.id === agentId);
+        if (thread) thread.archivedAt = archivedAt;
+        return thread;
+      },
+    },
+    agentStorage: {
+      listByWorkspace: async (workspaceId: string) => {
+        listCalls += 1;
+        const current = threads.filter((thread) => thread.workspaceId === workspaceId);
+        return input.listByWorkspace && listCalls === 1 ? input.listByWorkspace(current) : current;
+      },
+    },
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-require-empty",
+    projectId: "proj-require-empty",
+    cwd: REPO_CWD,
+    kind: "directory",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  session.emit = (message) => {
+    if (isSessionOutboundMessage(message)) emitted.push(message);
+  };
+  session.workspaceRegistry.get = async () => workspace;
+  session.workspaceRegistry.archive = async (_workspaceId: string, archivedAt: string) => {
+    workspace.archivedAt = archivedAt;
+  };
+  session.workspaceRegistry.list = async () => [workspace];
+  session.projectRegistry.archive = async () => {};
+  async function archive(requireEmpty?: boolean) {
+    await session.handleMessage({
+      type: "archive_workspace_request",
+      workspaceId: "ws-require-empty",
+      requestId: "req-require-empty",
+      ...(requireEmpty === undefined ? {} : { requireEmpty }),
+    });
+    const response = emitted.find((message) => message.type === "archive_workspace_response") as
+      | { payload: Record<string, unknown> }
+      | undefined;
+    return response?.payload;
+  }
+  return { archive, archivedThreadIds, workspace };
+}
+
+function storedThread(id: string): StoredAgentRecord {
+  return {
+    id,
+    workspaceId: "ws-require-empty",
+    cwd: REPO_CWD,
+    archivedAt: null,
+  } as StoredAgentRecord;
+}
+
+test("archive_workspace_request with requireEmpty refuses a record that holds an unarchived thread", async () => {
+  const harness = createRequireEmptyArchiveHarness({ threads: [storedThread("thread-1")] });
+
+  const payload = await harness.archive(true);
+
+  expect(payload?.errorCode).toBe("record_not_empty");
+  expect(payload?.archivedAt).toBeNull();
+  expect(harness.workspace.archivedAt).toBeFalsy();
+  expect(harness.archivedThreadIds).toEqual([]);
+});
+
+test("archive_workspace_request with requireEmpty refuses a thread that arrives before the lock is taken", async () => {
+  const harness = createRequireEmptyArchiveHarness({
+    threads: [storedThread("thread-late")],
+    listByWorkspace: () => [],
+  });
+
+  const payload = await harness.archive(true);
+
+  expect(payload?.errorCode).toBe("record_not_empty");
+  expect(harness.workspace.archivedAt).toBeFalsy();
+  expect(harness.archivedThreadIds).toEqual([]);
+});
+
+test("archive_workspace_request with requireEmpty archives a record with no unarchived thread", async () => {
+  const internal = { ...storedThread("thread-internal"), internal: true } as StoredAgentRecord;
+  const archived = { ...storedThread("thread-old"), archivedAt: "2026-03-02T00:00:00.000Z" };
+  const harness = createRequireEmptyArchiveHarness({ threads: [internal, archived] });
+
+  const payload = await harness.archive(true);
+
+  expect(payload?.error).toBeNull();
+  expect(harness.workspace.archivedAt).toBeTruthy();
+});
+
+test("archive_workspace_request without requireEmpty still archives the record and its threads", async () => {
+  const harness = createRequireEmptyArchiveHarness({ threads: [storedThread("thread-1")] });
+
+  const payload = await harness.archive();
+
+  expect(payload?.error).toBeNull();
+  expect(harness.workspace.archivedAt).toBeTruthy();
+  expect(harness.archivedThreadIds).toEqual(["thread-1"]);
 });
 
 test("archive_workspace_request archives a worktree-kind workspace and removes the directory on last reference", async () => {
@@ -11580,6 +11696,632 @@ test("forwarded governance is admitted only from the host-link socket that sent 
     );
   } finally {
     vi.useRealTimers();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("read-only panel RPCs serve unloaded handle-less switched threads passively without waking or modifying updatedAt", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "session-passive-switched-"));
+  const logger = asSessionLogger(createTestLogger());
+  const storage = new AgentStorage(path.join(workdir, "agents"), logger);
+  const client = new CreateAgentTestClient("claude");
+  const createSession = vi.spyOn(client, "createSession");
+  const resumeSession = vi.spyOn(client, "resumeSession");
+  const manager = new AgentManager({ clients: { claude: client }, registry: storage, logger });
+
+  const agentId = "00000000-0000-4000-8000-000000000711";
+  const switchId = "00000000-0000-4000-8000-000000000712";
+  const createdAt = "2026-03-01T10:00:00.000Z";
+  const switchedAt = "2026-03-02T14:20:00.000Z";
+  const updatedAt = "2026-03-02T14:25:00.000Z";
+  const marker = {
+    type: "profile_switch" as const,
+    switchId,
+    reason: "manual" as const,
+    from: { provider: "codex", model: "gpt-5.4-mini" },
+    to: { provider: "claude", model: "sonnet" },
+    carriedContextChars: 200,
+  };
+  const retainedEvents = [
+    {
+      timestamp: "2026-03-01T10:05:00.000Z",
+      item: { type: "user_message" as const, text: "first switched question" },
+    },
+    {
+      timestamp: "2026-03-01T10:06:00.000Z",
+      item: { type: "assistant_message" as const, text: "first switched answer" },
+    },
+    {
+      timestamp: "2026-03-02T14:15:00.000Z",
+      item: { type: "user_message" as const, text: "second switched question" },
+    },
+    {
+      timestamp: switchedAt,
+      item: marker,
+    },
+  ];
+
+  try {
+    await storage.switchHistory.writeSegment(agentId, {
+      switchId,
+      previousSwitchId: null,
+      events: retainedEvents,
+    });
+    await storage.upsert({
+      id: agentId,
+      provider: "claude",
+      cwd: workdir,
+      workspaceId: "workspace-passive",
+      createdAt,
+      updatedAt,
+      lastActivityAt: switchedAt,
+      lastUserMessageAt: "2026-03-02T14:15:00.000Z",
+      title: "Passive Switched Thread",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: "auto",
+      config: { provider: "claude", cwd: workdir, model: "sonnet", modeId: "auto" },
+      runtimeInfo: { provider: "claude", sessionId: null, model: "sonnet", modeId: "auto" },
+      features: [],
+      persistence: null,
+      profileSwitches: [{ switchedAt, marker }],
+      archivedAt: null,
+    });
+
+    const emitted: SessionOutboundMessage[] = [];
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["claude"]);
+    const session = createSessionForWorkspaceTests({
+      liveAgentManager: manager,
+      providerSnapshotManager: providers.manager,
+      agentStorage: { get: (id: string) => storage.get(id), list: async () => storage.list() },
+      onMessage: (message) => emitted.push(message),
+    });
+    session.updateClientCapabilities({ profile_switch_timeline: true });
+
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "req-timeline",
+      agentId,
+    });
+    await session.handleMessage({
+      type: "agent.timeline.list_prompts.request",
+      requestId: "req-prompts",
+      agentId,
+    });
+    await session.handleMessage({
+      type: "agent.goal.get.request",
+      requestId: "req-goal",
+      agentId,
+    });
+    await session.handleMessage({
+      type: "list_commands_request",
+      requestId: "req-commands",
+      agentId,
+    });
+
+    const timelineReply = findByType(emitted, "fetch_agent_timeline_response");
+    expect(timelineReply?.payload.error).toBeNull();
+    expect(timelineReply?.payload.entries.map((entry) => entry.item)).toEqual(
+      retainedEvents.map((entry) => entry.item),
+    );
+
+    const promptsReply = findByType(emitted, "agent.timeline.list_prompts.response");
+    expect(promptsReply?.payload.error).toBeNull();
+    expect(promptsReply?.payload.epoch).toBe(timelineReply?.payload.epoch);
+    expect(promptsReply?.payload.prompts).toEqual([
+      expect.objectContaining({ seq: 1, preview: "first switched question" }),
+      expect.objectContaining({ seq: 3, preview: "second switched question" }),
+    ]);
+
+    // Non-goal provider fails closed passively with live error parity (never wakes the thread).
+    const goalReply = findByType(emitted, "agent.goal.get.response");
+    expect(goalReply?.payload).toEqual({
+      agentId,
+      requestId: "req-goal",
+      state: null,
+      error: "This provider does not support goals",
+    });
+
+    const commandsReply = findByType(emitted, "list_commands_response");
+    expect(commandsReply?.payload).toEqual({
+      agentId,
+      requestId: "req-commands",
+      commands: [],
+      error: null,
+    });
+
+    await session.handleMessage({
+      type: "agent.timeline.list_prompts.request",
+      requestId: "req-prompts-after",
+      agentId,
+      afterSeq: 1,
+    });
+    const promptsAfterReply = filterByType(emitted, "agent.timeline.list_prompts.response").find(
+      (message) => message.payload.requestId === "req-prompts-after",
+    );
+    expect(promptsAfterReply?.payload).toEqual({
+      requestId: "req-prompts-after",
+      agentId,
+      epoch: timelineReply?.payload.epoch,
+      prompts: [expect.objectContaining({ seq: 3, preview: "second switched question" })],
+      error: null,
+    });
+
+    // None of the read-only panel RPCs may wake the thread, spawn a session, or mutate updatedAt.
+    expect(manager.getAgent(agentId)).toBeNull();
+    expect(createSession).not.toHaveBeenCalled();
+    expect(resumeSession).not.toHaveBeenCalled();
+    await manager.flush();
+    await storage.flush();
+    expect((await storage.get(agentId))?.updatedAt).toBe(updatedAt);
+
+    // Passive list_commands serves cached commands or client-level commands without spawning sessions.
+    manager.recordCachedCommands({ provider: "claude", cwd: workdir, model: "sonnet" }, [
+      { name: "review", description: "Review code", argumentHint: "", kind: "command" },
+    ]);
+    await session.handleMessage({
+      type: "list_commands_request",
+      requestId: "req-commands-cached",
+      agentId,
+    });
+    const cachedCommandsReply = filterByType(emitted, "list_commands_response").find(
+      (message) => message.payload.requestId === "req-commands-cached",
+    );
+    expect(cachedCommandsReply?.payload).toEqual({
+      requestId: "req-commands-cached",
+      agentId,
+      commands: [{ name: "review", description: "Review code", argumentHint: "", kind: "command" }],
+      error: null,
+    });
+    expect(manager.getAgent(agentId)).toBeNull();
+    expect(createSession).not.toHaveBeenCalled();
+
+    // Missing agents still return Agent not found on passive goal and prompt reads.
+    await session.handleMessage({
+      type: "agent.goal.get.request",
+      requestId: "req-goal-missing",
+      agentId: "00000000-0000-4000-8000-000000000799",
+    });
+    const missingGoalReply = filterByType(emitted, "agent.goal.get.response").find(
+      (message) => message.payload.requestId === "req-goal-missing",
+    );
+    expect(missingGoalReply?.payload).toEqual({
+      requestId: "req-goal-missing",
+      agentId: "00000000-0000-4000-8000-000000000799",
+      state: null,
+      error: "Agent not found: 00000000-0000-4000-8000-000000000799",
+    });
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("agent.goal.get.request stays passive for handle-less or held Codex threads and loads authoritatively for native or unconfirmed goals", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "session-goal-passive-codex-"));
+  const logger = asSessionLogger(createTestLogger());
+  const storage = new AgentStorage(path.join(workdir, "agents"), logger);
+  const pausedNativeGoal = {
+    threadId: "native-codex-thread",
+    objective: "Finish the audit cleanly",
+    status: "paused" as const,
+    tokenBudget: 10_000,
+    tokensUsed: 500,
+    timeUsedSeconds: 30,
+    createdAt: 1000,
+    updatedAt: 2000,
+  };
+  const heldGoal = {
+    ...pausedNativeGoal,
+    status: "blocked" as const,
+    objective: "Wait for queue drain",
+  };
+
+  const baseClient = new CreateAgentTestClient("codex");
+  const attachGoals = (session: Awaited<ReturnType<CreateAgentTestClient["createSession"]>>) => {
+    const goalState = {
+      status: "ready" as const,
+      goal: pausedNativeGoal,
+      observedAt: "2026-03-03T12:00:00.000Z",
+    };
+    return Object.assign(session, {
+      capabilities: { ...session.capabilities, supportsGoals: true },
+      goals: {
+        state: goalState,
+        read: async () => goalState,
+        set: async () => goalState,
+        clear: async () => ({
+          status: "ready" as const,
+          goal: null,
+          observedAt: goalState.observedAt,
+        }),
+      },
+    });
+  };
+  const createSession = vi.spyOn(baseClient, "createSession").mockImplementation(async (cfg) => {
+    const session = await CreateAgentTestClient.prototype.createSession.call(baseClient, cfg);
+    return attachGoals(session);
+  });
+  const resumeSession = vi
+    .spyOn(baseClient, "resumeSession")
+    .mockImplementation(async (handle, overrides) => {
+      const session = await CreateAgentTestClient.prototype.resumeSession.call(
+        baseClient,
+        handle,
+        overrides,
+      );
+      return attachGoals(session);
+    });
+  const manager = new AgentManager({ clients: { codex: baseClient }, registry: storage, logger });
+
+  const handlelessId = "00000000-0000-4000-8000-000000000721";
+  const heldId = "00000000-0000-4000-8000-000000000722";
+  const pausingId = "00000000-0000-4000-8000-000000000723";
+  const persistedNativeId = "00000000-0000-4000-8000-000000000724";
+  const updatedAt = "2026-03-03T11:00:00.000Z";
+
+  try {
+    await storage.upsert(
+      makeStoredAgent({ id: handlelessId, cwd: workdir, updatedAt, workspaceId: "ws-goal" }),
+    );
+    await storage.upsert({
+      ...makeStoredAgent({ id: heldId, cwd: workdir, updatedAt, workspaceId: "ws-goal" }),
+      persistence: { provider: "codex", sessionId: "held-native-session" },
+      queueGoalHold: { phase: "held", goal: heldGoal },
+    });
+    await storage.upsert({
+      ...makeStoredAgent({ id: pausingId, cwd: workdir, updatedAt, workspaceId: "ws-goal" }),
+      persistence: { provider: "codex", sessionId: "pausing-native-session" },
+      queueGoalHold: { phase: "pausing", goal: { ...heldGoal, status: "active" } },
+    });
+    await storage.upsert({
+      ...makeStoredAgent({
+        id: persistedNativeId,
+        cwd: workdir,
+        updatedAt,
+        workspaceId: "ws-goal",
+      }),
+      persistence: { provider: "codex", sessionId: "native-codex-thread" },
+    });
+
+    const emitted: SessionOutboundMessage[] = [];
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+    const getStoredThread = (id: string) => storage.get(id);
+    const session = createSessionForWorkspaceTests({
+      liveAgentManager: manager,
+      providerSnapshotManager: providers.manager,
+      agentStorage: {
+        get: getStoredThread,
+        readQueued: getStoredThread,
+        list: () => storage.list(),
+      },
+      onMessage: (message) => emitted.push(message),
+    });
+
+    // 1. Handle-less Codex thread without a hold returns confirmed absence passively.
+    await session.handleMessage({
+      type: "agent.goal.get.request",
+      requestId: "goal-handleless",
+      agentId: handlelessId,
+    });
+    expect(
+      filterByType(emitted, "agent.goal.get.response").find(
+        (m) => m.payload.requestId === "goal-handleless",
+      )?.payload,
+    ).toEqual({
+      agentId: handlelessId,
+      requestId: "goal-handleless",
+      state: { status: "ready", goal: null, observedAt: updatedAt },
+      error: null,
+    });
+    expect(manager.getAgent(handlelessId)).toBeNull();
+
+    // 2. Confirmed queueGoalHold.phase === "held" returns projected hold passively.
+    await session.handleMessage({
+      type: "agent.goal.get.request",
+      requestId: "goal-held",
+      agentId: heldId,
+    });
+    expect(
+      filterByType(emitted, "agent.goal.get.response").find(
+        (m) => m.payload.requestId === "goal-held",
+      )?.payload,
+    ).toMatchObject({
+      agentId: heldId,
+      requestId: "goal-held",
+      state: { status: "ready", goal: heldGoal, queueContinuationHeld: true },
+      error: null,
+    });
+    expect(manager.getAgent(heldId)).toBeNull();
+    expect(createSession).not.toHaveBeenCalled();
+    expect(resumeSession).not.toHaveBeenCalled();
+
+    // 3. Unconfirmed queueGoalHold.phase === "pausing" loads authoritatively from Codex.
+    await session.handleMessage({
+      type: "agent.goal.get.request",
+      requestId: "goal-pausing",
+      agentId: pausingId,
+    });
+    expect(
+      filterByType(emitted, "agent.goal.get.response").find(
+        (m) => m.payload.requestId === "goal-pausing",
+      )?.payload,
+    ).toMatchObject({
+      agentId: pausingId,
+      requestId: "goal-pausing",
+      state: { status: "ready", goal: pausedNativeGoal },
+      error: null,
+    });
+    expect(manager.getAgent(pausingId)?.id).toBe(pausingId);
+
+    // 4. Persisted Codex thread without a hold loads authoritatively and returns its native paused goal.
+    await session.handleMessage({
+      type: "agent.goal.get.request",
+      requestId: "goal-native",
+      agentId: persistedNativeId,
+    });
+    expect(
+      filterByType(emitted, "agent.goal.get.response").find(
+        (m) => m.payload.requestId === "goal-native",
+      )?.payload,
+    ).toMatchObject({
+      agentId: persistedNativeId,
+      requestId: "goal-native",
+      state: { status: "ready", goal: pausedNativeGoal },
+      error: null,
+    });
+    expect(manager.getAgent(persistedNativeId)?.id).toBe(persistedNativeId);
+  } finally {
+    await Promise.all(
+      [handlelessId, heldId, pausingId, persistedNativeId].map((id) =>
+        manager.closeAgent(id).catch(() => undefined),
+      ),
+    );
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("listPassiveCommands skips disabled providers, tolerates missing cwd, isolates restricted configs, and expires stale entries", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "session-passive-commands-guards-"));
+  const missingCwd = path.join(workdir, "removed-worktree");
+  const logger = asSessionLogger(createTestLogger());
+  const storage = new AgentStorage(path.join(workdir, "agents"), logger);
+  const clientListCommands = vi.fn(async () => [
+    {
+      name: "opencode-cmd",
+      description: "OpenCode command",
+      argumentHint: "",
+      kind: "command" as const,
+    },
+  ]);
+  const opencodeClient = Object.assign(new CreateAgentTestClient("opencode"), {
+    listCommands: clientListCommands,
+  });
+  const claudeClient = new CreateAgentTestClient("claude");
+  const manager = new AgentManager({
+    clients: { opencode: opencodeClient, claude: claudeClient },
+    registry: storage,
+    logger,
+  });
+
+  const disabledId = "00000000-0000-4000-8000-000000000731";
+  const missingCwdId = "00000000-0000-4000-8000-000000000732";
+  const restrictedId = "00000000-0000-4000-8000-000000000733";
+  const skillRestrictedId = "00000000-0000-4000-8000-000000000734";
+  const boundaryRestrictedId = "00000000-0000-4000-8000-000000000735";
+  const profileLaunchRestrictedId = "00000000-0000-4000-8000-000000000736";
+  const updatedAt = "2026-03-04T10:00:00.000Z";
+  const restrictedSkillSnapshot = {
+    capturedAt: updatedAt,
+    provider: "claude",
+    skills: [],
+  };
+  const restrictedProfileLaunch = {
+    profile: { id: "prof-restricted", name: "Restricted", provider: "claude" },
+    skillSnapshot: restrictedSkillSnapshot,
+  };
+
+  try {
+    // SF1 + N2: Disabled provider never invokes client.listCommands() or serves cached commands.
+    manager.recordCachedCommands({ provider: "opencode", cwd: workdir, model: "test-model" }, [
+      {
+        name: "cached-opencode",
+        description: "Cached",
+        argumentHint: "",
+        kind: "command" as const,
+      },
+    ]);
+    manager.updateProviderRegistry({
+      clients: { opencode: opencodeClient, claude: claudeClient },
+      providerDefinitions: {
+        opencode: { enabled: false },
+        claude: { enabled: true },
+      },
+    });
+    await storage.upsert({
+      ...makeStoredAgent({ id: disabledId, cwd: workdir, updatedAt }),
+      provider: "opencode",
+      config: { provider: "opencode", cwd: workdir, model: "test-model" },
+    });
+    expect(
+      await manager.listPassiveCommands({
+        provider: "opencode",
+        cwd: workdir,
+        model: "test-model",
+      }),
+    ).toEqual([]);
+    expect(clientListCommands).not.toHaveBeenCalled();
+
+    const emitted: SessionOutboundMessage[] = [];
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockImplementation((opts?: { enabledOnly?: boolean }) =>
+      opts?.enabledOnly ? ["claude"] : ["claude", "opencode"],
+    );
+    const session = createSessionForWorkspaceTests({
+      liveAgentManager: manager,
+      providerSnapshotManager: providers.manager,
+      agentStorage: { get: (id: string) => storage.get(id), list: async () => storage.list() },
+      onMessage: (message) => emitted.push(message),
+    });
+    await session.handleMessage({
+      type: "list_commands_request",
+      requestId: "req-disabled",
+      agentId: disabledId,
+    });
+    expect(
+      filterByType(emitted, "list_commands_response").find(
+        (m) => m.payload.requestId === "req-disabled",
+      )?.payload,
+    ).toEqual({
+      agentId: disabledId,
+      requestId: "req-disabled",
+      commands: [],
+      error: null,
+    });
+    expect(clientListCommands).not.toHaveBeenCalled();
+
+    // SF2: Enabled provider with a removed cwd does not throw or call client.listCommands().
+    manager.updateProviderRegistry({
+      clients: { opencode: opencodeClient, claude: claudeClient },
+      providerDefinitions: {
+        opencode: { enabled: true },
+        claude: { enabled: true },
+      },
+    });
+    providers.listRegisteredProviderIds.mockReturnValue(["claude", "opencode"]);
+    await storage.upsert({
+      ...makeStoredAgent({ id: missingCwdId, cwd: missingCwd, updatedAt }),
+      provider: "opencode",
+      config: { provider: "opencode", cwd: missingCwd, model: "test-model" },
+    });
+    await session.handleMessage({
+      type: "list_commands_request",
+      requestId: "req-missing-cwd",
+      agentId: missingCwdId,
+    });
+    expect(
+      filterByType(emitted, "list_commands_response").find(
+        (m) => m.payload.requestId === "req-missing-cwd",
+      )?.payload,
+    ).toEqual({
+      agentId: missingCwdId,
+      requestId: "req-missing-cwd",
+      commands: [],
+      error: null,
+    });
+    expect(clientListCommands).not.toHaveBeenCalled();
+
+    // SF3: Restricted configs neither pollute nor inherit the shared workspace cache.
+    const unrestricted = [
+      { name: "deploy", description: "Deploy", argumentHint: "", kind: "skill" as const },
+    ];
+    manager.recordCachedCommands(
+      { provider: "claude", cwd: workdir, model: "sonnet" },
+      unrestricted,
+    );
+    manager.recordCachedCommands(
+      { provider: "claude", cwd: workdir, model: "sonnet", toolAccess: "none" },
+      [{ name: "narrow", description: "Narrow", argumentHint: "", kind: "command" as const }],
+    );
+    manager.recordCachedCommands(
+      {
+        provider: "claude",
+        cwd: workdir,
+        model: "sonnet",
+        skillSnapshot: restrictedSkillSnapshot,
+      },
+      [{ name: "narrow", description: "Narrow", argumentHint: "", kind: "command" as const }],
+    );
+    manager.recordCachedCommands(
+      {
+        provider: "claude",
+        cwd: workdir,
+        model: "sonnet",
+        profileLaunch: restrictedProfileLaunch,
+      },
+      [{ name: "narrow", description: "Narrow", argumentHint: "", kind: "command" as const }],
+    );
+    // Shared unrestricted cache remains unpolluted.
+    expect(
+      await manager.listPassiveCommands({ provider: "claude", cwd: workdir, model: "sonnet" }),
+    ).toEqual(unrestricted);
+    // Restricted stored threads (toolAccess, skillSnapshot, factoryCodexBoundary, profileLaunch.skillSnapshot)
+    // do not inherit unrestricted workspace commands via session list_commands_request.
+    await storage.upsert({
+      ...makeStoredAgent({ id: restrictedId, cwd: workdir, updatedAt }),
+      provider: "claude",
+      config: { provider: "claude", cwd: workdir, model: "sonnet", toolAccess: "none" },
+    });
+    await storage.upsert({
+      ...makeStoredAgent({ id: skillRestrictedId, cwd: workdir, updatedAt }),
+      provider: "claude",
+      config: {
+        provider: "claude",
+        cwd: workdir,
+        model: "sonnet",
+        skillSnapshot: restrictedSkillSnapshot,
+      },
+    });
+    await storage.upsert({
+      ...makeStoredAgent({ id: boundaryRestrictedId, cwd: workdir, updatedAt }),
+      provider: "claude",
+      config: {
+        provider: "claude",
+        cwd: workdir,
+        model: "sonnet",
+        factoryCodexBoundary: "no-tool-effects",
+      },
+    });
+    await storage.upsert({
+      ...makeStoredAgent({ id: profileLaunchRestrictedId, cwd: workdir, updatedAt }),
+      provider: "claude",
+      config: {
+        provider: "claude",
+        cwd: workdir,
+        model: "sonnet",
+        profileLaunch: restrictedProfileLaunch,
+      },
+    });
+    for (const [reqId, targetId] of [
+      ["req-restricted", restrictedId],
+      ["req-skill-restricted", skillRestrictedId],
+      ["req-boundary-restricted", boundaryRestrictedId],
+      ["req-profile-launch-restricted", profileLaunchRestrictedId],
+    ] as const) {
+      await session.handleMessage({
+        type: "list_commands_request",
+        requestId: reqId,
+        agentId: targetId,
+      });
+      expect(
+        filterByType(emitted, "list_commands_response").find((m) => m.payload.requestId === reqId)
+          ?.payload,
+      ).toEqual({
+        agentId: targetId,
+        requestId: reqId,
+        commands: [],
+        error: null,
+      });
+    }
+
+    // SF3 TTL: Expired cache entries are evicted on lookup.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+    try {
+      expect(
+        await manager.listPassiveCommands({ provider: "claude", cwd: workdir, model: "sonnet" }),
+      ).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  } finally {
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

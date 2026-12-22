@@ -106,7 +106,7 @@ export function InstallationUpdateItem({
             version={version}
             showStatus={showStatus}
           />
-          <UpgradeDecisionButtons client={client} upgrade={upgrade} status={status} row />
+          <UpgradeDecisionButtons client={client} upgrade={upgrade} status={status} row bordered />
         </>
       ) : null}
       {entry.kind === "question" && !compact ? (
@@ -172,6 +172,7 @@ function CompactUpdateQuestion({
   version: string;
   showStatus: () => void;
 }) {
+  const touch = useVortonTouch();
   const [details, setDetails] = useState(false);
   const toggleDetails = useCallback(() => setDetails((open) => !open), []);
   const notes = upgradeNotes(status, upgrade);
@@ -206,8 +207,8 @@ function CompactUpdateQuestion({
           Status
         </Button>
         <Button
-          variant="ghost"
-          size="sm"
+          variant="outline"
+          size={touch ? "md" : "sm"}
           leftIcon={details ? ChevronUp : ChevronDown}
           onPress={toggleDetails}
           accessibilityState={details ? EXPANDED : FOLDED}

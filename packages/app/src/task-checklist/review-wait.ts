@@ -23,6 +23,46 @@ export function workspaceReviewTasks(
   return tasks;
 }
 
+type TaskSource = Pick<Agent, "tasks" | "questions">;
+
+/**
+ * What a thread's checklist says about it once its turn has ended. `waiting` is a confirmed wait:
+ * an unfinished Review item, an open task an open owner question blocks, or another thread
+ * confirmed to be waiting for this one to finish. `unfinished` is open tasks with none of those.
+ */
+export type TaskState = "waiting" | "unfinished" | null;
+
+function isOpenTask(task: TodoEntry): boolean {
+  return !task.completed && task.status !== "completed";
+}
+
+function isBlockedByOwner(agent: TaskSource, task: TodoEntry): boolean {
+  const id = task.id;
+  return (
+    !!id &&
+    task.source === "vorteo" &&
+    isOpenTask(task) &&
+    !!agent.questions?.some(
+      (question) =>
+        question.status === "open" &&
+        question.audience !== "supervisor" &&
+        question.blocks?.includes(id),
+    )
+  );
+}
+
+/**
+ * The thread's task state. Saved wake conditions may already have fired and only the daemon knows
+ * a monitor is live, so neither counts as a wait here.
+ */
+export function taskState(agent: TaskSource, waitsForFinish = false): TaskState {
+  const waits = agent.tasks?.some(
+    (task) => (task.status === "review" && !task.completed) || isBlockedByOwner(agent, task),
+  );
+  if (waitsForFinish || waits) return "waiting";
+  return agent.tasks?.some(isOpenTask) ? "unfinished" : null;
+}
+
 /**
  * A row waiting on someone else's review should not read as ready. Only idle states give way:
  * running, needs-input and failed rows report something more urgent than the wait.

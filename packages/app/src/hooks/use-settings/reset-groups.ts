@@ -20,7 +20,7 @@ export const SETTINGS_RESET_GROUPS = {
     keys: ["uiFontFamily", "monoFontFamily", "uiBaseFontSize", "contentFontSize", "codeFontSize"],
   },
   // Reset leaves the layout settings not set, which returns each to what the theme suggests.
-  layout: { title: "layout", keys: ["contentMaxWidth", ...LAYOUT_SETTING_KEYS] },
+  layout: { title: "layout", keys: ["contentMaxWidth", "providerMark", ...LAYOUT_SETTING_KEYS] },
   // Titled after its section heading, Appearance > Sidebar.
   statusLine: { title: "sidebar", keys: ["workspaceStatusLine"] },
   syntax: { title: "syntax highlighting", keys: ["syntaxTheme"] },

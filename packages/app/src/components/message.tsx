@@ -8,6 +8,7 @@ import {
 } from "@/styles/hover";
 import type { QueuePresentation } from "@getpaseo/protocol/message-queue";
 
+import { SelectionBody, useSystemTextSelection } from "@/assistant-selection-copy/selection-body";
 import { MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
@@ -21,6 +22,7 @@ import {
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { FinishedReplyScope } from "@/composer/reply-command";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { FadedMessage } from "@/components/rewind/timeline";
 import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
 import { useRewindAgentMutation } from "@/components/rewind/use-rewind-agent-mutation";
 import { TaskListRow } from "@/components/task-list-row";
@@ -381,6 +383,7 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   },
   trailingActionsReveal: revealOnGroupHover("user-message"),
   timestampText: {
+    ...(isWeb ? { userSelect: "none" as const } : {}),
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
   },
@@ -404,6 +407,8 @@ function UserMessageImagePill({ image, onOpen, accessibilityLabel }: UserMessage
 }
 
 const MESSAGE_TEXT_DATASET = { messageText: "true" };
+const IGNORE_NOTICE = { paseoMarkdownIgnore: "true" };
+const THREAD_DETAIL = isWeb ? { threadDetail: "true" } : undefined;
 
 /**
  * The send time always shows once the message is sent. Desktop reveals the actions beside it with
@@ -433,6 +438,7 @@ export const UserMessage = memo(function UserMessage({
   isPending = false,
   disableOuterSpacing,
 }: UserMessageProps) {
+  const systemSelection = useSystemTextSelection();
   const isCompact = useIsCompactFormFactor();
   const { t } = useTranslation();
   const [lightboxMetadata, setLightboxMetadata] = useState<UserMessageImageAttachment | null>(null);
@@ -450,6 +456,7 @@ export const UserMessage = memo(function UserMessage({
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
+  const faded = useContext(FadedMessage);
   const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
 
   const getMessageContent = useCallback(() => message, [message]);
@@ -548,9 +555,15 @@ export const UserMessage = memo(function UserMessage({
               </View>
             ) : null}
             {hasText ? (
-              <Text selectable style={userMessageStylesheet.text} dataSet={MESSAGE_TEXT_DATASET}>
-                {message}
-              </Text>
+              <SelectionBody>
+                <Text
+                  selectable={systemSelection}
+                  style={userMessageStylesheet.text}
+                  dataSet={MESSAGE_TEXT_DATASET}
+                >
+                  {message}
+                </Text>
+              </SelectionBody>
             ) : null}
           </MessagePreview>
         </View>
@@ -566,21 +579,24 @@ export const UserMessage = memo(function UserMessage({
             testID="user-message-trailing-row"
           >
             {/* The time stays flush with the bubble; hover reveals the actions beside it. */}
-            <View style={trailingActionsStyle}>
-              {capabilities && messageId ? (
-                <RewindMenu
-                  capabilities={capabilities}
-                  isPending={rewindMutation.isPending}
-                  rewoundText={message}
-                  onRewind={handleRewind}
+            {!faded && (
+              <View style={trailingActionsStyle}>
+                {capabilities && messageId ? (
+                  <RewindMenu
+                    messageId={messageId}
+                    capabilities={capabilities}
+                    isPending={rewindMutation.isPending}
+                    rewoundText={message}
+                    onRewind={handleRewind}
+                  />
+                ) : null}
+                <TurnCopyButton
+                  getContent={getMessageContent}
+                  containerStyle={userMessageStylesheet.copyButton}
+                  accessibilityLabel={t("message.actions.copyMessage")}
                 />
-              ) : null}
-              <TurnCopyButton
-                getContent={getMessageContent}
-                containerStyle={userMessageStylesheet.copyButton}
-                accessibilityLabel={t("message.actions.copyMessage")}
-              />
-            </View>
+              </View>
+            )}
             <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
               {formattedTimestamp}
             </Text>
@@ -657,11 +673,12 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
     },
     [onFork],
   );
-  const canFork = Boolean(onFork);
+  const faded = useContext(FadedMessage);
+  const canFork = !faded && Boolean(onFork);
 
   return (
     <View style={assistantTurnFooterStylesheet.container}>
-      {getContent ? (
+      {!faded && getContent ? (
         <TurnCopyButton
           getContent={getContent}
           containerStyle={assistantTurnFooterStylesheet.copyButton}
@@ -669,7 +686,11 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
       ) : null}
       {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
       {label ? (
-        <Text selectable style={assistantTurnFooterStylesheet.label} testID="turn-footer-label">
+        <Text
+          selectable={!isWeb}
+          style={assistantTurnFooterStylesheet.label}
+          testID="turn-footer-label"
+        >
           {label}
         </Text>
       ) : null}
@@ -883,6 +904,7 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[4],
   },
   pressable: {
+    ...(isWeb ? { userSelect: "none" as const } : {}),
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
     borderColor: "transparent",
@@ -1182,6 +1204,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   spacing = "default",
   phase,
 }: AssistantMessageProps) {
+  const systemSelection = useSystemTextSelection();
   const { t } = useTranslation();
   const renderedMessage = useMemo(
     () =>
@@ -1189,8 +1212,33 @@ export const AssistantMessage = memo(function AssistantMessage({
     [message, renderFullContent],
   );
   const revealedText = useRevealedText(renderedMessage.text, phase);
-  const revealedMessage = renderFullContent ? renderedMessage.text : revealedText;
-  const streaming = phase !== "complete" || revealedMessage.length < renderedMessage.text.length;
+  const latest = renderFullContent ? renderedMessage.text : revealedText;
+  const streaming = phase !== "complete" || latest.length < renderedMessage.text.length;
+  const body = useRef<View>(null);
+  const [selectedText, setSelectedText] = useState<string | null>(null);
+  const trackSelection = useStableEvent(() => {
+    const node = body.current as unknown;
+    const range = window.getSelection();
+    if (
+      node instanceof HTMLElement &&
+      range &&
+      !range.isCollapsed &&
+      range.containsNode(node, true)
+    ) {
+      // Re-parsing a growing Markdown block can replace the selected text node.
+      setSelectedText((snapshot) => snapshot ?? latest);
+    } else {
+      setSelectedText(null);
+    }
+  });
+  const watchSelection = isWeb && (streaming || selectedText !== null);
+  useEffect(() => {
+    if (!watchSelection) return;
+    document.addEventListener("selectionchange", trackSelection);
+    return () => document.removeEventListener("selectionchange", trackSelection);
+  }, [trackSelection, watchSelection]);
+  const revealedMessage = selectedText ?? latest;
+  const incomplete = streaming || revealedMessage !== latest;
   const fullMessageByteLength = useMemo(
     () => (renderedMessage.capped && phase === "complete" ? getUtf8ByteLength(message) : null),
     [message, phase, renderedMessage.capped],
@@ -1223,24 +1271,30 @@ export const AssistantMessage = memo(function AssistantMessage({
   });
   return (
     <View
+      ref={body}
       testID="assistant-message"
       dataSet={revealDataSet}
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      <FinishedReplyScope finished={!streaming && !renderedMessage.capped}>
-        <MarkdownRenderer
-          text={revealedMessage}
-          agentCommands
-          streaming={streaming}
-          client={client}
-          workspaceRoot={workspaceRoot}
-          serverId={serverId}
-        />
-      </FinishedReplyScope>
+      <SelectionBody>
+        <FinishedReplyScope finished={!incomplete && !renderedMessage.capped}>
+          <MarkdownRenderer
+            text={revealedMessage}
+            selectable={systemSelection}
+            agentCommands
+            streaming={incomplete}
+            client={client}
+            workspaceRoot={workspaceRoot}
+            serverId={serverId}
+          />
+        </FinishedReplyScope>
+      </SelectionBody>
       {fullMessageByteLength !== null ? (
         <Text
           testID="assistant-message-capped-notice"
+          selectable={false}
+          dataSet={IGNORE_NOTICE}
           style={assistantMessageStylesheet.cappedNotice}
         >
           {t("agentStream.messageCapped", { bytes: fullMessageByteLength })}
@@ -2209,6 +2263,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       {detailContent ? (
         <Pressable
           ref={detailWrapperRef}
+          dataSet={THREAD_DETAIL}
           style={detailWrapperStyle}
           onHoverIn={handleDetailHoverIn}
           onHoverOut={handleDetailHoverOut}

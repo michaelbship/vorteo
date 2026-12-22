@@ -102,6 +102,9 @@ export const OWNER_ROUTE_FRONT_DOORS: Readonly<Record<string, FrontDoor>> = {
   },
   "/api/installation/owner/profiles": CREDENTIALS,
   "/api/installation/owner/profiles/library": CREDENTIALS,
+  "/api/installation/owner/profiles/delete-preview": READ,
+  "/api/installation/owner/profiles/delete": CREDENTIALS,
+  "/api/installation/owner/profiles/undo-delete": CREDENTIALS,
   "/api/installation/owner/profiles/resolve": CREDENTIALS,
   "/api/installation/owner/profiles/synchronize": CREDENTIALS,
   "/api/installation/owner/source-upgrades/rollback": {

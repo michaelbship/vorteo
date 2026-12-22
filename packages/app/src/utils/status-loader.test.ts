@@ -7,6 +7,7 @@ describe("shouldRenderSyncedStatusLoader", () => {
     expect(shouldRenderSyncedStatusLoader({ bucket: "needs_input" })).toBe(false);
     expect(shouldRenderSyncedStatusLoader({ bucket: "failed" })).toBe(false);
     expect(shouldRenderSyncedStatusLoader({ bucket: "attention" })).toBe(false);
+    expect(shouldRenderSyncedStatusLoader({ bucket: "quota_held" })).toBe(false);
     expect(shouldRenderSyncedStatusLoader({ bucket: "done" })).toBe(false);
     expect(shouldRenderSyncedStatusLoader({ bucket: null })).toBe(false);
   });

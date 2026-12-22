@@ -38,6 +38,8 @@ type AttentionTarget = Pick<Window, "addEventListener" | "removeEventListener"> 
   readonly document: Pick<Document, "visibilityState"> & {
     readonly activeElement?: unknown;
     hasFocus?(): boolean;
+    addEventListener?: Document["addEventListener"];
+    removeEventListener?: Document["removeEventListener"];
   };
 };
 
@@ -109,7 +111,7 @@ export function createPageAttention<Handle>({
   }
 
   function armDeadline(): void {
-    if (timer === null) timer = clock.setTimeout(onDeadline, remaining());
+    if (timer === null) timer = clock.setTimeout(onDeadline, Math.max(0, remaining()));
   }
 
   function refresh(): void {
@@ -138,8 +140,13 @@ export function createPageAttention<Handle>({
   // window focus event; a page restored from the back-forward cache fires `pageshow`. Both count
   // as use. A page that loads in a hidden tab also fires `pageshow`, so both read the visibility.
   function onVisibilityChange(): void {
-    if (visible()) onUse();
-    else refresh();
+    if (visible()) {
+      onUse();
+    } else {
+      // Hiding the tab via keyboard or OS switch does not dispatch pointerout on an iframe.
+      pointerInFrame = false;
+      refresh();
+    }
   }
 
   function onPointerOver(event: Event): void {
@@ -154,6 +161,14 @@ export function createPageAttention<Handle>({
     onUse();
   }
 
+  const doc = target.document;
+  const visibilityTarget: Pick<EventTarget, "addEventListener" | "removeEventListener"> =
+    doc.addEventListener && doc.removeEventListener
+      ? {
+          addEventListener: doc.addEventListener.bind(doc),
+          removeEventListener: doc.removeEventListener.bind(doc),
+        }
+      : target;
   const handlerFor = (type: (typeof INPUT_EVENTS)[number]) =>
     type === "pointermove" || type === "pointerdown" ? onPagePointer : onUse;
   const options = { capture: true, passive: true } as const;
@@ -161,7 +176,7 @@ export function createPageAttention<Handle>({
   target.addEventListener("pointerover", onPointerOver, options);
   target.addEventListener("pointerout", onPointerOut, options);
   target.addEventListener("focus", onUse);
-  target.addEventListener("visibilitychange", onVisibilityChange);
+  visibilityTarget.addEventListener("visibilitychange", onVisibilityChange);
   target.addEventListener("pageshow", onVisibilityChange);
 
   return {
@@ -173,7 +188,7 @@ export function createPageAttention<Handle>({
       target.removeEventListener("pointerover", onPointerOver, options);
       target.removeEventListener("pointerout", onPointerOut, options);
       target.removeEventListener("focus", onUse);
-      target.removeEventListener("visibilitychange", onVisibilityChange);
+      visibilityTarget.removeEventListener("visibilitychange", onVisibilityChange);
       target.removeEventListener("pageshow", onVisibilityChange);
     },
     subscribe(listener: () => void): () => void {

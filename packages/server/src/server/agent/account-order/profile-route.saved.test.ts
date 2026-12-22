@@ -97,7 +97,7 @@ test("an ordered profile follows model order, then account order", () => {
   });
 });
 
-test("an entry pinned to a local account only runs on that account", () => {
+test("a saved subscription line uses the first eligible account of its provider family", () => {
   const reviewer = saved("review-bot");
   expect(profileModelsForRoute(reviewer)).toEqual({
     kind: "single",
@@ -106,7 +106,7 @@ test("an entry pinned to a local account only runs on that account", () => {
   const work = { ...account("work", [offer(OPUS, 50)]), providerId: "claude-work" };
   expect(resolve(reviewer, [account("personal", [offer(OPUS, 90)]), work])).toMatchObject({
     kind: "run",
-    account: "work",
+    account: "personal",
   });
 });
 

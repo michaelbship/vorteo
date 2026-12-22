@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AgentContextBreakdownSchema } from "@getpaseo/protocol/agent-context";
 import { AgentBackgroundWorkItemSchema } from "@getpaseo/protocol/agent-background-work";
+import { SkillSnapshotSchema } from "@getpaseo/protocol/skill-library";
 
 /**
  * The AgentSession contract carried over the session host protocol. A worker built from a later
@@ -126,6 +127,13 @@ export const SessionCallSchema = z.discriminatedUnion("method", [
    */
   z.object({ method: z.literal("canStopRuntime") }).strict(),
   z.object({ method: z.literal("getBackgroundWork") }).strict(),
+  /**
+   * Changed skills for the next turn: the thread's refreshed selection, or null for a thread
+   * without one. Sent only to a host that advertises the skillRefresh capability.
+   */
+  z
+    .object({ method: z.literal("refreshSkills"), selection: SkillSnapshotSchema.nullable() })
+    .strict(),
   z.object({ method: z.literal("close") }).strict(),
   z.object({ method: z.literal("closeIfIdle") }).strict(),
 ]);
@@ -200,6 +208,7 @@ export const SessionCallResultSchemas = {
       throughSeq: z.number().int().nonnegative(),
     })
     .strict(),
+  refreshSkills: z.null(),
   close: z.null(),
   closeIfIdle: z.null(),
 } satisfies Record<SessionHostMethod, z.ZodType>;

@@ -7,8 +7,12 @@ import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "./messages.js";
-import { WorkspaceDirectory } from "./workspace-directory.js";
-import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
+import { resolveWorkspaceRootAgent, WorkspaceDirectory } from "./workspace-directory.js";
+import {
+  createPersistedWorkspaceRecord,
+  type PersistedProjectRecord,
+  type PersistedWorkspaceRecord,
+} from "./workspace-registry.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type { ProviderSubagentWorkspaceActivity } from "./workspace-directory.js";
 
@@ -256,23 +260,30 @@ class WorkspaceStatus {
 
 interface AgentState {
   id: string;
+  provider?: AgentSnapshotPayload["provider"];
   status: AgentSnapshotPayload["status"];
   lastUserMessageAt?: string | null;
   archivedAt?: string | null;
   pendingPermissionCount?: number;
   requiresAttention?: boolean;
   attentionReason?: AgentSnapshotPayload["attentionReason"];
+  attentionTimestamp?: string | null;
+  usageLimitHold?: AgentSnapshotPayload["usageLimitHold"];
+  quotaPausedAt?: AgentSnapshotPayload["quotaPausedAt"];
 }
 
 function createAgent(
   input: AgentState & { cwd: string; labels?: Record<string, string>; workspaceId?: string },
 ) {
   const pendingPermissionCount = input.pendingPermissionCount ?? 0;
+  const provider = input.provider ?? "codex";
   return {
     id: input.id,
-    provider: "codex",
+    provider,
     cwd: input.cwd,
     ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+    ...(input.usageLimitHold ? { usageLimitHold: input.usageLimitHold } : {}),
+    ...(input.quotaPausedAt ? { quotaPausedAt: input.quotaPausedAt } : {}),
     model: null,
     thinkingOptionId: null,
     effectiveThinkingOptionId: null,
@@ -292,20 +303,20 @@ function createAgent(
     availableModes: [],
     pendingPermissions: Array.from({ length: pendingPermissionCount }, (_, index) => ({
       id: `permission-${input.id}-${index}`,
-      provider: "codex",
+      provider,
       name: "tool",
       kind: "tool" as const,
     })),
     persistence: null,
     runtimeInfo: {
-      provider: "codex",
+      provider,
       sessionId: null,
     },
     title: null,
     labels: input.labels ?? {},
     requiresAttention: input.requiresAttention ?? false,
     attentionReason: input.attentionReason ?? null,
-    attentionTimestamp: null,
+    attentionTimestamp: input.attentionTimestamp ?? null,
     archivedAt: input.archivedAt ?? null,
   } satisfies AgentSnapshotPayload;
 }
@@ -314,7 +325,7 @@ describe("WorkspaceDirectory", () => {
   test("uses root agent activity, not delegated child activity, for workspace status", async () => {
     const workspace = new WorkspaceStatus();
 
-    workspace.hasRootAgent({ id: "root-agent", status: "running" });
+    workspace.hasRootAgent({ id: "parent-agent", status: "running" });
     workspace.hasDelegatedAgent({
       id: "child-needs-input",
       status: "idle",
@@ -817,4 +828,255 @@ test("prompt recency reads archived records without projecting agents or exposin
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+describe("WorkspaceDirectory quota-held pre-hydration parity", () => {
+  test("reports status done with quotaHold metadata for actively quota-held root threads", async () => {
+    const scenario = new WorkspaceStatus();
+    scenario.hasRootAgent({
+      id: "quota-late",
+      provider: "claude",
+      status: "error",
+      requiresAttention: true,
+      attentionReason: "error",
+      usageLimitHold: {
+        stoppedAt: "2026-03-01T12:15:00.000Z",
+        resetsAt: "2026-03-01T18:00:00.000Z",
+        attempts: 0,
+      },
+    });
+    scenario.hasRootAgent({
+      id: "quota-early",
+      provider: "claude",
+      status: "error",
+      requiresAttention: true,
+      attentionReason: "error",
+      usageLimitHold: {
+        stoppedAt: "2026-03-01T12:20:00.000Z",
+        resetsAt: "2026-03-01T16:00:00.000Z",
+        attempts: 0,
+      },
+    });
+
+    const descriptor = await scenario.workspaceDescriptor();
+    expect(descriptor.status).toBe("done");
+    expect(descriptor.quotaHold).toEqual({
+      resetsAt: "2026-03-01T16:00:00.000Z",
+      provider: "claude",
+    });
+    expect(descriptor.statusEnteredAt).toBe("2026-03-01T12:20:00.000Z");
+  });
+
+  test("keeps failed status without quotaHold for non-quota crashes, opted-out holds, and given-up holds", async () => {
+    for (const agentState of [
+      {
+        id: "crash",
+        status: "error" as const,
+        requiresAttention: true,
+        attentionReason: "error" as const,
+      },
+      {
+        id: "opted-out",
+        status: "error" as const,
+        requiresAttention: true,
+        attentionReason: "error" as const,
+        usageLimitHold: { stoppedAt: NOW, attempts: 0, optOut: true },
+      },
+      {
+        id: "gave-up",
+        status: "error" as const,
+        requiresAttention: true,
+        attentionReason: "error" as const,
+        usageLimitHold: { stoppedAt: NOW, attempts: 3, gaveUp: true },
+      },
+    ]) {
+      const scenario = new WorkspaceStatus();
+      scenario.hasRootAgent(agentState);
+      const descriptor = await scenario.workspaceDescriptor();
+      expect(descriptor.status).toBe("failed");
+      expect(descriptor.quotaHold).toBeUndefined();
+    }
+  });
+
+  test("preserves failed or running over a sibling quota-held thread and omits quotaHold", async () => {
+    const failedWorkspace = new WorkspaceStatus();
+    failedWorkspace.hasRootAgent({
+      id: "quota",
+      provider: "claude",
+      status: "error",
+      attentionReason: "error",
+      usageLimitHold: { stoppedAt: NOW, resetsAt: "2026-03-01T16:00:00.000Z", attempts: 0 },
+    });
+    failedWorkspace.hasRootAgent({
+      id: "crash",
+      status: "error",
+      attentionReason: "error",
+    });
+    const failedDescriptor = await failedWorkspace.workspaceDescriptor();
+    expect(failedDescriptor.status).toBe("failed");
+    expect(failedDescriptor.quotaHold).toBeUndefined();
+
+    const runningWorkspace = new WorkspaceStatus();
+    runningWorkspace.hasRootAgent({
+      id: "quota",
+      provider: "claude",
+      status: "error",
+      attentionReason: "error",
+      usageLimitHold: { stoppedAt: NOW, resetsAt: "2026-03-01T16:00:00.000Z", attempts: 0 },
+    });
+    runningWorkspace.hasRootAgent({
+      id: "worker",
+      status: "running",
+    });
+    const runningDescriptor = await runningWorkspace.workspaceDescriptor();
+    expect(runningDescriptor.status).toBe("running");
+    expect(runningDescriptor.quotaHold).toBeUndefined();
+  });
+
+  test("preserves attentionTimestamp when a quota-held root agent also needs input", async () => {
+    const attentionAt = "2026-03-01T09:42:00.000Z";
+    const scenario = new WorkspaceStatus();
+    scenario.hasRootAgent({
+      id: "quota-perm",
+      provider: "claude",
+      status: "error",
+      attentionTimestamp: attentionAt,
+      pendingPermissionCount: 1,
+      usageLimitHold: {
+        stoppedAt: "2026-03-01T09:30:00.000Z",
+        resetsAt: "2026-03-01T16:00:00.000Z",
+        attempts: 0,
+      },
+    });
+    const descriptor = await scenario.workspaceDescriptor();
+    expect(descriptor.status).toBe("needs_input");
+    expect(descriptor.quotaHold).toBeUndefined();
+    expect(descriptor.statusEnteredAt).toBe(attentionAt);
+  });
+});
+
+test("AgentDirectory.list excludes unarchived agents inside archived workspaces unless includeArchived is set", async () => {
+  const home = await mkdtemp(join(tmpdir(), "agent-directory-archived-ws-"));
+  const storage = new AgentStorage(home, createTestLogger());
+  try {
+    await storage.upsert({
+      id: "agent-active",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "wks_active",
+      createdAt: NOW,
+      updatedAt: NOW,
+      labels: {},
+      lastStatus: "idle",
+      archivedAt: null,
+    });
+    await storage.upsert({
+      id: "agent-orphan",
+      provider: "codex",
+      cwd: home,
+      workspaceId: "wks_archived",
+      createdAt: NOW,
+      updatedAt: NOW,
+      labels: {},
+      lastStatus: "closed",
+      archivedAt: null,
+    });
+    const workspacesList = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_active",
+        projectId: "prj_1",
+        cwd: home,
+        kind: "directory",
+        displayName: "Active",
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+      {
+        ...createPersistedWorkspaceRecord({
+          workspaceId: "wks_archived",
+          projectId: "prj_1",
+          cwd: home,
+          kind: "directory",
+          displayName: "Archived",
+          createdAt: NOW,
+          updatedAt: NOW,
+        }),
+        archivedAt: NOW,
+      },
+    ];
+    const directory = new AgentDirectory({
+      storage,
+      manager: { listAgents: () => [] },
+      workspaces: {
+        get: async (id) => workspacesList.find((w) => w.workspaceId === id) ?? null,
+        list: async () => workspacesList,
+      },
+      projectLive: async () => {
+        throw new Error("unexpected live projection");
+      },
+      projectStored: (record) =>
+        ({
+          id: record.id,
+          provider: record.provider,
+          cwd: record.cwd,
+          workspaceId: record.workspaceId,
+          status: record.lastStatus,
+          createdAt: record.createdAt,
+          updatedAt: record.updatedAt,
+          labels: record.labels,
+          archivedAt: record.archivedAt,
+          requiresAttention: false,
+          pendingPermissions: [],
+        }) as AgentSnapshotPayload,
+      isProviderVisible: () => true,
+      isStoredProviderAvailable: () => true,
+    });
+
+    const activeList = await directory.list();
+    expect(activeList.map((agent) => agent.id)).toEqual(["agent-active"]);
+
+    const allList = await directory.list({ includeArchived: true });
+    expect(allList.map((agent) => agent.id).sort()).toEqual(["agent-active", "agent-orphan"]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("resolveWorkspaceRootAgent treats an agent whose parent is missing or archived as its own workspace root", () => {
+  const orphanChild = {
+    id: "child-orphan",
+    provider: "codex",
+    cwd: "/tmp/repo",
+    workspaceId: "wks_1",
+    status: "idle",
+    createdAt: NOW,
+    updatedAt: NOW,
+    labels: { "paseo.parent-agent-id": "missing-parent" },
+    archivedAt: null,
+    requiresAttention: false,
+    pendingPermissions: [],
+  } as unknown as AgentSnapshotPayload;
+
+  const archivedParent = {
+    ...orphanChild,
+    id: "archived-parent",
+    labels: {},
+    archivedAt: NOW,
+  } as unknown as AgentSnapshotPayload;
+  const childOfArchived = {
+    ...orphanChild,
+    id: "child-of-archived",
+    labels: { "paseo.parent-agent-id": "archived-parent" },
+  } as unknown as AgentSnapshotPayload;
+
+  const activeAgentsById = new Map<string, AgentSnapshotPayload>([
+    [orphanChild.id, orphanChild],
+    [archivedParent.id, archivedParent],
+    [childOfArchived.id, childOfArchived],
+  ]);
+
+  expect(resolveWorkspaceRootAgent(orphanChild, activeAgentsById)?.id).toBe("child-orphan");
+  expect(resolveWorkspaceRootAgent(childOfArchived, activeAgentsById)?.id).toBe(
+    "child-of-archived",
+  );
 });

@@ -74,3 +74,27 @@ it("retains unavailable families without inventing modes and skips absent enviro
   ]);
   expect([...sources]).toEqual([["claude", { serverId: "host", provider: "claude" }]]);
 });
+
+it("keeps pay-per-use gateway accounts separate from the shared claude provider family", () => {
+  const gateway: ProviderSnapshotEntry = {
+    provider: "gateway-account-redwood",
+    enabled: true,
+    status: "ready",
+    modes: [{ id: "default", label: "Always Ask" }],
+  };
+  const sources = selectProfileCatalogSources([
+    {
+      serverId: "host",
+      entries: [disabled, gateway, connected],
+      providers: {
+        "gateway-account-redwood": { extends: "claude" },
+        "claude-account": { extends: "claude" },
+      },
+    },
+  ]);
+  expect(sources.get("claude")).toEqual({ serverId: "host", provider: "claude-account" });
+  expect(sources.get("gateway-account-redwood")).toEqual({
+    serverId: "host",
+    provider: "gateway-account-redwood",
+  });
+});

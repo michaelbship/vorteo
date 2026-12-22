@@ -22,7 +22,7 @@ test("outside an installation the daemon catalog lists the default CLI and added
     ],
   });
   expect(connections.map((entry) => describeExistingConnection(entry, "host"))).toEqual([
-    "host CLI sign-in (pro)",
+    "Codex on host (pro)",
     "Codex 2",
   ]);
 });
@@ -54,7 +54,7 @@ test("generic providers resolve existing catalog and installation connections", 
     ],
   });
   expect(connections.map((entry) => describeExistingConnection(entry, "host"))).toEqual([
-    "host CLI, sign-in not confirmed",
+    "Antigravity on host (sign-in not confirmed)",
     "Work",
   ]);
 });

@@ -17,7 +17,7 @@ import { STATUS_MARK_GLYPH_INSET, StatusMark } from "@/components/status-mark";
 import { STATUS_RING_HALO_INSET } from "@/components/status-ring/geometry";
 import { isWeb } from "@/constants/platform";
 import { hoverGroup, hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
-import { agentStateMark, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { agentStateMark, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
 
 /**
@@ -44,7 +44,7 @@ export function ComposerTrackBar({ children }: { children: ReactNode }): ReactEl
 
 export interface ComposerTrackPillSegment {
   /** Leading mark — a dot, or the running ring. `null` draws the text on its own. */
-  bucket: SidebarStateBucket | null;
+  bucket: SidebarStatusKeyState | null;
   /** Short enough to stay on one line alongside its siblings: "1 failed", "2/7 tasks", "3". */
   text: string;
 }
@@ -409,7 +409,7 @@ function TrackRowContent({
 export function ComposerTrackMark({
   bucket,
 }: {
-  bucket: SidebarStateBucket | null;
+  bucket: SidebarStatusKeyState | null;
 }): ReactElement | null {
   if (!bucket) {
     return null;

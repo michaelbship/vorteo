@@ -112,13 +112,13 @@ function PermissionWarningAction({
   );
   let runningHint = "";
   if (awaitingPermission) runningHint = " Answer the open permission request first.";
-  else if (running) runningHint = " Stop this chat before recreating it.";
+  else if (running) runningHint = " Stop this thread before recreating it.";
   const blocked = running || awaitingPermission;
   const description = useMemo(
     () => (
       <>
         <SidebarCalloutDescriptionText>
-          {`This chat uses ${current}. The saved profile uses ${expected}. Recreate the chat to use the updated permissions.${runningHint}`}
+          {`This thread uses ${current}. The saved profile uses ${expected}. Recreate the thread to use the updated permissions.${runningHint}`}
         </SidebarCalloutDescriptionText>
         <Button
           variant="outline"
@@ -127,7 +127,7 @@ function PermissionWarningAction({
           disabled={blocked || !picker || Boolean(picker.isApplying)}
           testID="profile-permission-recreate"
         >
-          {picker?.isApplying ? "Preparing..." : "Recreate chat"}
+          {picker?.isApplying ? "Preparing..." : "Recreate thread"}
         </Button>
       </>
     ),

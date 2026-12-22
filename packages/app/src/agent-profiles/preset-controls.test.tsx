@@ -137,7 +137,7 @@ afterEach(() => {
 });
 
 describe("PresetControls trigger", () => {
-  it("renders the quota donut with the provider icon inside instead of percent text and omits the Host/Dev icon", () => {
+  it("renders the split-ring capsule with percent inside the ring and provider icon beside it, omitting Host/Dev icon", () => {
     act(() => {
       root.render(
         <PresetControls
@@ -154,11 +154,15 @@ describe("PresetControls trigger", () => {
     const trigger = container.querySelector('[data-testid="agent-preset-selector"]');
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent).toContain("Antigravity N");
-    expect(trigger?.textContent).not.toContain("52%");
 
-    const ring = trigger?.querySelector('[data-testid="preset-remaining-ring"]');
+    const capsule = trigger?.querySelector('[data-testid="composer-usage-capsule"]');
+    expect(capsule).not.toBeNull();
+    const ring = capsule?.querySelector('[data-testid="preset-remaining-ring"]');
     expect(ring).not.toBeNull();
-    const icon = ring?.querySelector('[data-testid="preset-provider-icon"]');
+    expect(ring?.textContent).toBe("52%");
+    // Provider icon sits beside the split ring inside the capsule, never inside the ring itself.
+    expect(ring?.querySelector('[data-testid="preset-provider-icon"]')).toBeNull();
+    const icon = capsule?.querySelector('[data-testid="preset-provider-icon"]');
     expect(icon?.getAttribute("data-provider")).toBe("antigravity");
     expect(trigger?.querySelector('[data-testid="execution-environment-icon"]')).toBeNull();
   });

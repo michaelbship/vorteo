@@ -2091,6 +2091,28 @@ describe("plugin provider launch and status", () => {
     }
   });
 
+  test("a plugin sign-in requirement rejects availability but keeps its diagnostic readable", async () => {
+    const { registration } = createProviderHarness();
+    const diagnostic = "Sign in to continue";
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([
+      {
+        ...registration,
+        status: async () => ({ available: false, reason: "sign_in_required", diagnostic }),
+      },
+    ]);
+    try {
+      const client = registry.clients()[registration.id]!;
+      await expect(client.isAvailable()).rejects.toMatchObject({
+        code: "SIGN_IN_REQUIRED",
+        message: diagnostic,
+      });
+      await expect(client.getDiagnostic!()).resolves.toEqual({ diagnostic });
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("a missing executable is unavailable with a diagnostic without connecting", async () => {
     const harness = createProviderHarness();
     const registration: ProviderRegistration = {

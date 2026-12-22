@@ -346,7 +346,7 @@ export function WorkspaceSetupDialog() {
             createdAgent = value;
           },
         });
-        if (!createdAgent) throw new Error("The daemon did not create the requested agent");
+        if (!createdAgent) throw new Error("The daemon did not create the requested thread");
         const agent = createdAgent;
 
         if (!getIsStillActive()) {

@@ -31,6 +31,7 @@ fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv, settings
     const client = new ClaudeAgentClient({
       logger: pino({ level: "silent" }),
       resolveBinary: async () => binaryPath,
+      binaryAcceptsPromptSnapshotArg: async () => true,
     });
     const session = await client.createSession({
       provider: "claude",
@@ -49,6 +50,10 @@ fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({ argv, settings
     );
     expect(captured.argv).toContain("--settings");
     expect(JSON.parse(captured.settings)).toEqual({ ...userSettings, fastMode: false });
+    // The argument that makes Claude Code run a thread on this launch's instructions.
+    expect(
+      captured.argv.slice(captured.argv.indexOf("--system-prompt-snapshot")).slice(0, 2),
+    ).toEqual(["--system-prompt-snapshot", "off"]);
   } finally {
     await fs.rm(cwd, { recursive: true, force: true });
   }

@@ -17,6 +17,7 @@ import { ActionFooter } from "@/components/ui/action-footer";
 import { NavigationContext } from "expo-router/react-navigation";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
+import { DeleteProfileButton } from "./delete-profile-button";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { useToast } from "@/contexts/toast-context";
@@ -156,32 +157,20 @@ export function AgentProfilePage({
       model.setSubmitting(false);
     }
   }, [state.submitValue, model, onSave, onBack, toast]);
-  const remove = useCallback(() => {
+  const remove = useCallback(async () => {
     if (!onDelete) return;
-    const perform = async () => {
-      model.setSubmitting(true);
-      try {
-        await onDelete();
-        allowLeave.current = true;
-        onBack();
-      } catch (error) {
-        setActionError(error instanceof Error ? error.message : "Could not delete profile");
-      } finally {
-        model.setSubmitting(false);
-      }
-    };
     setActionError(null);
-    const confirmAndPerform = async () => {
-      const confirmed = await confirmDialog({
-        title: `Delete ${profile.name || "this profile"}?`,
-        message: "Chats that already use it keep running. New chats can no longer choose it.",
-        confirmLabel: "Delete profile",
-        destructive: true,
-      });
-      if (confirmed) await perform();
-    };
-    void confirmAndPerform();
-  }, [onDelete, onBack, profile.name, model]);
+    model.setSubmitting(true);
+    try {
+      await onDelete();
+      allowLeave.current = true;
+      onBack();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not delete profile");
+    } finally {
+      model.setSubmitting(false);
+    }
+  }, [onDelete, onBack, model]);
   const header = useMemo(() => ({ title: profile.name || "New profile" }), [profile.name]);
   const actions = useMemo(
     () => (
@@ -208,9 +197,7 @@ export function AgentProfilePage({
   );
   const deleteControl =
     onDelete && sharedScope?.kind !== "defaults" ? (
-      <Button variant="destructive" onPress={remove} disabled={ownerLocked || state.isSubmitting}>
-        Delete profile
-      </Button>
+      <DeleteProfileButton name={profile.name} onDelete={remove} disabled={state.isSubmitting} />
     ) : null;
   // Save and delete failures stay on the page beside the actions, not in a toast that vanishes.
   // The region is mounted while empty so its first message is announced.

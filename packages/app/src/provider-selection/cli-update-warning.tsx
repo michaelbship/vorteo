@@ -30,7 +30,10 @@ export function CliUpdateWarning({ update, environment, embedded }: CliUpdateWar
   }, [prepareTask, update, environment]);
   const details = useMemo(() => (update ? <CliUpdateDetails update={update} /> : null), [update]);
   if (!update) return null;
-  const title = `${update.cli} update needed`;
+  const title =
+    update.affectedModels.length > 0
+      ? `${update.cli} update needed`
+      : `${update.cli} update available`;
   const action = (
     <Button variant="outline" size="md" onPress={upgrade} testID="provider-cli-upgrade">
       {`Upgrade ${update.cli}`}
@@ -56,16 +59,27 @@ export function CliUpdateWarning({ update, environment, embedded }: CliUpdateWar
 }
 
 function CliUpdateDetails({ update }: { update: ProviderCliUpdate }) {
+  const hasModels = update.affectedModels.length > 0;
   return (
     <View style={styles.content}>
-      <Text style={styles.text}>
-        This environment has {update.cli} {update.installedVersion}. These models need a newer CLI:
-      </Text>
-      {update.affectedModels.map((model) => (
-        <Text key={model.id} style={styles.text}>
-          {model.label}: {model.minimumVersion} or later
+      {update.latestVersion ? (
+        <Text style={styles.text}>
+          This environment has {update.cli} {update.installedVersion}. Version{" "}
+          {update.latestVersion} is available — updating can unlock newer models and fixes.
         </Text>
-      ))}
+      ) : (
+        <Text style={styles.text}>
+          This environment has {update.cli} {update.installedVersion}.
+          {hasModels ? " These models need a newer CLI:" : ""}
+        </Text>
+      )}
+      {hasModels
+        ? update.affectedModels.map((model) => (
+            <Text key={model.id} style={styles.text}>
+              {model.label}: {model.minimumVersion} or later
+            </Text>
+          ))
+        : null}
       <Text selectable style={styles.text}>
         {update.instructions}
       </Text>

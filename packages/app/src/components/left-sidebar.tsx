@@ -164,8 +164,14 @@ import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
 import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
-import { useCreateSidebarFolderAction } from "@/sidebar-folders/actions";
-import { ROOT_FOLDER_SCOPE } from "@/sidebar-folders/tree";
+import {
+  FolderRailSwitch,
+  FolderSidebarDialogs,
+  FolderSidebarSwitch,
+  useSidebarNewFolderAction,
+} from "@/folders-view/list/folder-sidebar-mount";
+import type { SidebarStructure } from "@/folders-view/model/structure";
+import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
 import { focusSidebarProject } from "@/sidebar-focus/context";
 
 type SidebarTheme = Theme;
@@ -188,6 +194,7 @@ interface SidebarSharedProps {
   isRevalidating: boolean;
   isManualRefresh: boolean;
   groupMode: SidebarGroupMode;
+  sidebarStructure: SidebarStructure;
   collapsedProjectKeys: ReadonlySet<string>;
   shortcutIndexByWorkspaceKey: Map<string, number>;
   toggleProjectCollapsed: (projectViewKey: string) => void;
@@ -254,6 +261,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
     shortcutModel,
   } = useSidebarModel();
   const { shortcutIndexByWorkspaceKey } = shortcutModel;
+  const sidebarStructure = useSidebarStructure();
 
   const [isManualRefresh, setIsManualRefresh] = useState(false);
 
@@ -334,6 +342,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
     isRevalidating,
     isManualRefresh,
     groupMode,
+    sidebarStructure,
     collapsedProjectKeys,
     shortcutIndexByWorkspaceKey,
     toggleProjectCollapsed,
@@ -359,6 +368,10 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
           />
         </RetainedPanelActivity>
         {importSessionSheet}
+        <FolderSidebarDialogs
+          structure={sidebarStructure}
+          workspaceEntries={workspaceEntriesByKey}
+        />
       </>
     );
   }
@@ -378,6 +391,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
         />
       </RetainedPanelActivity>
       {importSessionSheet}
+      <FolderSidebarDialogs structure={sidebarStructure} workspaceEntries={workspaceEntriesByKey} />
     </>
   );
 });
@@ -851,7 +865,7 @@ function SidebarToolbar({
   const handleNewWorkspace = useOpenNewWorkspace(onBeforeNavigate);
   // Beside the traffic lights the toolbar loses their width, so fewer optional buttons fit.
   const besideWindow = useContext(SidebarToolbarBesideWindow);
-  const handleNewFolder = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
+  const handleNewFolder = useSidebarNewFolderAction();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   // Search opens above the compact sidebar and leaves it in place, so canceling returns to it
   // (upstream #7693). Choosing a result reveals its destination when navigation commits.
@@ -1212,6 +1226,7 @@ function MobileSidebar({
   isRevalidating,
   isManualRefresh,
   groupMode,
+  sidebarStructure,
   collapsedProjectKeys,
   shortcutIndexByWorkspaceKey,
   toggleProjectCollapsed,
@@ -1337,28 +1352,37 @@ function MobileSidebar({
                 <SidebarAgentListSkeleton />
               </>
             ) : (
-              <SidebarWorkspaceList
-                collapsedProjectKeys={collapsedProjectKeys}
-                onToggleProjectCollapsed={toggleProjectCollapsed}
-                shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+              <FolderSidebarSwitch
+                structure={sidebarStructure}
                 groupMode={groupMode}
-                workspaceGroups={workspaceGroups}
-                projectIconTargets={projectIconTargets}
-                pinnedGroups={pinnedGroups}
+                workspaceEntries={workspaceEntriesByKey}
                 projects={projects}
-                hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-                hasActiveProjectFilter={hasActiveProjectFilter}
-                workspaceEntriesByKey={workspaceEntriesByKey}
-                isRefreshing={isManualRefresh && isRevalidating}
-                onRefresh={handleRefresh}
-                onWorkspacePress={handleWorkspacePress}
-                onAddProject={handleOpenProject}
-                onImportSession={handleImportSession}
-                parentGestureRef={closeGestureRef}
-                dragGestureHostActive={active}
                 listTopComponent={navigation}
-                listHeaderComponent={undefined}
-              />
+                onBeforeNavigate={closeSidebar}
+              >
+                <SidebarWorkspaceList
+                  collapsedProjectKeys={collapsedProjectKeys}
+                  onToggleProjectCollapsed={toggleProjectCollapsed}
+                  shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+                  groupMode={groupMode}
+                  workspaceGroups={workspaceGroups}
+                  projectIconTargets={projectIconTargets}
+                  pinnedGroups={pinnedGroups}
+                  projects={projects}
+                  hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+                  hasActiveProjectFilter={hasActiveProjectFilter}
+                  workspaceEntriesByKey={workspaceEntriesByKey}
+                  isRefreshing={isManualRefresh && isRevalidating}
+                  onRefresh={handleRefresh}
+                  onWorkspacePress={handleWorkspacePress}
+                  onAddProject={handleOpenProject}
+                  onImportSession={handleImportSession}
+                  parentGestureRef={closeGestureRef}
+                  dragGestureHostActive={active}
+                  listTopComponent={navigation}
+                  listHeaderComponent={undefined}
+                />
+              </FolderSidebarSwitch>
             )}
           </View>
 
@@ -1479,6 +1503,7 @@ function DesktopSidebar({
   isRevalidating,
   isManualRefresh,
   groupMode,
+  sidebarStructure,
   collapsedProjectKeys,
   shortcutIndexByWorkspaceKey,
   toggleProjectCollapsed,
@@ -1756,25 +1781,33 @@ function DesktopSidebar({
         <SidebarAgentListSkeleton />
       </>
     ) : (
-      <SidebarWorkspaceList
-        collapsedProjectKeys={collapsedProjectKeys}
-        onToggleProjectCollapsed={toggleProjectCollapsed}
-        shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+      <FolderSidebarSwitch
+        structure={sidebarStructure}
         groupMode={groupMode}
-        workspaceGroups={workspaceGroups}
-        projectIconTargets={projectIconTargets}
-        pinnedGroups={pinnedGroups}
+        workspaceEntries={workspaceEntriesByKey}
         projects={projects}
-        hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-        hasActiveProjectFilter={hasActiveProjectFilter}
-        workspaceEntriesByKey={workspaceEntriesByKey}
-        isRefreshing={isManualRefresh && isRevalidating}
-        onRefresh={handleRefresh}
-        onAddProject={handleOpenProject}
-        onImportSession={handleImportSession}
         listTopComponent={navigation}
-        listHeaderComponent={undefined}
-      />
+      >
+        <SidebarWorkspaceList
+          collapsedProjectKeys={collapsedProjectKeys}
+          onToggleProjectCollapsed={toggleProjectCollapsed}
+          shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+          groupMode={groupMode}
+          workspaceGroups={workspaceGroups}
+          projectIconTargets={projectIconTargets}
+          pinnedGroups={pinnedGroups}
+          projects={projects}
+          hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+          hasActiveProjectFilter={hasActiveProjectFilter}
+          workspaceEntriesByKey={workspaceEntriesByKey}
+          isRefreshing={isManualRefresh && isRevalidating}
+          onRefresh={handleRefresh}
+          onAddProject={handleOpenProject}
+          onImportSession={handleImportSession}
+          listTopComponent={navigation}
+          listHeaderComponent={undefined}
+        />
+      </FolderSidebarSwitch>
     );
   return (
     <SidebarPresentation
@@ -1807,14 +1840,23 @@ function DesktopSidebar({
                     <TitlebarDragRegion />
                   </View>
                 ) : null}
-                <CompactProjectRail
+                <FolderRailSwitch
+                  structure={sidebarStructure}
+                  groupMode={groupMode}
                   header={toolbar}
                   footer={railFooter}
                   workspaceEntries={workspaceEntriesByKey}
-                  projects={projects}
-                  onSelectProject={selectRailProject}
-                  onFocused={expandSidebar}
-                />
+                  onExpand={expandSidebar}
+                >
+                  <CompactProjectRail
+                    header={toolbar}
+                    footer={railFooter}
+                    workspaceEntries={workspaceEntriesByKey}
+                    projects={projects}
+                    onSelectProject={selectRailProject}
+                    onFocused={expandSidebar}
+                  />
+                </FolderRailSwitch>
               </>
             ) : (
               <DesktopSidebarSections twoPanel={twoPanel}>

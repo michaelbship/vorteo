@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { summarizeAccountUsage } from "../../server/agent/account-pool/account-usage.js";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import type { ProviderUsage } from "../../server/messages.js";
 import { pickWorkerAccount } from "../../server/agent/account-pool/worker-account.js";
 import type { ProviderUsageFetcher } from "./provider.js";
@@ -3010,6 +3012,69 @@ describe("AntigravityQuotaProvider", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("refreshes slow Google readings every five minutes without gaps in the quota report", async () => {
+    const settings = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: true } });
+    const start = Date.parse("2026-11-27T21:00:00Z");
+    let now = start;
+    const runCommand = vi.fn(async () => {
+      now += 8_000;
+      return { code: 0, stdout: sampleOutput, stderr: "" };
+    });
+    const logger = createLogger();
+    const fetcher = new AntigravityQuotaProvider({
+      logger,
+      cache: createAntigravityUsageCache(),
+      now: () => now,
+      resolveExecutable: async () => "/fake/agy",
+      runCommand,
+    });
+    const service = new ProviderUsageService({
+      logger,
+      fetchers: [fetcher],
+      now: () => now,
+      historyFile: null,
+    });
+    let unknown = 0;
+    for (let minute = 0; minute < 60; minute++) {
+      now = start + minute * 60_000;
+      await service.sampleUsage();
+      now = start + minute * 60_000 + 30_000;
+      const usage = summarizeAccountUsage({
+        accountIds: ["antigravity"],
+        settings,
+        nowMs: now,
+        snapshot: service.peekCachedUsage(),
+      });
+      if (usage.pools.find((pool) => pool.modelGroup === "gemini")?.status !== "ok") unknown++;
+    }
+    expect([runCommand.mock.calls.length, unknown]).toEqual([12, 0]);
+  });
+
+  it("keeps the Google poll floor when a command rejects without a cached result", async () => {
+    let now = Date.parse("2026-11-27T21:00:00Z");
+    const logger = createLogger();
+    const runCommand = vi.fn(async () => {
+      throw new Error("timeout");
+    });
+    const fetcher = new AntigravityQuotaProvider({
+      logger,
+      cache: createAntigravityUsageCache(),
+      now: () => now,
+      resolveExecutable: async () => "/fake/agy",
+      runCommand,
+    });
+    const service = new ProviderUsageService({
+      logger,
+      fetchers: [fetcher],
+      now: () => now,
+      historyFile: null,
+    });
+    await service.sampleUsage();
+    now += 30_000;
+    await service.listUsage({ forceRefresh: true });
+    expect(runCommand).toHaveBeenCalledTimes(1);
   });
 
   it("enforces the 5-minute floor across quota-reserve forceRefresh calls and unrelated invalidations", async () => {

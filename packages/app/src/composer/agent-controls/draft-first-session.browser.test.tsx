@@ -12,6 +12,15 @@ const picker = vi.hoisted(() => ({
   accountOrderStatus: vi.fn(),
   setProvider: (_provider: string) => {},
   setProfile: (_id: string) => {},
+  lastUsedProfile: undefined as string | undefined,
+  libraryLoading: false,
+  library: undefined as
+    | {
+        defaultProfileId: string;
+        order: readonly string[];
+        aliases: Readonly<Record<string, string>>;
+      }
+    | undefined,
 }));
 
 const PROFILES = vi.hoisted(() => [
@@ -68,11 +77,10 @@ vi.mock("@/hooks/use-settings", async (importOriginal) => ({
     isLoading: false,
   }),
 }));
-// The shared profile list (one default, its order) is read through a query this test has no
-// client for; unread, as while owner access is locked.
+// The fixture can hold the shared profile list while the draft starts.
 vi.mock("@/execution-installation/library-start", () => ({
-  useLibraryStart: () => undefined,
-  useLibraryStartState: () => ({ library: undefined, isLoading: false }),
+  useLibraryStart: () => picker.library,
+  useLibraryStartState: () => ({ library: picker.library, isLoading: picker.libraryLoading }),
 }));
 vi.mock("@/provider-usage/use-account-order", () => ({
   useAccountOrderStatus: (serverId: string | null, options?: { poll?: boolean }) => {
@@ -83,7 +91,13 @@ vi.mock("@/provider-usage/use-account-order", () => ({
 vi.mock("@/create-agent-preferences/last-used-profile", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/create-agent-preferences/last-used-profile")>();
-  return { ...actual, useLastUsedProfile: () => ({ lastUsed: { version: 1 }, isLoading: false }) };
+  return {
+    ...actual,
+    useLastUsedProfile: () => ({
+      lastUsed: { version: 1, overall: picker.lastUsedProfile },
+      isLoading: false,
+    }),
+  };
 });
 vi.mock("@/hooks/use-form-preferences", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/hooks/use-form-preferences")>();
@@ -168,6 +182,9 @@ beforeEach(() => {
   picker.applyProfile.mockClear();
   picker.applyAccountDefaults.mockClear();
   picker.accountOrderStatus.mockClear();
+  picker.lastUsedProfile = undefined;
+  picker.library = undefined;
+  picker.libraryLoading = false;
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -188,4 +205,24 @@ it("opens the first thread on the first account's defaults, not on a profile", a
   expect(picker.accountOrderStatus).toHaveBeenCalledWith("srv-1", { poll: false });
   expect(picker.accountOrderStatus.mock.calls.at(-1)).toEqual([null, { poll: false }]);
   await page.screenshot({ path: ".vitest-screenshots/draft-first-session.png" });
+});
+
+it("starts on a remembered profile whose earlier ID is only in the shared library aliases", async () => {
+  const plannerId = "shared-profile/claude/planner";
+  picker.lastUsedProfile = "old-planner";
+  picker.libraryLoading = true;
+  await act(async () => root.render(<Draft />));
+  expect(picker.applyAccountDefaults).not.toHaveBeenCalled();
+  expect(picker.applyProfile).not.toHaveBeenCalled();
+
+  picker.libraryLoading = false;
+  picker.library = {
+    defaultProfileId: "shared-profile/claude/deep-work",
+    order: PROFILES.map((profile) => profile.id),
+    aliases: { "old-planner": plannerId },
+  };
+  await act(async () => root.render(<Draft />));
+
+  expect(picker.applyProfile).toHaveBeenCalledWith(plannerId, {});
+  expect(picker.applyAccountDefaults).not.toHaveBeenCalled();
 });

@@ -2,6 +2,7 @@ import { isSharedWorkflowProfile } from "./workflow-profile-id.js";
 import { z } from "zod";
 import { AgentProfileSchema, type AgentProfile } from "./agent-profile.js";
 import { localInstallationProvider } from "./installation-settings.js";
+import type { MutableDaemonConfig } from "./messages.js";
 
 /** Shared launch choices are keyed by configured provider ancestry, never account labels. */
 export const ProviderDefaultsSchema = AgentProfileSchema.omit({
@@ -100,6 +101,52 @@ export function canonicalProfileId(
   return sharedProfileId(type, id);
 }
 
+type DaemonProfileSources = Pick<
+  MutableDaemonConfig,
+  "agentProfiles" | "providers" | "sharedProviderPreferences"
+>;
+
+export function canonicalizeProfileId(profileId: string, config: DaemonProfileSources): string {
+  const providers = config.providers ?? {};
+  if (config.sharedProviderPreferences) {
+    return canonicalProfileId(profileId, config.sharedProviderPreferences, providers);
+  }
+  const parts = profileId.split("/");
+  if (parts.length === 3 && isSharedWorkflowProfile(profileId)) {
+    const providerType = resolveProviderType(decodeURIComponent(parts[1]), providers);
+    return sharedProfileId(providerType, decodeURIComponent(parts[2]));
+  }
+  return profileId;
+}
+
+/** Includes both direct and canonical matches so a restricted alias cannot pass as plain. */
+export function findMatchingProfilesInConfig(
+  profileId: string,
+  config: DaemonProfileSources | undefined,
+): AgentProfile[] {
+  if (!config) return [];
+  const providers = config.providers ?? {};
+  const preferences = config.sharedProviderPreferences;
+  const targetCanonical = canonicalizeProfileId(profileId, config);
+  const legacy = preferences ? materializeLegacyProfiles(preferences, providers) : [];
+  const legacyIds = new Set(legacy.map((entry) => entry.id));
+  const local = preferences?.installation
+    ? []
+    : (config.agentProfiles ?? []).filter((entry) => !legacyIds.has(entry.id));
+  const shared = preferences ? sharedProfileDefinitions(preferences, providers) : [];
+  const ordered = isSharedWorkflowProfile(profileId)
+    ? [...shared, ...legacy, ...local]
+    : [...legacy, ...local, ...shared];
+
+  const exact = ordered.filter((entry) => entry.id === profileId);
+  const canonical = ordered.filter(
+    (entry) =>
+      entry.id !== profileId &&
+      (entry.id === targetCanonical || canonicalizeProfileId(entry.id, config) === targetCanonical),
+  );
+  return [...exact, ...canonical];
+}
+
 /** One definition per workflow. Accounts are chosen when launching, never encoded in this library. */
 export function sharedProfileDefinitions(
   preferences: SharedProviderPreferences,
@@ -163,7 +210,10 @@ export function resolveSharedWorkflow(input: {
   );
   workerReference = explicitWorkerReference({
     reference: workerReference,
-    account: workflow.workerAccount ?? group.defaults.workerAccount,
+    // COMPAT(workerAccountIgnored): added 2026-12-19. A profile names no account for its
+    // helpers: a helper gets its account the way every thread does, from the owner's account
+    // order. Saved `workerAccount` values stay readable for older builds and are ignored here.
+    account: undefined,
     preferences,
     providers,
   });

@@ -58,7 +58,11 @@ const i18n = createAppI18n(downloadedTranslations);
 // the rest of the app loads, so the first render usually finds it ready.
 if (typeof navigator !== "undefined") {
   const initial = resolveSupportedLocale(readSavedLanguage(), navigator.languages ?? []);
-  if (initial !== "en") void i18n.loadLanguages(initial);
+  if (initial !== "en") {
+    void i18n.loadLanguages(initial).catch((error) => {
+      console.warn("[i18n] Failed to preload initial language", error);
+    });
+  }
 }
 
 export { i18n };

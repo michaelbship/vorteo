@@ -136,8 +136,7 @@ export function selectEncoding(
   let selected: WebEncoding | null = null;
   let bestWeight = 0;
   for (const encoding of available) {
-    const identityDefault = weights.get("*") === 0 ? 0 : 1;
-    const fallback = encoding === "identity" ? identityDefault : (weights.get("*") ?? 0);
+    const fallback = encoding === "identity" ? (weights.get("*") ?? 1) : (weights.get("*") ?? 0);
     const weight = weights.get(encoding) ?? fallback;
     if (weight > bestWeight) {
       selected = encoding;
@@ -168,8 +167,7 @@ export function isEncodingAcceptable(
   }
   const weights = acceptedEncodings(trimmed);
   for (const coding of codings) {
-    const identityDefault = weights.get("*") === 0 ? 0 : 1;
-    const fallback = coding === "identity" ? identityDefault : (weights.get("*") ?? 0);
+    const fallback = coding === "identity" ? (weights.get("*") ?? 1) : (weights.get("*") ?? 0);
     const weight = weights.get(coding) ?? fallback;
     if (weight <= 0) return false;
   }
@@ -355,10 +353,10 @@ function serveWebUiFile(options: ServeWebUiFileOptions): void {
   }
 
   const { resolvedFile, isIndexHtml } = target;
-  res.setHeader("Content-Type", getContentType(resolvedFile));
   res.vary("Accept-Encoding");
-  setResponseCacheHeaders(res, isIndexHtml, resolvedFile);
   if (isIndexHtml) {
+    res.setHeader("Content-Type", getContentType(resolvedFile));
+    setResponseCacheHeaders(res, true, resolvedFile);
     void sendIndexHtml(res, resolvedFile, req, label, options.installation);
     return;
   }
@@ -367,9 +365,12 @@ function serveWebUiFile(options: ServeWebUiFileOptions): void {
     req.headers["accept-encoding"],
   );
   if (!acceptable) {
+    res.setHeader("Cache-Control", "no-store");
     res.status(406).end();
     return;
   }
+  res.setHeader("Content-Type", getContentType(resolvedFile));
+  setResponseCacheHeaders(res, false, resolvedFile);
   if (contentEncoding) {
     res.setHeader("Content-Encoding", contentEncoding);
   }

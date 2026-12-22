@@ -74,6 +74,8 @@ export async function startPackagedWebDaemon(input: {
       JSON.stringify({
         daemon: {
           listen: `127.0.0.1:${port}`,
+          // Specs address today's sidebar; the folder sidebar stays off.
+          threadFolders: false,
           relay: {
             enabled: true,
             endpoint: input.relayEndpoint,

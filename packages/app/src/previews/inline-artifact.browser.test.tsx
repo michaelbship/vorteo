@@ -46,7 +46,12 @@ vi.mock("./open-browser", () => ({
   },
 }));
 vi.mock("@/runtime/host-runtime", () => {
-  const client = { previewsAction: mocks.ticket, listPreviews: mocks.list, on: () => () => {} };
+  const client = {
+    previewsAction: mocks.ticket,
+    listPreviews: mocks.list,
+    observePreviewChanges: () => null,
+    on: () => () => {},
+  };
   return {
     useHosts: () => [],
     useHostRuntimeClient: () => client,

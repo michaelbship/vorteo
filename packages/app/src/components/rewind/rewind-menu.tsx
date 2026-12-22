@@ -1,4 +1,7 @@
-import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
+import type { RewindChoice } from "./rewind-mode";
+import { RewindConfirmation } from "./confirmation";
+import { RewindTimeline } from "./timeline";
+import { memo, useContext, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { FileText, Layers, MessageSquare, Undo2 } from "lucide-react-native";
@@ -20,6 +23,7 @@ export type { RewindMode };
 
 interface RewindMenuProps {
   capabilities: AgentCapabilityFlags;
+  messageId?: string;
   rewoundText: string;
   onRewind: (input: { mode: RewindMode; rewoundText: string }) => Promise<void> | void;
   isPending?: boolean;
@@ -39,6 +43,7 @@ function getIcon(mode: RewindMode, color: string): ReactElement {
 
 export const RewindMenu = memo(function RewindMenu({
   capabilities,
+  messageId,
   rewoundText,
   onRewind,
   isPending: isPendingProp = false,
@@ -55,9 +60,12 @@ export const RewindMenu = memo(function RewindMenu({
     [t],
   );
   const items = useRewindCapabilities(capabilities, rewindLabels);
+  const triggerRef = useRef<View>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [pendingMode, setPendingMode] = useState<RewindMode | null>(null);
-  const isLocked = isPendingProp || pendingMode !== null;
+  const timeline = useContext(RewindTimeline);
+  const [choice, setChoice] = useState<RewindChoice | null>(null);
+  const isLocked = isPendingProp || pendingMode !== null || Boolean(timeline?.busy);
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -67,8 +75,8 @@ export const RewindMenu = memo(function RewindMenu({
     [pendingMode],
   );
 
-  const handleSelect = useCallback(
-    (mode: RewindMode) => async () => {
+  const run = useCallback(
+    async (mode: RewindMode) => {
       if (isLocked) return;
       setPendingMode(mode);
       try {
@@ -82,6 +90,28 @@ export const RewindMenu = memo(function RewindMenu({
     },
     [isLocked, onRewind, rewoundText],
   );
+
+  const select = useCallback(
+    (mode: RewindMode) => () => {
+      if (isLocked) return;
+      // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+      if (timeline) {
+        setIsOpen(false);
+        const confirmation = timeline.confirmation(mode, messageId);
+        if (confirmation) {
+          setChoice(confirmation);
+          return;
+        }
+      }
+      void run(mode);
+    },
+    [isLocked, timeline, messageId, run],
+  );
+  const cancel = useCallback(() => setChoice(null), []);
+  const confirm = useCallback(() => {
+    setChoice(null);
+    if (choice) void run(choice.mode);
+  }, [choice, run]);
 
   // On web the icon strokes with the trigger's CSS color, which brightens on browser :hover.
   const restIconColor = isWeb ? "currentColor" : theme.colors.foregroundMuted;
@@ -104,45 +134,56 @@ export const RewindMenu = memo(function RewindMenu({
   }
 
   return (
-    <DropdownMenu open={isOpen} onOpenChange={handleOpenChange}>
-      <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <View style={styles.triggerSlot} collapsable={false}>
-            <DropdownMenuTrigger
-              accessibilityLabel={t("rewind.tooltip")}
-              accessibilityRole="button"
-              disabled={isLocked}
-              style={triggerStyle}
-              testID={`${testID}-trigger`}
-            >
-              {({ open }) => (
-                <Undo2 size={16} color={open ? theme.colors.foreground : restIconColor} />
-              )}
-            </DropdownMenuTrigger>
+    <>
+      <DropdownMenu open={isOpen} onOpenChange={handleOpenChange}>
+        <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <View style={styles.triggerSlot} collapsable={false}>
+              <DropdownMenuTrigger
+                ref={triggerRef}
+                accessibilityLabel={t("rewind.tooltip")}
+                accessibilityRole="button"
+                disabled={isLocked}
+                style={triggerStyle}
+                testID={`${testID}-trigger`}
+              >
+                {({ open }) => (
+                  <Undo2 size={16} color={open ? theme.colors.foreground : restIconColor} />
+                )}
+              </DropdownMenuTrigger>
+            </View>
+          </TooltipTrigger>
+          {tooltipContent}
+        </Tooltip>
+        <DropdownMenuContent align="end" minWidth={220} side="bottom" testID={`${testID}-content`}>
+          <View style={styles.warningHeader}>
+            <Text style={styles.warningText}>{t("rewind.warning")}</Text>
           </View>
-        </TooltipTrigger>
-        {tooltipContent}
-      </Tooltip>
-      <DropdownMenuContent align="end" minWidth={220} side="bottom" testID={`${testID}-content`}>
-        <View style={styles.warningHeader}>
-          <Text style={styles.warningText}>{t("rewind.warning")}</Text>
-        </View>
-        <DropdownMenuSeparator />
-        {items.map((item) => (
-          <DropdownMenuItem
-            key={item.mode}
-            closeOnSelect={false}
-            disabled={isLocked && pendingMode !== item.mode}
-            leading={getIcon(item.mode, theme.colors.foreground)}
-            onSelect={handleSelect(item.mode)}
-            status={pendingMode === item.mode ? "pending" : undefined}
-            testID={item.testID}
-          >
-            {item.label}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+          <DropdownMenuSeparator />
+          {items.map((item) => (
+            <DropdownMenuItem
+              key={item.mode}
+              closeOnSelect={false}
+              disabled={isLocked && pendingMode !== item.mode}
+              leading={getIcon(item.mode, theme.colors.foreground)}
+              onSelect={select(item.mode)}
+              status={pendingMode === item.mode ? "pending" : undefined}
+              testID={item.testID}
+            >
+              {item.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {choice && !timeline?.busy ? (
+        <RewindConfirmation
+          triggerRef={triggerRef}
+          choice={choice}
+          cancel={cancel}
+          confirm={confirm}
+        />
+      ) : null}
+    </>
   );
 });
 

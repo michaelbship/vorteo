@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open, readdir } from "node:fs/promises";
+import { open, readdir, type FileHandle } from "node:fs/promises";
 
 import type { ConversationSettingsReading } from "../agent-sdk-types.js";
 
@@ -30,7 +30,7 @@ export interface SessionRecord {
   [key: string]: unknown;
 }
 
-interface Tail {
+export interface Tail {
   lines: string[];
   whole: boolean;
 }
@@ -91,9 +91,21 @@ export async function folderNames(folder: string): Promise<string[]> {
   }
 }
 
+/** The last `bytes` of an open file of `size` bytes, as whole lines. */
+export async function tailLinesOf(handle: FileHandle, size: number, bytes: number): Promise<Tail> {
+  const start = Math.max(0, size - bytes);
+  const buffer = Buffer.alloc(size - start);
+  const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+  // Only the bytes actually read: a file cut short since the size was taken ends earlier.
+  const lines = buffer.subarray(0, bytesRead).toString("utf8").split("\n");
+  // A window that starts mid-file starts mid-line.
+  if (start > 0) lines.shift();
+  return { lines: lines.filter((line) => line.trim().length > 0), whole: start === 0 };
+}
+
 /** The last `bytes` of a regular file as whole lines, or null when it cannot be read. */
 async function tailLines(path: string, bytes: number): Promise<Tail | null> {
-  let handle: Awaited<ReturnType<typeof open>>;
+  let handle: FileHandle;
   try {
     // Non-blocking, so a FIFO at this path cannot hold the read; it is then refused as not a file.
     handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -104,17 +116,26 @@ async function tailLines(path: string, bytes: number): Promise<Tail | null> {
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) return null;
-    const start = Math.max(0, stat.size - bytes);
-    const buffer = Buffer.alloc(stat.size - start);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    // Only the bytes actually read: a file cut short since the size was taken ends earlier.
-    const lines = buffer.subarray(0, bytesRead).toString("utf8").split("\n");
-    // A window that starts mid-file starts mid-line.
-    if (start > 0) lines.shift();
-    return { lines: lines.filter((line) => line.trim().length > 0), whole: start === 0 };
+    return await tailLinesOf(handle, stat.size, bytes);
   } finally {
     await handle.close();
   }
+}
+
+/** The windows read from the end of a file, widening once when `found` says the first is not enough. */
+export async function widenTail<T>(
+  read: (bytes: number) => Promise<Tail | null>,
+  parse: (lines: readonly string[]) => T,
+  found: (result: T) => boolean,
+): Promise<T | null> {
+  let latest: T | null = null;
+  for (const bytes of TAIL_WINDOWS) {
+    const tail = await read(bytes);
+    if (!tail) return null;
+    latest = parse(tail.lines);
+    if (found(latest) || tail.whole) return latest;
+  }
+  return latest;
 }
 
 /** Reads from the end of the file, widening once when the first window names no model. */
@@ -122,12 +143,9 @@ export async function readSessionFileSettings(
   path: string,
   parse: (lines: readonly string[]) => ConversationSettingsReading | null,
 ): Promise<ConversationSettingsReading | null> {
-  let latest: ConversationSettingsReading | null = null;
-  for (const bytes of TAIL_WINDOWS) {
-    const tail = await tailLines(path, bytes);
-    if (!tail) return null;
-    latest = parse(tail.lines);
-    if (latest?.modelIds || tail.whole) return latest;
-  }
-  return latest;
+  return await widenTail(
+    (bytes) => tailLines(path, bytes),
+    parse,
+    (reading) => Boolean(reading?.modelIds),
+  );
 }

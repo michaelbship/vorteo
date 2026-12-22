@@ -70,6 +70,11 @@ interface LoginPanelProps {
   /** Starts a sign-in as soon as the panel can, for a control that already asked for one. */
   startOnOpen?: boolean;
   finishOnSuccess?: boolean;
+  /**
+   * Signs in the CLI's own default login on this Host, which the Host lists in
+   * `pluginDeviceLogin`. No account is created and nothing synchronizes separately.
+   */
+  hostDefault?: boolean;
 }
 
 export function ProviderLoginPanel(props: LoginPanelProps) {
@@ -83,7 +88,11 @@ export function ProviderLoginPanel(props: LoginPanelProps) {
         ) !== null
       }
     >
-      <UnlockedProviderLoginPanel {...props} />
+      {props.hostDefault ? (
+        <HostDefaultLoginPanel {...props} />
+      ) : (
+        <UnlockedProviderLoginPanel {...props} />
+      )}
     </OwnerSettingsGate>
   );
 }
@@ -96,6 +105,8 @@ function resolveLocalLoginGate(input: {
   claudeSupported: boolean;
   genericSupported: boolean;
   canManage: boolean;
+  /** Set when the host refuses this connection's sign-ins: it is not the owner's app. */
+  ownerAppRequired: string | null;
 }): string | null {
   if (input.shared) return null;
   const hostSupportsProvider =
@@ -103,6 +114,7 @@ function resolveLocalLoginGate(input: {
     (input.provider !== "claude" || input.claudeSupported) &&
     (!input.isGeneric || input.genericSupported);
   if (!hostSupportsProvider) return "Update this host to connect accounts here.";
+  if (input.ownerAppRequired) return input.ownerAppRequired;
   if (!input.canManage) return "Connecting an account needs permission to manage this host.";
   return null;
 }
@@ -133,7 +145,40 @@ function resolveInstallationGenericGate(input: {
   return null;
 }
 
+/** The host's refusal when this connection is not the owner's app, which may not sign in. */
+function useOwnerAppRequired(serverId: string | null): string | null {
+  const { t } = useTranslation();
+  // COMPAT(providerLoginOwnerApp): older hosts omit the flag and accept the request.
+  const refused = useSessionStore(
+    (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.providerLoginAllowed === false,
+  );
+  return refused ? t("providerUsage.ownerAppRequired") : null;
+}
+
+/** A CLI's own login on this Host: no account, installation coordinator or Dev delivery. */
+function HostDefaultLoginPanel(props: LoginPanelProps) {
+  const ownerAppRequired = useOwnerAppRequired(props.serverId);
+  const { serverId, provider = "codex", providerId } = props;
+  const features = useSessionStore((state) => state.sessions[serverId ?? ""]?.serverInfo?.features);
+  const permissions = useSessionStore(
+    (state) => state.sessions[serverId ?? ""]?.serverInfo?.permissions,
+  );
+  const gate = resolveLocalLoginGate({
+    provider,
+    isGeneric: false,
+    shared: false,
+    supported: features?.pluginDeviceLogin?.includes(providerId) === true,
+    claudeSupported: true,
+    genericSupported: true,
+    canManage: permissions?.includes("daemon.manage") !== false,
+    ownerAppRequired,
+  });
+  if (gate) return <Text style={styles.text}>{gate}</Text>;
+  return <AccountLoginContent {...props} />;
+}
+
 function UnlockedProviderLoginPanel(props: LoginPanelProps) {
+  const ownerAppRequired = useOwnerAppRequired(props.serverId);
   const { serverId, provider = "codex", providerId, accounts } = props;
   const isGeneric = provider !== "claude" && provider !== "codex";
   const features = useSessionStore((state) => state.sessions[serverId ?? ""]?.serverInfo?.features);
@@ -174,6 +219,7 @@ function UnlockedProviderLoginPanel(props: LoginPanelProps) {
     claudeSupported: features?.claudeAccountCreation === true,
     genericSupported: features?.genericAccountCreation === true,
     canManage: permissions?.includes("daemon.manage") !== false,
+    ownerAppRequired,
   });
   if (gateError) return <Text style={styles.text}>{gateError}</Text>;
   return <LoginPanelContent {...props} />;
@@ -213,6 +259,7 @@ interface LayoutProps {
   providerId: string;
   startOnOpen?: boolean;
   finishOnSuccess?: boolean;
+  hostDefault?: boolean;
 }
 
 function AccountLoginContent({
@@ -227,6 +274,7 @@ function AccountLoginContent({
   statusId,
   startOnOpen,
   finishOnSuccess,
+  hostDefault,
 }: LoginPanelProps) {
   const login = useProviderLogin(serverId, providerId, provider);
   const upgradeAvailable = useClaudeSignInUpgradeAvailable(serverId, providerId);
@@ -246,6 +294,7 @@ function AccountLoginContent({
     providerId,
     startOnOpen,
     finishOnSuccess,
+    hostDefault,
   };
   if (login.sharedClaude && (upgradeAvailable || upgradeEngaged))
     return <UpgradeableLogin {...layout} />;
@@ -299,6 +348,7 @@ function LoginLayout({
   providerId,
   startOnOpen,
   finishOnSuccess,
+  hostDefault,
 }: LayoutProps) {
   const generatedStatusId = `${useId()}-status`;
   const statusId = statusIdProp ?? generatedStatusId;
@@ -420,6 +470,7 @@ function LoginLayout({
                 label={label}
                 accounts={accounts}
                 name={name}
+                hostDefault={hostDefault}
                 upgradeOffered={Boolean(upgrade) && !upgradeEngaged}
               />
             )}
@@ -741,6 +792,7 @@ function Hint({
   label,
   accounts: _accounts,
   name,
+  hostDefault,
   upgradeOffered,
 }: {
   login: Login;
@@ -749,12 +801,16 @@ function Hint({
   label: string;
   accounts?: ProviderAccountMetadata;
   name: string;
+  hostDefault?: boolean;
   upgradeOffered: boolean;
 }) {
+  const { t } = useTranslation();
   const status = login.state?.status;
   const lines: string[] = [];
   if (flow === "connect" && !ACTIVE.has(status)) {
-    if (login.shared) {
+    if (hostDefault) {
+      if (status !== "succeeded") lines.push(t("providerUsage.hostSignIn.hint", { name: label }));
+    } else if (login.shared) {
       if (!login.synchronization?.connected || login.synchronization.needsSignIn)
         lines.push(`Sign in once. Every environment in this installation uses this connection.`);
     } else if (status !== "succeeded") {

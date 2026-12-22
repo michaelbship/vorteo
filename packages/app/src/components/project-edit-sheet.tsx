@@ -1,18 +1,21 @@
 import { ActionFooter } from "@/components/ui/action-footer";
 import { Buffer } from "buffer";
+import { Check } from "lucide-react-native";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { ProjectIconView } from "@/components/project-icon-view";
+import { ProjectIconView, projectIconRadius } from "@/components/project-icon-view";
 import { Button } from "@/components/ui/button";
 import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { useToast } from "@/contexts/toast-context";
+import { useReportActionError } from "@/hooks/use-action-error";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import {
   openProjectEditForm,
@@ -22,8 +25,15 @@ import {
   type ProjectIconIntent,
 } from "@/projects/edit-form";
 import { importProjectIconFromUrl } from "@/projects/import-project-icon";
+import {
+  PROJECT_COLOR_NAMES,
+  PROJECT_COLOR_RING,
+  resolveProjectBadgeAppearance,
+  useThemeColorScheme,
+  type ProjectBadgePaintName,
+} from "@/styles/project-colors";
 import { isConnectionError, toErrorMessage } from "@/utils/error-messages";
-import { useReportActionError } from "@/hooks/use-action-error";
+import { useVortonTouch } from "@/vorton-touch";
 
 export interface ProjectEditSheetProps {
   visible: boolean;
@@ -34,12 +44,139 @@ export interface ProjectEditSheetProps {
   client: DaemonClient;
   /** False on hosts that predate custom project icons — the icon field is hidden. */
   supportsCustomIcon: boolean;
+  /** False on hosts that predate persisted project colours — the colour picker is hidden. */
+  supportsProjectColors?: boolean;
   /** Locks the name field and shows why, for a project whose name the daemon owns. */
   nameLockedReason?: string | null;
   snapshot: ProjectEditFormSnapshot;
 }
 
-/** Editing a project is its name and its icon, decided together and saved once. */
+const SWATCH_SIZE_DESKTOP = 28;
+const SWATCH_SIZE_TOUCH = 34;
+
+function ProjectColorSwatchButton({
+  colorName,
+  selected,
+  disabled,
+  touch,
+  colorScheme,
+  onSelect,
+}: {
+  colorName: ProjectBadgePaintName;
+  selected: boolean;
+  disabled: boolean;
+  touch: boolean;
+  colorScheme: "light" | "dark";
+  onSelect: (color: ProjectBadgePaintName) => void;
+}) {
+  const appearance = resolveProjectBadgeAppearance(colorName, colorScheme);
+  const swatchSize = touch ? SWATCH_SIZE_TOUCH : SWATCH_SIZE_DESKTOP;
+  const label = PROJECT_COLOR_RING[colorName].label;
+  const handlePress = useCallback(() => onSelect(colorName), [colorName, onSelect]);
+
+  const fillStyle = useMemo(
+    () => ({
+      width: swatchSize,
+      height: swatchSize,
+      borderRadius: projectIconRadius(swatchSize),
+      backgroundColor: appearance.fill,
+      ...(appearance.borderColor ? { borderWidth: 1, borderColor: appearance.borderColor } : null),
+    }),
+    [appearance.borderColor, appearance.fill, swatchSize],
+  );
+  const accessibilityState = useMemo(() => ({ selected, disabled }), [disabled, selected]);
+
+  return (
+    <PressHighlight
+      onPress={handlePress}
+      disabled={disabled}
+      accessibilityRole="radio"
+      accessibilityLabel={label}
+      accessibilityState={accessibilityState}
+      style={[
+        styles.swatchButton,
+        touch ? styles.swatchButtonTouch : styles.swatchButtonDesktop,
+        selected && styles.swatchButtonSelected,
+      ]}
+      testID={`project-edit-color-${colorName}`}
+    >
+      <View style={[styles.swatchFill, fillStyle]}>
+        {selected ? (
+          <Check size={touch ? 16 : 14} color={appearance.letter} strokeWidth={2.5} />
+        ) : null}
+      </View>
+    </PressHighlight>
+  );
+}
+
+function ProjectColorPickerField({
+  selectedColor,
+  isAutomaticColor,
+  disabled,
+  error,
+  onSelectColor,
+  onUseAutomatic,
+}: {
+  selectedColor: ProjectBadgePaintName | null;
+  isAutomaticColor: boolean;
+  disabled: boolean;
+  error: string | null;
+  onSelectColor: (color: ProjectBadgePaintName) => void;
+  onUseAutomatic: () => void;
+}) {
+  const { t } = useTranslation();
+  const touch = useVortonTouch();
+  const colorScheme = useThemeColorScheme();
+  const activeLabel = selectedColor
+    ? PROJECT_COLOR_RING[selectedColor].label
+    : t("settings.project.edit.colorAutomatic");
+
+  return (
+    <Field label={t("settings.project.edit.color")} error={error}>
+      <View style={styles.colorField}>
+        <View style={styles.colorHeaderRow}>
+          <Text style={styles.colorSelectedLabel} testID="project-edit-color-active-label">
+            {activeLabel}
+          </Text>
+          <View style={styles.colorHeaderActions}>
+            <Button
+              variant={isAutomaticColor ? "secondary" : "ghost"}
+              size="sm"
+              onPress={onUseAutomatic}
+              disabled={disabled}
+              testID="project-edit-color-automatic"
+            >
+              {t("settings.project.edit.colorAutomatic")}
+            </Button>
+            <ProjectColorSwatchButton
+              colorName="neutral"
+              selected={selectedColor === "neutral"}
+              disabled={disabled}
+              touch={touch}
+              colorScheme={colorScheme}
+              onSelect={onSelectColor}
+            />
+          </View>
+        </View>
+        <View style={styles.swatchGrid} accessibilityRole="radiogroup">
+          {PROJECT_COLOR_NAMES.map((colorName) => (
+            <ProjectColorSwatchButton
+              key={colorName}
+              colorName={colorName}
+              selected={selectedColor === colorName}
+              disabled={disabled}
+              touch={touch}
+              colorScheme={colorScheme}
+              onSelect={onSelectColor}
+            />
+          ))}
+        </View>
+      </View>
+    </Field>
+  );
+}
+
+/** Editing a project is its name, colour, and icon, decided together and saved once. */
 export function ProjectEditSheet({
   visible,
   onClose,
@@ -47,6 +184,7 @@ export function ProjectEditSheet({
   projectViewKey,
   client,
   supportsCustomIcon,
+  supportsProjectColors = false,
   nameLockedReason = null,
   snapshot,
 }: ProjectEditSheetProps) {
@@ -153,6 +291,17 @@ export function ProjectEditSheet({
         />
       </Field>
 
+      {supportsProjectColors ? (
+        <ProjectColorPickerField
+          selectedColor={state.selectedColor}
+          isAutomaticColor={state.isAutomaticColor}
+          disabled={isSaving}
+          error={state.error?.scope === "color" ? state.error.message : null}
+          onSelectColor={form.setColor}
+          onUseAutomatic={form.useAutomaticColor}
+        />
+      ) : null}
+
       {supportsCustomIcon ? (
         <Field
           label={t("settings.project.edit.icon")}
@@ -165,6 +314,7 @@ export function ProjectEditSheet({
                 iconDataUri={state.previewDataUri}
                 initial={projectInitial(snapshot.projectName)}
                 projectViewKey={projectViewKey}
+                colorNameOverride={state.previewColorName}
                 size={40}
                 textStyle={styles.previewText}
               />
@@ -232,8 +382,8 @@ async function step<T>(scope: ProjectEditFormError["scope"], run: () => Promise<
 }
 
 /**
- * One submit, up to two RPCs. Icon bytes are acquired before either RPC runs
- * because that is the step most likely to fail; past that point both RPCs take
+ * One submit, up to three RPCs. Icon bytes are acquired before any RPC runs
+ * because that is the step most likely to fail; past that point all RPCs take
  * the same inputs on a retry, so a failure between them is safe to submit again.
  */
 async function submitProjectEdit(input: {
@@ -242,11 +392,14 @@ async function submitProjectEdit(input: {
   submission: ProjectEditSubmission;
 }): Promise<void> {
   const { client, projectId, submission } = input;
-  const { rename, icon } = submission;
+  const { rename, icon, color } = submission;
 
   const source = icon ? await step("icon", () => acquireIconSource(icon)) : null;
   if (rename) {
     await step("name", () => client.renameProject(projectId, rename.customName));
+  }
+  if (color) {
+    await step("color", () => client.setProjectColor(projectId, color.color));
   }
   if (source) {
     await step("icon", () => client.setProjectIcon(projectId, source));
@@ -266,6 +419,52 @@ function toFormError(error: unknown): ProjectEditFormError {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  colorField: {
+    gap: theme.spacing[2],
+  },
+  colorHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+  },
+  colorSelectedLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+  },
+  colorHeaderActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  swatchGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[1],
+  },
+  swatchButton: {
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 2,
+    borderColor: "transparent",
+  },
+  swatchButtonDesktop: {
+    width: 34,
+    height: 34,
+  },
+  swatchButtonTouch: {
+    width: 44,
+    height: 44,
+  },
+  swatchButtonSelected: {
+    borderColor: theme.colors.foreground,
+  },
+  swatchFill: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
   iconField: {
     gap: theme.spacing[2],
   },

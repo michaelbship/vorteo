@@ -381,6 +381,30 @@ export function resolveDraftNodeCreationPayload(
   };
 }
 
+/**
+ * Replaces any previously attached node fields on an outgoing draft agent payload with the
+ * latest selection, ensuring stale `attachedNodeIds`, `primaryNodeId`, or `hostExcluded`
+ * values are stripped when the final selection becomes empty or changes during preparation.
+ */
+export function replaceDraftAttachedNodeOptions<
+  T extends {
+    attachedNodeIds?: string[];
+    primaryNodeId?: string | null;
+    hostExcluded?: boolean;
+  },
+>(payload: T, serverId: string | null | undefined, capabilities?: DraftNodeCapabilities): T {
+  const {
+    attachedNodeIds: _attachedNodeIds,
+    primaryNodeId: _primaryNodeId,
+    hostExcluded: _hostExcluded,
+    ...withoutStaleNodes
+  } = payload;
+  return {
+    ...withoutStaleNodes,
+    ...resolveDraftNodeCreationPayload(serverId, capabilities),
+  } as T;
+}
+
 export function useAttachedNodesSelection(
   serverId: string | null | undefined,
 ): AttachedNodesSelection {

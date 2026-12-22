@@ -2,6 +2,7 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import type { ArchiveWorkerRefusal } from "@getpaseo/protocol/archive-worker-refusal";
 import {
   isClearableSubagent,
+  isManagedWorkerBulkArchivable,
   managedWorkerGroupOnHost,
   managedWorkerHold,
   type ManagedWorkerFacts,
@@ -15,7 +16,7 @@ export type ArchiveFinishedStatus =
   | { kind: "archiving"; completedCount: number; totalCount: number };
 
 /** Why Clear left a worker in the card: the daemon's reason, or one the card saw first. */
-export type ArchiveKeptReason = Exclude<ArchiveWorkerRefusal, "gone"> | "connecting";
+export type ArchiveKeptReason = Exclude<ArchiveWorkerRefusal, "gone"> | "connecting" | "not_failed";
 
 /** A worker the result line names: its address and the label its row showed. */
 export interface ArchiveFinishedWorker {
@@ -62,6 +63,8 @@ export type ManagedArchiveAnswer =
  */
 export type ManagedSubagentLookup = ManagedWorkerFacts | "archived" | "moved" | "missing";
 
+export type BulkArchiveMode = "failed" | "stopped";
+
 export interface ArchiveFinishedSubagentsDeps {
   /** Read again before each request. */
   getManagedSubagent: (address: AgentAddress) => ManagedSubagentLookup;
@@ -73,6 +76,15 @@ export interface ArchiveFinishedSubagentsDeps {
   archiveManagedSubagent: (
     address: AgentAddress,
     options: { guarded: boolean },
+  ) => Promise<ManagedArchiveAnswer>;
+  /**
+   * The host's guarded archive in a bulk mode, for the confirmed "Archive failed" and "Archive
+   * all stopped". The host decides at the moment of archiving; the card's rule is only a preview.
+   * Without it the bulk sweep archives nothing.
+   */
+  archiveBulkManagedSubagent?: (
+    address: AgentAddress,
+    mode: BulkArchiveMode,
   ) => Promise<ManagedArchiveAnswer>;
   /**
    * Reads a worker again from its host into the store. Resolves false when the host has no such
@@ -91,6 +103,10 @@ export interface ArchiveFinishedSubagents {
   setRows(rows: readonly SubagentRow[]): void;
   subscribe(listener: () => void): () => void;
   archiveFinished(confirmed?: readonly AgentAddress[]): Promise<ArchiveFinishedOutcome>;
+  archiveBulkStopped(
+    mode: BulkArchiveMode,
+    confirmed: readonly AgentAddress[],
+  ): Promise<ArchiveFinishedOutcome>;
   dismissResult(): void;
 }
 
@@ -106,6 +122,24 @@ function keptReasonFor(worker: ManagedWorkerFacts): ArchiveKeptReason | null {
   const hold = managedWorkerHold(worker);
   if (hold) return hold;
   return worker.unfinishedBelow ? "subagents" : null;
+}
+
+/**
+ * Why a confirmed bulk sweep (`Archive failed` / `Archive all stopped`) keeps a worker, read from
+ * the host's current copy before asking the host. The card's allow list in
+ * `isManagedWorkerBulkArchivable` is a preview; the host's guarded archive decides again.
+ */
+function bulkKeptReasonFor(
+  worker: ManagedWorkerFacts,
+  mode: BulkArchiveMode,
+): ArchiveKeptReason | null {
+  if (isManagedWorkerBulkArchivable(worker, mode)) return null;
+  if (worker.hasRunningBelow || worker.unfinishedBelow) return "subagents";
+  const hold = managedWorkerHold(worker);
+  if (worker.turn.phase === "open" || hold === "working") return "working";
+  if (hold === "needs_you") return "needs_you";
+  if (hold === "waiting") return "waiting";
+  return "not_failed";
 }
 
 /** What one Clear request did: archived, or kept with the reason, or not sent while connecting. */
@@ -164,6 +198,7 @@ const KEPT_ORDER: readonly ArchiveKeptReason[] = [
   "subagents",
   "moved",
   "not_finished",
+  "not_failed",
   "connecting",
 ];
 
@@ -291,6 +326,33 @@ export function createArchiveFinishedSubagents(
     });
   };
 
+  const archiveBulkStopped = (mode: BulkArchiveMode, confirmed: readonly AgentAddress[]) => {
+    const managed = confirmed.map(worker);
+    const totalCount = managed.length;
+    if (state.status.kind === "archiving" || totalCount === 0) {
+      return Promise.resolve(emptyOutcome());
+    }
+
+    setState({
+      eligibleCount: eligibleRows.length,
+      status: { kind: "archiving", completedCount: 0, totalCount },
+      result: null,
+    });
+    return runArchiveBulkStopped(mode, managed, deps, (completedCount) => {
+      setState({
+        ...state,
+        status: { kind: "archiving", completedCount, totalCount },
+      });
+    }).then((outcome) => {
+      setState({
+        eligibleCount: eligibleRows.length,
+        status: { kind: "idle" },
+        result: summarize(outcome, totalCount, deps.describeError ?? defaultDescribeError),
+      });
+      return outcome;
+    });
+  };
+
   return {
     getState: () => state,
     setRows,
@@ -299,10 +361,84 @@ export function createArchiveFinishedSubagents(
       return () => listeners.delete(listener);
     },
     archiveFinished,
+    archiveBulkStopped,
     dismissResult() {
       if (state.result) setState({ ...state, result: null });
     },
   };
+}
+
+async function runArchiveBulkStopped(
+  mode: BulkArchiveMode,
+  managed: readonly ArchiveFinishedWorker[],
+  deps: ArchiveFinishedSubagentsDeps,
+  reportProgress: (completedCount: number) => void,
+): Promise<ArchiveFinishedOutcome> {
+  let completedCount = 0;
+  const outcome = emptyOutcome();
+  const archivedOn = new Set<string>();
+  for (const item of managed) {
+    const archived = await archiveOneBulk(mode, item, deps, outcome);
+    if (archived) archivedOn.add(item.address.serverId);
+    completedCount += 1;
+    reportProgress(completedCount);
+  }
+  if (archivedOn.size > 0) deps.onArchivedOn?.([...archivedOn]);
+  return outcome;
+}
+
+async function archiveOneBulk(
+  mode: BulkArchiveMode,
+  worker: ArchiveFinishedWorker,
+  deps: ArchiveFinishedSubagentsDeps,
+  outcome: ArchiveFinishedOutcome,
+): Promise<boolean> {
+  const { address } = worker;
+  const id = address.agentId;
+  const keep = (reason: ArchiveKeptReason) => {
+    outcome.skippedPaseoIds.push(id);
+    outcome.kept.push({ worker, reason });
+    return false;
+  };
+  const archived = () => {
+    outcome.archivedPaseoIds.push(id);
+    return true;
+  };
+  let current = deps.getManagedSubagent(address);
+  if (!deps.archiveBulkManagedSubagent) {
+    outcome.failures.push({ worker, error: new Error(UNCONFIRMED) });
+    return false;
+  }
+  // Read the host's copy first so a worker it would keep is named without a request; the host
+  // still decides when it archives.
+  if (deps.refreshManagedSubagent) {
+    const fresh = await readFromHost(address, deps);
+    if (fresh === null) {
+      outcome.failures.push({ worker, error: new Error(UNCONFIRMED) });
+      return false;
+    }
+    current = fresh;
+  }
+  if (current === "missing") {
+    outcome.failures.push({ worker, error: new Error(UNCONFIRMED) });
+    return false;
+  }
+  if (current === "moved") return keep("moved");
+  // A read that finds no thread is not proof of an archive: the host's answer below says which.
+  const kept = current === "archived" ? null : bulkKeptReasonFor(current, mode);
+  if (kept) return keep(kept);
+  let answer: ManagedArchiveAnswer;
+  try {
+    answer = await deps.archiveBulkManagedSubagent(address, mode);
+  } catch (error) {
+    outcome.failures.push({ worker, error });
+    return false;
+  }
+  if ("archived" in answer) return archived();
+  await deps.refreshManagedSubagent?.(address).catch(() => true);
+  if (answer.refused !== "gone") return keep(answer.refused);
+  outcome.failures.push({ worker, error: new Error(GONE) });
+  return false;
 }
 
 async function runArchiveFinished(
@@ -349,6 +485,7 @@ async function readFromHost(
 }
 
 const UNCONFIRMED = "Its host could not confirm this worker";
+const GONE = "Its host has no such thread";
 
 /** Archives one confirmed worker, or records why not. True when it was archived. */
 async function archiveOne(
@@ -407,6 +544,7 @@ const KEPT_WORDS: Record<ArchiveKeptReason, string> = {
   subagents: "has subagents that are not finished",
   moved: "no longer belongs to this thread",
   not_finished: "is no longer finished",
+  not_failed: "is no longer failed",
   connecting: "was not sent because its host reconnected",
 };
 
@@ -443,4 +581,22 @@ export function describeArchiveFinishedResult(result: ArchiveFinishedResult): st
   }
   if (failedCount > 0) parts.push(`${failedCount} could not be archived. ${failures}.`);
   return parts.join(" ");
+}
+
+const BULK_ARCHIVE_LISTED = 10;
+
+/**
+ * The confirmation names exactly the sub-agents that will be archived (up to ten, then a count),
+ * so nothing is archived that the owner did not see. The host may still keep one that changed.
+ */
+export function bulkArchiveMessage(targets: readonly SubagentRow[], keeps: string): string {
+  const listed = targets.slice(0, BULK_ARCHIVE_LISTED).map((row) => `• ${row.title || row.id}`);
+  const more = targets.length - BULK_ARCHIVE_LISTED;
+  return [
+    ...listed,
+    ...(more > 0 ? [`• and ${more} more`] : []),
+    "",
+    keeps,
+    "Any that change before the archive are kept. Archived threads stay readable in History.",
+  ].join("\n");
 }

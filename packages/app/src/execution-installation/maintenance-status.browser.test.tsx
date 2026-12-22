@@ -1,6 +1,7 @@
 import React, { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -19,6 +20,8 @@ type InstallationPanelState = ReturnType<InstallationPanelModel["getState"]>;
 vi.mock("expo-router", () => ({
   router: { back: vi.fn(), push: vi.fn() },
   useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
+  useLocalSearchParams: () => ({}),
+  usePathname: () => "/",
 }));
 
 beforeEach(() => vi.stubGlobal("React", React));
@@ -116,9 +119,13 @@ function mount(node: ReactNode): HTMLDivElement {
   document.body.appendChild(container);
   const root = createRoot(container);
   mounted.push({ root, container });
+  // The header's menu button reads pending archives through the app's query client.
+  const queryClient = new QueryClient();
   act(() => {
     root.render(
-      <SafeAreaProvider initialMetrics={PHONE_SAFE_AREA_METRICS}>{node}</SafeAreaProvider>,
+      <QueryClientProvider client={queryClient}>
+        <SafeAreaProvider initialMetrics={PHONE_SAFE_AREA_METRICS}>{node}</SafeAreaProvider>
+      </QueryClientProvider>,
     );
   });
   return container;

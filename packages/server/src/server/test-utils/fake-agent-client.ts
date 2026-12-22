@@ -1235,6 +1235,7 @@ class FakeAgentSession implements AgentSession {
 
 class FakeAgentClient implements AgentClient {
   readonly capabilities: AgentCapabilityFlags;
+  readonly listCommands?: (config: AgentSessionConfig) => Promise<AgentSlashCommand[]>;
   constructor(
     public readonly provider: string,
     private readonly options: TestAgentClientOptions,
@@ -1243,6 +1244,12 @@ class FakeAgentClient implements AgentClient {
       ...TEST_CAPABILITIES,
       supportsMcpServers: options.supportsMcpServers === true,
     };
+    if (provider === "opencode") {
+      this.listCommands = async () => [
+        { name: "help", description: "Help", argumentHint: "" },
+        { name: "context", description: "Context", argumentHint: "" },
+      ];
+    }
   }
 
   async createSession(

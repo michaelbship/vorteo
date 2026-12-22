@@ -1,12 +1,20 @@
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { ProviderPreferences } from "@getpaseo/protocol/messages";
 import { InstallationConfigSchema } from "../config.js";
-import { createInstallationProfiles } from "./runtime.js";
+import { createInstallationProfiles, prepareRecoveryDirectory } from "./runtime.js";
 import type { ProfileSharingState } from "./service.js";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -184,3 +192,22 @@ test.each([
     expect.soft(issueRecords()).toHaveLength(1);
   },
 );
+
+test("private receipt rotation reserves a slot without displacing the active recovery", async () => {
+  const { directory } = await coordinator();
+  const folder = join(directory, "deletions");
+  await mkdir(folder);
+  chmodSync(folder, 0o755);
+  const ids = Array.from({ length: 51 }, () => randomUUID());
+  for (const [index, id] of ids.entries()) {
+    const file = join(folder, id + ".json");
+    writeFileSync(file, id);
+    utimesSync(file, index + 1, index + 1);
+  }
+  writeFileSync(join(folder, "other.json"), "unrelated");
+  await prepareRecoveryDirectory(folder, ids[0]);
+  const retained = [ids[0], ...ids.slice(3)].map((id) => id + ".json");
+  expect(readdirSync(folder).sort()).toEqual([...retained, "other.json"].sort());
+  expect(readFileSync(join(folder, ids[0] + ".json"), "utf8")).toBe(ids[0]);
+  if (process.platform !== "win32") expect(statSync(folder).mode & 0o777).toBe(0o700);
+});

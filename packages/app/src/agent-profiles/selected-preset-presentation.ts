@@ -2,6 +2,11 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { ProviderUsageView } from "@/provider-usage/types";
 import { quotaReading } from "@/provider-usage/quota-reading";
+import {
+  ringReadingFromQuota,
+  ringSpokenLabel,
+  type RingReading,
+} from "@/provider-usage/ring-reading";
 import { resetCountLabel } from "@/provider-usage/reset-state";
 import { presetNickname } from "./nickname";
 
@@ -67,7 +72,8 @@ export function selectedPresetPresentation(input: SelectionInput) {
     conversation?.triggerLabel ??
     profileTriggerLabel(input, fullName, definition, accountLabel, resetLabel);
   const reading = quotaReading(input.view, providerId, input.now, { model });
-  const { remaining, statusLabel } = reading;
+  const { statusLabel } = reading;
+  const ring = ringReadingFromQuota(reading, account?.name);
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
   const baseAccessibility =
@@ -78,10 +84,19 @@ export function selectedPresetPresentation(input: SelectionInput) {
     resetLabel,
     showWarning,
     showRing,
-    remaining,
+    ring,
     statusLabel,
   });
-  return { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel };
+  return {
+    triggerLabel,
+    showWarning,
+    showRing,
+    /** The number in the ring. */
+    remaining: ring.value,
+    ring,
+    statusLabel,
+    accessibilityLabel,
+  };
 }
 
 function selectedPresetTarget(input: SelectionInput) {
@@ -98,7 +113,7 @@ function appendAccessibilityDetails(
     resetLabel: string | null;
     showWarning: boolean;
     showRing: boolean;
-    remaining: number | null;
+    ring: RingReading;
     statusLabel: string | null;
   },
 ): string {
@@ -106,7 +121,7 @@ function appendAccessibilityDetails(
   if (details.account) label += `, account ${details.account.name}`;
   if (details.resetLabel) label += `, ${details.resetLabel} available`;
   if (details.showWarning) label += ", account disconnected, open profiles to reconnect";
-  if (details.showRing) label += usageAccessibilityLabel(details.remaining, details.statusLabel);
+  if (details.showRing) label += ringSpokenLabel(details.ring, details.statusLabel);
   return label;
 }
 
@@ -183,10 +198,4 @@ function selectedResetLabel(input: SelectionInput, providerId: string | undefine
   if (!input.selectedProfileId || !providerId) return null;
   const count = input.resetCounts?.get(providerId);
   return count ? resetCountLabel(count) : null;
-}
-
-function usageAccessibilityLabel(remaining: number | null, statusLabel: string | null) {
-  const remainingLabel =
-    remaining === null ? ", usage unavailable" : `, ${Math.round(remaining)} percent remaining`;
-  return remainingLabel + (statusLabel ? `, ${statusLabel}` : "");
 }

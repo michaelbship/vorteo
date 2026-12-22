@@ -1311,7 +1311,7 @@ test("team edits require the Host, ignore legacy Dev capabilities, and survive a
   expect(clearedProjection?.workerProfileId).toBe("");
 });
 
-test("an explicit worker account cannot fall back to another account when unavailable", async () => {
+test("a saved worker account is kept but ignored at launch: helpers follow the account order", async () => {
   const { service, host, container } = fixture();
   host.workerAccounts = true;
   container.workerAccounts = true;
@@ -1338,15 +1338,17 @@ test("an explicit worker account cannot fall back to another account when unavai
   );
   await service.patch({ expectedRevision: snapshot.revision, providers });
   await service.synchronize();
+  expect(service.snapshot()!.providers.codex.workflows.at(-1)?.workerAccount).toBe(
+    "installation-account/chosen-account",
+  );
   host.config.providers.chosen.enabled = false;
-  expect(() =>
-    resolveProfileLaunch(
-      { provider: "other", cwd: "/work", profileId: "shared-profile/codex/team" },
-      [],
-      0,
-      host.config,
-    ),
-  ).toThrow("worker account is unavailable");
+  const launch = resolveProfileLaunch(
+    { provider: "other", cwd: "/work", profileId: "shared-profile/codex/team" },
+    [],
+    0,
+    host.config,
+  );
+  expect(launch.profileLaunch?.worker?.provider).not.toBe("chosen");
 });
 
 test("requires the Host to support uncapped profiles before canonical save without blocking on legacy Dev", async () => {

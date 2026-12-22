@@ -1334,3 +1334,54 @@ test("bootStatus reads lightweight attention and liveDev status and falls back t
   expect(await legacyClient.bootStatus()).toBeNull();
   expect(legacyRoutes).toEqual(["boot-status/query"]);
 });
+
+test("unlock racing with an in-flight restoreSession checks owner-access and does not retain the password", async () => {
+  const connections = {
+    installationId: installation.installationId,
+    connections: installation.environments.map((environment) => ({
+      ...environment,
+      password: `${environment.kind}-password`,
+    })),
+  };
+  let resolveBootstrap!: (value: unknown) => void;
+  const bootstrapPromise = new Promise((resolve) => {
+    resolveBootstrap = resolve;
+  });
+  const sentPasswords: Array<[string, string]> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ sessions: true, passwordFile: "/host/owner-password" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
+  try {
+    const client = new InstallationClient(installation, {
+      request: async (route, password) => {
+        sentPasswords.push([route, password]);
+        if (route === "bootstrap") return bootstrapPromise;
+        if (route === "unlock") return connections;
+        if (route === "boot-status/query") return { hasAttention: false, liveDev: null };
+        throw new Error(`Unexpected route: ${route}`);
+      },
+      register: { installExecutionEnvironments: async () => {} },
+    });
+    const restoring = client.restoreSession();
+    await client.unlock("owner-secret");
+    await client.bootStatus();
+    expect(sentPasswords).toEqual([
+      ["bootstrap", ""],
+      ["unlock", "owner-secret"],
+      ["boot-status/query", ""],
+    ]);
+    resolveBootstrap({
+      sessions: true,
+      passwordFile: "/host/owner-password",
+      authenticated: true,
+      expiresAt: null,
+      ...connections,
+    });
+    expect(await restoring).toBe(false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

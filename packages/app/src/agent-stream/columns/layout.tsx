@@ -128,11 +128,13 @@ export function useStreamColumns(
 
 export function StreamColumns({
   layout,
+  cardsInline,
   outline,
   composer,
   children,
 }: {
   layout: ReturnType<typeof useStreamColumns>;
+  cardsInline: boolean;
   outline: ReactNode;
   composer?: ReactNode;
   children: [ReactNode, ReactNode];
@@ -215,7 +217,7 @@ export function StreamColumns({
           >
             <View style={textStyle} testID="thread-text-column">
               {children[0]}
-              {sizedText ? (
+              {sizedText && cardsInline ? (
                 <ColumnResizeHandle column="text" {...layout} hasComposer={Boolean(composer)} />
               ) : null}
             </View>

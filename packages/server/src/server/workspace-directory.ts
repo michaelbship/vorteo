@@ -11,10 +11,11 @@ import {
   getWorkspaceStateBucketPriority,
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
+import { hasActiveUsageLimitHold, type WorkspaceQuotaHold } from "@getpaseo/protocol/usage-limit";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { SortablePager } from "./pagination/sortable-pager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
-import { resolveProjectDisplayName } from "./workspace-registry.js";
+import { resolveProjectColorPayload, resolveProjectDisplayName } from "./workspace-registry.js";
 import {
   deriveTerminalActivityStatusBucket,
   type TerminalActivity,
@@ -37,8 +38,10 @@ const FETCH_WORKSPACES_SORT_KEYS = [
  * workspace enters its initial `done` bucket at creation time, even before any
  * agent or terminal contributes activity.
  */
+type DirectoryStateBucket = WorkspaceStateBucket | "quota_held";
+
 interface WorkspaceBucketHistoryEntry {
-  bucket: WorkspaceStateBucket;
+  bucket: DirectoryStateBucket;
   enteredAt: string;
 }
 
@@ -76,7 +79,9 @@ export interface WorkspaceDirectoryDeps {
   workspaceRegistry: {
     list(): Promise<PersistedWorkspaceRecord[]>;
   };
-  listAgentPayloads(): Promise<AgentSnapshotPayload[]>;
+  listAgentPayloads(options?: {
+    workspaces?: readonly PersistedWorkspaceRecord[];
+  }): Promise<AgentSnapshotPayload[]>;
   workspaceLastUserMessageTimes(): Promise<ReadonlyMap<string, string>>;
   listProviderSubagentActivity(): Promise<ProviderSubagentWorkspaceActivity[]>;
   listTerminalActivityContributions(): Promise<
@@ -188,7 +193,9 @@ export class WorkspaceDirectory {
     getSortValue: (workspace, key) => {
       switch (key) {
         case "status_priority":
-          return getWorkspaceStateBucketPriority(workspace.status);
+          return workspace.status === "done" && workspace.quotaHold
+            ? 3.5
+            : getWorkspaceStateBucketPriority(workspace.status);
         case "activity_at":
           return workspace.activityAt ? Date.parse(workspace.activityAt) : null;
         case "name":
@@ -219,6 +226,7 @@ export class WorkspaceDirectory {
     includeGitData: boolean;
     workspaceIds?: Iterable<string>;
   }): Promise<Map<string, WorkspaceDescriptorPayload>> {
+    const persistedWorkspacesPromise = this.deps.workspaceRegistry.list();
     const [
       agents,
       lastUserMessageTimes,
@@ -227,10 +235,10 @@ export class WorkspaceDirectory {
       persistedProjects,
       terminalContributions,
     ] = await Promise.all([
-      this.deps.listAgentPayloads(),
+      persistedWorkspacesPromise.then((workspaces) => this.deps.listAgentPayloads({ workspaces })),
       this.deps.workspaceLastUserMessageTimes(),
       this.deps.listProviderSubagentActivity(),
-      this.deps.workspaceRegistry.list(),
+      persistedWorkspacesPromise,
       this.deps.projectRegistry.list(),
       this.deps.listTerminalActivityContributions(),
     ]);
@@ -270,7 +278,7 @@ export class WorkspaceDirectory {
     const activeAgents = agents.filter(
       (agent) => !agent.archivedAt && this.deps.isProviderVisibleToClient(agent.provider),
     );
-    this.applyAgentBucketContributions({
+    const quotaHoldByWorkspaceId = this.applyAgentBucketContributions({
       activeAgents,
       descriptorsByWorkspaceId,
     });
@@ -291,17 +299,27 @@ export class WorkspaceDirectory {
       activeAgents,
       activeWorkspaceIds,
     );
+    const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
 
     // Resolve the workspace-level `statusEnteredAt` (see aggregate semantics
     // on `resolveStatusEnteredAt`).
     const nowIso = new Date().toISOString();
     for (const [workspaceId, descriptor] of descriptorsByWorkspaceId) {
+      const quotaHold =
+        descriptor.status === "done" ? quotaHoldByWorkspaceId.get(workspaceId) : undefined;
+      if (quotaHold) {
+        descriptor.quotaHold = quotaHold;
+      } else {
+        delete descriptor.quotaHold;
+      }
+      const winningBucket: DirectoryStateBucket = quotaHold ? "quota_held" : descriptor.status;
       const contributingAgents = contributingAgentsByWorkspaceId.get(workspaceId) ?? [];
       const activityEntries = activityEntriesByWorkspaceId.get(workspaceId) ?? [];
       const result = this.resolveStatusEnteredAt({
         workspaceId,
-        winningBucket: descriptor.status,
+        winningBucket,
         contributingAgents,
+        activeAgentsById,
         activityEntries,
         previous: this.bucketHistoryByWorkspaceId.get(workspaceId) ?? null,
         workspaceCreatedAt: activeRecordsByWorkspaceId.get(workspaceId)?.createdAt ?? null,
@@ -369,9 +387,10 @@ export class WorkspaceDirectory {
   private applyAgentBucketContributions(params: {
     activeAgents: AgentSnapshotPayload[];
     descriptorsByWorkspaceId: Map<string, WorkspaceDescriptorPayload>;
-  }): void {
+  }): Map<string, WorkspaceQuotaHold> {
     const { activeAgents, descriptorsByWorkspaceId } = params;
     const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
+    const quotaHoldByWorkspaceId = new Map<string, WorkspaceQuotaHold>();
 
     for (const agent of activeAgents) {
       const workspaceAgent = resolveWorkspaceRootAgent(agent, activeAgentsById);
@@ -382,12 +401,19 @@ export class WorkspaceDirectory {
       if (!isWorkspaceRoot && agent.status !== "running") {
         continue;
       }
+      const usageLimitHeld = isWorkspaceRoot
+        ? hasActiveUsageLimitHold({
+            usageLimitHold: agent.usageLimitHold,
+            quotaPausedAt: agent.quotaPausedAt,
+          })
+        : false;
       const bucket = isWorkspaceRoot
         ? deriveAgentStateBucket({
             status: agent.status,
             pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
             requiresAttention: agent.requiresAttention,
             attentionReason: agent.attentionReason ?? null,
+            usageLimitHeld,
           })
         : "running";
 
@@ -399,12 +425,19 @@ export class WorkspaceDirectory {
       if (!existing) {
         continue;
       }
+      if (usageLimitHeld && bucket === "done") {
+        quotaHoldByWorkspaceId.set(
+          workspaceId,
+          pickWorkspaceQuotaHold(quotaHoldByWorkspaceId.get(workspaceId), agent),
+        );
+      }
       if (
         getWorkspaceStateBucketPriority(bucket) < getWorkspaceStateBucketPriority(existing.status)
       ) {
         existing.status = bucket;
       }
     }
+    return quotaHoldByWorkspaceId;
   }
 
   // Apply working terminal contributions to descriptor statuses and seed the
@@ -455,8 +488,9 @@ export class WorkspaceDirectory {
   //     the previous done timestamp or stamp the transition to done now.
   private resolveStatusEnteredAt(params: {
     workspaceId: string;
-    winningBucket: WorkspaceStateBucket;
+    winningBucket: DirectoryStateBucket;
     contributingAgents: AgentSnapshotPayload[];
+    activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>;
     activityEntries: WorkspaceBucketTimestampEntry[];
     previous: WorkspaceBucketHistoryEntry | null;
     workspaceCreatedAt: string | null;
@@ -469,6 +503,7 @@ export class WorkspaceDirectory {
     const {
       winningBucket,
       contributingAgents,
+      activeAgentsById,
       activityEntries,
       previous,
       workspaceCreatedAt,
@@ -497,6 +532,7 @@ export class WorkspaceDirectory {
     if (!previous) {
       const newestInWinningBucket = this.findNewestTimestampInBucket(
         contributingAgents,
+        activeAgentsById,
         activityEntries,
         winningBucket,
       );
@@ -522,25 +558,45 @@ export class WorkspaceDirectory {
 
   // Best-effort newest timestamp across contributing agents and other activity
   // whose bucket matches `winningBucket`. For agents, uses:
+  //   - `usageLimitHold.stoppedAt` / `quotaPausedAt` when winningBucket is `quota_held`
   //   - `attentionTimestamp` when attention is set (covers attention/failed)
   //   - `updatedAt` as a general fallback for any bucket
   // Returns `null` if no matching contributor has a parseable timestamp.
   private findNewestTimestampInBucket(
     contributingAgents: AgentSnapshotPayload[],
+    activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>,
     activityEntries: WorkspaceBucketTimestampEntry[],
-    winningBucket: WorkspaceStateBucket,
+    winningBucket: DirectoryStateBucket,
   ): string | null {
     const agentTimestamps = contributingAgents
       .filter((agent) => {
+        const isRoot = resolveWorkspaceRootAgent(agent, activeAgentsById)?.id === agent.id;
+        const usageLimitHeld = isRoot
+          ? hasActiveUsageLimitHold({
+              usageLimitHold: agent.usageLimitHold,
+              quotaPausedAt: agent.quotaPausedAt,
+            })
+          : false;
         const derived = deriveAgentStateBucket({
           status: agent.status,
           pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
           requiresAttention: agent.requiresAttention,
           attentionReason: agent.attentionReason ?? null,
+          usageLimitHeld,
         });
-        return derived === winningBucket;
+        const effectiveBucket: DirectoryStateBucket =
+          usageLimitHeld && derived === "done" ? "quota_held" : derived;
+        return effectiveBucket === winningBucket;
       })
       .map((agent) => {
+        if (winningBucket === "quota_held") {
+          return (
+            agent.usageLimitHold?.stoppedAt ??
+            agent.quotaPausedAt ??
+            agent.attentionTimestamp ??
+            agent.updatedAt
+          );
+        }
         // Prefer attentionTimestamp when the agent has attention set — this is
         // the most accurate "entered current status" signal.
         if (agent.attentionTimestamp) {
@@ -582,15 +638,29 @@ export class WorkspaceDirectory {
       .filter(
         (project) => !project.archivedAt && !projectIdsWithActiveWorkspaces.has(project.projectId),
       )
-      .map((project) => ({
-        projectId: project.projectId,
-        projectKey: project.projectKey ?? undefined,
-        projectDisplayName: resolveProjectDisplayName(project),
-        projectCustomName: project.customName ?? null,
-        projectCustomIconRevision: project.customIconRevision ?? null,
-        projectRootPath: project.rootPath,
-        projectKind: project.kind,
-      }));
+      .map((project) => {
+        const descriptor: {
+          projectId: string;
+          projectKey: string | undefined;
+          projectDisplayName: string;
+          projectCustomName: string | null;
+          projectCustomIconRevision: string | null;
+          projectColor?: { name: string | null; chosen: boolean };
+          projectRootPath: string;
+          projectKind: PersistedProjectRecord["kind"];
+        } = {
+          projectId: project.projectId,
+          projectKey: project.projectKey ?? undefined,
+          projectDisplayName: resolveProjectDisplayName(project),
+          projectCustomName: project.customName ?? null,
+          projectCustomIconRevision: project.customIconRevision ?? null,
+          projectRootPath: project.rootPath,
+          projectKind: project.kind,
+        };
+        const projectColor = resolveProjectColorPayload(project);
+        if (projectColor) descriptor.projectColor = projectColor;
+        return descriptor;
+      });
   }
 
   async listObservationTargets(): Promise<
@@ -717,6 +787,30 @@ export class WorkspaceDirectory {
   }
 }
 
+function pickWorkspaceQuotaHold(
+  existing: WorkspaceQuotaHold | undefined,
+  agent: AgentSnapshotPayload,
+): WorkspaceQuotaHold {
+  const resetsAt = agent.usageLimitHold?.resetsAt;
+  const candidate: WorkspaceQuotaHold = {
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(agent.provider ? { provider: agent.provider } : {}),
+  };
+  if (!existing) return candidate;
+  if (!existing.resetsAt && candidate.resetsAt) return candidate;
+  if (existing.resetsAt && candidate.resetsAt) {
+    const existingMs = Date.parse(existing.resetsAt);
+    const candidateMs = Date.parse(candidate.resetsAt);
+    if (
+      Number.isFinite(candidateMs) &&
+      (!Number.isFinite(existingMs) || candidateMs < existingMs)
+    ) {
+      return candidate;
+    }
+  }
+  return existing;
+}
+
 function groupAgentsByWorkspaceId(
   agents: AgentSnapshotPayload[],
   activeWorkspaceIds: ReadonlySet<string>,
@@ -750,8 +844,8 @@ export function resolveWorkspaceRootAgent(
       return null;
     }
     const parent = activeAgentsById.get(parentAgentId);
-    if (!parent) {
-      return null;
+    if (!parent || parent.archivedAt) {
+      return current;
     }
     if (parent.workspaceId !== current.workspaceId) {
       return current;

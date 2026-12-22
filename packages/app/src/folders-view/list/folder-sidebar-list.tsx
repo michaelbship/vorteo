@@ -1,0 +1,308 @@
+import {
+  createElement,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import type { ListRenderItem } from "react-native";
+import type { DraggableRenderItemInfo } from "@/components/draggable-list";
+import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
+import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
+import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-list";
+import { FlatList } from "@/components/ui/scroll-view";
+import { isWeb } from "@/constants/platform";
+import { useToast } from "@/contexts/toast-context";
+import type { FolderCollapseInput } from "@/folders-view/model/actions";
+import { buildDemoFolderTree } from "@/folders-view/model/demo";
+import {
+  buildFolderTree,
+  type FolderTreeFolderNode,
+  type FolderViewRow,
+} from "@/folders-view/model/rows";
+import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
+import type {
+  SidebarProjectEntry,
+  SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
+import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
+import { SidebarFocusProvider } from "@/sidebar-focus/context";
+import type { FolderSidebarThread } from "../state/folder-view-threads";
+import { useFolderSetupInFlight } from "../state/use-folder-setup";
+import { useRevealOnOpen } from "../state/use-reveal-on-open";
+import { presentFolderSidebar, useFolderSidebar } from "../state/use-folder-sidebar";
+import { FolderRow } from "./folder-row";
+import { useFolderRequestControls } from "./folder-sidebar-controls";
+import { FolderThreadLine } from "./folder-thread-line";
+import { useFolderTreeDrop } from "./folder-tree-drop";
+import { archiveAwareToasts } from "./toast-wait";
+import { useFolderFocus, type FolderFocus } from "./use-folder-focus";
+
+type SidebarRow = FolderViewRow<FolderSidebarThread>;
+
+interface FolderSidebarRenderers {
+  renderFolderMenu?: (node: FolderTreeFolderNode<FolderSidebarThread>) => ReactNode;
+  renderNewButton?: (parentId: string | null) => ReactNode;
+  renderThreadMenu?: (thread: FolderSidebarThread, title: string) => ReactNode;
+  /** Drawn under the top New button: the tidy notice and the paused-edits line. */
+  headerNotices?: ReactNode;
+}
+
+interface FolderSidebarListProps {
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  /** Every Project, filtered or not: the tree still draws a filtered-out Project's folder. */
+  projects: readonly SidebarProjectEntry[];
+  projectNames: ReadonlyMap<string, string>;
+  listTopComponent?: ReactNode;
+  onBeforeNavigate?: () => void;
+}
+
+interface FolderSidebarRowsProps extends FolderSidebarRenderers {
+  presentation: ReturnType<typeof presentFolderSidebar>;
+  /** The focused folder, if any: which rows show, how far in, and the breadcrumb. */
+  focus: FolderFocus<FolderSidebarThread>;
+  /** Drop by position on the web; without it the rows are a plain list (native, the Demo). */
+  treeDrop?: DraggableListTreeDrop<SidebarRow, SidebarDropPlacement>;
+  projectNames: ReadonlyMap<string, string>;
+  listTopComponent?: ReactNode;
+  onBeforeNavigate?: () => void;
+  setFolderCollapsed: (input: FolderCollapseInput) => void;
+}
+
+function rowKey(row: SidebarRow): string {
+  return row.key;
+}
+
+// The folder tree moves rows by position only; the native list's reorder is not used.
+function ignoreReorder(): void {}
+
+function FolderSidebarRows({
+  presentation: { marks, rollups },
+  focus,
+  projectNames,
+  listTopComponent,
+  renderFolderMenu,
+  renderNewButton,
+  renderThreadMenu,
+  headerNotices,
+  onBeforeNavigate,
+  setFolderCollapsed,
+  treeDrop,
+}: FolderSidebarRowsProps) {
+  const { rows, levelOffset, trail } = focus;
+  const focused = focus.folder;
+  const renderRow = useCallback(
+    (item: SidebarRow): ReactElement => {
+      if (item.kind === "folder") {
+        const { node } = item;
+        const depth = item.depth + levelOffset;
+        const { id } = node.folder;
+        const placeKey = marks.folders.get(id) ?? null;
+        const placeName = placeKey === null ? "" : (projectNames.get(placeKey) ?? "");
+        return createElement(FolderRow, {
+          node,
+          depth,
+          rollup: rollups.get(id),
+          placeKey,
+          placeName,
+          onToggle: () => setFolderCollapsed({ folderId: id, collapsed: !node.collapsed }),
+          newButton: renderNewButton?.(id) ?? null,
+          menu: renderFolderMenu?.(node) ?? null,
+        });
+      }
+
+      const { thread } = item.node;
+      const placeKey = marks.threads.has(item.key) ? thread.directoryKey : null;
+      const placeName = placeKey === null ? "" : (projectNames.get(placeKey) ?? "");
+      return createElement(FolderThreadLine, {
+        serverId: thread.serverId,
+        row: thread.row,
+        indentLevel: item.depth + levelOffset,
+        placeKey,
+        placeName,
+        onBeforeNavigate,
+        renderMenu: renderThreadMenu
+          ? (title: string) => renderThreadMenu(thread, title)
+          : undefined,
+      });
+    },
+    [
+      levelOffset,
+      marks,
+      onBeforeNavigate,
+      projectNames,
+      renderFolderMenu,
+      renderNewButton,
+      renderThreadMenu,
+      rollups,
+      setFolderCollapsed,
+    ],
+  );
+  const renderItem = useCallback<ListRenderItem<SidebarRow>>(
+    ({ item }) => renderRow(item),
+    [renderRow],
+  );
+  const renderDraggable = useCallback(
+    ({ item }: DraggableRenderItemInfo<SidebarRow>) => renderRow(item),
+    [renderRow],
+  );
+  const reach = useSidebarListReachReporter();
+  const newButton = renderNewButton?.(null) ?? null;
+  // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
+  const breadcrumb =
+    trail === null ? null : (
+      <SidebarFocusBreadcrumb
+        trail={trail}
+        actions={focused ? renderFolderMenu?.(focused) : undefined}
+        persistentActions={focused ? renderNewButton?.(focused.folder.id) : undefined}
+      />
+    );
+  const header =
+    listTopComponent == null &&
+    newButton === null &&
+    headerNotices == null &&
+    breadcrumb === null ? null : (
+      <>
+        {listTopComponent}
+        {newButton}
+        {headerNotices}
+        {breadcrumb}
+      </>
+    );
+  if (isWeb && treeDrop) {
+    return (
+      <SidebarDraggableList
+        testID="folder-sidebar-list"
+        treeDrop={treeDrop}
+        data={rows}
+        keyExtractor={rowKey}
+        renderItem={renderDraggable}
+        onDragEnd={ignoreReorder}
+        ListHeaderComponent={header}
+      />
+    );
+  }
+  return (
+    <FlatList
+      data={rows}
+      renderItem={renderItem}
+      keyExtractor={rowKey}
+      ListHeaderComponent={header}
+      onLayout={reach.onLayout}
+      onContentSizeChange={reach.onContentSizeChange}
+    />
+  );
+}
+
+export function FolderSidebarList({
+  workspaceEntries,
+  projects,
+  projectNames,
+  listTopComponent,
+  onBeforeNavigate,
+}: FolderSidebarListProps) {
+  const setupInFlight = useFolderSetupInFlight();
+  const sidebar = useFolderSidebar({ workspaceEntries });
+  useRevealOnOpen({ tree: sidebar.tree, treeState: sidebar.treeState, setupInFlight });
+  const focus = useFolderFocus({
+    tree: sidebar.tree,
+    projectNames,
+    workspaceEntries,
+    rows: sidebar.rows,
+  });
+  const toast = useToast();
+  const treeDrop = useFolderTreeDrop({
+    rows: focus.rows,
+    tree: sidebar.tree,
+    topFolderId: focus.folder?.folder.id ?? null,
+    actions: sidebar.actions,
+    baseLevel: focus.levelOffset,
+    onRefused: (words) => archiveAwareToasts(toast).error(words),
+  });
+  const controls = useFolderRequestControls({
+    treeState: sidebar.treeState,
+    tree: sidebar.tree,
+    actions: sidebar.actions,
+    setupInFlight,
+    projects,
+    onBeforeNavigate,
+  });
+  return (
+    <SidebarFocusProvider value={focus.controller}>
+      <FolderSidebarRows
+        presentation={sidebar}
+        focus={focus}
+        treeDrop={treeDrop}
+        projectNames={projectNames}
+        listTopComponent={listTopComponent}
+        onBeforeNavigate={onBeforeNavigate}
+        renderFolderMenu={controls.renderFolderMenu}
+        renderNewButton={controls.renderNewButton}
+        renderThreadMenu={controls.renderThreadMenu}
+        headerNotices={controls.notices}
+        setFolderCollapsed={sidebar.actions.setFolderCollapsed}
+      />
+    </SidebarFocusProvider>
+  );
+}
+
+interface FolderSidebarDemoProps extends FolderSidebarRenderers {
+  serverId: string;
+  /** The sidebar's Spaces, so a Project focused from the compact rail finds its folder. */
+  workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projects: SetupProject[];
+  spaces: SetupSpace[];
+  threads: FolderSidebarThread[];
+  listTopComponent?: ReactNode;
+  onBeforeNavigate?: () => void;
+}
+
+export function FolderSidebarListForDemo({
+  serverId,
+  workspaceEntries,
+  projects,
+  spaces,
+  threads,
+  ...renderers
+}: FolderSidebarDemoProps) {
+  const [treeCollapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const setFolderCollapsed = useCallback(({ folderId, collapsed }: FolderCollapseInput) => {
+    setCollapsed((current) => ({ ...current, [folderId]: collapsed }));
+  }, []);
+  const treeState = useMemo(
+    () => buildDemoFolderTree({ serverId, at: "2026-01-01T00:00:00.000Z", projects, spaces }),
+    [projects, serverId, spaces],
+  );
+  const projectNames = useMemo(
+    () => new Map(projects.map(({ key, name }) => [key, name])),
+    [projects],
+  );
+  const tree = useMemo(
+    () => buildFolderTree({ tree: { ...treeState, treeCollapsed }, threads }),
+    [threads, treeCollapsed, treeState],
+  );
+  const presentation = useMemo(() => {
+    return presentFolderSidebar(tree, (folderId) => {
+      const place = treeState.folderPlaces[folderId];
+      if (!place || place.serverId !== serverId) return null;
+      const space = spaces.find(({ directory }) => directory === place.path);
+      if (space) return space.projectKey;
+      return projects.find(({ directory }) => directory === place.path)?.key ?? null;
+    });
+  }, [projects, serverId, spaces, tree, treeState]);
+  const focus = useFolderFocus({ tree, projectNames, workspaceEntries, rows: presentation.rows });
+
+  return (
+    <SidebarFocusProvider value={focus.controller}>
+      <FolderSidebarRows
+        {...renderers}
+        presentation={presentation}
+        focus={focus}
+        projectNames={projectNames}
+        setFolderCollapsed={setFolderCollapsed}
+      />
+    </SidebarFocusProvider>
+  );
+}

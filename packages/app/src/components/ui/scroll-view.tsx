@@ -5,7 +5,10 @@ import {
   type ScrollViewProps,
   type FlatListProps,
 } from "react-native";
-import { BottomSheetScrollView, BottomSheetFlatList } from "@gorhom/bottom-sheet";
+import {
+  BottomSheetScrollView as GorhomBottomSheetScrollView,
+  BottomSheetFlatList as GorhomBottomSheetFlatList,
+} from "@gorhom/bottom-sheet";
 import {
   ScrollView as GestureScrollView,
   FlatList as GestureFlatList,
@@ -32,7 +35,7 @@ export type FlatList<Item = unknown> = NativeFlatList<Item>;
 // Both libraries forward to the RN FlatList instance. Their published ref types
 // disagree about getScrollResponder (Gorhom) and include the component function
 // in the instance intersection (RNGH); keep that type discrepancy at this boundary.
-const SheetFlatList = BottomSheetFlatList as unknown as typeof NativeFlatList;
+const SheetFlatList = GorhomBottomSheetFlatList as unknown as typeof NativeFlatList;
 const HorizontalFlatList = GestureFlatList as unknown as <Item>(
   props: FlatListProps<Item> & NativeViewGestureHandlerProps & { ref?: Ref<NativeFlatList<Item>> },
 ) => React.ReactElement;
@@ -50,9 +53,9 @@ export const ScrollView = forwardRef<NativeScrollView, SharedScrollViewProps>(
       );
     }
     return (
-      <BottomSheetScrollView {...props} ref={ref}>
+      <GorhomBottomSheetScrollView {...props} ref={ref}>
         {props.children}
-      </BottomSheetScrollView>
+      </GorhomBottomSheetScrollView>
     );
   },
 );
@@ -78,5 +81,34 @@ export const FlatList = forwardRef(SheetAwareFlatList) as <Item>(
   props: SharedFlatListProps<Item> & { ref?: Ref<NativeFlatList<Item>> },
 ) => React.ReactElement;
 
+/**
+ * The sheet library's scrollers read its internal context and throw ("useBottomSheetInternal
+ * cannot be used out of the BottomSheet") anywhere else. A caller can choose a sheet scroller
+ * from a layout signal (pane width) that disagrees with the presentation (window form factor),
+ * so outside a sheet these fall back to the plain React Native scroller instead of crashing.
+ */
+function withSheetScope<C>(Scroller: C, Fallback: unknown, name: string): C {
+  const Inner = Scroller as unknown as React.ComponentType<Record<string, unknown>>;
+  const Outside = Fallback as React.ComponentType<Record<string, unknown>>;
+  const Guarded = forwardRef<unknown, Record<string, unknown>>(function SheetScopedScroller(
+    { edgeFade: _edgeFade, ...props },
+    ref,
+  ) {
+    const inSheet = useIsInsideBottomSheet();
+    return inSheet ? <Inner {...props} ref={ref} /> : <Outside {...props} ref={ref} />;
+  });
+  Guarded.displayName = name;
+  return Guarded as unknown as C;
+}
+
 /** Bottom sheet scrollers; on web they carry the shared edge fade (scroll-view.web.tsx). */
-export { BottomSheetScrollView, BottomSheetFlatList };
+export const BottomSheetScrollView = withSheetScope(
+  GorhomBottomSheetScrollView,
+  NativeScrollView,
+  "BottomSheetScrollView",
+);
+export const BottomSheetFlatList = withSheetScope(
+  GorhomBottomSheetFlatList,
+  NativeFlatList,
+  "BottomSheetFlatList",
+);

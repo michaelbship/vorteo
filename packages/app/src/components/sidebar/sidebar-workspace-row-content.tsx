@@ -1,5 +1,8 @@
+import type { WorkspaceQuotaHold } from "@getpaseo/protocol/usage-limit";
 import { StatusHint } from "./status-key";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
+import { useQuotaHoldSummary } from "@/usage-limit/use-quota-hold-summary";
+import { useSessionStore } from "@/stores/session-store";
 import { STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from "./explanations";
 import { WorkspaceStatusLine } from "./factory-status";
 import { useTranslation } from "react-i18next";
@@ -17,8 +20,8 @@ import {
   useWorkspaceChecklistProgress,
 } from "@/task-checklist/workspace-progress";
 import { ReviewWaitIndicator } from "@/task-checklist/review-wait-indicator";
-import { useWorkspaceReviewTasks } from "@/task-checklist/use-workspace-review-tasks";
-import { showsReviewWait } from "@/task-checklist/review-wait";
+import { useWorkspaceStatusState } from "@/workspace-status/use-workspace-status-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { WorkspaceQueueCount } from "@/message-queue/workspace-queue-count";
 import { WorkspaceOpenQuestionCount } from "@/open-questions/workspace-count";
 import { WorkspaceSubagentCount } from "@/subagents/workspace-count";
@@ -86,11 +89,7 @@ export {
 } from "./workspace-menu-reveal";
 
 /** Rows stay at full strength only when they want the owner's eye. */
-const ATTENTION_BUCKETS = new Set<SidebarWorkspaceEntry["statusBucket"]>([
-  "needs_input",
-  "attention",
-  "failed",
-]);
+const ATTENTION_BUCKETS = new Set<SidebarStatusKeyState>(["needs_input", "attention", "failed"]);
 
 /**
  * The sidebar's calm look: a row that is not open, not hovered and not asking for anything
@@ -101,7 +100,7 @@ const ATTENTION_BUCKETS = new Set<SidebarWorkspaceEntry["statusBucket"]>([
 export function isSidebarRowCalm(input: {
   selected?: boolean;
   hovered: boolean;
-  bucket?: SidebarWorkspaceEntry["statusBucket"] | null;
+  bucket?: SidebarStatusKeyState | null;
 }): boolean {
   if (input.selected || input.hovered) return false;
   return !(input.bucket && ATTENTION_BUCKETS.has(input.bucket));
@@ -330,7 +329,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
             />
           ) : (
-            <WorkspaceStatusIndicator
+            <WorkspaceRowStatus
+              usageLimitHeld={workspace.usageLimitHeld === true}
               serverId={workspace.serverId}
               workspaceId={workspace.workspaceId}
               bucket={workspace.statusBucket}
@@ -385,10 +385,110 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   );
 });
 
+/** The usage-limit hold the Host reports for a workspace; read only while a hint needs it. */
+function useWorkspaceQuotaHold(
+  serverId: string,
+  workspaceId: string,
+  enabled: boolean,
+): WorkspaceQuotaHold | null {
+  return useSessionStore((state) =>
+    enabled ? (state.sessions[serverId]?.workspaces.get(workspaceId)?.quotaHold ?? null) : null,
+  );
+}
+
+/** What hovering a workspace's mark says: busy, the held account and its reset, or the state. */
+function resolveWorkspaceStatusHint(input: {
+  loading: boolean;
+  bucket: SidebarStatusKeyState;
+  quotaSummary: ReturnType<typeof useQuotaHoldSummary>;
+  t: ReturnType<typeof useTranslation>["t"];
+}) {
+  if (input.loading) {
+    return {
+      state: "running" as const,
+      label: getStatusBucketLabel("running", input.t),
+      description: WORKSPACE_BUSY_EXPLANATION,
+    };
+  }
+  return {
+    state: input.bucket,
+    label: input.quotaSummary?.heading ?? getStatusBucketLabel(input.bucket, input.t),
+    description: input.quotaSummary?.description ?? STATUS_EXPLANATION[input.bucket],
+  };
+}
+
+/** Names the account a held workspace waits on and when it resets, as thread rows do. */
+function useWorkspaceStatusHint(input: {
+  serverId: string;
+  workspaceId: string;
+  loading: boolean;
+  bucket: SidebarStatusKeyState;
+  explain: boolean;
+}) {
+  const { t } = useTranslation();
+  const held = input.explain && !input.loading && input.bucket === "quota_held";
+  const quotaHold = useWorkspaceQuotaHold(input.serverId, input.workspaceId, held);
+  const quotaSummary = useQuotaHoldSummary({
+    serverId: input.serverId,
+    quotaHold,
+    enabled: held,
+  });
+  return resolveWorkspaceStatusHint({
+    loading: input.loading,
+    bucket: input.bucket,
+    quotaSummary,
+    t,
+  });
+}
+
+/**
+ * An idle workspace whose root thread waits on a usage limit: the held clock. Hovering it names
+ * the account and when it resets. It continues by itself when the account resets, so the row
+ * stays calm.
+ */
+function HeldWorkspaceStatus({
+  serverId,
+  workspaceId,
+  surface,
+}: {
+  serverId: string;
+  workspaceId: string;
+  surface: SidebarSurfaceBackdrop;
+}) {
+  const hint = useWorkspaceStatusHint({
+    serverId,
+    workspaceId,
+    loading: false,
+    bucket: "quota_held",
+    explain: true,
+  });
+  return (
+    <StatusHint {...hint}>
+      <StatusMark state="quota_held" surface={surface} testID="workspace-status-indicator-held" />
+    </StatusHint>
+  );
+}
+
+/** A workspace row's own status: the held clock, or the ordinary indicator. */
+function WorkspaceRowStatus({
+  usageLimitHeld,
+  ...props
+}: Parameters<typeof WorkspaceStatusIndicator>[0] & { usageLimitHeld: boolean }) {
+  if (usageLimitHeld && !props.loading)
+    return (
+      <HeldWorkspaceStatus
+        serverId={props.serverId}
+        workspaceId={props.workspaceId}
+        surface={props.surface ?? "surfaceSidebar"}
+      />
+    );
+  return <WorkspaceStatusIndicator {...props} />;
+}
+
 export function WorkspaceStatusIndicator({
   serverId,
   workspaceId,
-  bucket,
+  bucket: statusBucket,
   surface = "surfaceSidebar",
   loading = false,
   reserveIdleSpace = true,
@@ -411,21 +511,17 @@ export function WorkspaceStatusIndicator({
   focusPassiveMarks?: boolean;
 }) {
   const litStyle = lit ? styles.litIcon : undefined;
-  const reviewTasks = useWorkspaceReviewTasks(serverId, workspaceId);
-  const { t } = useTranslation();
+  const { state, reviewTasks } = useWorkspaceStatusState({
+    serverId,
+    workspaceId,
+    bucket: statusBucket,
+  });
+  // Waiting draws the review hourglass below; every other state draws its own mark.
+  const bucket = state === "waiting" ? statusBucket : state;
+  const hint = useWorkspaceStatusHint({ serverId, workspaceId, loading, bucket, explain });
   // The review-wait hourglass explains itself; every other mark gets its status's name.
   const named = (mark: ReactElement) =>
-    explain ? (
-      <StatusHint
-        state={loading ? "running" : bucket}
-        label={getStatusBucketLabel(loading ? "running" : bucket, t)}
-        description={loading ? WORKSPACE_BUSY_EXPLANATION : STATUS_EXPLANATION[bucket]}
-      >
-        {mark}
-      </StatusHint>
-    ) : (
-      mark
-    );
+    explain ? <StatusHint {...hint}>{mark}</StatusHint> : mark;
   // Busy is the only status that moves, and it is the ring rather than a dot for the same
   // reason it is a dot elsewhere: every status in the sidebar sits in this one slot, so busy
   // has to fill it without displacing anything. A row starting up and a row working are both
@@ -456,7 +552,7 @@ export function WorkspaceStatusIndicator({
   if (bucket === "needs_input") return named(mark);
 
   // An idle thread waiting on a Review item, such as a Builds delivery, is not ready yet.
-  if (showsReviewWait(bucket, reviewTasks.length)) {
+  if (state === "waiting") {
     // On web the calm hourglass paints `currentColor`, which this wrapper sets (see row-tone).
     return (
       <View style={[litStyle, muted && styles.calmIconColor]}>

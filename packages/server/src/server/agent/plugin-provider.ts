@@ -260,7 +260,11 @@ class ProviderRuntime {
   }
 
   async isAvailable(): Promise<boolean> {
-    return (await this.status()).available;
+    const status = await this.status();
+    if (!status.available && status.reason === "sign_in_required") {
+      throw Object.assign(new Error(status.diagnostic), { code: "SIGN_IN_REQUIRED" });
+    }
+    return status.available;
   }
 
   async catalog(
@@ -977,6 +981,12 @@ export class PluginAgentClientRegistry {
     );
   }
 
+  deviceLoginProviders(): string[] {
+    return [...this.providers.values()]
+      .filter(({ registration }) => registration.openDeviceLoginSession)
+      .map(({ registration }) => registration.id);
+  }
+
   clients(): Record<string, AgentClient> {
     return Object.fromEntries([...this.providers].map(([id, provider]) => [id, provider.client]));
   }
@@ -1026,6 +1036,7 @@ class PluginAgentClient implements AgentClient {
 
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
   readonly openAccountLoginSession?: AgentClient["openAccountLoginSession"];
+  readonly openDeviceLoginSession?: AgentClient["openDeviceLoginSession"];
 
   constructor(
     private readonly registration: ProviderRegistration,
@@ -1035,7 +1046,9 @@ class PluginAgentClient implements AgentClient {
     this.runtime = new ProviderRuntime(registration, runtimeSettings);
     if (registration.getCatalogCacheKey)
       this.getCatalogCacheKey = (options) => this.runtime.catalogCacheKey(options);
-    if (registration.accounts?.openLoginSession) {
+    if (registration.openDeviceLoginSession) {
+      this.openDeviceLoginSession = () => this.openAccountLoginSessionImpl();
+    } else if (registration.accounts?.openLoginSession) {
       this.openAccountLoginSession = () => this.openAccountLoginSessionImpl();
     }
     this.runtime.onSessionOpened((session, opened) => this.acceptChild(session, opened));
@@ -1095,6 +1108,7 @@ class PluginAgentClient implements AgentClient {
       ),
       modes: catalog.modes.map((mode) => ({ ...mode })),
       defaultModeId: catalog.defaultMode,
+      ...(catalog.cliUpdate ? { cliUpdate: catalog.cliUpdate } : {}),
     };
   }
 
@@ -1162,7 +1176,7 @@ class PluginAgentClient implements AgentClient {
 
   private async openAccountLoginSessionImpl(): Promise<ProviderLoginSession> {
     const accounts = this.registration.accounts;
-    const openLoginSession = accounts?.openLoginSession;
+    const openLoginSession = this.registration.openDeviceLoginSession ?? accounts?.openLoginSession;
     if (!openLoginSession) {
       throw new Error(`Provider '${this.provider}' does not support account sign-in`);
     }
@@ -1171,7 +1185,7 @@ class PluginAgentClient implements AgentClient {
     const configuredHome = this.runtimeSettings?.env?.HOME?.trim();
     const accountDir = configuredHome ? resolvePath(configuredHome) : realHome;
     if (configuredHome && accountDir !== resolvePath(realHome)) {
-      await accounts.prepareDirectory?.({ accountDir, realHome });
+      await accounts?.prepareDirectory?.({ accountDir, realHome });
     }
     const session = await openLoginSession.call(accounts, { launch, accountDir });
     return {
@@ -1191,10 +1205,16 @@ class PluginAgentClient implements AgentClient {
     history: "replay" | "skip";
     persist: boolean;
   }): Promise<PluginAgentSession> {
+    if (input.config.toolAccess === "none") {
+      throw new Error(
+        `Plugin provider '${this.provider}' does not support toolAccess: "none" (cannot hard-disable built-in tools).`,
+      );
+    }
     const sessionId = randomUUID();
+    const config = mapSessionConfig(input.config, input.launchContext, input.persist);
     const bridge = await this.runtime.openSession({
       sessionId,
-      config: mapSessionConfig(input.config, input.launchContext, input.persist),
+      config,
       persistence: input.persistence,
       history: input.history,
     });
@@ -1207,7 +1227,6 @@ class PluginAgentClient implements AgentClient {
       this.rootsBySession.set(next.id, session);
       this.attachPendingChildren();
     };
-    const config = mapSessionConfig(input.config, input.launchContext, input.persist);
     const session = new PluginAgentSession(
       this.provider,
       bridge,

@@ -132,8 +132,8 @@ export const fr: TranslationResources = {
       actions: "Actions",
       files: "Fichiers",
       workspaces: "Espaces de travail",
-      agents: "Agents",
-      newAgent: "Nouvel agent",
+      agents: "Fils",
+      newAgent: "Nouveau fil",
       open: "Ouvrir {{name}}",
       openInSidePane: "Ouvrir {{name}} dans le panneau latéral",
       openInFocusedPane: "Ouvrir {{name}} dans le panneau actif",
@@ -244,7 +244,7 @@ export const fr: TranslationResources = {
     },
     errors: {
       failedToSend: "Impossible d’envoyer le message",
-      failedToCreateAgent: "Impossible de créer l’agent",
+      failedToCreateAgent: "Impossible de créer le fil",
       connectionLostWhileSending:
         "Connexion perdue pendant l'envoi. Vérifiez si le message est arrivé avant de le renvoyer.",
       noHostSelected: "Aucun hôte sélectionné",
@@ -257,8 +257,8 @@ export const fr: TranslationResources = {
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
     },
     clientCommands: {
-      archiveAgent: "Archiver l’agent actuel",
-      freshDraft: "Archiver cet agent et démarrer un nouveau brouillon",
+      archiveAgent: "Archiver le fil actuel",
+      freshDraft: "Archiver ce fil et démarrer un nouveau brouillon",
     },
     github: {
       searching: "Recherche…",
@@ -304,7 +304,7 @@ export const fr: TranslationResources = {
   agentStream: {
     empty: "Commencez à discuter avec cet agent…",
     scrollToBottom: "Faire défiler vers le bas",
-    historyLoadFailed: "Impossible de charger l’historique de l’agent",
+    historyLoadFailed: "Impossible de charger l’historique du fil",
     messageCapped: "Ce message a été tronqué ({{bytes}} octets).",
     permission: {
       rejectedPlan: "Plan refusé",
@@ -326,40 +326,41 @@ export const fr: TranslationResources = {
   },
   agentPanel: {
     states: {
-      notFound: "Agent introuvable",
-      failedToLoad: "Impossible de charger l’agent",
+      notFound: "Fil introuvable",
+      failedToLoad: "Impossible de charger le fil",
       reconnecting: "Reconnexion à l’hôte…",
       updating: "Mise à jour des messages…",
       providerUnavailable: en.agentPanel.states.providerUnavailable,
       providerRecovery: en.agentPanel.states.providerRecovery,
+      recovery: en.agentPanel.states.recovery,
       loadingProviders: en.agentPanel.states.loadingProviders,
-      timelineSyncFailed: "Impossible d’actualiser l’historique de l’agent.",
+      timelineSyncFailed: "Impossible d’actualiser l’historique du fil.",
       timelineSyncRetrying: "Nouvelle tentative…",
-      archivingTitle: "Archivage de l’agent…",
-      archivingSubtitle: "Veuillez patienter pendant l’archivage de cet agent.",
+      archivingTitle: "Archivage du fil…",
+      archivingSubtitle: "Veuillez patienter pendant l’archivage de ce fil.",
     },
     unavailable: {
       selectedHost: "Hôte sélectionné",
       unknownHost:
-        "Impossible d’ouvrir cet agent, car {{serverLabel}} n’est pas configuré sur cet appareil.",
+        "Impossible d’ouvrir ce fil, car {{serverLabel}} n’est pas configuré sur cet appareil.",
       addHost:
-        "Pour continuer, ajoutez l’hôte dans Paramètres ou ouvrez un agent sur un serveur configuré.",
+        "Pour continuer, ajoutez l’hôte dans Paramètres ou ouvrez un fil sur un serveur configuré.",
       preparingSession: "Préparation de la session {{serverLabel}}…",
       connecting: "Connexion à {{serverLabel}}…",
-      showSoon: "Cet agent va s’afficher dans un instant.",
-      showWhenOnline: "Cet agent s’affichera dès que l’hôte sera en ligne.",
+      showSoon: "Ce fil va s’afficher dans un instant.",
+      showWhenOnline: "Ce fil s’affichera dès que l’hôte sera en ligne.",
       reconnectingTo: "Reconnexion à {{serverLabel}}…",
-      showAgainWhenReachable: "Cet agent s’affichera de nouveau dès que l’hôte sera joignable.",
+      showAgainWhenReachable: "Ce fil s’affichera de nouveau dès que l’hôte sera joignable.",
     },
     archived: {
-      callout: "Cet agent est archivé",
+      callout: "Ce fil est archivé",
       unarchive: "Désarchiver",
     },
   },
   sessions: {
     title: "Historique",
-    empty: "Aucune session pour l’instant",
-    noMatches: "Aucune session correspondante",
+    empty: "Aucun fil pour l’instant",
+    noMatches: "Aucun fil correspondant",
     tooManyMatches: "Trop de résultats — affinez la recherche",
     messageSearchPartial_one: "Le texte d'1 session n'a pas pu être recherché",
     messageSearchPartial_other: "Le texte de {{count}} sessions n'a pas pu être recherché",
@@ -371,7 +372,7 @@ export const fr: TranslationResources = {
     },
   },
   agentList: {
-    fallbackTitle: "Nouvelle session",
+    fallbackTitle: "Nouveau fil",
     messageMatch: {
       user: "Vous :",
       assistant: "Réponse :",
@@ -399,7 +400,8 @@ export const fr: TranslationResources = {
     },
     archiveSheet: {
       hostOffline: "Hôte hors ligne",
-      runningAgent: "Cet agent est toujours en cours d’exécution. L’archiver l’arrêtera.",
+      runningAgent:
+        "L’agent de ce fil est toujours en cours d’exécution. Archiver le fil l’arrêtera.",
       archive: "Archiver",
     },
   },
@@ -416,13 +418,15 @@ export const fr: TranslationResources = {
     actions: {
       copyCode: "Copier le code",
       copyTurn: "Copier l’échange",
+      selectionStart: "Début de la sélection",
+      selectionEnd: "Fin de la sélection",
       copyMessage: "Copier le message",
-      forkMenu: "Forker la conversation à partir d’ici",
+      forkMenu: "Forker le fil à partir d’ici",
       forkInNewTab: "Forker dans un nouvel onglet",
       forkInNewWorkspace: "Forker dans un nouvel espace de travail",
       forkUnavailable: "Mettez à jour l’hôte pour utiliser cette fonction.",
       forkMissingWorkspace: "Cet agent n’est dans aucun espace de travail.",
-      forkFailed: "Impossible de forker la conversation",
+      forkFailed: "Impossible de forker le fil",
       openFile: "Ouvrir le fichier",
       copied: "Copié",
     },
@@ -780,6 +784,211 @@ export const fr: TranslationResources = {
     },
   },
   importSession: {
+    folder: {
+      title: "Importer depuis un dossier · étape {{step}} sur 4",
+      actions: {
+        look: "Examiner le dossier",
+        lookAgain: "Examiner à nouveau",
+        check: "Vérifier",
+        bringIn: "Importer ({{count}})",
+        done: "Terminé",
+      },
+      name: {
+        title: "Indiquez le dossier",
+        lead: "Placez une copie du dossier projects de Claude Code dans le dossier personnel de l’hôte. Vorteo lit uniquement cette copie.",
+        folder: "Dossier sur l’hôte",
+        copyOnlyProjects:
+          "Copiez uniquement projects depuis ~/.claude sur l’autre ordinateur. Laissez de côté file-history et les fichiers de connexion, de paramètres ou d’historique.",
+      },
+      where: {
+        title: "Destination de l’importation",
+        lead: "Choisissez un dossier sur cet hôte et un compte Claude pour chaque projet à importer.",
+        signInFiles:
+          "La copie contient des fichiers de connexion ou de paramètres d’un autre ordinateur. Vorteo ne les a pas ouverts. Retirez-les de la copie.",
+        useRecorded: "Utiliser le modèle enregistré dans chaque fil",
+        recordedHint:
+          "Utilise le modèle et le niveau d’effort enregistrés si le compte les propose. La vitesse et le mode sont exclus de la copie.",
+        defaultHint: "Chaque fil utilise le modèle et le niveau d’effort par défaut du compte.",
+        noModel: "Modèle non enregistré",
+        noLevel: "Effort non enregistré",
+        modelCount: "{{model}} · {{count}}",
+        threads: "Fils · {{count}}",
+        folder: "Dossier sur cet hôte",
+        emptyFolder: "Laissez vide pour ignorer ce projet",
+        useFolder: "Utiliser {{path}}",
+        account: "Compte Claude",
+        chooseAccount: "Choisissez un compte",
+        noAccount: "Aucun compte Claude sur cet hôte",
+      },
+      check: {
+        lead: "Aucun changement pour le moment.",
+        receiver:
+          "Fils qui reprendront avec {{account}} · {{count}}. Si vous reprenez un fil, son texte intégral est envoyé au service utilisé par ce compte, par exemple Anthropic ou la passerelle configurée.",
+        recorded:
+          "Chaque fil utilise le modèle et le niveau d’effort enregistrés si le compte les propose.",
+        contents:
+          "La copie conserve vos messages, les réponses, les appels d’outils et leurs résultats. Elle exclut les instructions enregistrées, les paramètres, le raisonnement, les images, le dossier annexe et les points de retour.",
+        omissions: "Contenu exclu des copies",
+        hold: "Chaque fil arrive en attente en mode Toujours demander. Le texte des anciens messages est conservé. Ce mode autorise les actions déjà permises par le compte ou le projet et la lecture dans le dossier choisi.",
+        unknownVersion: "Version inconnue",
+        untested:
+          "Fils de versions de Claude Code non testées · {{count}} ({{versions}}). Ils arrivent aussi en attente.",
+        tooLarge: "Trop volumineux pour être importés",
+        notShown: "Fils anciens non lus · {{count}}. La liste affiche jusqu’aux 500 plus récents.",
+      },
+      labelValue: "{{label}} · {{value}}",
+      leftOut: "Écartés",
+      run: {
+        title: "Importation des fils",
+        progress: "{{completed}} sur {{total}}",
+        starting: "Démarrage",
+      },
+      done: {
+        title: "Importés · {{count}}",
+        lead: "L’hôte a confirmé les fils comptabilisés ci-dessus.",
+        unconfirmed: "Impossible de confirmer {{thread}} · {{reasons}}",
+      },
+      hold: {
+        refused: {
+          thread:
+            "{{count}} messages de {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          thread_one:
+            "{{count}} message de {{from}} a été refusé pendant la mise en attente de ce fil.",
+          thread_other:
+            "{{count}} messages de {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          schedule:
+            "{{count}} messages de la tâche planifiée {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          schedule_one:
+            "{{count}} message de la tâche planifiée {{from}} a été refusé pendant la mise en attente de ce fil.",
+          schedule_other:
+            "{{count}} messages de la tâche planifiée {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          worker:
+            "{{count}} rapports de {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          worker_one:
+            "{{count}} rapport de {{from}} a été refusé pendant la mise en attente de ce fil.",
+          worker_other:
+            "{{count}} rapports de {{from}} ont été refusés pendant la mise en attente de ce fil.",
+          others:
+            "{{count}} messages d’autres expéditeurs ont été refusés pendant la mise en attente de ce fil.",
+          others_one:
+            "{{count}} message d’autres expéditeurs a été refusé pendant la mise en attente de ce fil.",
+          others_other:
+            "{{count}} messages d’autres expéditeurs ont été refusés pendant la mise en attente de ce fil.",
+          untitledThread:
+            "{{count}} messages d’un fil sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledThread_one:
+            "{{count}} message d’un fil sans titre a été refusé pendant la mise en attente de ce fil.",
+          untitledThread_other:
+            "{{count}} messages d’un fil sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledSchedule:
+            "{{count}} messages d’une tâche planifiée sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledSchedule_one:
+            "{{count}} message d’une tâche planifiée sans titre a été refusé pendant la mise en attente de ce fil.",
+          untitledSchedule_other:
+            "{{count}} messages d’une tâche planifiée sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledWorker:
+            "{{count}} rapports d’un sous-agent sans titre ont été refusés pendant la mise en attente de ce fil.",
+          untitledWorker_one:
+            "{{count}} rapport d’un sous-agent sans titre a été refusé pendant la mise en attente de ce fil.",
+          untitledWorker_other:
+            "{{count}} rapports d’un sous-agent sans titre ont été refusés pendant la mise en attente de ce fil.",
+        },
+        lift: "Lever la mise en attente",
+        liftAll: "Lever la mise en attente de tous les fils ({{count}})",
+        liftAllTitle: "Lever la mise en attente de ces fils ({{count}}) ?",
+        liftAllWarning:
+          "Leurs anciens messages proviennent de l’extérieur de Vorteo. Toute personne ayant accès en écriture à la copie a pu les modifier. Autoriser ces fils à agir sans demander ?",
+        lifted: "Mises en attente levées · {{count}}",
+        stays:
+          "Les fils restent en mode Toujours demander jusqu’à ce que vous leviez la mise en attente ici ou dans le fil.",
+        reconnect: "Reconnectez-vous à l’hôte et réessayez.",
+        liftFailed: "Impossible de lever la mise en attente.",
+        liftTitle: "Lever la mise en attente ?",
+        liftWarning:
+          "Les anciens messages de ce fil proviennent de l’extérieur de Vorteo. Toute personne ayant accès en écriture à la copie a pu les modifier. Autoriser ce fil à agir sans demander ?",
+        imported: "Importé le {{day}}.",
+        importedFrom: "Importé depuis {{source}} le {{day}}.",
+        notice:
+          "Les anciens messages proviennent de l’extérieur de Vorteo. Tant que ce fil est en attente, vous seul pouvez répondre à ses demandes d’autorisation.",
+      },
+      refusal: {
+        owner_only: "Seule l’application du propriétaire peut importer des fils depuis un dossier.",
+        not_absolute: "Saisissez le chemin complet du dossier, en commençant par /.",
+        not_found: "Vorteo n’a pas pu trouver ou lire le dossier.",
+        protected_folder:
+          "Ce dossier est utilisé par Vorteo, un compte ou Projects. Placez la copie ailleurs dans le dossier personnel de l’hôte.",
+        outside_home: "Placez la copie dans le dossier personnel du compte qui exécute Vorteo.",
+        link: "Le dossier projects est un lien. Copiez le dossier lui-même.",
+        no_projects_folder: "La copie ne contient pas de dossier projects.",
+        not_owned: "La copie appartient à un autre utilisateur de cet hôte.",
+        writable_by_others:
+          "D’autres utilisateurs peuvent modifier la copie. Rendez-la privée et réessayez.",
+        dev_container_present:
+          "L’importation depuis un dossier est indisponible sur un hôte avec un conteneur Dev.",
+        installation_unknown:
+          "Vorteo n’a pas pu vérifier que cet hôte prend en charge l’importation depuis un dossier.",
+        listing_expired:
+          "La liste du dossier a expiré. Examinez-le à nouveau pour actualiser la liste.",
+        too_many: "Cette demande contient trop de fils.",
+        failed:
+          "L’hôte n’a pas pu terminer l’importation. Examinez le dossier à nouveau pour voir ce qu’il reste.",
+        searchFailed: "Impossible de lire le dossier.",
+        checkFailed:
+          "L’hôte n’a pas pu vérifier ces choix. Examinez le dossier à nouveau pour actualiser la liste.",
+        hostChanged:
+          "La connexion à l’hôte a changé. Examinez le dossier à nouveau avant d’importer les fils.",
+        interrupted:
+          "L’hôte n’a pas confirmé le résultat final. Certains fils ont pu être importés. Examinez le dossier à nouveau pour voir ce qu’il reste.",
+      },
+      reason: {
+        in_vorteo: "Déjà dans Vorteo",
+        archived_in_vorteo: "Archivé dans Vorteo",
+        other_service: "Créé avec un autre service",
+        unknown_service: "Aucune réponse n’identifie de modèle",
+        bad_folder_text: "Impossible de lire le chemin du projet",
+        folder_missing: "Dossier du projet introuvable",
+        cannot_check: "L’hôte n’a pas pu vérifier le dossier du projet",
+        still_open: "Encore ouvert ailleurs",
+        no_destination: "Aucun dossier ou compte choisi pour ce projet",
+        not_importable: "L’hôte n’a pas pu lire un enregistrement en toute sécurité",
+        copy_without_thread: "Une copie existe déjà dans un dossier de compte sans fil associé",
+        destination_refused: "L’hôte a refusé le dossier choisi",
+        account_refused: "L’hôte a refusé le compte choisi",
+        too_large: "Trop volumineux",
+        not_found: "Ne figure plus dans la liste du dossier",
+        changed: "Le fichier source a changé",
+        long_line: "Un enregistrement est trop volumineux",
+        broken_chain: "L’historique des messages est endommagé",
+        no_conversation: "Aucun message n’a pu être importé",
+        no_space: "L’hôte manque d’espace disque",
+        already_there: "Une copie existe déjà à la destination",
+        not_identical: "L’hôte n’a pas pu vérifier la copie",
+        time: "La copie a dépassé le délai imparti",
+        import_failed: "L’hôte n’a pas pu importer ce fil",
+        not_verified: "L’hôte n’a pas pu confirmer le fil importé",
+        unknown: "L’hôte n’a pas fourni de raison que l’application puisse afficher",
+      },
+      omission: {
+        otherBranch: "Messages hors du fil final des réponses",
+        thinking: "Raisonnement du modèle",
+        images: "Images",
+        attachments: "Pièces jointes",
+        hiddenMessages: "Messages masqués ou illisibles",
+        toolDetails: "Détails d’outils masqués",
+        settings: "Enregistrements de paramètres",
+        checkpoints: "Points de retour",
+        other: "Autres enregistrements",
+      },
+      verify: {
+        thread_exists: "Fil indisponible",
+        same_conversation: "Le fil source ne correspond pas",
+        chosen_account: "Le compte ne correspond pas",
+        chosen_folder: "Le dossier ne correspond pas",
+        held: "Mise en attente non confirmée",
+        history: "Aucun historique trouvé",
+        unknown: "La vérification par l’hôte a échoué",
+      },
+    },
     chooseHostTitle: en.importSession.chooseHostTitle,
     title: "Importer une session",
     searchPlaceholder: "Rechercher des sessions…",
@@ -1008,14 +1217,14 @@ export const fr: TranslationResources = {
     tabs: {
       loading: "Chargement…",
       modified: "Modifications non enregistrées",
-      loadingAgentTitle: "Chargement du titre de l’agent…",
+      loadingAgentTitle: "Chargement du titre du fil…",
       fallback: {
-        newAgent: "Nouvel agent",
+        newAgent: "Nouveau fil",
         setup: "Configuration",
         workspaceSetup: "Configuration de l’espace de travail",
         terminal: "Terminal",
         browser: "Navigateur",
-        agent: "Agent",
+        agent: "Fil",
         workspace: "Espace de travail",
       },
       switcher: {
@@ -1026,7 +1235,7 @@ export const fr: TranslationResources = {
       menu: {
         openFor: "Ouvrir le menu de {{label}}",
         copyResumeCommand: "Copier la commande de reprise",
-        copyAgentId: "Copier l’ID de l’agent",
+        copyAgentId: "Copier l’ID du fil",
         copyTerminalId: "Copier l’ID du terminal",
         copyFilePath: "Copier le chemin du fichier",
         rename: "Renommer",
@@ -1040,13 +1249,14 @@ export const fr: TranslationResources = {
         reloadAgentTooltip:
           "Rechargez l’agent pour mettre à jour les skills, les MCP ou l’état de connexion.",
         close: "Fermer",
+        closeKeepsThread: "Ferme l’onglet. Le fil reste dans la barre latérale.",
         renameTerminal: "Renommer le terminal",
-        renameAgent: "Renommer l’agent",
+        renameAgent: "Renommer le fil",
       },
       actions: {
         exitFocusMode: "Quitter le mode concentration",
         newTab: "Nouvel onglet",
-        newAgent: "Nouvel agent",
+        newAgent: "Nouveau fil",
         newTerminal: "Nouveau terminal",
         preparingTerminal: "Préparation de l’onglet de terminal…",
         preparingTerminalTooltip: "Préparation du terminal…",
@@ -1071,7 +1281,7 @@ export const fr: TranslationResources = {
       },
       toasts: {
         copyFailed: "Impossible de copier",
-        agentIdCopiedLabel: "ID de l’agent",
+        agentIdCopiedLabel: "ID du fil",
         terminalIdCopiedLabel: "ID du terminal",
         resumeCommandCopiedLabel: "Commande de reprise",
         filePathCopiedLabel: "Chemin du fichier",
@@ -1080,7 +1290,7 @@ export const fr: TranslationResources = {
         reloadingAgent: "Rechargement de l’agent…",
         reloadedAgent: "Agent rechargé",
         failedToReloadAgent: "Impossible de recharger l’agent",
-        failedToCloseAgent: "Impossible de fermer l’agent",
+        failedToCloseAgent: "Impossible de fermer le fil",
       },
       confirmations: {
         unsavedTitle: "Modifications non enregistrées",
@@ -1095,24 +1305,23 @@ export const fr: TranslationResources = {
         archive: "Archiver",
         closeTerminalTitle: "Fermer le terminal ?",
         closeTerminalMessage: "Tout processus en cours dans ce terminal sera arrêté immédiatement.",
-        archiveRunningAgentTitle: "Archiver l’agent en cours ?",
+        archiveRunningAgentTitle: "Archiver le fil en cours ?",
         archiveRunningAgentMessage:
-          "Cet agent est toujours en cours d’exécution. L’archiver arrêtera l’agent et fermera l’onglet.",
+          "L’agent de ce fil est toujours en cours d’exécution. Archiver le fil l’arrêtera et fermera l’onglet.",
         closeTabsLeftTitle: "Fermer les onglets à gauche ?",
         closeTabsRightTitle: "Fermer les onglets à droite ?",
         closeOtherTabsTitle: "Fermer les autres onglets ?",
         bulk: {
-          all: "Cette action archivera {{agents}} agent(s), fermera {{terminals}} terminal(s) et fermera {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
+          all: "Cette action archivera {{agents}} fil(s), fermera {{terminals}} terminal(s) et fermera {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
           agentsAndTerminals:
-            "Cette action archivera {{agents}} agent(s) et fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
+            "Cette action archivera {{agents}} fil(s) et fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
           terminalsAndTabs:
             "Cette action fermera {{terminals}} terminal(s) et {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
-          agentsAndTabs:
-            "Cette action archivera {{agents}} agent(s) et fermera {{tabs}} onglet(s).",
+          agentsAndTabs: "Cette action archivera {{agents}} fil(s) et fermera {{tabs}} onglet(s).",
           terminals:
             "Cette action fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
           tabs: "Cette action fermera {{tabs}} onglet(s).",
-          agents: "Cette action archivera {{agents}} agent(s).",
+          agents: "Cette action archivera {{agents}} fil(s).",
         },
       },
     },
@@ -1121,7 +1330,7 @@ export const fr: TranslationResources = {
         workspaceActions: "Actions de l’espace de travail",
         workspaceActionsUnhealthy:
           "Actions de l’espace de travail, un service est en mauvaise santé",
-        newAgent: "Nouvel agent",
+        newAgent: "Nouveau fil",
         newTerminal: "Nouveau terminal",
         newBrowser: "Nouvel onglet de navigateur",
         importSession: "Importer une session",
@@ -1565,12 +1774,19 @@ export const fr: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
+      unfinished: "Inachevé",
       needsInput: "Attend une réponse",
       failed: "Échec",
       readyToReview: "À relire",
       working: "En cours",
       done: "Inactif",
       waiting: "En attente",
+      usageLimit: "Limite d'utilisation",
+      usageLimitAt: "Limite d'utilisation · réinitialisée à {{time}}",
+      usageLimitHeld:
+        "{{account}} a atteint sa limite. Reprend automatiquement à la réinitialisation de la limite.",
+      usageLimitHeldAt: "{{account}} a atteint sa limite. Reprend automatiquement à {{time}}.",
+      usageLimitThisAccount: "Ce compte",
     },
     threads: {
       show: "Afficher {{count}} fils",
@@ -1581,6 +1797,15 @@ export const fr: TranslationResources = {
       openQuestions: "{{count}} questions ouvertes",
       migratedFromDevBadge: "Importée",
       migratedFromDevTooltip: "Conversation importée",
+      pin: "Épingler le fil",
+      unpin: "Désépingler le fil",
+      archive: "Archiver le fil",
+      archivedTitled: "« {{title}} » archivé",
+      archived: "Fil archivé",
+      archivedCount: "{{count}} fils archivés",
+      notArchived: "« {{title}} » n’a pas été archivé : {{reason}}",
+      undo: "Annuler",
+      undoArchive: "Annuler l’archivage",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
@@ -1827,7 +2052,7 @@ export const fr: TranslationResources = {
     },
     launch: {
       title: "Que lancer ?",
-      chat: "Chat",
+      chat: "Fil",
       terminal: "Terminal",
       manageProfiles: "Gérer les profils",
       submit: "Lancer",
@@ -2410,7 +2635,32 @@ export const fr: TranslationResources = {
     },
   },
   rewind: {
+    submit: "Rembobiner",
+    confirm: {
+      conversation: "Rembobiner la conversation ?",
+      files: "Rembobiner les fichiers ?",
+      both: "Rembobiner la conversation et les fichiers ?",
+    },
+    removeOne: "Ce message sera retiré de la discussion.",
+    removeTail: "Ce message et les suivants seront retirés de la discussion.",
+    removeLater: "Ce message et les {{number}} suivants seront retirés de la discussion.",
+    restoreFiles: "Les fichiers modifiés depuis ce message seront restaurés.",
+    progress: {
+      conversation: "Rembobinage de la conversation",
+      files: "Rembobinage des fichiers",
+      both: "Rembobinage de la conversation et des fichiers",
+    },
+    long: "Rembobinage en cours. Arrêtez en cas de blocage",
+    elapsed: "{{seconds}} s",
+    partial: "Rembobinage partiel",
+    stopped: "Rembobinage arrêté",
+    fileWarning:
+      "Certains fichiers seulement ont peut-être été restaurés. La discussion reste inchangée. Vérifiez les modifications avant le prochain message.",
+    unchanged: "La discussion reste inchangée.",
+    dismissError: "Impossible de fermer cet avis.",
+    removePair: "Ce message et le suivant seront retirés de la discussion.",
     tooltip: "Revenir à ce message",
+    confirmWarning: "Cette action est irréversible.",
     warning: "Cette action est irréversible",
     actions: {
       conversation: "Revenir en arrière sur la conversation",
@@ -2418,7 +2668,7 @@ export const fr: TranslationResources = {
       both: "Revenir en arrière sur la conversation et les fichiers",
     },
     errors: {
-      failed: "Impossible de faire revenir l’agent en arrière",
+      failed: "Impossible de faire revenir le fil en arrière",
     },
   },
   diffViewer: {
@@ -2447,7 +2697,7 @@ export const fr: TranslationResources = {
     parent: {
       backToParent: "Retour au parent",
       backTo: "Retour à {{label}}",
-      parentAgent: "Agent parent",
+      parentAgent: "Superviseur",
       openParent: "Ouvrir le parent",
     },
     title: "Fils",
@@ -2455,6 +2705,7 @@ export const fr: TranslationResources = {
     pillLabelOne: "1 fil",
     pillLabelMany: "{{count}} fils",
     pillLabelWorking: "{{count}} en cours",
+    pillLabelUsageLimit: "{{count}} limite d'utilisation",
     pillLabelFailed: "{{count}} en échec",
     finishedCount: "{{count}} terminés",
     pillLabelNeedsInputOne: "1 attend une réponse",
@@ -2500,8 +2751,8 @@ export const fr: TranslationResources = {
   panels: {
     loadFailed: "Impossible de charger ce panneau. Vérifiez la connexion et réessayez.",
     draft: {
-      newAgent: "Nouvel agent",
-      creatingAgent: "Création de l’agent",
+      newAgent: "Nouveau fil",
+      creatingAgent: "Création du fil",
     },
     file: {
       filePanels: {
@@ -2628,6 +2879,11 @@ export const fr: TranslationResources = {
       one: "{{count}} commande exécutée",
       other: "{{count}} commandes exécutées",
     },
+    failedCommands: {
+      one: "{{count}} en échec",
+      other: "{{count}} en échec",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "{{count}} fichier lu",
       other: "{{count}} fichiers lus",
@@ -2660,6 +2916,11 @@ export const fr: TranslationResources = {
     reload: "Recharger",
   },
   buildQueue: {
+    emptyTitle: "Aucune compilation en cours",
+    emptyDetail:
+      "Quand un fil lance une compilation ou des tests, ils apparaissent ici pendant leur exécution ou leur attente.",
+    goBack: "Retour",
+    fullPage: "Ouvrir la file de compilation en pleine page",
     counts: "{{running}} en cours · {{waiting}} en attente",
     holdsUp: "bloque {{n}} fils",
     holdsUpOne: "bloque 1 fil",
@@ -2730,7 +2991,7 @@ export const fr: TranslationResources = {
     feedback: {
       send: "Envoyer les commentaires ({{count}})",
       sending: "Envoi des commentaires ({{count}})",
-      chooseAgent: "Choisir un agent",
+      chooseAgent: "Choisir un fil",
       sent: "Commentaires envoyés à {{recipient}}",
       "no-agents":
         "Ouvrez un onglet d’agent dans cet espace de travail pour envoyer les commentaires.",
@@ -2752,6 +3013,11 @@ export const fr: TranslationResources = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "La connexion est désactivée ici, car ce n’est pas l’app du propriétaire avec le mot de passe du Host. Exécutez plutôt la commande de connexion du fournisseur sur le Host.",
+    hostSignIn: {
+      hint: "Connectez-vous à {{name}} sur le Host avec un code à usage unique. Vous l’approuvez dans votre navigateur.",
+    },
     codexSignOut: {
       action: "Se déconnecter sur tous les environnements",
       title: "Se déconnecter de Codex sur tous les environnements ?",
@@ -2831,10 +3097,28 @@ export const fr: TranslationResources = {
     },
   },
   settings: {
+    rollover: {
+      title: "Quand un fil épuise son quota",
+      moves: "Déplacer les fils dans cet ordre",
+      off: "Non",
+      on: "Dans l’ordre",
+      orderHint: "Essayer le compte disponible suivant pour le même fournisseur et le même modèle.",
+      next: "Continuer avec le modèle suivant du profil",
+      nextHint:
+        "Si aucun compte ne convient, une session reprend le contexte enregistré, éventuellement chez un autre fournisseur.",
+      disabled: "Activez d’abord le changement de compte.",
+      gateways: "Passerelles facturées à l’usage",
+      never: "Jamais",
+      listed: "Uniquement celles du profil",
+      saveFailed: "Impossible d’enregistrer ce choix : l’hôte n’est pas connecté.",
+    },
     title: "Paramètres",
     loading: "Chargement des paramètres…",
     groups: {
+      ai: "IA",
+      work: "Travail",
       thisDevice: "Cet appareil",
+      system: "Système",
       vorteo: "Vorteo",
       app: "Application",
       host: "Hôte",
@@ -2919,13 +3203,20 @@ export const fr: TranslationResources = {
       selection: "Sélection du modèle",
       automatic: "Automatique",
       preferred: "Manuel",
-      automaticHint: "Vorteo choisit un modèle rapide disponible",
-      preferredHint: "Choisissez le modèle utilisé par Vorteo",
+      automaticHint:
+        "Haiku nomme les fils Claude avec leur propre compte. Les autres fils gardent leur première ligne. Le titre du nouvel espace de travail et le nom de branche utilisent le compte du premier fil.",
+      preferredHint:
+        "Les modèles configurés génèrent les noms et métadonnées des fils de tous les comptes. Le nommage automatique des fils utilise uniquement des modèles qui peuvent fonctionner sans outils.",
       model: "Modèle",
       fallbackHint: "S’il est indisponible, Vorteo utilise un autre modèle disponible",
-      modelHint: "Seul ce modèle est utilisé. S’il échoue, Vorteo n’essaie pas d’autre modèle",
+      modelHint:
+        "Vorteo essaie ce modèle en premier, puis les autres modèles configurés dans l’ordre.",
       docs: "Documentation",
       saveError: "Impossible de mettre à jour la génération de métadonnées",
+      writtenBy: "Rédigé par {{model}} sur {{account}}",
+      writtenByAccount: "Rédigé par {{account}}",
+      namesSource: "Les noms viennent du modèle choisi dans Génération de métadonnées",
+      change: "Modifier",
     },
     voice: {
       offline: "Connectez-vous à cet hôte pour configurer la voix.",
@@ -3213,13 +3504,26 @@ export const fr: TranslationResources = {
         contentWidth: "Largeur du contenu",
         contentWidthHint:
           "Largeur maximale de la discussion et des fichiers Markdown sur les grands écrans",
+        accountsShownBy: "Comptes affichés par",
+        accountsShownByHint:
+          "App : Claude, Codex. Labo : Anthropic, OpenAI. Change la lettre de chaque compte dans les aperçus d'utilisation de la barre latérale.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Labo",
         contentWidthAccessibility: "Largeur du contenu en pixels",
         reset: "Réinitialiser",
         resetAccessibility: "Réinitialiser la largeur du contenu",
         browserTitleBar: "Barre de titre du navigateur",
         browserTitleBarHidden: "Masquée",
         browserTitleBarShown: "Affichée",
-        browserTitleBarUnavailable: "Non disponible",
+        browserTitleBarFullscreen: "Plein écran",
+        browserTitleBarFullscreenHint:
+          "Quittez le plein écran pour utiliser la flèche de la barre de titre dans la fenêtre de l’application installée.",
+        browserTitleBarMinimal: "Rechargez et rouvrez Vorteo",
+        browserTitleBarMinimalHint:
+          "Rechargez cette fenêtre, fermez-la, puis lancez Vorteo depuis son icône. La flèche de la barre de titre permet de la masquer sans passer en plein écran.",
+        browserTitleBarTab: "Ouvrir dans la fenêtre de l’application",
+        browserTitleBarUnsupported: "Utiliser un navigateur compatible",
+        browserTitleBarDesktopApp: "Gérée par Vorteo",
         browserTitleBarHiddenHint:
           "La rangée supérieure de Vorteo est le haut de cette fenêtre. Pour réafficher la barre de titre, cliquez sur la flèche en haut à droite.",
         browserTitleBarShownHint:
@@ -3332,7 +3636,7 @@ export const fr: TranslationResources = {
       },
       commandLine: {
         title: "Ligne de commande",
-        description: "Pilotez et scriptez vos agents depuis votre terminal",
+        description: "Pilotez et scriptez vos fils depuis votre terminal",
         accessibilityLabel: "Installer la CLI Vorteo",
       },
     },
@@ -3456,7 +3760,7 @@ export const fr: TranslationResources = {
         unavailable: "Connectez-vous à cet hôte pour gérer l’orchestration",
         enableTools: {
           title: "Activer les outils Vorteo",
-          hint: "Les agents pourront gérer les worktrees, les agents et les planifications",
+          hint: "Les agents pourront gérer les worktrees, les fils et les planifications",
           accessibilityLabel: "Injecter les outils Vorteo",
           updateFailed: "Impossible de mettre à jour les outils Vorteo.",
         },
@@ -3475,9 +3779,9 @@ export const fr: TranslationResources = {
       agents: {
         unavailable: "Connectez-vous à cet hôte pour gérer les agents",
         resumeOnStartup: {
-          title: "Reprendre les agents après un redémarrage",
-          info: "Envoie le message de reprise uniquement aux sessions Codex admissibles déjà chargées. Les sessions non chargées et les fournisseurs non pris en charge nécessitent une reprise manuelle. Les continuations de redémarrage suivies restent distinctes.",
-          hint: "Reprendre automatiquement les sessions chargées admissibles.",
+          title: "Reprendre les fils après un redémarrage",
+          info: "Envoie le message de reprise uniquement aux fils Codex admissibles déjà chargés. Les fils non chargés et les fournisseurs non pris en charge nécessitent une reprise manuelle. Les continuations de redémarrage suivies restent distinctes.",
+          hint: "Reprendre automatiquement les fils chargés admissibles.",
           prompt: "Message de reprise",
           edit: "Modifier",
           editAccessibilityLabel: "Modifier le message",
@@ -3526,7 +3830,7 @@ export const fr: TranslationResources = {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils d’agent",
         unsupported: "Le daemon de cet hôte ne prend pas encore en charge les profils d’agent",
         emptyState:
-          "Aucun profil pour le moment. Ajoutez-en un pour démarrer des agents avec un fournisseur et un modèle enregistrés.",
+          "Aucun profil pour le moment. Ajoutez-en un pour démarrer des fils avec un fournisseur et un modèle enregistrés.",
         addProfileTitle: "Ajouter un profil d’agent",
         newProfile: "Nouveau profil",
         editProfile: "Modifier le profil",
@@ -3550,7 +3854,7 @@ export const fr: TranslationResources = {
         notesLabel: "Quand l’utiliser",
         notesPlaceholder:
           "À utiliser pour le travail sur l’UI : composants, mise en page et design tokens.",
-        notesHint: "Aide les agents à choisir ce profil lorsqu’ils démarrent un autre agent.",
+        notesHint: "Aide les agents à choisir ce profil lorsqu’ils démarrent un autre fil.",
         save: "Enregistrer",
         saving: "Enregistrement…",
         remove: "Supprimer",
@@ -3640,6 +3944,19 @@ export const fr: TranslationResources = {
     providers: {
       title: "Fournisseurs",
       addProvider: "Ajouter un fournisseur",
+      setup: {
+        ready: "Prêts sur l’hôte",
+        remaining: "Pas encore installés",
+        installed: "Installé · Non connecté",
+        notConnected: "Non connecté",
+        add: "Ajouter",
+        signIn: "Se connecter",
+        remove: "Retirer",
+        run: "Exécutez cette commande sur l’hôte, puis vérifiez à nouveau.",
+        manual: "Connectez-vous à {{name}} sur l’hôte, puis vérifiez à nouveau.",
+        check: "Vérifier à nouveau",
+        checked: "Vérification à l’instant",
+      },
       providerDetails: "Détails du fournisseur {{name}}",
       enableProvider: "Activer {{name}}",
       unavailable: "Connectez-vous à cet hôte pour voir les fournisseurs",
@@ -3709,6 +4026,9 @@ export const fr: TranslationResources = {
         title: "Modifier le projet",
         name: "Nom",
         nameLabel: "Nom du projet",
+        color: "Couleur",
+        colorAutomatic: "Automatique",
+        colorNone: "Aucune (gris)",
         icon: "Icône",
         chooseImage: "Choisir une image",
         useAutomatic: "Icône automatique",

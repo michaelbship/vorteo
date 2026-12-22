@@ -15,6 +15,7 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import type { ProviderMark } from "@/components/provider-lab";
 import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
@@ -572,6 +573,13 @@ export function AppearanceSection() {
     return next;
   }, [contentSizeDraft, settings.contentFontSize, updateSettings]);
 
+  const handleProviderMarkChange = useCallback(
+    (providerMark: ProviderMark) => {
+      void updateSettings({ providerMark });
+    },
+    [updateSettings],
+  );
+
   const handleWorkspaceStatusLineChange = useCallback(
     (workspaceStatusLine: WorkspaceStatusLineMode) => {
       void updateSettings({ workspaceStatusLine });
@@ -621,6 +629,9 @@ export function AppearanceSection() {
             </View>
           ) : null}
           <LayoutSettingRows />
+          <View style={settingsStyles.rowBorder}>
+            <ProviderMarkRow value={settings.providerMark} onChange={handleProviderMarkChange} />
+          </View>
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.fonts.title")} trailing={fontsReset}>
@@ -770,6 +781,46 @@ function WorkspaceStatusLineRow({
         value={value}
         onValueChange={onChange}
         accessibilityLabel={t("settings.appearance.statusLine.label")}
+      />
+    </SettingsRow>
+  );
+}
+
+/** App keeps each provider's own letter; Lab shows the letter of the lab that makes it. */
+function ProviderMarkRow({
+  value,
+  onChange,
+}: {
+  value: ProviderMark;
+  onChange: (value: ProviderMark) => void;
+}) {
+  const { t } = useTranslation();
+  const options = useMemo<SegmentedControlOption<ProviderMark>[]>(
+    () => [
+      {
+        value: "app",
+        label: t("settings.appearance.layout.accountsShownByApp"),
+        testID: "accounts-shown-by-app",
+      },
+      {
+        value: "lab",
+        label: t("settings.appearance.layout.accountsShownByLab"),
+        testID: "accounts-shown-by-lab",
+      },
+    ],
+    [t],
+  );
+  return (
+    <SettingsRow
+      label={t("settings.appearance.layout.accountsShownBy")}
+      hint={t("settings.appearance.layout.accountsShownByHint")}
+      testID="accounts-shown-by-setting"
+    >
+      <SegmentedControl
+        options={options}
+        value={value}
+        onValueChange={onChange}
+        accessibilityLabel={t("settings.appearance.layout.accountsShownBy")}
       />
     </SettingsRow>
   );

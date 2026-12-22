@@ -1,0 +1,105 @@
+import { expect, it } from "vitest";
+import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import { setupInputForDaemon, type RawDaemon } from "./setup-input";
+
+const host = "host-a";
+const project: ProjectDescriptor = {
+  projectId: "repo",
+  projectKey: "redwood",
+  projectDisplayName: "Redwood Homes",
+  projectCustomName: null,
+  projectRootPath: "/redwood",
+  projectKind: "git",
+};
+
+function space(id: string, overrides?: Partial<WorkspaceDescriptor>): WorkspaceDescriptor {
+  return {
+    id,
+    projectId: project.projectId,
+    projectDisplayName: project.projectDisplayName,
+    projectRootPath: project.projectRootPath,
+    projectKind: project.projectKind,
+    workspaceDirectory: `/redwood/${id}`,
+    workspaceKind: "local_checkout",
+    name: id,
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    createdAt: null,
+    lastUserMessageAt: null,
+    scripts: [],
+    ...overrides,
+  };
+}
+
+function daemon(serverId: string, workspaces: WorkspaceDescriptor[]): RawDaemon {
+  return { serverId, projects: [project], workspaces };
+}
+
+it("excludes Factory and system Spaces and the Projects they would create", () => {
+  const factory = space("factory", {
+    factoryMembership: {
+      installationId: "factory",
+      projectId: "repo",
+      serverId: host,
+      role: "factory",
+    },
+  });
+  const system = space("system", { systemMembership: { role: "optimization-runner" } });
+  const daemons = [daemon(host, [factory, system])];
+  expect(setupInputForDaemon({ serverId: host, daemons })).toEqual({ projects: [], spaces: [] });
+});
+
+it("excludes a Space represented by a present owner on another daemon", () => {
+  const mirror = space("mirror", {
+    projectMembership: {
+      key: "redwood",
+      name: "Redwood Homes",
+      environmentOwner: { serverId: "host-b", workspaceId: "owner" },
+    },
+  });
+  const daemons = [daemon(host, [mirror]), daemon("host-b", [space("owner")])];
+  expect(setupInputForDaemon({ serverId: host, daemons })).toEqual({ projects: [], spaces: [] });
+});
+
+it("excludes a Space without a resolvable Project", () => {
+  const daemons = [daemon(host, [space("orphan", { projectId: "absent" })])];
+  expect(setupInputForDaemon({ serverId: host, daemons })).toEqual({ projects: [], spaces: [] });
+});
+
+it("projects an ordinary Space with the sidebar's Project key", () => {
+  const ordinary = space("Oak St Kitchen", { standing: true });
+  const daemons = [daemon(host, [ordinary])];
+  expect(setupInputForDaemon({ serverId: host, daemons })).toEqual({
+    projects: [{ key: "redwood", name: "Redwood Homes", directory: "/redwood" }],
+    spaces: [
+      {
+        id: ordinary.id,
+        name: ordinary.name,
+        projectKey: "redwood",
+        directory: ordinary.workspaceDirectory,
+        pinned: true,
+      },
+    ],
+  });
+});
+
+it("keeps the daemon eligible for setup while a registered owner is offline", () => {
+  const mirror = space("mirror", {
+    projectMembership: {
+      key: "redwood",
+      name: "Redwood Homes",
+      environmentOwner: { serverId: "host-b", workspaceId: "owner" },
+    },
+  });
+  const daemons = [daemon(host, [mirror]), daemon("host-b", [space("owner")])];
+  const input = { serverId: host, daemons, offlineServerIds: new Set(["host-b"]) };
+  expect(setupInputForDaemon(input)).toBeNull();
+  expect(
+    setupInputForDaemon({
+      serverId: host,
+      daemons: [daemon(host, [mirror]), daemon("host-b", [])],
+    }),
+  ).toMatchObject({ spaces: [{ id: "mirror" }] });
+});

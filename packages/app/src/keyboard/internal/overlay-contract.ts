@@ -5,7 +5,8 @@ export interface OverlayRegistration {
   layer: number;
   keys: readonly string[];
   onKeyDown(event: KeyboardInputEvent): boolean;
-  restoreFocusRef?: RefObject<unknown>;
+  /** Omit to capture the opener. Pass null when the caller restores focus after dismissal. */
+  restoreFocusRef?: RefObject<unknown> | null;
   manageFocus?: boolean;
   focusBehavior?: "trap" | "none";
 }

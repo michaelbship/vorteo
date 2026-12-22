@@ -1,9 +1,12 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { writeFileAtomic } from "../atomic-file.js";
+import { toAgentPersistenceHandle } from "../persistence-hooks.js";
 import { AgentManager } from "./agent-manager.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
@@ -141,6 +144,75 @@ test("resuming a stored agent keeps its unread flag and its last-activity time",
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test.each(["cold load", "direct resume"] as const)(
+  "%s reads the record written by a queued update",
+  async (entry) => {
+    const root = await mkdtemp(path.join(tmpdir(), "agent-loading-queued-record-"));
+    const logger = createTestLogger();
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    let holdNextWrite = false;
+    const storage = new AgentStorage(path.join(root, "agents"), logger, async (...args) => {
+      if (holdNextWrite) {
+        holdNextWrite = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      await writeFileAtomic(...args);
+    });
+    const manager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+    });
+    const agentId = "00000000-0000-4000-8000-000000000402";
+    try {
+      await manager.createAgent({ provider: "codex", cwd: root, modeId: "auto" }, agentId, {});
+      await manager.closeAgent(agentId);
+      await manager.flush();
+      await storage.flush();
+      const stored = await storage.get(agentId);
+      const handle = toAgentPersistenceHandle(
+        manager.getRegisteredProviderIds(),
+        stored?.persistence,
+      );
+      if (!stored || !handle) throw new Error("expected a stored agent with persistence");
+
+      holdNextWrite = true;
+      const written = storage.upsert({
+        ...stored,
+        lastModeId: "read-only",
+        launchEnv: { QUEUED_RECORD_TEST: "written" },
+      });
+      try {
+        await writeStarted.promise;
+        const loading =
+          entry === "cold load"
+            ? ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger })
+            : manager.resumeAgentFromPersistence(handle, { cwd: root }, agentId);
+        // Let the load reach storage while the new record is still being written.
+        await setImmediate();
+        releaseWrite.resolve();
+        await written;
+        const loaded = await loading;
+        if (entry === "cold load") {
+          expect(loaded.config.modeId).toBe("read-only");
+        } else {
+          expect(loaded.launchEnv).toEqual({ QUEUED_RECORD_TEST: "written" });
+        }
+      } finally {
+        releaseWrite.resolve();
+        await written.catch(() => undefined);
+      }
+    } finally {
+      await manager.closeAgent(agentId).catch(() => undefined);
+      await manager.flush();
+      await storage.flush();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("loads an archived agent's history after its working directory is removed", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-missing-cwd-"));
@@ -401,6 +473,457 @@ test("a retry after new turns replaces the partial timeline with the full histor
     expect(replyText(manager.getTimeline(agentId))).toBe(partialText.repeat(2));
     expect(manager.fetchTimeline(agentId).epoch).not.toBe(partialEpoch);
     expect(manager.needsTimelineHydration(agentId)).toBe(false);
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("loading a handle-less switched stored agent preserves timestamps, attention, usage, and switch history across idle close and reopen", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-switched-handleless-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const clients = createTestAgentClients();
+  const manager = new AgentManager({
+    clients,
+    registry: storage,
+    logger,
+  });
+
+  const agentId = "00000000-0000-4000-8000-000000000701";
+  const switchId = "00000000-0000-4000-8000-000000000702";
+  const createdAt = "2026-02-01T10:00:00.000Z";
+  const lastUserMessageAt = "2026-02-02T11:30:00.000Z";
+  const updatedAt = "2026-02-03T12:45:00.000Z";
+  const switchedAt = "2026-02-03T12:40:00.000Z";
+  const marker = {
+    type: "profile_switch" as const,
+    switchId,
+    reason: "manual" as const,
+    from: { provider: "codex", model: "gpt-5.4-mini" },
+    to: { provider: "claude", model: "sonnet" },
+    carriedContextChars: 120,
+  };
+  const retainedEvents = [
+    {
+      timestamp: "2026-02-02T11:30:00.000Z",
+      item: { type: "user_message" as const, text: "audit the migration plan" },
+    },
+    {
+      timestamp: "2026-02-02T11:31:00.000Z",
+      item: { type: "assistant_message" as const, text: "Migration plan looks clean." },
+    },
+    {
+      timestamp: switchedAt,
+      item: marker,
+    },
+  ];
+
+  try {
+    await storage.switchHistory.writeSegment(agentId, {
+      switchId,
+      previousSwitchId: null,
+      events: retainedEvents,
+    });
+    await storage.upsert({
+      id: agentId,
+      provider: "claude",
+      cwd: root,
+      workspaceId: "workspace-switched",
+      createdAt,
+      updatedAt,
+      lastActivityAt: switchedAt,
+      lastUserMessageAt,
+      title: "Switched Coordinator",
+      labels: { role: "builder", team: "core" },
+      owner: { type: "schedule", id: "sched-1" },
+      createdByAgentId: "00000000-0000-4000-8000-000000000700",
+      launchEnv: { CUSTOM_FLAG: "1" },
+      lastStatus: "closed",
+      lastModeId: "auto",
+      config: { provider: "claude", cwd: root, model: "sonnet", modeId: "auto" },
+      runtimeInfo: { provider: "claude", sessionId: null, model: "sonnet", modeId: "auto" },
+      features: [],
+      persistence: null,
+      lastUsage: { inputTokens: 420, outputTokens: 180 },
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: switchedAt,
+      profileSwitches: [{ switchedAt, marker }],
+      archivedAt: null,
+    });
+
+    const loaded = await ensureAgentLoaded(agentId, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    await manager.flush();
+    await storage.flush();
+
+    expect(loaded.createdAt.toISOString()).toBe(createdAt);
+    expect(loaded.updatedAt.toISOString()).toBe(updatedAt);
+    expect(loaded.lastUserMessageAt?.toISOString()).toBe(lastUserMessageAt);
+    expect(loaded.attention).toMatchObject({
+      requiresAttention: true,
+      attentionReason: "finished",
+    });
+    expect(loaded.attention.attentionTimestamp.toISOString()).toBe(switchedAt);
+    expect(loaded.lastUsage).toEqual({ inputTokens: 420, outputTokens: 180 });
+    expect(loaded.labels).toEqual({ role: "builder", team: "core" });
+    expect(loaded.owner).toEqual({ type: "schedule", id: "sched-1" });
+    expect(loaded.createdByAgentId).toBe("00000000-0000-4000-8000-000000000700");
+    expect(loaded.launchEnv).toEqual({ CUSTOM_FLAG: "1" });
+    expect(manager.needsTimelineHydration(agentId)).toBe(false);
+
+    const timelineItems = manager.getTimeline(agentId);
+    expect(timelineItems).toEqual(retainedEvents.map((entry) => entry.item));
+    const fetched = manager.fetchTimeline(agentId);
+    expect(fetched.rows).toHaveLength(retainedEvents.length);
+
+    const persisted = await storage.get(agentId);
+    expect(persisted?.createdAt).toBe(createdAt);
+    expect(persisted?.updatedAt).toBe(updatedAt);
+    expect(persisted?.requiresAttention).toBe(true);
+
+    // Idle release retains the complete hydrated timeline and serves it passively.
+    await manager.closeAgent(agentId);
+    expect(manager.getAgent(agentId)).toBeNull();
+    expect(manager.hasCompleteRetainedTimeline(agentId)).toBe(true);
+    const savedWhileClosed = await manager.fetchSavedTimeline(agentId, undefined, undefined, {
+      useRetainedTimeline: manager.hasCompleteRetainedTimeline(agentId),
+    });
+    expect(savedWhileClosed.epoch).toBe(fetched.epoch);
+    expect(savedWhileClosed.rows).toHaveLength(retainedEvents.length);
+
+    // Reopening in the same process keeps the same timeline without duplicating rows.
+    await ensureAgentLoaded(agentId, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    expect(manager.getTimeline(agentId)).toEqual(retainedEvents.map((entry) => entry.item));
+    expect(manager.fetchTimeline(agentId).epoch).toBe(fetched.epoch);
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("closing a switched agent with an empty in-memory timeline does not poison completeRetainedTimelines", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-empty-retained-guard-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const manager = new AgentManager({
+    clients: createTestAgentClients(),
+    registry: storage,
+    logger,
+  });
+
+  const agentId = "00000000-0000-4000-8000-000000000703";
+  const switchId = "00000000-0000-4000-8000-000000000704";
+  const switchedAt = "2026-02-04T09:00:00.000Z";
+  const marker = {
+    type: "profile_switch" as const,
+    switchId,
+    reason: "manual" as const,
+    from: { provider: "codex", model: "gpt-5.4-mini" },
+    to: { provider: "claude", model: "sonnet" },
+    carriedContextChars: 64,
+  };
+  const retainedEvents = [
+    {
+      timestamp: "2026-02-04T08:55:00.000Z",
+      item: { type: "user_message" as const, text: "keep retained history intact" },
+    },
+    {
+      timestamp: switchedAt,
+      item: marker,
+    },
+  ];
+
+  try {
+    await storage.switchHistory.writeSegment(agentId, {
+      switchId,
+      previousSwitchId: null,
+      events: retainedEvents,
+    });
+    const record = {
+      id: agentId,
+      provider: "claude",
+      cwd: root,
+      workspaceId: "workspace-guard",
+      createdAt: "2026-02-04T08:00:00.000Z",
+      updatedAt: switchedAt,
+      lastActivityAt: switchedAt,
+      lastUserMessageAt: "2026-02-04T08:55:00.000Z",
+      title: "Guard Test",
+      labels: {},
+      lastStatus: "closed" as const,
+      lastModeId: "auto",
+      config: { provider: "claude", cwd: root, model: "sonnet", modeId: "auto" },
+      runtimeInfo: { provider: "claude", sessionId: null, model: "sonnet", modeId: "auto" },
+      features: [],
+      persistence: null,
+      profileSwitches: [{ switchedAt, marker }],
+      archivedAt: null,
+    };
+    await storage.upsert(record);
+
+    // Register with an empty timeline while profileSwitches is present on the agent.
+    await manager.createAgent({ provider: "claude", cwd: root, model: "sonnet" }, agentId, {
+      workspaceId: "workspace-guard",
+    });
+    expect(manager.getTimeline(agentId)).toEqual([]);
+
+    await manager.closeAgent(agentId);
+    expect(manager.hasCompleteRetainedTimeline(agentId)).toBe(false);
+
+    const saved = await manager.fetchSavedTimeline(
+      agentId,
+      undefined,
+      () => manager.readStoredSwitchHistory(record, (async function* () {})()),
+      { useRetainedTimeline: manager.hasCompleteRetainedTimeline(agentId) },
+    );
+    expect(saved.rows.map((row) => row.item)).toEqual(retainedEvents.map((entry) => entry.item));
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("loading an unstarted unswitched stored agent preserves timestamps and leaves timeline empty", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-unstarted-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const manager = new AgentManager({
+    clients: createTestAgentClients(),
+    registry: storage,
+    logger,
+  });
+
+  const agentId = "00000000-0000-4000-8000-000000000705";
+  const createdAt = "2026-02-05T10:00:00.000Z";
+  const updatedAt = "2026-02-05T10:05:00.000Z";
+
+  try {
+    await storage.upsert({
+      id: agentId,
+      provider: "claude",
+      cwd: root,
+      workspaceId: "workspace-unstarted",
+      createdAt,
+      updatedAt,
+      lastActivityAt: updatedAt,
+      lastUserMessageAt: null,
+      title: "Unstarted Thread",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: "auto",
+      config: { provider: "claude", cwd: root, model: "sonnet", modeId: "auto" },
+      runtimeInfo: { provider: "claude", sessionId: null, model: "sonnet", modeId: "auto" },
+      features: [],
+      persistence: null,
+      archivedAt: null,
+    });
+
+    const loaded = await ensureAgentLoaded(agentId, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    await manager.flush();
+    await storage.flush();
+
+    expect(loaded.createdAt.toISOString()).toBe(createdAt);
+    expect(loaded.updatedAt.toISOString()).toBe(updatedAt);
+    expect(manager.getTimeline(agentId)).toEqual([]);
+    expect(manager.needsTimelineHydration(agentId)).toBe(false);
+    expect((await storage.get(agentId))?.updatedAt).toBe(updatedAt);
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("loading an archived handle-less switched agent hydrates switch history after its cwd is removed", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-archived-switched-"));
+  const worktree = path.join(root, "removed-worktree");
+  await mkdir(worktree, { recursive: true });
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const manager = new AgentManager({
+    clients: createTestAgentClients(),
+    registry: storage,
+    logger,
+  });
+
+  const agentId = "00000000-0000-4000-8000-000000000706";
+  const switchId = "00000000-0000-4000-8000-000000000707";
+  const switchedAt = "2026-02-06T09:00:00.000Z";
+  const marker = {
+    type: "profile_switch" as const,
+    switchId,
+    reason: "manual" as const,
+    from: { provider: "codex", model: "gpt-5.4-mini" },
+    to: { provider: "claude", model: "sonnet" },
+    carriedContextChars: 42,
+  };
+
+  try {
+    await storage.switchHistory.writeSegment(agentId, {
+      switchId,
+      previousSwitchId: null,
+      events: [
+        {
+          timestamp: "2026-02-06T08:50:00.000Z",
+          item: { type: "user_message", text: "archived switched prompt" },
+        },
+        { timestamp: switchedAt, item: marker },
+      ],
+    });
+    await storage.upsert({
+      id: agentId,
+      provider: "claude",
+      cwd: worktree,
+      workspaceId: "workspace-archived-switched",
+      createdAt: "2026-02-06T08:00:00.000Z",
+      updatedAt: switchedAt,
+      lastActivityAt: switchedAt,
+      lastUserMessageAt: "2026-02-06T08:50:00.000Z",
+      title: "Archived Switched",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: "auto",
+      config: { provider: "claude", cwd: worktree, model: "sonnet", modeId: "auto" },
+      runtimeInfo: { provider: "claude", sessionId: null, model: "sonnet", modeId: "auto" },
+      features: [],
+      persistence: null,
+      profileSwitches: [{ switchedAt, marker }],
+      archivedAt: "2026-02-07T00:00:00.000Z",
+    });
+
+    await rm(worktree, { recursive: true, force: true });
+
+    await ensureAgentLoaded(agentId, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    expect(manager.getTimeline(agentId)).toEqual([
+      { type: "user_message", text: "archived switched prompt" },
+      marker,
+    ]);
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reopening a handle-less switched agent after failed hydration and close re-hydrates switch history cleanly", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-failed-hydration-reopen-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const baseClient = createTestAgentClients().claude;
+  if (!baseClient) throw new Error("expected Claude test client");
+
+  let failFirstStream = true;
+  const flakyClaude: AgentClient = {
+    provider: baseClient.provider,
+    capabilities: baseClient.capabilities,
+    createSession: async (config, launchContext) => {
+      const session = await baseClient.createSession(config, launchContext);
+      const readHistory = session.streamHistory.bind(session);
+      session.streamHistory = async function* () {
+        if (failFirstStream) {
+          failFirstStream = false;
+          throw new Error("Transient history read error");
+        }
+        yield* readHistory();
+      };
+      return session;
+    },
+    resumeSession: async (handle, overrides, launchContext, options) =>
+      await baseClient.resumeSession(handle, overrides, launchContext, options),
+    fetchCatalog: async (options) => await baseClient.fetchCatalog(options),
+    isAvailable: async () => await baseClient.isAvailable(),
+  };
+
+  const manager = new AgentManager({
+    clients: { claude: flakyClaude },
+    registry: storage,
+    logger,
+  });
+
+  const agentId = "00000000-0000-4000-8000-000000000708";
+  const switchId = "00000000-0000-4000-8000-000000000709";
+  const switchedAt = "2026-02-08T10:00:00.000Z";
+  const marker = {
+    type: "profile_switch" as const,
+    switchId,
+    reason: "manual" as const,
+    from: { provider: "codex", model: "gpt-5.4-mini" },
+    to: { provider: "claude", model: "sonnet" },
+    carriedContextChars: 80,
+  };
+  const retainedEvents = [
+    {
+      timestamp: "2026-02-08T09:50:00.000Z",
+      item: { type: "user_message" as const, text: "recover after failed hydration" },
+    },
+    { timestamp: switchedAt, item: marker },
+  ];
+
+  try {
+    await storage.switchHistory.writeSegment(agentId, {
+      switchId,
+      previousSwitchId: null,
+      events: retainedEvents,
+    });
+    await storage.upsert({
+      id: agentId,
+      provider: "claude",
+      cwd: root,
+      workspaceId: "workspace-reopen",
+      createdAt: "2026-02-08T09:00:00.000Z",
+      updatedAt: switchedAt,
+      lastActivityAt: switchedAt,
+      lastUserMessageAt: "2026-02-08T09:50:00.000Z",
+      title: "Retry Switched",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: "auto",
+      config: { provider: "claude", cwd: root, model: "sonnet", modeId: "auto" },
+      runtimeInfo: { provider: "claude", sessionId: null, model: "sonnet", modeId: "auto" },
+      features: [],
+      persistence: null,
+      profileSwitches: [{ switchedAt, marker }],
+      archivedAt: null,
+    });
+
+    await expect(
+      ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger }),
+    ).rejects.toThrow("Transient history read error");
+    expect(manager.needsTimelineHydration(agentId)).toBe(true);
+
+    // Close before hydration succeeds: timeline must not be marked complete.
+    await manager.closeAgent(agentId);
+    expect(manager.hasCompleteRetainedTimeline(agentId)).toBe(false);
+
+    // Reopening resets the incomplete retained timeline and replays switch history once cleanly.
+    await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
+    expect(manager.needsTimelineHydration(agentId)).toBe(false);
+    expect(manager.getTimeline(agentId)).toEqual(retainedEvents.map((entry) => entry.item));
   } finally {
     await manager.closeAgent(agentId).catch(() => undefined);
     await manager.flush().catch(() => undefined);

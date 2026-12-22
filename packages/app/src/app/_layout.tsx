@@ -647,12 +647,13 @@ function MobileGestureWrapper({
   children: ReactNode;
   chromeEnabled: boolean;
 }) {
-  const openGesture = useOpenAgentListGesture(chromeEnabled);
+  const { gesture: openGesture, edgeRef } = useOpenAgentListGesture(chromeEnabled);
   const isCompactLayout = useIsCompactFormFactor();
 
   return (
     <GestureDetector gesture={openGesture} touchAction={MOBILE_WEB_GESTURE_TOUCH_ACTION}>
       <View
+        ref={edgeRef}
         collapsable={false}
         style={layoutStyles.surfaceFill}
         testID={isCompactLayout ? "compact-shell" : "wide-shell"}
@@ -894,8 +895,10 @@ function RootStack() {
         <Stack.Screen name="settings/profiles/[profileId]" />
         <Stack.Screen name="new" />
         <Stack.Screen name="open-project" />
+        <Stack.Screen name="build-queue" />
         <Stack.Screen name="sessions" />
         <Stack.Screen name="schedules" />
+        <Stack.Screen name="questions" />
         <Stack.Screen name="usage" />
         <Stack.Screen name="pair-scan" />
       </Stack.Protected>

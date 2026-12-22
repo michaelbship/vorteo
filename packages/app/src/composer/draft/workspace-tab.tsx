@@ -1,4 +1,5 @@
 import { queryClient } from "@/data/query-client";
+import { guardDraftClientBeforeDispatch } from "@/agent-profiles/internal/draft-node-access-guard";
 import {
   launchedProfile,
   rememberLaunchedProfile,
@@ -42,6 +43,7 @@ import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
+import { retainedThreadLabels } from "@/folders-view/start/folder-start";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
 import { useAgentControlCommandCenterActions } from "@/command-center/agent-control-registration";
 import { encodeImages } from "@/utils/encode-images";
@@ -88,6 +90,7 @@ interface AutoSubmitConfig {
   model: string | null;
   thinkingOptionId: string | null;
   featureValues: Record<string, unknown>;
+  labels?: Record<string, string>;
 }
 
 function resolveAutoSubmitConfig(
@@ -98,6 +101,7 @@ function resolveAutoSubmitConfig(
     model?: string | null;
     thinkingOptionId?: string | null;
     featureValues?: Record<string, unknown>;
+    labels?: Record<string, string>;
   } | null,
 ): AutoSubmitConfig | null {
   if (!pending) return null;
@@ -108,6 +112,7 @@ function resolveAutoSubmitConfig(
     model: pending.model ?? null,
     thinkingOptionId: pending.thinkingOptionId ?? null,
     featureValues: pending.featureValues ?? {},
+    ...(pending.labels ? { labels: pending.labels } : {}),
   };
 }
 
@@ -161,6 +166,34 @@ function buildAttachedNodeOptions(serverId: string, client: DaemonClient) {
   });
 }
 
+function buildDraftCreateAgentOptions(input: {
+  draftId: string;
+  serverId: string;
+  workspaceId: string;
+  text: string;
+  attempt: Pick<DraftCreateAttempt, "clientMessageId" | "goal">;
+  config: ReturnType<typeof buildWorkspaceDraftAgentConfig>;
+  imagesData: Awaited<ReturnType<typeof encodeImages>>;
+  attachmentsArray: Parameters<DaemonClient["createAgent"]>[0]["attachments"];
+  sendingClient: DaemonClient;
+  labels?: Record<string, string>;
+}): Parameters<DaemonClient["createAgent"]>[0] {
+  return {
+    idempotencyKey: input.draftId,
+    config: input.config,
+    workspaceId: input.workspaceId,
+    initialPrompt: input.text,
+    clientMessageId: input.attempt.clientMessageId,
+    ...(input.attempt.goal ? { initialGoal: input.attempt.goal } : {}),
+    ...(input.imagesData && input.imagesData.length > 0 ? { images: input.imagesData } : {}),
+    ...(input.attachmentsArray && input.attachmentsArray.length > 0
+      ? { attachments: input.attachmentsArray }
+      : {}),
+    ...buildAttachedNodeOptions(input.serverId, input.sendingClient),
+    ...(input.labels ? { labels: input.labels } : {}),
+  };
+}
+
 /** Exported for the mounted test of the owner's account pick (owner-account-pick.browser.test.tsx). */
 export async function submitDraftCreateRequest(input: {
   attempt: Pick<DraftCreateAttempt, "clientMessageId" | "goal">;
@@ -171,9 +204,12 @@ export async function submitDraftCreateRequest(input: {
   attachments?: unknown;
   cwd: string;
   client: DaemonClient | null;
+  resolveClient?: () => DaemonClient | null;
   workspaceDirectory: string | null;
   workspaceId: string | null;
   autoSubmitConfig: AutoSubmitConfig | null;
+  /** Labels kept for this draft's thread across retries; absent sends the pending ones. */
+  labels?: Record<string, string>;
   composerState: {
     selectedProvider: string | null;
     selectedProfileId?: string;
@@ -229,22 +265,33 @@ export async function submitDraftCreateRequest(input: {
       composerState.accountChosenByOwner,
     ),
   });
-
   const attachmentsArray = Array.isArray(attachments) ? attachments : undefined;
   const imagesData = await encodeImages(images);
-  const options = {
-    idempotencyKey: input.draftId,
-    config,
+  // Guard the final payload on the actual sending client AFTER async image encoding completes
+  // so policy edits or reconnects during preparation cannot bypass enforcement on an older Host.
+  const sendingClient = await guardDraftClientBeforeDispatch({
+    serverId: input.serverId,
+    profileId: config.profileId,
+    queryClient,
+    resolveClient: input.resolveClient ?? (() => client),
+    disconnectedMessage: input.hostDisconnectedMessage,
+  });
+  const options = buildDraftCreateAgentOptions({
+    draftId: input.draftId,
+    serverId: input.serverId,
     workspaceId,
-    initialPrompt: text,
-    clientMessageId: attempt.clientMessageId,
-    ...(attempt.goal ? { initialGoal: attempt.goal } : {}),
-    ...(imagesData && imagesData.length > 0 ? { images: imagesData } : {}),
-    ...(attachmentsArray && attachmentsArray.length > 0 ? { attachments: attachmentsArray } : {}),
-    ...buildAttachedNodeOptions(input.serverId, client),
-  };
+    text,
+    attempt,
+    config,
+    imagesData,
+    attachmentsArray,
+    sendingClient,
+    labels: input.labels ?? autoSubmitConfig?.labels,
+  });
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
-  const result = creation ? await creation.retry(options) : await client.createAgent(options);
+  const result = creation
+    ? await creation.retry(options)
+    : await sendingClient.createAgent(options);
   // What the daemon created, which routing may have put on another account or profile.
   void rememberLaunchedProfile(queryClient, ...launchedProfile(result, config.profileId, provider));
   clearAttachedNodes(input.serverId);
@@ -413,6 +460,7 @@ export function WorkspaceDraftAgentTab({
   const clearDraftInput = draftInput.clear;
   const replaceDraftText = draftInput.replaceText;
   const setDraftAttachments = draftInput.setAttachments;
+  const retainedLabels = useRef<Record<string, string> | undefined>(undefined);
   const pendingAutoSubmit = useWorkspaceDraftSubmissionStore((state) => {
     const pending = state.pendingByDraftId[draftId] ?? null;
     return pending?.serverId === serverId && pending.workspaceId === workspaceId ? pending : null;
@@ -571,9 +619,11 @@ export function WorkspaceDraftAgentTab({
         attachments: destinationAttachments,
         cwd,
         client,
+        resolveClient: () => getHostRuntimeStore()?.getClient(executionServerId) ?? client,
         workspaceDirectory: draftWorkingDirectory,
         workspaceId: destination.workspaceId,
         autoSubmitConfig,
+        labels: retainedThreadLabels(autoSubmitConfig?.labels, retainedLabels.current),
         composerState,
         hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
         selectModelMessage: t("workspaceSetup.errors.selectModel"),
@@ -581,6 +631,7 @@ export function WorkspaceDraftAgentTab({
     },
     onCreateError: reportActionError,
     onCreateSuccess: ({ result }) => {
+      retainedLabels.current = undefined;
       clearDraftInput("sent");
       clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
       useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
@@ -640,6 +691,8 @@ export function WorkspaceDraftAgentTab({
     if (!submission) {
       return;
     }
+    // Consuming removes the pending entry; a retried create still files the thread.
+    retainedLabels.current = submission.labels;
     autoSubmitKeyRef.current = submitKey;
     replaceDraftText("");
     setDraftAttachments([]);

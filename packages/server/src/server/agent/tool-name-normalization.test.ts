@@ -23,10 +23,17 @@ describe("isPaseoToolName", () => {
     expect(isPaseoToolName("paseo.create_agent")).toBe(true);
   });
 
+  it("detects Antigravity mcp_paseo_ format", () => {
+    expect(isPaseoToolName("mcp_paseo_publish_artifact")).toBe(true);
+    expect(isPaseoToolName("mcp_paseo_update_checklist")).toBe(true);
+    expect(isPaseoToolName("mcp_paseo_speak")).toBe(false);
+  });
+
   it("rejects non-paseo tools", () => {
     expect(isPaseoToolName("Bash")).toBe(false);
     expect(isPaseoToolName("Read")).toBe(false);
     expect(isPaseoToolName("mcp__other_server__some_tool")).toBe(false);
+    expect(isPaseoToolName("mcp_other_publish_artifact")).toBe(false);
   });
 });
 
@@ -40,7 +47,16 @@ describe("getPaseoToolLeafName", () => {
     expect(getPaseoToolLeafName("paseo.list_agents")).toBe("list_agents");
   });
 
+  it("extracts leaf from Antigravity mcp_paseo_ format", () => {
+    expect(getPaseoToolLeafName("mcp_paseo_publish_artifact")).toBe("publish_artifact");
+    expect(getPaseoToolLeafName("mcp_paseo_update_checklist")).toBe("update_checklist");
+    expect(getPaseoToolLeafName("mcp_paseo_update_questions")).toBe("update_questions");
+    expect(getPaseoToolLeafName("mcp_paseo_append_journal")).toBe("append_journal");
+  });
+
   it("returns null for non-paseo tools", () => {
     expect(getPaseoToolLeafName("Bash")).toBeNull();
+    expect(getPaseoToolLeafName("mcp_other_publish_artifact")).toBeNull();
+    expect(getPaseoToolLeafName("mcp_paseo_")).toBeNull();
   });
 });

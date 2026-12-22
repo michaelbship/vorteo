@@ -51,6 +51,14 @@ interface Dependencies extends FinishObservation {
    * outcome and durable intent wait, retrying at the ordinary delay, until the latch clears.
    */
   callerIsHeld?(agentId: string): Promise<boolean>;
+  /**
+   * The caller is a thread on import hold, which refuses workers' reports. True means the report
+   * was refused and counted for the owner; it is not sent later.
+   */
+  refuseReportToHeldCaller?(
+    callerAgentId: string,
+    worker: { id: string; title: string },
+  ): Promise<boolean>;
   serverId: string;
   logger: Logger;
   retryDelayMs?: number;
@@ -196,6 +204,23 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (result.status === "error") return "errored";
     if (result.status === "permission") return "needs permission";
     return result.reason ?? "finished";
+  }
+  /**
+   * A caller on import hold refuses a worker's report for good: it is counted for the owner, and
+   * a terminal report ends its subscription instead of being offered again.
+   */
+  async function deliverUnlessRefused(
+    watch: Watch,
+    record: FinishSubscription,
+    result: FinishObservationResult,
+    permissions: Set<string>,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const worker = { id: record.childAgentId, title: result.final?.title ?? "" };
+    if (await deps.refuseReportToHeldCaller?.(record.callerAgentId, worker)) {
+      return !isCheckpoint(reasonFor(result));
+    }
+    return deliver(watch, record, result, permissions, signal);
   }
   async function deliver(
     watch: Watch,
@@ -388,7 +413,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
             return;
           }
           if (!acknowledged)
-            acknowledged = await deliver(watch, record, pending, permissions, signal);
+            acknowledged = await deliverUnlessRefused(watch, record, pending, permissions, signal);
           if (acknowledged) {
             // A removal failure retries only the commit, never the already accepted callback.
             await remove(watch);

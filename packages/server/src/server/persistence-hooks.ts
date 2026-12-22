@@ -84,6 +84,10 @@ export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSe
     mcpServers: config.mcpServers ?? undefined,
     ...(config.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
     ...storedNodeBinding(record),
+    ...(config.importHold
+      ? { importHold: config.importHold, modeId: config.importHold.modeId }
+      : {}),
+    ...(config.importHoldLifted ? { importHoldLifted: config.importHoldLifted } : {}),
   });
 }
 
@@ -97,11 +101,17 @@ export function storedNodeBinding(
   record: StoredAgentRecord,
 ): Pick<
   AgentSessionConfig,
-  "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+  | "nodePolicy"
+  | "nodeSelectionAtCreate"
+  | "attachedNodeIds"
+  | "attachedNodeFingerprints"
+  | "primaryNodeId"
+  | "hostExcluded"
 > {
   const config = record.config ?? {};
   return {
     ...(config.nodePolicy ? { nodePolicy: { ...config.nodePolicy } } : {}),
+    ...(config.nodeSelectionAtCreate ? { nodeSelectionAtCreate: true as const } : {}),
     ...(config.attachedNodeIds ? { attachedNodeIds: [...config.attachedNodeIds] } : {}),
     ...(config.attachedNodeFingerprints && Object.keys(config.attachedNodeFingerprints).length > 0
       ? { attachedNodeFingerprints: { ...config.attachedNodeFingerprints } }
@@ -137,6 +147,8 @@ export function buildSessionConfig(
     mcpServers: overrides.mcpServers,
     ...(overrides.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
     ...storedNodeBinding(record),
+    ...(overrides.importHold ? { importHold: overrides.importHold } : {}),
+    ...(overrides.importHoldLifted ? { importHoldLifted: overrides.importHoldLifted } : {}),
   });
 }
 

@@ -9,6 +9,8 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
 import type { ChecklistMutation } from "@getpaseo/protocol/task-checklist";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
+import { ArtifactLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -138,12 +140,25 @@ export function ChecklistEditor({
     ),
     [task, readOnly, size, disabled, remove, onClose, form, pending, save],
   );
+  const openArtifactLink = useArtifactLinkOpener();
+  const contextBridge = useMemo<ContextBridge | null>(
+    () =>
+      openArtifactLink
+        ? (content) => (
+            <ArtifactLinkContext.Provider value={openArtifactLink}>
+              {content}
+            </ArtifactLinkContext.Provider>
+          )
+        : null,
+    [openArtifactLink],
+  );
   return (
     <AdaptiveModalSheet
       visible={active}
       onClose={onClose}
       header={header}
       desktopMaxWidth={620}
+      contextBridge={contextBridge}
       testID="checklist-modal"
       footer={modalFooter1}
     >

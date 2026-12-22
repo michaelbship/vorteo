@@ -1,6 +1,8 @@
 import { newThreadConfigurationReady } from "@/agent-profiles/library/new-thread-start";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
+import { startRealtimeVoiceIfAvailable } from "./realtime-voice-start";
 import { ComposerSendError } from "@/execution-installation/maintenance-status";
 import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
 import { NativeSessionBusyNotice } from "./native-session-busy-notice";
@@ -80,6 +82,7 @@ import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
+  selectRewindAgent,
   useSessionStore,
 } from "@/stores/session-store";
 import { useFilePicker } from "@/hooks/use-file-picker";
@@ -516,20 +519,31 @@ interface AttemptStartRealtimeVoiceArgs {
   hasAgent: boolean;
   serverId: string;
   agentId: string;
+  voiceUnavailableMessage?: string | null;
   toastErrorRef: { current: (message: string) => void };
 }
 
 function attemptStartRealtimeVoice(args: AttemptStartRealtimeVoiceArgs): void {
-  const { voice, isConnected, hasAgent, serverId, agentId, toastErrorRef } = args;
+  const {
+    voice,
+    isConnected,
+    hasAgent,
+    serverId,
+    agentId,
+    voiceUnavailableMessage,
+    toastErrorRef,
+  } = args;
   if (!voice || !isConnected || !hasAgent) return;
   if (voice.isVoiceSwitching) return;
   if (voice.isVoiceModeForAgent(serverId, agentId)) return;
-  void voice.startVoice(serverId, agentId).catch((error) => {
-    console.error("[Composer] Failed to start voice mode", error);
-    const message = resolveErrorMessage(error);
-    if (message && message.trim().length > 0) {
-      toastErrorRef.current(message);
-    }
+  startRealtimeVoiceIfAvailable({
+    voice,
+    serverId,
+    agentId,
+    unavailableMessage: voiceUnavailableMessage,
+    logPrefix: "[Composer] Failed to start voice mode",
+    formatError: resolveErrorMessage,
+    onErrorToast: (message) => toastErrorRef.current(message),
   });
 }
 
@@ -1690,10 +1704,15 @@ function ComposerContentImpl({
   const hasActiveTurn = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isActive,
   );
-  const isCancellingAgent = useSessionStore(
+  // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+  const rewind = useSessionStore(
+    (state) => selectRewindAgent(state.sessions[serverId], agentId)?.rewind,
+  );
+  const cancellingTurn = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
-  const isAgentRunning = hasActiveTurn;
+  const isCancellingAgent = cancellingTurn || Boolean(rewind?.stopping);
+  const isAgentRunning = hasActiveTurn || Boolean(rewind);
 
   const activeSendBehavior = "queue";
   const hasAgent = agentState.status !== null;
@@ -2162,6 +2181,15 @@ function ComposerContentImpl({
 
   const handleCancelAgent = useCallback(() => {
     const targetAgentId = agentIdRef.current;
+    if (rewind) {
+      if (client && !rewind.stopping)
+        void client
+          .cancelAgent(targetAgentId, { rewindId: rewind.id })
+          .catch((error) =>
+            toastErrorRef.current(resolveErrorMessage(error) || t("rewind.errors.failed")),
+          );
+      return;
+    }
     const cancellation = cancelComposerAgent({
       client,
       agentId: targetAgentId,
@@ -2182,13 +2210,20 @@ function ComposerContentImpl({
         getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId]);
+  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId, rewind, t]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
   }, []);
 
   const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
+
+  const voiceUnavailableMessage = useSessionStore((state) =>
+    resolveVoiceUnavailableMessage({
+      serverInfo: state.sessions[serverId]?.serverInfo,
+      mode: "voice",
+    }),
+  );
 
   const handleToggleRealtimeVoice = useCallback(() => {
     attemptStartRealtimeVoice({
@@ -2197,9 +2232,10 @@ function ComposerContentImpl({
       hasAgent,
       serverId,
       agentId,
+      voiceUnavailableMessage,
       toastErrorRef,
     });
-  }, [agentId, hasAgent, isConnected, serverId, voice]);
+  }, [agentId, hasAgent, isConnected, serverId, voice, voiceUnavailableMessage]);
 
   const handleQueue = useCallback(
     async (payload: MessagePayload) => {
@@ -2648,6 +2684,7 @@ function ComposerContentImpl({
   const isSubmitLoadingVisible =
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
   const isSubmitDisabled =
+    Boolean(rewind) ||
     configurationRequired ||
     isSubmitLoadingVisible ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving);
@@ -2870,6 +2907,7 @@ function ComposerContentImpl({
                   disabled={isSubmitLoading}
                   leftContent={agentControls ? null : leftContent}
                   rightContent={rightContent}
+                  rewinding={Boolean(rewind)}
                   activeActionContent={activeActionContent}
                   voiceServerId={serverId}
                   voiceAgentId={agentId}

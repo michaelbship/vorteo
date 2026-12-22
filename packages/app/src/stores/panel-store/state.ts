@@ -21,6 +21,7 @@ export const SUPPORTING_CARD_DEFAULTS = {
   changes: false,
   // Collapsed by default: expanding it reads the provider's context breakdown.
   context: false,
+  setupSkills: false,
   // Collapsed by default: the gallery is reference material, not something waiting on the owner.
   previews: false,
   /** Open by default: what runs and waits on each computer is read at a glance. */
@@ -47,6 +48,7 @@ const SupportingCardStateSchema = z
     files: z.boolean(),
     changes: z.boolean(),
     context: z.boolean(),
+    setupSkills: z.boolean(),
     previews: z.boolean(),
     buildQueue: z.boolean(),
     // Added 11 December. The object is not strict, so an older build drops this key on read and
@@ -93,6 +95,10 @@ export const DEFAULT_TREE_RAIL_WIDTH = 260;
 export const MIN_TREE_RAIL_WIDTH = 180;
 export const MAX_TREE_RAIL_WIDTH = 600;
 
+export const DEFAULT_RIGHT_SIDEBAR_WIDTH = 320;
+export const MIN_RIGHT_SIDEBAR_WIDTH = 240;
+export const MAX_RIGHT_SIDEBAR_WIDTH = 1200;
+
 export interface PanelLayoutInput {
   isCompact: boolean;
 }
@@ -117,6 +123,27 @@ export function clampSidebarWidth(width: number): number {
 
 export function clampTreeRailWidth(width: number): number {
   return clampNumber(width, MIN_TREE_RAIL_WIDTH, MAX_TREE_RAIL_WIDTH);
+}
+
+export function clampRightSidebarWidth(width: number): number {
+  return clampNumber(width, MIN_RIGHT_SIDEBAR_WIDTH, MAX_RIGHT_SIDEBAR_WIDTH);
+}
+
+/**
+ * Prefer the global persisted right-sidebar width across every workspace, falling back to any legacy
+ * per-workspace width only until the owner drags the right sidebar once.
+ */
+export function resolveRequestedRightSidebarWidth(
+  globalWidth: number | null,
+  legacyWorkspaceWidth: number | undefined,
+): number | undefined {
+  if (typeof globalWidth === "number" && Number.isFinite(globalWidth)) {
+    return clampRightSidebarWidth(globalWidth);
+  }
+  if (typeof legacyWorkspaceWidth === "number" && Number.isFinite(legacyWorkspaceWidth)) {
+    return clampRightSidebarWidth(legacyWorkspaceWidth);
+  }
+  return undefined;
 }
 
 export function selectIsAgentListOpen(state: PanelCoreState, input: PanelLayoutInput): boolean {
@@ -225,6 +252,8 @@ export const PanelPersistedStateSchema = z.strictObject({
   explorerFilesSplitRatio: z.number().optional(),
   treeRailWidth: z.number().optional(),
   fileTreeVisible: z.boolean().optional(),
+  rightSidebarWidth: z.number().nullable().optional(),
+  rightSidebarCollapsed: z.boolean().optional(),
 });
 
 type MigratablePanelState = z.infer<typeof PanelPersistedStateSchema>;
@@ -264,6 +293,17 @@ function migrateCardLayouts(state: MigratablePanelState, version: number) {
   // Seed both layouts from the existing device choice once, then keep them independent.
   if (version < 19 && state.inlineCardExpanded === undefined) {
     state.inlineCardExpanded = { ...state.supportingCardExpanded };
+  }
+}
+
+function migrateRightSidebarPreferences(state: MigratablePanelState): void {
+  if (typeof state.rightSidebarWidth === "number" && Number.isFinite(state.rightSidebarWidth)) {
+    state.rightSidebarWidth = clampRightSidebarWidth(state.rightSidebarWidth);
+  } else {
+    state.rightSidebarWidth = null;
+  }
+  if (typeof state.rightSidebarCollapsed !== "boolean") {
+    state.rightSidebarCollapsed = false;
   }
 }
 
@@ -325,6 +365,7 @@ export function migratePanelState(persistedState: unknown, version: number): Mig
   if (typeof state.fileTreeVisible !== "boolean") {
     state.fileTreeVisible = true;
   }
+  migrateRightSidebarPreferences(state);
   if (version < 12) {
     // Compact panel position is transient UI state. Cold starts always begin
     // at content, regardless of what an older version persisted.

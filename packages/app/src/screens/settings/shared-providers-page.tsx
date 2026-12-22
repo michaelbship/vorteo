@@ -1,4 +1,5 @@
 import { accountPlaces, rankedOrder } from "./account-order-model";
+import { AccountOrderMovesCard } from "./account-order-settings";
 import { ManagedGatewaySettings } from "@/provider-gateway/managed-gateway-settings";
 import type { GatewayAwareInstallationSettings } from "@/execution-installation/settings";
 import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
@@ -7,17 +8,20 @@ import type { DraggableListDragHandleProps } from "@/components/draggable-list.t
 import { GripVertical } from "lucide-react-native";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import {
+  addProviderSections,
+  providerSignInCommand,
   awaitingFirstConnection,
   connectionsNeedingSignIn,
   groupInstallationProviders,
   providerFamilyGroup,
+  providerFamilyAction,
   providerInstallHint,
   providerInstallCommand,
   type ConnectionSignIn,
   type ProviderFamily,
 } from "./shared-providers-model";
 import { useProviderDetection, useSignInSources } from "./use-provider-detection";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Pressable,
   Text,
@@ -41,9 +45,15 @@ import { SettingsInfoTip } from "@/components/settings/headings/settings-info-ti
 import { CardHeaderStatus } from "@/components/ui/card-header-status";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { ProviderReconnectControl } from "@/provider-usage/reconnect-control";
+import { ProviderLoginPanel, type ConnectionOutcome } from "@/provider-usage/login-panel";
+import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
+import { useSessionStore } from "@/stores/session-store";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useReportActionError } from "@/hooks/use-action-error";
 import * as Clipboard from "expo-clipboard";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -59,6 +69,7 @@ import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { ProvidersSection } from "./providers-section";
 import { PaidUsageSettings } from "./paid-usage-settings";
+import { ProviderSettingsRows } from "./plugin-settings-entries";
 import { ProviderDetail } from "./provider-detail-page";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
 
@@ -68,21 +79,22 @@ const gripColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 /** "2 connections", or what is wrong when nothing is enabled. */
 function familySummary(family: ProviderFamily, awaitingConnection: boolean, t: TFunction): string {
+  if (family.connected && !awaitingConnection) {
+    const count = family.accounts.length;
+    const connections = count === 1 ? "1 connection" : `${count} connections`;
+    return family.enabled ? connections : `Off · ${connections}`;
+  }
   if (family.controllable && !family.enabled && family.installed !== true)
     return t("settings.providers.statuses.disabled");
   if (family.installed === false) return t("settings.providers.statuses.notInstalled");
   if (family.installed === null) return "Checking";
-  if (awaitingConnection) return "Not connected";
-  const count = family.accounts.length;
-  const connections = count === 1 ? "1 connection" : `${count} connections`;
-  return family.enabled ? connections : `Off · ${connections}`;
+  return t("settings.providers.setup.notConnected");
 }
 
 /**
  * A provider's row. Pressing its name expands the provider's connections,
  * profiles and model defaults underneath as divided rows in the same card,
- * and the chevron turns down. A provider whose only connection is signed out
- * also shows Connect beside its switch, as a shortcut; it never replaces them.
+ * and the chevron turns down. Offer sign-in for a first connection.
  */
 function ProviderFamilyCard({
   family,
@@ -96,11 +108,13 @@ function ProviderFamilyCard({
   showDrag = false,
   primary = false,
   automaticSupported = false,
+  serverId,
   firstConnection = null,
   onMove,
   canMoveUp = false,
   canMoveDown = false,
 }: {
+  serverId?: string;
   /** The family holds the installation's primary connection. */
   primary?: boolean;
   /** Clearing the primary connection leaves system threads on Automatic. */
@@ -131,20 +145,20 @@ function ProviderFamilyCard({
         !(await confirmDisablePrimary(family.name, confirmDialog, automaticSupported))
       )
         return;
-      save({
-        expectedRevision: snapshot.revision,
-        settings: {
-          providerDefinitions: snapshot.settings?.providerDefinitions?.map((entry) =>
-            entry.providerType === family.id &&
-            entry.accountSetup?.provider !== "gateway" &&
-            !entry.removed
-              ? { ...entry, policy: { ...entry.policy, enabled } }
-              : entry,
-          ),
-        },
-      });
+      save(familyUpdate(snapshot, family.id, enabled));
+      if (enabled && !family.connected && !expanded) onToggleExpanded(family.id);
     },
-    [save, snapshot, family.id, family.name, primary, automaticSupported],
+    [
+      save,
+      snapshot,
+      family.id,
+      family.name,
+      family.connected,
+      primary,
+      automaticSupported,
+      expanded,
+      onToggleExpanded,
+    ],
   );
   const toggleExpanded = useCallback(
     () => onToggleExpanded(family.id),
@@ -170,8 +184,12 @@ function ProviderFamilyCard({
     () => [providerFamilyGroup(family) !== "available" && settingsStyles.card, styles.item],
     [family],
   );
-  const summary = familySummary(family, Boolean(firstConnection), t);
-  const showInstall = family.installed === false && (!family.controllable || family.enabled);
+  const action = providerFamilyAction(family, firstConnection);
+  const summary = familySummary(family, action === "interactive", t);
+  const remove = useCallback(() => {
+    save(familyUpdate(snapshot, family.id, undefined));
+  }, [save, snapshot, family.id]);
+  const showInstall = action === null && family.installed === false;
   const nameBlock = (
     <FamilyName
       expanded={open}
@@ -210,22 +228,14 @@ function ProviderFamilyCard({
           {nameBlock}
         </Pressable>
         <View style={styles.trailing}>
-          {firstConnection ? (
-            <ProviderReconnectControl
-              serverId={firstConnection.serverId}
-              providerId={firstConnection.providerId}
-              name={family.name}
-              usage={firstConnection.usage}
-            />
-          ) : null}
-          {family.controllable ? (
-            <Switch
-              value={family.enabled}
-              onValueChange={toggle}
-              disabled={busy}
-              accessibilityLabel={`Enable ${family.name} everywhere`}
-            />
-          ) : null}
+          <FamilyAction
+            family={family}
+            busy={busy}
+            expanded={open}
+            action={action}
+            onSignIn={toggleExpanded}
+            onToggle={toggle}
+          />
           {showInstall ? (
             <Button
               {...disclosureProps(open)}
@@ -243,21 +253,17 @@ function ProviderFamilyCard({
       {open ? (
         <View style={styles.detailBody} testID={`provider-family-detail-${family.id}`}>
           {showInstall ? <InstallCommand providerType={family.id} name={family.name} /> : null}
-          {providerFamilyGroup(family) !== "available" ? (
-            <>
-              {canMoveUp || canMoveDown ? (
-                <FamilyOrder
-                  id={family.id}
-                  name={family.name}
-                  busy={busy}
-                  canMoveUp={canMoveUp}
-                  canMoveDown={canMoveDown}
-                  onMove={onMove}
-                />
-              ) : null}
-              <ProviderDetail providerType={family.id} />
-            </>
-          ) : null}
+          <ProviderCardBody
+            family={family}
+            serverId={serverId}
+            firstConnection={firstConnection}
+            step={action === "switch" ? null : action}
+            onRemove={remove}
+            busy={busy}
+            canMoveUp={canMoveUp}
+            canMoveDown={canMoveDown}
+            onMove={onMove}
+          />
         </View>
       ) : null}
     </View>
@@ -313,6 +319,269 @@ function FamilyDragHandle({
         <ThemedGrip size={18} uniProps={gripColor} />
       </Pressable>
     </View>
+  );
+}
+
+function familyUpdate(
+  snapshot: InstallationSettingsSnapshot,
+  providerType: string,
+  enabled: boolean | undefined,
+): InstallationSettingsUpdate {
+  return {
+    expectedRevision: snapshot.revision,
+    settings: {
+      providerDefinitions: snapshot.settings?.providerDefinitions?.map((entry) => {
+        if (
+          entry.providerType !== providerType ||
+          entry.accountSetup?.provider === "gateway" ||
+          entry.removed
+        )
+          return entry;
+        const policy = { ...entry.policy };
+        // Undo an unfinished Add without retiring the CLI or changing its other preferences.
+        if (enabled === undefined) delete policy.enabled;
+        else policy.enabled = enabled;
+        return { ...entry, policy };
+      }),
+    },
+  };
+}
+
+function FamilyAction({
+  family,
+  busy,
+  expanded,
+  action,
+  onSignIn,
+  onToggle,
+}: {
+  family: ProviderFamily;
+  busy: boolean;
+  expanded: boolean;
+  action: ReturnType<typeof providerFamilyAction>;
+  onSignIn(): void;
+  onToggle(enabled: boolean): void;
+}) {
+  const { t } = useTranslation();
+  if (!action) return null;
+  if (action !== "switch")
+    return expanded ? null : (
+      <Button
+        variant="outline"
+        onPress={onSignIn}
+        disabled={busy}
+        testID={`provider-start-sign-in-${family.id}`}
+      >
+        {t("settings.providers.setup.signIn")}
+      </Button>
+    );
+  return (
+    <Switch
+      value={family.enabled}
+      onValueChange={onToggle}
+      disabled={busy}
+      accessibilityLabel={t("settings.providers.enableProvider", { name: family.name })}
+    />
+  );
+}
+
+function ProviderCardBody({
+  family,
+  serverId,
+  firstConnection,
+  step,
+  onRemove,
+  busy,
+  canMoveUp,
+  canMoveDown,
+  onMove,
+}: {
+  family: ProviderFamily;
+  serverId?: string;
+  firstConnection: ConnectionSignIn | null;
+  step: "interactive" | "host" | null;
+  onRemove(): void;
+  busy: boolean;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMove?(providerType: string, offset: -1 | 1): void;
+}) {
+  const { t } = useTranslation();
+  if (providerFamilyGroup(family) === "available") return null;
+  const remove = !family.connected ? (
+    <Button
+      variant="ghost"
+      disabled={busy}
+      onPress={onRemove}
+      testID={`provider-remove-setup-${family.id}`}
+    >
+      {t("settings.providers.setup.remove")}
+    </Button>
+  ) : null;
+  return (
+    <>
+      {step ? (
+        <View
+          style={styles.signIn}
+          nativeID={signInAnchor(family.id)}
+          tabIndex={-1}
+          testID={`provider-sign-in-${family.id}`}
+        >
+          {firstConnection ? (
+            <View style={styles.setupActions}>
+              <ProviderReconnectControl
+                serverId={firstConnection.serverId}
+                providerId={firstConnection.providerId}
+                name={family.name}
+                usage={firstConnection.usage}
+              />
+              {remove}
+            </View>
+          ) : null}
+          {step === "host" && serverId ? (
+            <HostSignIn family={family} serverId={serverId}>
+              {remove}
+            </HostSignIn>
+          ) : null}
+        </View>
+      ) : null}
+      {!step && (canMoveUp || canMoveDown) ? (
+        <FamilyOrder
+          id={family.id}
+          name={family.name}
+          busy={busy}
+          canMoveUp={canMoveUp}
+          canMoveDown={canMoveDown}
+          onMove={onMove}
+        />
+      ) : null}
+      <ProviderSettingsRows providerId={family.id} />
+      {!step ? <ProviderDetail providerType={family.id} /> : null}
+    </>
+  );
+}
+
+function signInAnchor(id: string) {
+  return `provider-sign-in-step-${id}`;
+}
+
+/**
+ * Sign-in on the Host for a provider with no saved connection. A Host that runs the provider
+ * CLI's own login shows its link and code here; otherwise the owner runs the command there.
+ */
+function HostSignIn(props: { family: ProviderFamily; serverId: string; children: ReactNode }) {
+  // COMPAT(pluginDeviceLogin): Hosts without the list keep the command instructions.
+  const inApp = useSessionStore(
+    (state) =>
+      state.sessions[props.serverId]?.serverInfo?.features?.pluginDeviceLogin?.includes(
+        props.family.id,
+      ) === true,
+  );
+  return inApp ? <HostDeviceSignIn {...props} /> : <HostCommandSignIn {...props} />;
+}
+
+const HOST_DEVICE_LOGIN: ProviderAccountMetadata = { loginMode: "device-code" };
+
+/** The CLI's own login, run by the Host: link, code and status live, then the card connects. */
+function HostDeviceSignIn({
+  family,
+  serverId,
+  children,
+}: {
+  family: ProviderFamily;
+  serverId: string;
+  children: ReactNode;
+}) {
+  const { refresh } = useProvidersSnapshot(serverId);
+  const reportError = useReportActionError();
+  // Detection decides the card's connection, so re-read it as soon as the sign-in succeeds.
+  const onOutcome = useCallback(
+    (outcome: ConnectionOutcome | null) => {
+      if (outcome === "connected") void refresh([family.id]).catch(reportError);
+    },
+    [refresh, family.id, reportError],
+  );
+  return (
+    <>
+      <ProviderLoginPanel
+        serverId={serverId}
+        providerId={family.id}
+        provider={family.id}
+        name={family.name}
+        providerLabel={family.name}
+        accounts={HOST_DEVICE_LOGIN}
+        hostDefault
+        finishOnSuccess
+        onOutcome={onOutcome}
+      />
+      {children ? <View style={styles.setupActions}>{children}</View> : null}
+    </>
+  );
+}
+
+/** Host-only instructions for a provider whose CLI signs in only in a terminal. */
+function HostCommandSignIn({
+  family,
+  serverId,
+  children,
+}: {
+  family: ProviderFamily;
+  serverId: string;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const online = useHostRuntimeIsConnected(serverId);
+  const command = providerSignInCommand(family.id);
+  const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
+  const reportError = useReportActionError();
+  const [copied, setCopied] = useState(false);
+  const [checked, setChecked] = useState(false);
+  const copy = useCallback(() => {
+    if (command) void Clipboard.setStringAsync(command).then(setCopied).catch(reportError);
+  }, [command, reportError]);
+  const check = useCallback(() => {
+    const providers = family.accounts.flatMap((account) =>
+      account.definitions.flatMap((entry) => entry.bindings[serverId] ?? []),
+    );
+    setChecked(false);
+    void refresh(providers.length ? providers : [family.id])
+      .then(() => setChecked(true))
+      .catch(reportError);
+  }, [family, serverId, refresh, reportError]);
+  return (
+    <>
+      <Text style={settingsStyles.rowHint}>
+        {command
+          ? t("settings.providers.setup.run")
+          : t("settings.providers.setup.manual", { name: family.name })}
+      </Text>
+      {command ? (
+        <Text selectable style={styles.signInCommand}>
+          {command}
+        </Text>
+      ) : null}
+      <View style={styles.setupActions}>
+        {command ? (
+          <Button variant="outline" onPress={copy}>
+            {copied ? t("common.states.copied") : t("common.actions.copy")}
+          </Button>
+        ) : null}
+        <Button
+          onPress={check}
+          disabled={!online}
+          loading={isRefreshing}
+          testID={`provider-check-${family.id}`}
+        >
+          {t("settings.providers.setup.check")}
+        </Button>
+        {children}
+        {checked ? (
+          <Text accessibilityLiveRegion="polite" style={settingsStyles.rowHint}>
+            {t("settings.providers.setup.checked")}
+          </Text>
+        ) : null}
+      </View>
+    </>
   );
 }
 
@@ -406,9 +675,7 @@ function FamilyName({
   return (
     <View style={styles.content}>
       <View style={styles.name}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {name}
-        </Text>
+        <FadeText style={[settingsStyles.rowTitle, styles.familyTitle]}>{name}</FadeText>
         <DisclosureCaret expanded={expanded} />
         {primary ? (
           <View testID={`provider-family-primary-${id}`}>
@@ -416,9 +683,7 @@ function FamilyName({
           </View>
         ) : null}
       </View>
-      <Text style={styles.summary} numberOfLines={1}>
-        {summary}
-      </Text>
+      <Text style={styles.summary}>{summary}</Text>
     </View>
   );
 }
@@ -501,6 +766,30 @@ export function SharedProvidersPage() {
   return <ProviderCatalog data={snapshot} environments={environments} save={save} />;
 }
 
+function ReadyProviderRow({
+  family,
+  busy,
+  onAdd,
+}: {
+  family: ProviderFamily;
+  busy: boolean;
+  onAdd: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  const add = useCallback(() => onAdd(family.id), [family.id, onAdd]);
+  return (
+    <View style={styles.heading} nativeID={providerRowAnchorId(family.id)}>
+      <View style={styles.content}>
+        <Text style={settingsStyles.rowTitle}>{family.name}</Text>
+        <Text style={styles.summary}>{t("settings.providers.setup.installed")}</Text>
+      </View>
+      <Button variant="outline" onPress={add} disabled={busy} testID={`provider-add-${family.id}`}>
+        {t("settings.providers.setup.add")}
+      </Button>
+    </View>
+  );
+}
+
 function ProviderCatalog({
   data,
   environments,
@@ -510,6 +799,7 @@ function ProviderCatalog({
   environments: InstallationEnvironment[];
   save: ReturnType<typeof useInstallationSettings>["save"];
 }) {
+  const { t } = useTranslation();
   const [adding, setAdding] = useState(false);
   const reportActionError = useReportActionError();
   const change = useMutation({ mutationFn: save, onError: reportActionError });
@@ -529,7 +819,9 @@ function ProviderCatalog({
   const definitions = useMemo(
     () =>
       [
-        ...((change.isPending ? change.variables?.settings.providerDefinitions : undefined) ??
+        ...((!adding && change.isPending
+          ? change.variables?.settings.providerDefinitions
+          : undefined) ??
           data.settings.providerDefinitions ??
           []),
       ].sort(
@@ -537,7 +829,7 @@ function ProviderCatalog({
           (left.policy.order ?? Number.MAX_SAFE_INTEGER) -
           (right.policy.order ?? Number.MAX_SAFE_INTEGER),
       ),
-    [data.settings.providerDefinitions, change.isPending, change.variables],
+    [data.settings.providerDefinitions, adding, change.isPending, change.variables],
   );
   // Installs and sign-ins run on Host.
   const host = environments.find((environment) => environment.kind === "host");
@@ -572,7 +864,32 @@ function ProviderCatalog({
   );
   const openAdd = useCallback(() => setAdding(true), []);
   const closeAdd = useCallback(() => setAdding(false), []);
-  const addHeader = useMemo(() => ({ title: "Add provider" }), []);
+  const addHeader = useMemo(() => ({ title: t("settings.providers.addProvider") }), [t]);
+  const added = useRef<string | null>(null);
+  const add = useCallback(
+    (id: string) => {
+      change.mutate(familyUpdate(data, id, true), {
+        onSuccess: () => {
+          added.current = id;
+          setExpanded(id);
+          setAdding(false);
+        },
+      });
+    },
+    [change, data],
+  );
+  const focusAdded = useCallback(() => {
+    const id = added.current;
+    added.current = null;
+    if (!id || !isWeb) return;
+    requestAnimationFrame(() => {
+      const panel =
+        document.getElementById(signInAnchor(id)) ??
+        document.getElementById(providerRowAnchorId(id));
+      panel?.focus({ preventScroll: true });
+      panel?.scrollIntoView({ block: "nearest" });
+    });
+  }, []);
   const reorder = useCallback(
     (ordered: ProviderFamily[]) => {
       const ids = new Set(ordered.map((family) => family.id));
@@ -580,13 +897,13 @@ function ProviderCatalog({
       const merged = families.map((family) => (ids.has(family.id) ? ordered[next++] : family));
       const rank = new Map(merged.map((family, index) => [family.id, index]));
       // Accounts keep their place inside the family, so the picker and moves keep the order.
-      const places = accountPlaces(data.settings.providerDefinitions);
+      const places = accountPlaces(data.settings.providerDefinitions, detection);
       return change.mutateAsync({
         expectedRevision: data.revision,
         settings: {
           // Every account gets its family's rank plus its place in the family (one account order).
-          // Gateways are not in the account order: they take their family's rank in last place,
-          // so hosts list them after the family's subscription accounts.
+          // Gateways and hidden signed-out defaults take the family's rank in last place, so they
+          // never bump visible subscription accounts.
           providerDefinitions: data.settings.providerDefinitions.map((entry) => ({
             ...entry,
             policy: {
@@ -595,14 +912,14 @@ function ProviderCatalog({
                 rank.get(entry.providerType) ?? merged.length,
                 entry.accountSetup?.provider === "gateway"
                   ? Number.MAX_SAFE_INTEGER
-                  : (places.get(entry.id) ?? 0),
+                  : (places.get(entry.id) ?? Number.MAX_SAFE_INTEGER),
               ),
             },
           })),
         },
       });
     },
-    [data, change, families],
+    [data, change, detection, families],
   );
   const signInSources = useSignInSources(environments);
   // Where a provider sits in its on or off list, for the drag handle and the move buttons.
@@ -641,6 +958,7 @@ function ProviderCatalog({
     ({ item, drag, dragHandleProps }: DraggableRenderItemInfo<ProviderFamily>) => (
       <ProviderFamilyCard
         family={item}
+        serverId={target?.serverId}
         snapshot={data}
         busy={change.isPending}
         save={change.mutate}
@@ -658,6 +976,7 @@ function ProviderCatalog({
     [
       data,
       change,
+      target?.serverId,
       expanded,
       toggleExpanded,
       primary,
@@ -667,22 +986,20 @@ function ProviderCatalog({
       movePosition,
     ],
   );
-  const availableFamilies = useMemo(
-    () => families.filter((family) => providerFamilyGroup(family) === "available"),
-    [families],
-  );
+  const { ready, remaining } = useMemo(() => addProviderSections(families), [families]);
   const openedFocus = useRef<string | null>(null);
   useEffect(() => {
     if (!focusedType) {
       openedFocus.current = null;
     } else if (
       openedFocus.current !== focusedType &&
-      availableFamilies.some((family) => family.id === focusedType)
+      (ready.some((family) => family.id === focusedType) ||
+        remaining.some((family) => family.id === focusedType && family.installed !== null))
     ) {
       openedFocus.current = focusedType;
       setAdding(true);
     }
-  }, [focusedType, availableFamilies]);
+  }, [focusedType, ready, remaining]);
   const noDrag = useCallback(() => undefined, []);
   // Providers with nothing connected yet show their own Connect button, so the walkthrough
   // only covers connections that were working and have since expired or signed out.
@@ -707,11 +1024,17 @@ function ProviderCatalog({
         <CardHeaderStatus text={change.isPending ? "Saving provider settings..." : null} />
         <ReconnectAllControl connections={expired} />
         <Button variant="outline" onPress={openAdd} testID="shared-providers-add">
-          Add provider
+          {t("settings.providers.addProvider")}
         </Button>
       </View>
       <ManagedGatewaySettings snapshot={data} environments={environments} save={save} />
       <PrimaryConnectionRow definitions={definitions} environments={environments} />
+      <AccountOrderMovesCard
+        snapshot={data}
+        environments={environments}
+        busy={change.isPending}
+        save={change.mutate}
+      />
       <PaidUsageSettings
         snapshot={data}
         definitions={definitions}
@@ -737,24 +1060,43 @@ function ProviderCatalog({
         testID="provider-add-sheet"
         visible={adding}
         onClose={closeAdd}
+        onDismiss={focusAdded}
         header={addHeader}
       >
-        <Text style={settingsStyles.rowHint}>
-          Install or sign in once on this Host. Connected Nodes execute jobs without needing local
-          provider credentials.
-        </Text>
-        {availableFamilies.map((family) => (
-          <ProviderFamilyCard
-            key={family.id}
-            family={family}
-            snapshot={data}
-            busy={change.isPending}
-            save={change.mutate}
-            expanded={expanded === family.id}
-            onToggleExpanded={toggleExpanded}
-            drag={noDrag}
-          />
-        ))}
+        {ready.length ? (
+          <View style={styles.addSection}>
+            <Text accessibilityRole="header" style={settingsStyles.rowTitle}>
+              {t("settings.providers.setup.ready")}
+            </Text>
+            {ready.map((family) => (
+              <ReadyProviderRow
+                key={family.id}
+                family={family}
+                busy={change.isPending}
+                onAdd={add}
+              />
+            ))}
+          </View>
+        ) : null}
+        {remaining.length ? (
+          <View style={styles.addSection}>
+            <Text accessibilityRole="header" style={settingsStyles.rowTitle}>
+              {t("settings.providers.setup.remaining")}
+            </Text>
+            {remaining.map((family) => (
+              <ProviderFamilyCard
+                key={family.id}
+                family={family}
+                snapshot={data}
+                busy={change.isPending}
+                save={change.mutate}
+                expanded={expanded === family.id}
+                onToggleExpanded={toggleExpanded}
+                drag={noDrag}
+              />
+            ))}
+          </View>
+        ) : null}
         {removedFamilies.map((family) => (
           <RestoreProviderRow
             key={family.id}
@@ -958,6 +1300,7 @@ const styles = StyleSheet.create((theme) => ({
   titlePressed: { opacity: 0.7 },
   content: { flex: 1, minWidth: 0 },
   name: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  familyTitle: { flexShrink: 1, minWidth: 0 },
   summary: {
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
@@ -980,6 +1323,18 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: theme.spacing[2],
   },
   skeleton: { height: 96, padding: theme.spacing[3], justifyContent: "center" },
+  signIn: {
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingBottom: theme.spacing[3],
+  },
+  setupActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  addSection: { gap: theme.spacing[2] },
   command: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -988,6 +1343,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     paddingBottom: theme.spacing[3],
   },
+  signInCommand: { fontFamily: "monospace", color: theme.colors.foreground },
   commandText: { flex: 1, minWidth: 200, fontFamily: "monospace", color: theme.colors.foreground },
 }));
 

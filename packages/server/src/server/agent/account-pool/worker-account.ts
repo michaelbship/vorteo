@@ -16,7 +16,11 @@ import {
 } from "../../system-project/launch-selection.js";
 import type { ProviderSnapshotEntry } from "../agent-sdk-types.js";
 import { evaluateFloor, resolveFloor } from "./floor.js";
-import { usageForLaunchModel } from "./model-windows.js";
+import {
+  launchLimitedUntil,
+  usageForLaunchModel,
+  type LaunchUsageLimits,
+} from "./model-windows.js";
 
 export interface WorkerAccountInput {
   settings: MutableDaemonConfig;
@@ -31,7 +35,7 @@ export interface WorkerAccountInput {
   /** The account that just stopped, including its aliases on this daemon. */
   avoidProvider?: string;
   /** Account stop expiries from the daemon's live and saved usage-limit holds. */
-  usageLimitedUntilByProvider?: Readonly<Record<string, string | null>>;
+  usageLimitedUntilByProvider?: Readonly<Record<string, string | null | LaunchUsageLimits>>;
   requireMeasured?: boolean;
   reservedHeadroomPct?: number;
   capacityByProvider?: Readonly<Record<string, WorkerAccountCapacity>>;
@@ -125,7 +129,7 @@ export async function pickWorkerAccount(input: WorkerAccountInput): Promise<Work
   const policy = parsed.success ? parsed.data : null;
   const invalidPolicy = Boolean(input.settings.accountQuotaPolicy && !policy);
   const reservation = input.reservedHeadroomPct ?? 0;
-  const context = await accountContext(input, policy, reservation);
+  const context = await accountContext(input, policy, reservation, scopedModels);
   const entries = new Map(input.ready.map((entry) => [entry.provider, entry]));
   for (const provider of Object.keys(input.installationDefinitionByProvider ?? {})) {
     if (!entries.has(provider))
@@ -225,12 +229,13 @@ async function accountContext(
   input: WorkerAccountInput,
   policy: AccountQuotaPolicy | null,
   reservation: number,
+  scopedModels: Map<string, string>,
 ): Promise<WorkerAccountContext> {
   const { settings, ready, usage } = input;
   const avoided = input.avoidProvider ? [input.avoidProvider] : [];
   const deprioritized = input.deprioritizeProviders ?? [];
-  const holds = activeUsageHolds(input);
-  const aliases = [...avoided, ...deprioritized, ...holds.keys()];
+  const holds = input.usageLimitedUntilByProvider ?? {};
+  const aliases = [...avoided, ...deprioritized, ...Object.keys(holds)];
   const homes = await resolveLaunchHomes(ready, settings, undefined, aliases);
   const accountRef = (provider: string) =>
     installationProviderReference(provider, settings.providers);
@@ -252,9 +257,20 @@ async function accountContext(
     return new Set(matched.map(({ provider }) => provider));
   }
   const heldUntil = new Map<string, number>();
-  for (const [provider, reset] of holds) {
+  for (const [provider, value] of Object.entries(holds)) {
+    if (!value) continue;
+    const limits = typeof value === "string" ? { account: value } : value;
     for (const alias of matching([provider])) {
-      heldUntil.set(alias, Math.max(reset, heldUntil.get(alias) ?? 0));
+      const model =
+        typeof input.launchModel === "function" ? input.launchModel(alias) : input.launchModel;
+      const until = launchLimitedUntil(limits, safeProviderType(alias, settings), model);
+      const reset = Date.parse(until ?? "");
+      if (reset > input.nowMs) {
+        heldUntil.set(alias, Math.max(reset, heldUntil.get(alias) ?? 0));
+      } else if (model && limits.thirdParty && Date.parse(limits.thirdParty) > input.nowMs) {
+        // Recheck the model at launch even when the exemption came only from a saved hold.
+        scopedModels.set(alias, model);
+      }
     }
   }
   return {
@@ -267,15 +283,6 @@ async function accountContext(
     signedOut: new Set(classifyProviders(ready, usage.providers).signedOut),
     heldUntil,
   };
-}
-
-function activeUsageHolds(input: WorkerAccountInput): Map<string, number> {
-  const holds = new Map<string, number>();
-  for (const [provider, until] of Object.entries(input.usageLimitedUntilByProvider ?? {})) {
-    const reset = Date.parse(until ?? "");
-    if (reset > input.nowMs) holds.set(provider, reset);
-  }
-  return holds;
 }
 
 function definitionId(input: WorkerAccountInput, provider: string): string | null {

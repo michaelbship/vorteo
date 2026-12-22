@@ -1,3 +1,7 @@
+import {
+  normalizeProfileNodeAccess,
+  type ProfileNodeAccess,
+} from "@getpaseo/protocol/agent-profile";
 import type { SkillPolicy } from "@getpaseo/protocol/skill-library";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type {
@@ -98,12 +102,13 @@ export interface AgentProfileFormState {
   color: string;
   notes: string;
   excludedEnvironments: InstallationEnvironment["kind"][];
+  nodeAccess: ProfileNodeAccess | undefined;
   instructions: string;
   skillPolicy: SkillPolicy | undefined;
   workerProfileId: string;
   workerProfileIds?: readonly string[];
+  /** A saved worker account, kept as it is: launches ignore it and no control sets it. */
   workerAccount?: string;
-  workerAccountId: string | null;
   maxWorkers: number | "uncapped";
   provider: string;
   modelId: string;
@@ -160,9 +165,9 @@ export interface AgentProfileFormModel {
   setAppearance: (value: { icon: string; color: string }) => void;
   setNotes: (value: string) => void;
   setExcludedEnvironments: (value: InstallationEnvironment["kind"][]) => void;
+  setNodeAccess: (value: ProfileNodeAccess | undefined) => void;
   setSkillPolicy: (value: SkillPolicy | undefined) => void;
   setInstructions: (value: string) => void;
-  setWorkerAccount: (value: string) => void;
   setWorkerProfileId: (value: string) => void;
   setWorkerProfileIds: (value: readonly string[]) => void;
   setMaxWorkers: (value: number | "uncapped") => void;
@@ -185,15 +190,49 @@ function findEntry(
   return entries.find((entry) => entry.provider === provider) ?? null;
 }
 
-function resolveModels(
-  entries: readonly ProviderSnapshotEntry[],
-  provider: string,
-): AgentModelDefinition[] {
-  return filterSelectableModels(findEntry(entries, provider)?.models ?? null) ?? [];
+/**
+ * Resolves the live provider snapshot entry that supplies models, modes, thinking options, and
+ * features for a form. Shared profiles persist the provider type (`"claude"`, `"codex"`), while
+ * multi-account installations keep that base entry disabled and supply the active account ID via
+ * `environmentCatalogs[].provider`.
+ */
+function resolveCatalogSource(input: {
+  entries: readonly ProviderSnapshotEntry[];
+  provider: string;
+  environmentCatalogs: readonly ProfileEnvironmentCatalog[] | undefined;
+  excludedEnvironments: readonly InstallationEnvironment["kind"][];
+}): { entry: ProviderSnapshotEntry | null; featureProvider: string } {
+  const { entries, provider, environmentCatalogs, excludedEnvironments } = input;
+  if (!provider) {
+    return { entry: null, featureProvider: provider };
+  }
+  if (environmentCatalogs) {
+    const included = environmentCatalogs.filter(
+      (catalog) => !excludedEnvironments.includes(catalog.kind),
+    );
+    for (const list of [included, environmentCatalogs]) {
+      for (const catalog of list) {
+        if (!catalog.provider) continue;
+        const localMatch = findEntry(entries, catalog.provider);
+        if (localMatch) {
+          return { entry: localMatch, featureProvider: localMatch.provider };
+        }
+        const envMatch = catalog.entries ? findEntry(catalog.entries, catalog.provider) : null;
+        if (envMatch) {
+          return { entry: envMatch, featureProvider: provider };
+        }
+      }
+    }
+  }
+  return { entry: findEntry(entries, provider), featureProvider: provider };
 }
 
-function resolveModes(entries: readonly ProviderSnapshotEntry[], provider: string): AgentMode[] {
-  return findEntry(entries, provider)?.modes ?? [];
+function resolveModels(entry: ProviderSnapshotEntry | null): AgentModelDefinition[] {
+  return filterSelectableModels(entry?.models ?? null) ?? [];
+}
+
+function resolveModes(entry: ProviderSnapshotEntry | null): AgentMode[] {
+  return entry?.modes ?? [];
 }
 
 /**
@@ -213,11 +252,10 @@ function resolveEffectiveModel(
 }
 
 function resolveThinkingOptions(
-  entries: readonly ProviderSnapshotEntry[],
-  provider: string,
+  models: readonly AgentModelDefinition[],
   modelId: string,
 ): AgentSelectOption[] {
-  return resolveEffectiveModel(resolveModels(entries, provider), modelId)?.thinkingOptions ?? [];
+  return resolveEffectiveModel(models, modelId)?.thinkingOptions ?? [];
 }
 
 /** Every real option is selected by its own id; only the unset row differs. */
@@ -413,12 +451,15 @@ function refineDisplay(
   return current ?? { label: selectedId };
 }
 
-function buildFeatureRequest(state: AgentProfileFormState): AgentProfileFeatureRequest | null {
-  if (!state.provider) {
+function buildFeatureRequest(
+  state: AgentProfileFormState,
+  featureProvider = state.provider,
+): AgentProfileFeatureRequest | null {
+  if (!state.provider || !featureProvider) {
     return null;
   }
   return {
-    provider: state.provider,
+    provider: featureProvider,
     ...(state.modelId ? { model: state.modelId } : {}),
     ...(state.modeId ? { modeId: state.modeId } : {}),
     ...(state.thinkingOptionId ? { thinkingOptionId: state.thinkingOptionId } : {}),
@@ -456,6 +497,7 @@ function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | nul
     ...(notes ? { notes } : {}),
     instructions: state.instructions.trim(),
     excludedEnvironments: [...state.excludedEnvironments],
+    ...(state.nodeAccess ? { nodeAccess: normalizeProfileNodeAccess(state.nodeAccess) } : {}),
     ...(state.skillPolicy ? { skillPolicy: state.skillPolicy } : {}),
     workerProfileId: state.workerProfileId,
     ...(state.workerProfileIds !== undefined
@@ -509,12 +551,12 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     color: profile.color ?? "",
     notes: profile.notes ?? "",
     excludedEnvironments: [...(profile.excludedEnvironments ?? [])],
+    nodeAccess: normalizeProfileNodeAccess(profile.nodeAccess),
     instructions: profile.instructions ?? "",
     skillPolicy: profile.skillPolicy,
     workerProfileId: profile.workerProfileId ?? "",
     workerProfileIds: profile.workerProfileIds,
     workerAccount: profile.workerAccount,
-    workerAccountId: null,
     maxWorkers: savedWorkerLimit(profile),
     provider,
     modelId,
@@ -646,8 +688,14 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
   let hasModelSelection = Boolean(buildInitialState(snapshot).modelId);
 
   function derive(incoming: AgentProfileFormState): AgentProfileFormState {
-    const models = resolveModels(entries, incoming.provider);
-    const modes = resolveModes(entries, incoming.provider);
+    const catalog = resolveCatalogSource({
+      entries,
+      provider: incoming.provider,
+      environmentCatalogs,
+      excludedEnvironments: incoming.excludedEnvironments,
+    });
+    const models = resolveModels(catalog.entry);
+    const modes = resolveModes(catalog.entry);
     const selection = resolveSharedModelSelection({
       state: incoming,
       models,
@@ -655,19 +703,19 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       hasModelSelection,
     });
     const next = seedSelections(selection.seed, {
-      entry: findEntry(entries, incoming.provider),
+      entry: catalog.entry,
       models: selection.models,
       modes,
       inheritThinking: snapshot.inheritThinking,
     });
-    const thinking = resolveThinkingOptions(entries, next.provider, next.modelId);
+    const thinking = resolveThinkingOptions(models, next.modelId);
     const thinkingFields = deriveThinkingFields({
       state: next,
       thinking,
       models,
       inheritThinking: snapshot.inheritThinking,
     });
-    const featureRequest = buildFeatureRequest(next);
+    const featureRequest = buildFeatureRequest(next, catalog.featureProvider);
     const featureRequestKey = buildFeatureRequestKey(featureRequest);
     const featuresAreCurrent =
       featureRequestKey !== null && featureRequestKey === resolvedFeatureKey;
@@ -718,10 +766,8 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         hasProvider && (thinking.length > 0 || Boolean(withOptions.thinkingOptionId)),
       showFeaturesField: hasProvider && features.length > 0,
     };
-    const needsWorkerProfile = Boolean(withOptions.workerAccountId) && !withOptions.workerProfileId;
     const canSubmit =
       selection.canSubmit &&
-      !needsWorkerProfile &&
       withOptions.name.trim().length > 0 &&
       withOptions.provider.length > 0 &&
       !withOptions.isSubmitting;
@@ -793,23 +839,16 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     setNotes: (value) => publish((current) => ({ ...current, notes: value })),
     setExcludedEnvironments: (value) =>
       publish((current) => ({ ...current, excludedEnvironments: [...value] })),
+    setNodeAccess: (value) =>
+      publish((current) => ({ ...current, nodeAccess: normalizeProfileNodeAccess(value) })),
     setSkillPolicy: (value) => publish((current) => ({ ...current, skillPolicy: value })),
     setInstructions: (value) => publish((current) => ({ ...current, instructions: value })),
-    setWorkerAccount: (value) =>
-      publish((current) => ({
-        ...current,
-        workerAccountId: value,
-        workerProfileId: "",
-        workerAccount: undefined,
-      })),
     setWorkerProfileId: (value) => publish((current) => ({ ...current, workerProfileId: value })),
     setWorkerProfileIds: (value) =>
       publish((current) => ({
         ...current,
         workerProfileIds: [...value],
         workerProfileId: "",
-        workerAccount: undefined,
-        workerAccountId: null,
       })),
     setMaxWorkers: (value) => publish((current) => ({ ...current, maxWorkers: value })),
     setProvider: (providerId, display) =>
@@ -842,7 +881,13 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         }
         // Thinking options are a property of the model, so a level the new model
         // does not offer has to go.
-        const nextThinking = resolveThinkingOptions(entries, current.provider, modelId);
+        const catalog = resolveCatalogSource({
+          entries,
+          provider: current.provider,
+          environmentCatalogs,
+          excludedEnvironments: current.excludedEnvironments,
+        });
+        const nextThinking = resolveThinkingOptions(resolveModels(catalog.entry), modelId);
         const keepsThinking =
           current.thinkingOptionId.length > 0 &&
           nextThinking.some((option) => option.id === current.thinkingOptionId);

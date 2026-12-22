@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { StoredAgentRecord } from "../agent-storage.js";
-import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { EndOfOrderWaits } from "./end-of-order.js";
 import {
@@ -14,7 +13,7 @@ import { readSharedAccountOrder } from "./shared-order.js";
 
 const NOW = Date.parse("2026-12-10T20:00:00.000Z");
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
-const MODEL = getClaudeManifestModels()[0]!.id;
+const MODEL = "claude-opus-5-5";
 const BACK_AT = "2026-12-13T00:00:00.000Z";
 
 function connected(label: string, order: number) {

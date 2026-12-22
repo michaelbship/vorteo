@@ -1,4 +1,5 @@
 import { router, type Href } from "expo-router";
+import { pluginProviderId } from "@/plugins/settings/routes";
 import { navigateToLastWorkspace } from "@/stores/navigation-active-workspace-store";
 import {
   buildOpenProjectRoute,
@@ -46,7 +47,10 @@ export function returnFromSettings(view: SettingsView): void {
   }
 
   let parent: Href = buildSettingsRoute();
-  if (view.kind === "plugin") parent = buildSettingsSectionRoute("projects");
+  if (view.kind === "plugin") {
+    // A bundled provider's screens open from its card in Accounts; other plugins keep their place.
+    parent = buildSettingsSectionRoute(pluginProviderId(view.pluginId) ? "accounts" : "projects");
+  }
   if (view.kind === "project") parent = buildSettingsSectionRoute("projects");
   router.dismissTo(parent as Href);
 }

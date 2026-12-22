@@ -7,10 +7,10 @@ import {
 import { TruncatedText } from "@/components/ui/truncated-text";
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { CardDisclosure, CollapsibleCardBody } from "@/agent-stream/card-disclosure";
+import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
 import { CardHeaderStatus } from "@/components/ui/card-header-status";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TaskCard, TaskCardHeader, TaskCardAction } from "@/agent-stream/task-card";
-import { CountBadge } from "@/components/ui/count-badge";
 import { QueueMessageIndicator } from "./queue-indicator";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
@@ -150,6 +150,7 @@ function QueueViewContent({
           toggleExpanded={toggleExpanded}
           quotaHeld={quotaHeld}
           agentWorking={agentWorking}
+          goalErrorHandled={goalErrorHandled}
         />
       </TaskCardHeader>
 
@@ -224,6 +225,7 @@ function QueueHeader({
   toggleExpanded,
   quotaHeld,
   agentWorking,
+  goalErrorHandled,
 }: {
   control: MessageQueueControl;
   count: number;
@@ -231,8 +233,8 @@ function QueueHeader({
   toggleExpanded: () => void;
   quotaHeld: boolean;
   agentWorking: boolean;
+  goalErrorHandled: boolean;
 }) {
-  const countBadge = useMemo(() => <QueueCountBadge count={count} />, [count]);
   const snapshot = control.snapshot;
   const waitingForTurn = Boolean(
     agentWorking && snapshot?.items.some((item) => item.delivery.status === "queued"),
@@ -243,7 +245,24 @@ function QueueHeader({
     quotaHeld,
     waitingForTurn,
   });
-  let statusLabel: string | null = status ? QUEUE_HEADER_STATUS_LABELS[status] : null;
+  const hasOwnDeliveryError = Boolean(
+    snapshot?.deliveryError && !(goalErrorHandled && isQueueGoalError(snapshot.deliveryError)),
+  );
+  const countBadge = useMemo(
+    () => (
+      <QueueCountBadge
+        count={count}
+        paused={snapshot?.paused === true}
+        quotaHeld={quotaHeld}
+        hasError={hasOwnDeliveryError}
+      />
+    ),
+    [count, hasOwnDeliveryError, quotaHeld, snapshot?.paused],
+  );
+  // Avoid repeating Paused / Held beside the triage pill when items already carry that word.
+  const pillCarriesStatus = count > 0 && (status === "paused" || status === "held");
+  let statusLabel: string | null =
+    status && !pillCarriesStatus ? QUEUE_HEADER_STATUS_LABELS[status] : null;
   if (snapshot?.pendingProfileSwitch) statusLabel = "Switching after this turn";
   const toggle = useCallback(() => {
     if (snapshot)
@@ -268,7 +287,7 @@ function QueueHeader({
         expanded={expanded}
         onPress={toggleExpanded}
         testID="message-queue-toggle"
-        count={countBadge}
+        triage={countBadge}
       />
       <TaskCardAction
         iconOnly
@@ -406,14 +425,52 @@ function QueueRows({
   );
 }
 
-function QueueCountBadge({ count }: { count: number }) {
-  return (
-    <CountBadge
-      label={String(count)}
-      accessibilityLabel={`${count} queued messages`}
-      testID="message-queue-card-count"
-    />
-  );
+function QueueCountBadge({
+  count,
+  paused,
+  quotaHeld,
+  hasError,
+}: {
+  count: number;
+  paused: boolean;
+  quotaHeld: boolean;
+  hasError: boolean;
+}) {
+  const summary = useMemo<CardHeaderSummary>(() => {
+    if (count === 0) return { pills: [], accessibilityLabel: "0 queued messages" };
+    if (hasError || paused || quotaHeld) {
+      let stateWord = "held";
+      if (hasError) stateWord = "failed";
+      else if (paused) stateWord = "paused";
+      return {
+        pills: [
+          {
+            tone: hasError ? "failed" : "needs_input",
+            mark: hasError ? "failed" : "needs_input",
+            label: `${count} ${stateWord}`,
+            narrowLabel: String(count),
+            accessibilityLabel: `${count} queued messages (${stateWord})`,
+            testID: "message-queue-card-count",
+          },
+        ],
+        accessibilityLabel: `${count} queued messages (${stateWord})`,
+      };
+    }
+    return {
+      pills: [
+        {
+          tone: "waiting",
+          mark: "waiting",
+          label: `${count} queued`,
+          narrowLabel: String(count),
+          accessibilityLabel: `${count} queued messages`,
+          testID: "message-queue-card-count",
+        },
+      ],
+      accessibilityLabel: `${count} queued messages`,
+    };
+  }, [count, hasError, paused, quotaHeld]);
+  return <CardTriageStrip summary={summary} />;
 }
 
 function ScheduledSwitch({

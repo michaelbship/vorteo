@@ -54,15 +54,41 @@ export interface AgentUpdatesService {
    */
   refreshLiveAgent(agent: ManagedAgent, subscriptionIds: ReadonlySet<string>): Promise<void>;
   emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload>;
+  /**
+   * Re-sends a stored thread after its provider was turned on or off, queued behind the thread's
+   * other updates. Resolves false when sending failed, true when it was sent or skipped.
+   */
+  emitStoredAvailability(input: StoredAvailabilityUpdate): Promise<boolean>;
   removeAgent(agentId: string): Promise<void>;
   dispose(): void;
+}
+
+export interface StoredAvailabilityUpdate {
+  agentId: string;
+  /** The providers turned on for this refresh; every subscription sees the same projection. */
+  validProviders: ReadonlySet<string>;
+  /**
+   * The thread as stored now, or null when it should no longer be sent: loaded, archived,
+   * removed, internal or on another provider. Read synchronously just before sending.
+   */
+  current(): StoredAgentRecord | null;
+  /**
+   * The workspace as stored now, read synchronously, or null when it is gone or archived: its
+   * threads are not sent as active. Each change returns a different object, so a change made
+   * while placement was looked up is detected and the update is derived again.
+   */
+  currentWorkspace(workspaceId: string): object | null;
+  signal: AbortSignal;
 }
 
 export interface AgentUpdatesServiceDeps {
   includesWorkspace?(agent: AgentSnapshotPayload, includeBackground?: boolean): Promise<boolean>;
   emit(message: SessionOutboundMessage): void;
   enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload>;
-  buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload;
+  buildStoredAgentPayload(
+    record: StoredAgentRecord,
+    validProviders?: ReadonlySet<string>,
+  ): AgentSnapshotPayload;
   /** Re-reads current authoritative badge counts at the ordered publication boundary. */
   refreshPayloadCounts?(payload: AgentSnapshotPayload): void;
   isProviderVisibleToClient(provider: string): boolean;
@@ -166,6 +192,9 @@ export function matchesAgentUpdatesFilter(input: {
 
   return true;
 }
+
+/** How often a stored thread's availability is derived again when its workspace changes meanwhile. */
+const STORED_AVAILABILITY_ATTEMPTS = 3;
 
 function agentUpdateTargetId(update: AgentUpdatePayload): string {
   return update.kind === "remove" ? update.agentId : update.agent.id;
@@ -327,6 +356,85 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return published ?? deps.buildStoredAgentPayload(record);
   }
 
+  async function sendStoredAvailability(input: StoredAvailabilityUpdate): Promise<void> {
+    for (let attempt = 0; attempt < STORED_AVAILABILITY_ATTEMPTS; attempt += 1) {
+      if (input.signal.aborted) return;
+      const first = input.current();
+      const workspaceId = first?.workspaceId;
+      if (!first || !workspaceId) return;
+      const workspace = input.currentWorkspace(workspaceId);
+      if (!workspace) return;
+      const project = await deps.buildProjectPlacementForWorkspaceId(workspaceId);
+      if (input.signal.aborted) return;
+      // A lookup answered from an older workspace, even with no placement, is looked up again.
+      const placedWorkspace = input.currentWorkspace(workspaceId);
+      if (!placedWorkspace) return;
+      if (placedWorkspace !== workspace) continue;
+      if (!project) return;
+      const draft = deps.buildStoredAgentPayload(first, input.validProviders);
+      const observers = [...subscriptions.values()];
+      const visible = await Promise.all(
+        observers.map(
+          (sub) => deps.includesWorkspace?.(draft, sub.filter?.includeBackground) ?? true,
+        ),
+      );
+      // Nothing is awaited from here on, so what is sent is the thread and its workspace as
+      // stored now. An archive, reload or move that finished during the lookups above skips the
+      // thread instead of reinserting it.
+      if (input.signal.aborted) return;
+      const record = input.current();
+      if (!record || record.workspaceId !== workspaceId) return;
+      const latestWorkspace = input.currentWorkspace(workspaceId);
+      if (!latestWorkspace) return;
+      if (latestWorkspace !== workspace) continue;
+      const payload = deps.buildStoredAgentPayload(record, input.validProviders);
+      deps.refreshPayloadCounts?.(payload);
+      // Only observers still subscribed that can see the provider; with none, the shared
+      // directory sequence is left untouched.
+      const targets = observers.filter(
+        (sub, index) =>
+          visible[index] &&
+          subscriptions.get(sub.subscriptionId) === sub &&
+          sub.isProviderVisible(payload.provider) &&
+          // Availability changes no filter field, so a thread a filter excludes stays as it was.
+          matchesAgentUpdatesFilter({ agent: payload, project, filter: sub.filter }),
+      );
+      for (const sub of targets) {
+        const projected =
+          sub.projection === "summary" ? projectAgentSnapshotSummary(payload) : payload;
+        bufferOrEmit(
+          sub,
+          sequence(
+            sub,
+            { kind: "upsert", agent: projected, project },
+            payload,
+            project,
+            payload.id,
+          ),
+        );
+      }
+      return;
+    }
+    throw new Error("The thread's workspace kept changing while its availability was refreshed");
+  }
+
+  async function emitStoredAvailability(input: StoredAvailabilityUpdate): Promise<boolean> {
+    if (!hasSubscription() || input.signal.aborted) return true;
+    let delivered = true;
+    await enqueueAgentUpdate(input.agentId, async () => {
+      try {
+        await sendStoredAvailability(input);
+      } catch (error) {
+        delivered = false;
+        deps.logger.error(
+          { err: error, agentId: input.agentId },
+          "Failed to refresh a stored thread's availability",
+        );
+      }
+    });
+    return delivered;
+  }
+
   async function emitLiveAgentUpdate(payload: AgentSnapshotPayload): Promise<void> {
     try {
       if (hasSubscription()) await publishPayload(await deps.enrichAgentPayload(payload));
@@ -427,6 +535,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     forwardLiveAgent,
     refreshLiveAgent,
     emitStoredRecord,
+    emitStoredAvailability,
     removeAgent,
     dispose,
   };

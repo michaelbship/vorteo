@@ -59,6 +59,7 @@ vi.mock("@/components/ui/select-field", () => ({
 }));
 vi.mock("./agent-profile-skills-row", () => ({ AgentProfileSkillsRow: () => null }));
 vi.mock("./agent-profile-appearance-field", () => ({ AgentProfileAppearanceField: () => null }));
+vi.mock("./profile-node-access-field", () => ({ ProfileNodeAccessField: () => null }));
 vi.mock("./preferred-choices-field", () => ({ PreferredChoicesField: () => null }));
 vi.mock("../internal/use-profile-form-inputs", () => ({
   useAgentProfileFormCatalog: () => {},
