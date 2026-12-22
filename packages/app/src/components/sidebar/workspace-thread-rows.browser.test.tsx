@@ -246,6 +246,11 @@ function countCommit(id: string): void {
   commits[id] = (commits[id] ?? 0) + 1;
 }
 
+/** A thread line archives through the app's query client, which root-app.tsx provides. */
+function mountRows(node: ReactElement): HTMLDivElement {
+  return mount(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
+}
+
 describe("folding a workspace's threads out in the sidebar", () => {
   it("shows the thread count, folds the threads out in order of need, and opens one", () => {
     seed([
@@ -257,7 +262,7 @@ describe("folding a workspace's threads out in the sidebar", () => {
       } as Partial<Agent>),
       thread("quiet", "w"),
     ]);
-    const container = mount(<Row entry={workspace("w")} />);
+    const container = mountRows(<Row entry={workspace("w")} />);
     const toggle = container.querySelector(
       '[data-testid="sidebar-workspace-threads-toggle-srv:w"]',
     ) as HTMLElement | null;
@@ -298,7 +303,7 @@ describe("folding a workspace's threads out in the sidebar", () => {
   it("re-renders only the workspace whose thread changed", () => {
     const threads = [thread("a1", "a"), thread("a2", "a"), thread("b1", "b"), thread("b2", "b")];
     seed(threads);
-    mount(
+    mountRows(
       <>
         <Profiler id="a" onRender={countCommit}>
           <Row entry={workspace("a")} />
@@ -319,7 +324,7 @@ describe("folding a workspace's threads out in the sidebar", () => {
 
   it("offers nothing to fold for a workspace with one thread", () => {
     seed([thread("only", "solo")]);
-    const container = mount(<Row entry={workspace("solo")} />);
+    const container = mountRows(<Row entry={workspace("solo")} />);
     expect(container.querySelector('[data-testid^="sidebar-workspace-threads-"]')).toBeNull();
   });
 });
