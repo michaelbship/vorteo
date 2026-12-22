@@ -46,8 +46,14 @@ function safeTimeMs(date: Date | null | undefined): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
+/** What the order reads of a thread line. */
+type OrderedRow = Pick<WorkspaceThreadRow, "agentId"> & {
+  /** When the row entered its state, where the list knows it. */
+  readonly enteredAt: Date | null;
+};
+
 export function extractThreadOrderTimestamps(
-  row: WorkspaceThreadRow,
+  row: OrderedRow,
   agent:
     | Pick<
         Agent,
@@ -76,22 +82,22 @@ export function extractThreadOrderTimestamps(
 }
 
 function createdAtMsFor(
-  row: WorkspaceThreadRow,
+  row: OrderedRow,
   timestampsByAgentId: ReadonlyMap<string, ThreadOrderTimestamps>,
 ): number {
   return timestampsByAgentId.get(row.agentId)?.createdAtMs ?? 0;
 }
 
 function recentActivityMsFor(
-  row: WorkspaceThreadRow,
+  row: OrderedRow,
   timestampsByAgentId: ReadonlyMap<string, ThreadOrderTimestamps>,
 ): number {
   return timestampsByAgentId.get(row.agentId)?.recentActivityMs ?? safeTimeMs(row.enteredAt) ?? 0;
 }
 
 function compareByCreatedDesc(
-  left: WorkspaceThreadRow,
-  right: WorkspaceThreadRow,
+  left: OrderedRow,
+  right: OrderedRow,
   timestampsByAgentId: ReadonlyMap<string, ThreadOrderTimestamps>,
 ): number {
   return (
@@ -101,8 +107,8 @@ function compareByCreatedDesc(
 }
 
 function compareByRecentDesc(
-  left: WorkspaceThreadRow,
-  right: WorkspaceThreadRow,
+  left: OrderedRow,
+  right: OrderedRow,
   timestampsByAgentId: ReadonlyMap<string, ThreadOrderTimestamps>,
 ): number {
   return (
@@ -111,6 +117,14 @@ function compareByRecentDesc(
     createdAtMsFor(right, timestampsByAgentId) - createdAtMsFor(left, timestampsByAgentId) ||
     left.agentId.localeCompare(right.agentId)
   );
+}
+
+function compareThreadRows(
+  mode: SidebarThreadOrderMode,
+  timestampsByAgentId: ReadonlyMap<string, ThreadOrderTimestamps>,
+): (left: OrderedRow, right: OrderedRow) => number {
+  const compare = mode === "recent" ? compareByRecentDesc : compareByCreatedDesc;
+  return (left, right) => compare(left, right, timestampsByAgentId);
 }
 
 /**
@@ -128,11 +142,7 @@ export function orderWorkspaceThreadRows({
   timestampsByAgentId: ReadonlyMap<string, ThreadOrderTimestamps>;
 }): readonly WorkspaceThreadRow[] {
   if (layout === "urgency" || rows.length <= 1) return rows;
-  return [...rows].sort((a, b) =>
-    mode === "recent"
-      ? compareByRecentDesc(a, b, timestampsByAgentId)
-      : compareByCreatedDesc(a, b, timestampsByAgentId),
-  );
+  return [...rows].sort(compareThreadRows(mode, timestampsByAgentId));
 }
 
 function sameTimestampsMap(
@@ -182,4 +192,50 @@ export function useThreadRowsInOrder(
     () => orderWorkspaceThreadRows({ rows, mode, timestampsByAgentId, layout }),
     [layout, mode, rows, timestampsByAgentId],
   );
+}
+
+/** A thread in a list that may hold threads of several workspaces and hosts. */
+export interface OrderedThread {
+  readonly serverId: string;
+  readonly row: OrderedRow;
+}
+
+export type ThreadOrder = (
+  left: Pick<OrderedThread, "row">,
+  right: Pick<OrderedThread, "row">,
+) => number;
+
+/**
+ * The thread-order setting for a list that arranges its threads itself. Undefined with the stock
+ * setting: the list then keeps its own order. By creation, a thread's activity is not read, so a
+ * working thread does not arrange the list again.
+ */
+export function useThreadOrder(threads: readonly OrderedThread[]): ThreadOrder | undefined {
+  const newest = useLayoutSetting("threadOrder") === "newest";
+  const mode = useSidebarThreadOrderStore((state) => (newest ? state.mode : "created"));
+  const timestampsByAgentId = useStoreWithEqualityFn(
+    useSessionStore,
+    (state) => {
+      if (!newest || threads.length <= 1) return EMPTY_TIMESTAMPS_MAP;
+      const map = new Map<string, ThreadOrderTimestamps>();
+      for (const { serverId, row } of threads) {
+        const times = extractThreadOrderTimestamps(
+          row,
+          state.sessions[serverId]?.agents.get(row.agentId),
+          state.agentLastActivity.get(row.agentId),
+        );
+        map.set(
+          row.agentId,
+          mode === "recent" ? times : { ...times, recentActivityMs: times.createdAtMs },
+        );
+      }
+      return map;
+    },
+    sameTimestampsMap,
+  );
+  return useMemo(() => {
+    if (!newest) return undefined;
+    const compare = compareThreadRows(mode, timestampsByAgentId);
+    return (left, right) => compare(left.row, right.row);
+  }, [mode, newest, timestampsByAgentId]);
 }

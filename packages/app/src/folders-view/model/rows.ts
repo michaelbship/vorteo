@@ -1,7 +1,6 @@
 import {
   drawnFolderParents,
   parseTreeFolderEntry,
-  parseTreeThreadEntry,
   resolveThreadFolder,
   treeContainerKey,
   treeFolderEntry,
@@ -79,8 +78,8 @@ export interface BuildFolderTreeInput<T extends FolderViewThread> {
   /** Pinned threads, as thread keys. The storage is the sidebar's own pin store. */
   pinnedThreads?: ReadonlySet<FolderViewThreadKey>;
   /**
-   * The thread-order setting. Absent keeps each thread where the saved order or its arrival put
-   * it; a comparator refills the thread slots in its order and leaves folders where they are.
+   * The thread-order setting. Absent keeps threads in the order given. A comparator arranges the
+   * threads nobody placed; pinned threads and the saved order stay as they are.
    */
   threadOrder?: (left: T, right: T) => number;
 }
@@ -102,7 +101,7 @@ function pinnedFirst<E>(entries: readonly E[], isPinned: (entry: E) => boolean):
 
 /**
  * One container's entries in display order. Saved order first; a thread the order does not
- * mention goes above it, newest arrival first as given; an unmentioned folder goes last, oldest
+ * mention goes above it, in the order given; an unmentioned folder goes last, oldest
  * first. Then pinned entries move to the front, keeping their order.
  */
 function orderEntries(input: {
@@ -192,9 +191,10 @@ export function buildFolderTree<T extends FolderViewThread>(
   }
   function sortThreads(keys: readonly FolderViewThreadKey[]): FolderViewThreadKey[] {
     if (!threadOrder) return [...keys];
-    return keys.toSorted((left, right) =>
-      threadOrder(threadByKey.get(left)!, threadByKey.get(right)!),
-    );
+    const sorted = keys
+      .filter((key) => !isPinnedThread(key))
+      .toSorted((left, right) => threadOrder(threadByKey.get(left)!, threadByKey.get(right)!));
+    return [...keys.filter(isPinnedThread), ...sorted];
   }
 
   // Every thread's node first, then each subagent under its starter.
@@ -241,29 +241,19 @@ export function buildFolderTree<T extends FolderViewThread>(
     const folderId = parseTreeFolderEntry(entry);
     return folderId === null ? isPinnedThread(entry) : tree.treePinned[folderId] === true;
   }
-  /** A thread slot the thread-order setting may refill: not a folder, not a pinned thread. */
-  function isFreeThread(entry: string): boolean {
-    return parseTreeThreadEntry(entry) !== null && !isPinnedThread(entry);
-  }
   function childrenOf(parentId: string | null): FolderTreeNode<T>[] {
     const ordered = orderEntries({
       saved: tree.treeOrder[treeContainerKey(parentId)] ?? [],
-      threads: ownRows.get(parentId) ?? [],
+      threads: sortThreads(ownRows.get(parentId) ?? []),
       folders: (childFolders.get(parentId) ?? [])
         .toSorted(byAge)
         .map((folder) => treeFolderEntry(folder.id)),
       isPinned: isPinnedEntry,
     });
-    // The thread-order setting refills the thread slots; folders, and pinned threads, stay put.
-    const refill = threadOrder ? sortThreads(ordered.filter(isFreeThread)) : null;
-    let next = 0;
-    const nodes: FolderTreeNode<T>[] = [];
-    for (const slot of ordered) {
-      const entry = refill && isFreeThread(slot) ? (refill[next++] ?? slot) : slot;
+    return ordered.map((entry) => {
       const folderId = parseTreeFolderEntry(entry);
-      nodes.push(folderId === null ? threadNodes.get(entry)! : folders.get(folderId)!);
-    }
-    return nodes;
+      return folderId === null ? threadNodes.get(entry)! : folders.get(folderId)!;
+    });
   }
   for (const [id, node] of folders) node.children = childrenOf(id);
 

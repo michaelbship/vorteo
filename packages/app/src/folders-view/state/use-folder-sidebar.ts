@@ -17,6 +17,7 @@ import {
 } from "@/folders-view/model/rows";
 import { readTreeState, treeThreadEntry, type TreeState } from "@/folders-view/model/tree-wire";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useThreadOrder } from "@/components/sidebar/thread-order";
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
@@ -145,9 +146,10 @@ export function useFolderSidebar({
     () => folderPinnedThreads(threads, pinOverrides),
     [pinOverrides, threads],
   );
+  const threadOrder = useThreadOrder(threads);
   const tree = useMemo(
-    () => buildFolderTree({ tree: treeState, threads, pinnedThreads }),
-    [pinnedThreads, treeState, threads],
+    () => buildFolderTree({ tree: treeState, threads, pinnedThreads, threadOrder }),
+    [pinnedThreads, threadOrder, treeState, threads],
   );
   const projectKeysByPlace = useMemo(() => {
     const byServer = new Map<string, Map<string, string>>();

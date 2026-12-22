@@ -11,6 +11,7 @@ import type { DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
 import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import { useThreadOrder } from "@/components/sidebar/thread-order";
 import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-list";
 import { FlatList } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
@@ -279,9 +280,10 @@ export function FolderSidebarListForDemo({
     () => new Map(projects.map(({ key, name }) => [key, name])),
     [projects],
   );
+  const threadOrder = useThreadOrder(threads);
   const tree = useMemo(
-    () => buildFolderTree({ tree: { ...treeState, treeCollapsed }, threads }),
-    [threads, treeCollapsed, treeState],
+    () => buildFolderTree({ tree: { ...treeState, treeCollapsed }, threads, threadOrder }),
+    [threadOrder, threads, treeCollapsed, treeState],
   );
   const presentation = useMemo(() => {
     return presentFolderSidebar(tree, (folderId) => {
