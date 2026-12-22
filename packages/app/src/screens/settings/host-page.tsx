@@ -49,6 +49,7 @@ import { SettingsListSummary, useCloseSettingsDialog } from "@/components/settin
 import { SettingsAdvancedGroup } from "@/components/settings/advanced-group";
 
 import { settingsStyles } from "@/styles/settings";
+import { StartingPlaceCard } from "@/folders-view/settings/starting-place-card";
 import { isWeb } from "@/constants/platform";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -259,6 +260,7 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
       {isConnected ? (
         <SettingsSection title={t("settings.hostSections.workspaces")}>
           <AutoArchiveMergedWorkspacesCard serverId={serverId} />
+          <StartingPlaceCard serverId={serverId} />
         </SettingsSection>
       ) : (
         <View style={[settingsStyles.card, styles.emptyCard]}>

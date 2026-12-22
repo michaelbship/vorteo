@@ -16,6 +16,7 @@ import {
   mkdir,
   readdir,
   readlink,
+  rm,
   symlink,
   utimes,
 } from "node:fs/promises";
@@ -262,6 +263,32 @@ interface SnapshotFile {
   stat: Stats;
 }
 
+function isEperm(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EPERM";
+}
+
+async function removeSnapshotTree(dir: string): Promise<void> {
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch (error) {
+    if (process.platform !== "darwin" || !isEperm(error)) throw error;
+    await runFile("/usr/bin/chflags", ["-R", "-h", "--", "nouchg,nouappnd", dir]);
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function removePartialTarget(target: string): Promise<void> {
+  try {
+    await rm(target, { force: true });
+  } catch (error) {
+    if (process.platform !== "darwin" || !isEperm(error)) return;
+    await runFile("/usr/bin/chflags", ["-h", "--", "nouchg,nouappnd", target]).catch(
+      () => undefined,
+    );
+    await rm(target, { force: true }).catch(() => undefined);
+  }
+}
+
 /**
  * Copies a regular file into a snapshot with its source's permission bits, never over an existing
  * file. Node's COPYFILE_FICLONE clones only on Linux, where libuv has the FICLONE ioctl; on macOS it
@@ -278,19 +305,22 @@ async function copyIntoSnapshot({ source, target, stat }: SnapshotFile): Promise
     await chmod(target, mode).catch(async (error: unknown) => {
       // A clone carries the source's file flags. Locked or append-only, it refuses its mode and
       // its snapshot could never be removed; a copy never carried them.
-      const refused = error instanceof Error && "code" in error && error.code === "EPERM";
-      if (!refused) throw error;
-      await runFile("/usr/bin/chflags", ["nouchg,nouappnd", target]);
+      if (!isEperm(error)) throw error;
+      await runFile("/usr/bin/chflags", ["-h", "--", "nouchg,nouappnd", target]);
       await chmod(target, mode);
     });
     return;
   }
+  // A clone that failed part-way (a full disk, for example) can leave a partial file behind.
+  // Remove it and report the clone's own error directly so a source that vanished afterward
+  // cannot mask the failure and commit a corrupt partial file into the snapshot.
+  if (cloneFailure && (await targetExists(target))) {
+    await removePartialTarget(target);
+    throw cloneFailure;
+  }
   try {
     await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
   } catch (error) {
-    // A clone that failed part-way (a full disk, for example) can leave its partial file behind,
-    // and the exclusive copy then reports only that the file exists. The clone's own failure is
-    // the diagnosis; the capture discards the staging tree either way.
     const collided = error instanceof Error && "code" in error && error.code === "EEXIST";
     if (collided && cloneFailure) throw cloneFailure;
     throw error;
@@ -493,7 +523,7 @@ export function createInstallationSnapshots(input: {
       await keepOutOfTimeMachine(root);
       for (const name of readdirSync(root))
         if (name.startsWith(".") && name.endsWith(".partial"))
-          rmSync(path.join(root, name), { recursive: true, force: true });
+          await removeSnapshotTree(path.join(root, name));
       const id = uniqueId();
       const partial = path.join(root, `.${id}.partial`);
       ensurePrivateDirectory(path.join(partial, "parts"));
@@ -527,7 +557,11 @@ export function createInstallationSnapshots(input: {
         renameSync(partial, path.join(root, id));
         return snapshot;
       } catch (error) {
-        rmSync(partial, { recursive: true, force: true });
+        try {
+          await removeSnapshotTree(partial);
+        } catch {
+          // Preserve the original capture failure; startup cleanup removes leftover partials.
+        }
         throw error;
       }
     },

@@ -1,0 +1,97 @@
+import { useMemo, useRef } from "react";
+import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
+import { SIDEBAR_INDENT_UNIT, sidebarIndent } from "@/components/sidebar/indent";
+import type { FolderSidebarActions } from "@/folders-view/model/actions";
+import {
+  folderTreeEntries,
+  type FolderTree,
+  type FolderViewRow,
+  type FolderViewThread,
+} from "@/folders-view/model/rows";
+import { drawnFolderParents, readTreeState } from "@/folders-view/model/tree-wire";
+import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
+import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { sidebarQueueCanSend } from "../state/create-before-file";
+import { waitForSidebarSynced } from "../state/sidebar-acknowledgement";
+import { isFolderSetupInFlight } from "../state/use-folder-setup";
+import {
+  applyFolderDrop,
+  folderDropIndex,
+  folderDropPlacement,
+  planFolderDrop,
+  type FolderDrop,
+  type FolderDropPorts,
+} from "./drop-rules";
+
+interface FolderTreeDropInput<T extends FolderViewThread> {
+  rows: readonly FolderViewRow<T>[];
+  /** The tree the rows were drawn from; read when a row lands, so a drop is judged against it then. */
+  tree: FolderTree<T>;
+  /** The focused folder the list's top level stands for, or null for the top. */
+  topFolderId: string | null;
+  actions: Pick<FolderSidebarActions, "moveThread" | "moveFolder">;
+  /** Hierarchy level of the list's depth-0 rows. */
+  baseLevel: number;
+  /** Shows why a drop was refused or did not go through. */
+  onRefused: (words: string) => void;
+}
+
+function liveFolderParent(folderId: string): string | null | undefined {
+  const parents = drawnFolderParents(readTreeState(useSidebarFolderStore.getState()));
+  return parents.has(folderId) ? (parents.get(folderId) ?? null) : undefined;
+}
+
+async function dropAndReport(input: {
+  drop: FolderDrop;
+  ports: FolderDropPorts;
+  onRefused: (words: string) => void;
+}): Promise<void> {
+  const words = await applyFolderDrop(input.drop, input.ports);
+  if (words !== null) input.onRefused(words);
+}
+
+/**
+ * Binds the folder sidebar's rows to the draggable list's drop by position. The existing
+ * sidebar's drag session is left alone: it folds today's folders, which this list does not draw.
+ */
+export function useFolderTreeDrop<T extends FolderViewThread>(
+  input: FolderTreeDropInput<T>,
+): DraggableListTreeDrop<FolderViewRow<T>, SidebarDropPlacement> {
+  const { rows, baseLevel } = input;
+  const latest = useRef(input);
+  latest.current = input;
+  return useMemo(() => {
+    const index = folderDropIndex(rows);
+    const byKey = new Map(rows.map((row) => [row.key, row]));
+    return {
+      indentUnit: SIDEBAR_INDENT_UNIT,
+      baseInset: sidebarIndent(baseLevel),
+      depthOf: (row) => row.depth,
+      outside: "cancel",
+      resolve: (drop) => folderDropPlacement({ index, drop }),
+      onDrop: (activeKey, placement) => {
+        const dragged = byKey.get(activeKey);
+        if (!dragged) return;
+        const { tree, topFolderId, actions, onRefused } = latest.current;
+        const drop = planFolderDrop({
+          dragged,
+          placement,
+          parents: tree.parents,
+          entries: (folderId) => folderTreeEntries(tree, folderId),
+          topFolderId,
+        });
+        if (drop === null) return;
+        const ports: FolderDropPorts = {
+          actions,
+          paused: isFolderSetupInFlight,
+          hostOnline: sidebarQueueCanSend,
+          watchHostAnswer: waitForSidebarSynced,
+          parentOf: liveFolderParent,
+        };
+        void dropAndReport({ drop, ports, onRefused });
+      },
+      onDragStart: () => {},
+      onDragEnd: () => {},
+    };
+  }, [rows, baseLevel]);
+}

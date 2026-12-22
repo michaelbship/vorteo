@@ -12,6 +12,7 @@ export {
   useArchiveFinishedSubagents,
   type ArchiveFinishedResult,
   type ArchiveFinishedStatus,
+  type BulkArchiveMode,
   type UseArchiveFinishedSubagentsInput,
 } from "./use-archive-finished";
 

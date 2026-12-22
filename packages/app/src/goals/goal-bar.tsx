@@ -1,6 +1,6 @@
-import { CountBadge } from "@/components/ui/count-badge";
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { CardDisclosure, CollapsibleCardBody } from "@/agent-stream/card-disclosure";
+import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import {
   TaskCard,
@@ -45,23 +45,77 @@ export function GoalBar({ control, onExpand, queueNotice, onReviewMessages }: Go
     ),
     [expanded, notice, onExpand, onReviewMessages],
   );
-  const hasGoal = !!control.state?.goal;
-  const elapsedBadge = useMemo(
-    () =>
-      hasGoal ? (
-        <CountBadge
-          label={formatGoalElapsed(elapsed)}
-          narrowLabel={formatGoalElapsed(elapsed, true)}
-          accessibilityLabel={`Goal elapsed time: ${formatGoalElapsed(elapsed)}`}
-          testID="agent-goal-elapsed"
-        />
-      ) : null,
-    [hasGoal, elapsed],
-  );
-  if (!control.supported) return null;
   const goal = control.state?.goal;
-  if (!goal && !control.error && !queueNotice) return null;
+  const hasGoal = !!goal;
   const paused = !isGoalContinuationEnabled(control.state);
+  const elapsedTriage = useMemo(() => {
+    if (!hasGoal) return null;
+    const formatted = formatGoalElapsed(elapsed);
+    const narrow = formatGoalElapsed(elapsed, true);
+    const needsAttention = Boolean(notice?.action) || goal?.status === "blocked";
+    const complete = goal?.status === "complete";
+    let summary: CardHeaderSummary;
+    if (needsAttention) {
+      summary = {
+        pills: [
+          {
+            tone: "needs_input",
+            mark: "needs_input",
+            label: formatted,
+            narrowLabel: narrow,
+            accessibilityLabel: `Goal needs attention: ${formatted}`,
+            testID: "agent-goal-elapsed",
+          },
+        ],
+        accessibilityLabel: `Goal needs attention: ${formatted}`,
+      };
+    } else if (complete) {
+      summary = {
+        pills: [
+          {
+            tone: "quiet",
+            mark: null,
+            label: formatted,
+            narrowLabel: narrow,
+            accessibilityLabel: `Goal complete: ${formatted}`,
+            testID: "agent-goal-elapsed",
+          },
+        ],
+        accessibilityLabel: `Goal complete: ${formatted}`,
+      };
+    } else if (paused) {
+      summary = {
+        pills: [
+          {
+            tone: "waiting",
+            mark: "waiting",
+            label: `Paused · ${formatted}`,
+            narrowLabel: narrow,
+            accessibilityLabel: `Goal paused: ${formatted}`,
+            testID: "agent-goal-elapsed",
+          },
+        ],
+        accessibilityLabel: `Goal paused: ${formatted}`,
+      };
+    } else {
+      summary = {
+        pills: [
+          {
+            tone: "running",
+            mark: "running",
+            label: formatted,
+            narrowLabel: narrow,
+            accessibilityLabel: `Goal elapsed time: ${formatted}`,
+            testID: "agent-goal-elapsed",
+          },
+        ],
+        accessibilityLabel: `Goal elapsed time: ${formatted}`,
+      };
+    }
+    return <CardTriageStrip summary={summary} />;
+  }, [elapsed, goal?.status, hasGoal, notice?.action, paused]);
+  if (!control.supported) return null;
+  if (!goal && !control.error && !queueNotice) return null;
   const label = notice ? "Goal" : goalBarLabel(control);
 
   return (
@@ -73,7 +127,7 @@ export function GoalBar({ control, onExpand, queueNotice, onReviewMessages }: Go
           status={goalNoticeStatus(notice)}
           expanded={expanded}
           onPress={toggleExpanded}
-          count={elapsedBadge}
+          triage={elapsedTriage}
           testID="agent-goal-toggle"
         />
         <GoalActions control={control} onExpand={onExpand} compact={compact} />

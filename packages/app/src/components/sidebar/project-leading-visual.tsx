@@ -10,7 +10,7 @@ import { foldExplanation, STATUS_EXPLANATION, WORKSPACE_BUSY_EXPLANATION } from 
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
-import { cornerStateMark, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { cornerStateMark, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 import { StatusMark } from "@/components/status-mark";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
@@ -59,7 +59,7 @@ export function ProjectLeadingVisual({
   displayName: string;
   iconDataUri: string | null;
   /** Aggregate status of the project's workspaces; null when it shouldn't be surfaced. */
-  statusBucket: SidebarStateBucket | null;
+  statusBucket: SidebarStatusKeyState | null;
   projectViewKey: string;
   /** The row's resting background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
@@ -115,7 +115,7 @@ export function ProjectStatusIndicator({
   iconDataUri: string | null;
   displayName: string;
   projectViewKey: string;
-  statusBucket: SidebarStateBucket | null;
+  statusBucket: SidebarStatusKeyState | null;
   /** The row's resting background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
   loading?: boolean;
@@ -176,7 +176,7 @@ function ProjectStatusBadge({
   backdrop,
 }: {
   ring: boolean;
-  statusBucket: SidebarStateBucket;
+  statusBucket: SidebarStatusKeyState;
   backdrop: SidebarSurfaceBackdrop;
 }) {
   const { t } = useTranslation();

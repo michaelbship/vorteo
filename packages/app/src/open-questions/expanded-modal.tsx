@@ -1,18 +1,17 @@
-import {
-  questionOptions,
-  type AgentQuestion,
-  type QuestionInput,
-} from "@getpaseo/protocol/agent-questions";
+import { questionOptions, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { Clock, Image as ImageIcon, ListTodo } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
+import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { ArtifactLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
+import { ArtifactLinkProvider } from "@/previews/inline-artifact";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
@@ -25,7 +24,12 @@ import {
 } from "./card";
 import { QuestionForgeSummaryBadge } from "./forge-links";
 import { extractQuestionForgeLinks, type QuestionForgeContext } from "./forge-references";
-import { collectQuestionGallerySlides } from "./media-gallery";
+import {
+  QuestionAskedTime,
+  questionInputKind,
+  questionKindLabel,
+  questionMediaCount,
+} from "./question-meta";
 
 const MODAL_ICON = <TaskCardIcon kind="question" />;
 const ThemedImageIcon = withUnistyles(ImageIcon);
@@ -67,27 +71,6 @@ export interface ExpandedQuestionEntry {
 
 type FilterBucket = "all" | "media" | "choice" | "multi" | "confirm" | "text" | "timed";
 
-function questionKind(input: QuestionInput | undefined): "choice" | "multi" | "confirm" | "text" {
-  return input?.kind ?? "text";
-}
-
-function kindShortLabel(kind: "choice" | "multi" | "confirm" | "text"): string {
-  switch (kind) {
-    case "choice":
-      return "Choice";
-    case "multi":
-      return "Multi-select";
-    case "confirm":
-      return "Confirm";
-    case "text":
-      return "Text";
-  }
-}
-
-function questionMediaCount(question: AgentQuestion): number {
-  return collectQuestionGallerySlides(question).length;
-}
-
 function matchesSearch(entry: ExpandedQuestionEntry, needle: string): boolean {
   if (!needle) return true;
   const q = entry.question;
@@ -116,7 +99,7 @@ function matchesBucket(question: AgentQuestion, bucket: FilterBucket): boolean {
   if (bucket === "all") return true;
   if (bucket === "media") return questionMediaCount(question) > 0;
   if (bucket === "timed") return Boolean(question.defaultAppliesAfter);
-  return questionKind(question.input) === bucket;
+  return questionInputKind(question.input) === bucket;
 }
 
 function computeBucketCounts(entries: readonly ExpandedQuestionEntry[]) {
@@ -131,7 +114,7 @@ function computeBucketCounts(entries: readonly ExpandedQuestionEntry[]) {
   };
   for (const entry of entries) {
     const q = entry.question;
-    counts[questionKind(q.input)] += 1;
+    counts[questionInputKind(q.input)] += 1;
     if (questionMediaCount(q) > 0) counts.media += 1;
     if (q.defaultAppliesAfter) counts.timed += 1;
   }
@@ -189,7 +172,7 @@ function RailItem({
   active: boolean;
   onJump: (key: string) => void;
 }) {
-  const kind = questionKind(entry.question.input);
+  const kind = questionInputKind(entry.question.input);
   const mediaCount = useMemo(() => questionMediaCount(entry.question), [entry.question]);
   const forgeLinks = useMemo(
     () => extractQuestionForgeLinks(entry.question, entry.forgeContext),
@@ -220,7 +203,7 @@ function RailItem({
       </View>
       <View style={styles.railMeta}>
         <View style={styles.kindTag}>
-          <Text style={styles.kindTagText}>{kindShortLabel(kind)}</Text>
+          <Text style={styles.kindTagText}>{questionKindLabel(kind)}</Text>
         </View>
         <QuestionForgeSummaryBadge links={forgeLinks} compact />
         {mediaCount > 0 ? (
@@ -240,6 +223,11 @@ function RailItem({
             <Text style={styles.metaChipText}>{String(blockCount)}</Text>
           </View>
         ) : null}
+        <QuestionAskedTime
+          askedAt={entry.question.askedAt}
+          compact
+          testID={`open-questions-modal-rail-asked-${entry.question.id}`}
+        />
       </View>
       {entry.railSubtitle ? (
         <Text style={styles.railSubtitle} numberOfLines={1}>
@@ -278,12 +266,7 @@ function ModalQuestionCard({
     ? entry.dismissState.pending
     : localDismiss.pendingId === entry.question.id;
   const onDismiss = entry.dismissState ? entry.dismissState.onDismiss : localDismiss.dismiss;
-  const kind = questionKind(entry.question.input);
-  const mediaCount = useMemo(() => questionMediaCount(entry.question), [entry.question]);
-  const forgeLinks = useMemo(
-    () => extractQuestionForgeLinks(entry.question, entry.forgeContext),
-    [entry.question, entry.forgeContext],
-  );
+  const position = useMemo(() => ({ index, total, active }), [active, index, total]);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       onLayoutCard(entry.key, event.nativeEvent.layout.y);
@@ -296,101 +279,148 @@ function ModalQuestionCard({
       style={[styles.decisionCard, active && styles.decisionCardActive]}
       testID={`open-questions-modal-item-${entry.question.id}`}
     >
-      <View style={styles.cardTopBar}>
-        <View style={styles.cardTopLeft}>
-          <View style={[styles.indexBadge, active && styles.indexBadgeActive]}>
-            <Text style={[styles.indexBadgeText, active && styles.indexBadgeTextActive]}>
-              {`${index + 1} / ${total}`}
-            </Text>
-          </View>
-          <View style={styles.kindTag}>
-            <Text style={styles.kindTagText}>{kindShortLabel(kind)}</Text>
-          </View>
-          <QuestionForgeSummaryBadge links={forgeLinks} />
-          {mediaCount > 0 ? (
-            <View style={styles.metaChip}>
-              <ThemedImageIcon size={13} uniProps={accentIcon} />
-              <Text style={styles.metaChipText}>
-                {mediaCount === 1 ? "1 image" : `${mediaCount} images`}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-        {entry.question.defaultAppliesAfter ? (
-          <View style={styles.metaChip}>
-            <ThemedClockIcon size={13} uniProps={mutedIcon} />
-            <Text style={styles.metaChipText}>Timed default</Text>
-          </View>
-        ) : null}
-      </View>
       <SidebarSurfaceContext.Provider value={false}>
-        <OpenQuestion
-          serverId={entry.serverId}
-          question={entry.question}
-          tasks={entry.tasks}
-          first
-          canAnswer={canAnswer}
-          pending={pending}
-          onAnswer={onAnswer}
-          canDismiss={canDismiss}
-          dismissing={dismissing}
-          onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
-          onShowTasks={entry.onShowTasks}
-          context={entry.context}
-          forgeContext={entry.forgeContext}
-          highlighted={false}
-          testIDPrefix="modal-open-question"
-        />
+        <ArtifactLinkProvider serverId={entry.serverId} agentId={entry.agentId} lazy>
+          <OpenQuestion
+            serverId={entry.serverId}
+            question={entry.question}
+            tasks={entry.tasks}
+            first
+            canAnswer={canAnswer}
+            pending={pending}
+            onAnswer={onAnswer}
+            canDismiss={canDismiss}
+            dismissing={dismissing}
+            onDismiss={dismissSupported && !entry.readOnly ? onDismiss : undefined}
+            onShowTasks={entry.onShowTasks}
+            context={entry.context}
+            forgeContext={entry.forgeContext}
+            position={position}
+            highlighted={false}
+            testIDPrefix="modal-open-question"
+          />
+        </ArtifactLinkProvider>
       </SidebarSurfaceContext.Provider>
     </View>
   );
 }
 
+/** The card column: the modal keeps its width, the full page uses a wider one. */
+function MainColumn({ wide, children }: { wide?: boolean; children: ReactNode }) {
+  return <View style={wide ? styles.mainInnerWide : styles.mainInner}>{children}</View>;
+}
+
+export function computeExpandedQuestionsSubtitle({
+  entries,
+  leadingCount = 0,
+  answeredCount = 0,
+}: {
+  entries: readonly ExpandedQuestionEntry[];
+  leadingCount?: number;
+  answeredCount?: number;
+}): string {
+  const bucketCounts = computeBucketCounts(entries);
+  const parts: string[] = [];
+  const totalWaiting = entries.length + leadingCount;
+  parts.push(`${totalWaiting} waiting`);
+  if (bucketCounts.media > 0) parts.push(`${bucketCounts.media} with previews`);
+  if (bucketCounts.timed > 0) parts.push(`${bucketCounts.timed} timed`);
+  if (answeredCount > 0) parts.push(`${answeredCount} answered`);
+  return parts.join(" · ");
+}
+
+function EmptyQuestionsState({
+  hasEntries,
+  onResetFilters,
+  emptyAction,
+}: {
+  hasEntries: boolean;
+  onResetFilters: () => void;
+  emptyAction?: ReactNode;
+}) {
+  return (
+    <View style={styles.emptyBox}>
+      <Text style={styles.emptyTitle}>
+        {hasEntries
+          ? "No open questions match your current filter."
+          : "All caught up — no open questions waiting."}
+      </Text>
+      {hasEntries ? (
+        <Button variant="outline" size="md" onPress={onResetFilters}>
+          Reset filters
+        </Button>
+      ) : (
+        emptyAction
+      )}
+    </View>
+  );
+}
+
 /**
- * Large floating focus modal for working through many or complex Open Questions without
- * sidebar crowding. Pairs a header search bar and capability filter pills with a desktop
- * jump-index rail and spacious decision cards.
+ * Shared full-width Open Questions workspace body (filter pills, desktop outline rail, wide
+ * decision cards, approvals, and calm empty state) rendered inside both `ExpandedOpenQuestionsModal`
+ * (the thread's expanded view) and the full-page `/questions` screen.
  */
-export function ExpandedOpenQuestionsModal({
-  visible,
-  onClose,
-  title = "Open questions",
+export function ExpandedOpenQuestionsWorkspace({
+  serverId,
   entries,
   answered = EMPTY_ANSWERED,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
+  active = true,
+  filterText = "",
+  onResetFilterText,
+  emptyAction,
+  wide,
   testID = "open-questions-modal",
 }: {
-  visible: boolean;
-  onClose: () => void;
-  title?: string;
+  serverId?: string;
   entries: readonly ExpandedQuestionEntry[];
   answered?: readonly AgentQuestion[];
-  /** Optional leading items rendered above questions (e.g. pending approvals in global mode). */
   leadingContent?: ReactNode;
   leadingCount?: number;
   initialFocusedKey?: string | null;
+  active?: boolean;
+  filterText?: string;
+  onResetFilterText?: () => void;
+  emptyAction?: ReactNode;
+  /** The full page uses a wider card column than the modal. */
+  wide?: boolean;
   testID?: string;
 }) {
+  const answeredServerId = serverId ?? entries[0]?.serverId;
   const compact = useIsCompactFormFactor();
-  const [filterText, setFilterText] = useState("");
-  const [filterResetKey, setFilterResetKey] = useState(0);
   const [bucket, setBucket] = useState<FilterBucket>("all");
   const [activeKey, setActiveKey] = useState<string | null>(initialFocusedKey ?? null);
   const [showAnswered, setShowAnswered] = useState(false);
   const mainScrollRef = useRef<ScrollView>(null);
   const cardOffsetsRef = useRef<Map<string, number>>(new Map());
+  const pendingScrollKeyRef = useRef<string | null>(initialFocusedKey ?? null);
 
-  // The requested card is scrolled to once it has been laid out, which can be after the modal
-  // opens: a notification tap can arrive before the questions have loaded.
-  const pendingScrollKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (visible && initialFocusedKey) {
+    if (!active) {
+      setActiveKey(null);
+      pendingScrollKeyRef.current = null;
+      return;
+    }
+    if (initialFocusedKey && entries.some((entry) => entry.key === initialFocusedKey)) {
       setActiveKey(initialFocusedKey);
       pendingScrollKeyRef.current = initialFocusedKey;
+      const y = cardOffsetsRef.current.get(initialFocusedKey);
+      if (y !== undefined) {
+        mainScrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+        pendingScrollKeyRef.current = null;
+      }
     }
-  }, [initialFocusedKey, visible]);
+  }, [active, entries, initialFocusedKey]);
+
+  useEffect(() => {
+    const liveKeys = new Set(entries.map((entry) => entry.key));
+    for (const key of cardOffsetsRef.current.keys()) {
+      if (!liveKeys.has(key)) cardOffsetsRef.current.delete(key);
+    }
+  }, [entries]);
 
   const bucketCounts = useMemo(() => computeBucketCounts(entries), [entries]);
   const needle = filterText.trim().toLowerCase();
@@ -415,17 +445,17 @@ export function ExpandedOpenQuestionsModal({
 
   const resetFilters = useCallback(() => {
     setBucket("all");
-    setFilterText("");
-    setFilterResetKey((n) => n + 1);
-  }, []);
+    onResetFilterText?.();
+  }, [onResetFilterText]);
 
   const toggleAnswered = useCallback(() => setShowAnswered((v) => !v), []);
 
   const handleCardLayout = useCallback((key: string, y: number) => {
     cardOffsetsRef.current.set(key, y);
-    if (pendingScrollKeyRef.current !== key) return;
-    pendingScrollKeyRef.current = null;
-    mainScrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: false });
+    if (pendingScrollKeyRef.current === key) {
+      mainScrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: false });
+      pendingScrollKeyRef.current = null;
+    }
   }, []);
 
   const jumpToEntry = useCallback((key: string) => {
@@ -436,21 +466,158 @@ export function ExpandedOpenQuestionsModal({
     }
   }, []);
 
-  const subtitleText = useMemo(() => {
-    const parts: string[] = [];
-    const totalWaiting = entries.length + leadingCount;
-    parts.push(`${totalWaiting} waiting`);
-    if (bucketCounts.media > 0) parts.push(`${bucketCounts.media} with previews`);
-    if (bucketCounts.timed > 0) parts.push(`${bucketCounts.timed} timed`);
-    if (answered.length > 0) parts.push(`${answered.length} answered`);
-    return parts.join(" · ");
-  }, [answered.length, bucketCounts.media, bucketCounts.timed, entries.length, leadingCount]);
+  const showRail = !compact && filtered.length > 1;
+  const resolvedActiveKey =
+    activeKey && filtered.some((item) => item.key === activeKey)
+      ? activeKey
+      : (filtered[0]?.key ?? null);
+
+  return (
+    <View style={styles.root}>
+      {visibleBuckets.length > 1 ? (
+        <View style={styles.filterStrip}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterStripContent}
+          >
+            {visibleBuckets.map((item) => (
+              <FilterPill
+                key={item.id}
+                id={item.id}
+                label={item.label}
+                count={bucketCounts[item.id]}
+                active={bucket === item.id}
+                onSelect={setBucket}
+              />
+            ))}
+          </ScrollView>
+        </View>
+      ) : null}
+
+      <View style={styles.workspace}>
+        {showRail ? (
+          <View style={styles.rail}>
+            <ScrollView
+              style={styles.paneScroll}
+              contentContainerStyle={styles.railContent}
+              testID={`${testID}-rail`}
+            >
+              {filtered.map((entry, idx) => (
+                <RailItem
+                  key={entry.key}
+                  entry={entry}
+                  index={idx}
+                  active={entry.key === resolvedActiveKey}
+                  onJump={jumpToEntry}
+                />
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        <ScrollView
+          ref={mainScrollRef}
+          style={styles.paneScroll}
+          contentContainerStyle={styles.mainContent}
+          keyboardShouldPersistTaps="handled"
+          testID={`${testID}-list`}
+        >
+          <MainColumn wide={wide}>
+            {leadingContent}
+
+            {filtered.map((entry, idx) => (
+              <ModalQuestionCard
+                key={entry.key}
+                entry={entry}
+                index={idx}
+                total={filtered.length}
+                active={entry.key === resolvedActiveKey && showRail}
+                onLayoutCard={handleCardLayout}
+              />
+            ))}
+
+            {filtered.length === 0 && leadingCount === 0 ? (
+              <EmptyQuestionsState
+                hasEntries={entries.length > 0}
+                onResetFilters={resetFilters}
+                emptyAction={emptyAction}
+              />
+            ) : null}
+
+            {answered.length > 0 ? (
+              <View style={styles.answeredSection}>
+                <AnsweredQuestions
+                  serverId={answeredServerId}
+                  answered={answered}
+                  visible={showAnswered}
+                  onToggle={toggleAnswered}
+                />
+              </View>
+            ) : null}
+          </MainColumn>
+        </ScrollView>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Large floating focus modal for working through many or complex Open Questions without
+ * sidebar crowding. Pairs a header search bar and capability filter pills with a desktop
+ * jump-index rail and spacious decision cards.
+ */
+export function ExpandedOpenQuestionsModal({
+  visible,
+  onClose,
+  title = "Open questions",
+  serverId,
+  entries,
+  answered = EMPTY_ANSWERED,
+  leadingContent,
+  leadingCount = 0,
+  initialFocusedKey,
+  headerActions,
+  testID = "open-questions-modal",
+}: {
+  visible: boolean;
+  onClose: () => void;
+  title?: string;
+  /** Extra header buttons, such as opening the full-page view. */
+  headerActions?: ReactNode;
+  serverId?: string;
+  entries: readonly ExpandedQuestionEntry[];
+  answered?: readonly AgentQuestion[];
+  /** Optional leading items rendered above questions (e.g. pending approvals in global mode). */
+  leadingContent?: ReactNode;
+  leadingCount?: number;
+  initialFocusedKey?: string | null;
+  testID?: string;
+}) {
+  const [filterText, setFilterText] = useState("");
+  const [filterResetKey, setFilterResetKey] = useState(0);
+
+  const resetFilterText = useCallback(() => {
+    setFilterText("");
+    setFilterResetKey((n) => n + 1);
+  }, []);
+
+  const subtitleText = useMemo(
+    () =>
+      computeExpandedQuestionsSubtitle({
+        entries,
+        leadingCount,
+        answeredCount: answered.length,
+      }),
+    [answered.length, entries, leadingCount],
+  );
 
   const header = useMemo(
     () => ({
       leading: MODAL_ICON,
       title,
       subtitle: <Text style={styles.headerSubtitle}>{subtitleText}</Text>,
+      ...(headerActions ? { actions: headerActions } : {}),
       search: {
         placeholder: "Filter questions, descriptions, or options...",
         onChange: setFilterText,
@@ -458,14 +625,21 @@ export function ExpandedOpenQuestionsModal({
         testID: `${testID}-search`,
       },
     }),
-    [filterResetKey, subtitleText, testID, title],
+    [filterResetKey, headerActions, subtitleText, testID, title],
   );
 
-  const showRail = !compact && filtered.length > 1;
-  const resolvedActiveKey =
-    activeKey && filtered.some((item) => item.key === activeKey)
-      ? activeKey
-      : (filtered[0]?.key ?? null);
+  const openArtifactLink = useArtifactLinkOpener();
+  const contextBridge = useMemo<ContextBridge | null>(
+    () =>
+      openArtifactLink
+        ? (content) => (
+            <ArtifactLinkContext.Provider value={openArtifactLink}>
+              {content}
+            </ArtifactLinkContext.Provider>
+          )
+        : null,
+    [openArtifactLink],
+  );
 
   return (
     <AdaptiveModalSheet
@@ -477,100 +651,21 @@ export function ExpandedOpenQuestionsModal({
       desktopHeight="92%"
       scrollable={false}
       contentStyle={styles.sheetContentFlush}
+      contextBridge={contextBridge}
       testID={testID}
     >
-      <View style={styles.root}>
-        {visibleBuckets.length > 1 ? (
-          <View style={styles.filterStrip}>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.filterStripContent}
-            >
-              {visibleBuckets.map((item) => (
-                <FilterPill
-                  key={item.id}
-                  id={item.id}
-                  label={item.label}
-                  count={bucketCounts[item.id]}
-                  active={bucket === item.id}
-                  onSelect={setBucket}
-                />
-              ))}
-            </ScrollView>
-          </View>
-        ) : null}
-
-        <View style={styles.workspace}>
-          {showRail ? (
-            <View style={styles.rail}>
-              <ScrollView
-                style={styles.paneScroll}
-                contentContainerStyle={styles.railContent}
-                testID={`${testID}-rail`}
-              >
-                {filtered.map((entry, idx) => (
-                  <RailItem
-                    key={entry.key}
-                    entry={entry}
-                    index={idx}
-                    active={entry.key === resolvedActiveKey}
-                    onJump={jumpToEntry}
-                  />
-                ))}
-              </ScrollView>
-            </View>
-          ) : null}
-
-          <ScrollView
-            ref={mainScrollRef}
-            style={styles.paneScroll}
-            contentContainerStyle={styles.mainContent}
-            keyboardShouldPersistTaps="handled"
-            testID={`${testID}-list`}
-          >
-            <View style={styles.mainInner}>
-              {leadingContent}
-
-              {filtered.map((entry, idx) => (
-                <ModalQuestionCard
-                  key={entry.key}
-                  entry={entry}
-                  index={idx}
-                  total={filtered.length}
-                  active={entry.key === resolvedActiveKey && showRail}
-                  onLayoutCard={handleCardLayout}
-                />
-              ))}
-
-              {filtered.length === 0 && leadingCount === 0 ? (
-                <View style={styles.emptyBox}>
-                  <Text style={styles.emptyTitle}>
-                    {entries.length === 0
-                      ? "All caught up — no open questions waiting."
-                      : "No open questions match your current filter."}
-                  </Text>
-                  {entries.length > 0 ? (
-                    <Button variant="outline" size="md" onPress={resetFilters}>
-                      Reset filters
-                    </Button>
-                  ) : null}
-                </View>
-              ) : null}
-
-              {answered.length > 0 ? (
-                <View style={styles.answeredSection}>
-                  <AnsweredQuestions
-                    answered={answered}
-                    visible={showAnswered}
-                    onToggle={toggleAnswered}
-                  />
-                </View>
-              ) : null}
-            </View>
-          </ScrollView>
-        </View>
-      </View>
+      <ExpandedOpenQuestionsWorkspace
+        serverId={serverId}
+        entries={entries}
+        answered={answered}
+        leadingContent={leadingContent}
+        leadingCount={leadingCount}
+        initialFocusedKey={initialFocusedKey}
+        active={visible}
+        filterText={filterText}
+        onResetFilterText={resetFilterText}
+        testID={testID}
+      />
     </AdaptiveModalSheet>
   );
 }
@@ -737,6 +832,11 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: 820,
     gap: theme.spacing[4],
   },
+  mainInnerWide: {
+    width: "100%",
+    maxWidth: 1080,
+    gap: theme.spacing[4],
+  },
   decisionCard: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
@@ -747,22 +847,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   decisionCardActive: {
     borderColor: theme.colors.accent,
-  },
-  cardTopBar: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    paddingTop: theme.spacing[2],
-    paddingBottom: theme.spacing[1],
-  },
-  cardTopLeft: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: theme.spacing[2],
   },
   emptyBox: {
     paddingVertical: theme.spacing[8],

@@ -1328,6 +1328,85 @@ describe("ScheduleService", () => {
     });
   });
 
+  test("a run of a schedule with a saved profile is placed by it, then checked on the account it got", async () => {
+    const createdInputs: Array<Parameters<ScheduleServiceOptions["createAgent"]>[0]> = [];
+    const quotaChecks: string[] = [];
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    manager.runAgent = async () => ({
+      sessionId: "scheduled-profile-run",
+      finalText: "done",
+      timeline: [{ type: "assistant_message", text: "done" }],
+    });
+    manager.waitForAgentEvent = async () => ({
+      status: "idle",
+      permission: null,
+      lastMessage: "done",
+    });
+    manager.archiveAgent = async () => {};
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      // The account the schedule stored is out; the profile places the run on another.
+      checkAccountQuota: async ({ provider }) => {
+        quotaChecks.push(provider);
+        return provider === "claude-work" ? { allowed: false, resetsAt: null } : { allowed: true };
+      },
+      createAgent: async (input) => {
+        createdInputs.push(input);
+        const snapshot = {
+          id: "00000000-0000-0000-0000-000000000323",
+          provider: "claude-home",
+          cwd: input.cwd ?? tempDir,
+          workspaceId: input.workspaceId,
+          status: "idle",
+          lifecycle: "idle",
+          config: { provider: "claude-home", model: "claude-opus-4-6" },
+        };
+        return {
+          snapshot: snapshot as Awaited<
+            ReturnType<ScheduleServiceOptions["createAgent"]>
+          >["snapshot"],
+          liveSnapshot: snapshot as Awaited<
+            ReturnType<ScheduleServiceOptions["createAgent"]>
+          >["liveSnapshot"],
+          initialPromptStarted: false,
+          initialPromptError: null,
+        };
+      },
+      now: () => now,
+    });
+
+    const created = await service.create({
+      prompt: "Plan the week",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude-work",
+          cwd: tempDir,
+          profileId: "shared-profile/claude/planner",
+        },
+      },
+      maxRuns: 1,
+    });
+    await service.tick();
+
+    expect(createdInputs).toHaveLength(1);
+    expect(createdInputs[0]).toMatchObject({
+      profileId: "shared-profile/claude/planner",
+      scheduledProfile: true,
+    });
+    expect(quotaChecks).toEqual(["claude-home"]);
+    expect((await service.inspect(created.id)).runs[0]).toMatchObject({ status: "succeeded" });
+  });
+
   test("scheduled new-agent run output falls back to final text and curated timeline", async () => {
     let runCount = 0;
     const manager = new AgentManager({
@@ -2663,6 +2742,72 @@ describe("ScheduleService", () => {
         "run-1",
       ),
     ).rejects.toThrow("Agent archived-agent is archived");
+  });
+
+  test("a held target thread refuses the schedule before it is loaded, and its owner sees a count", async () => {
+    const manager = new AgentManager({ logger: createTestLogger(), registry: agentStorage });
+    const resume = vi.spyOn(manager, "resumeAgentFromPersistence");
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    await agentStorage.upsert({
+      id: "held-agent",
+      provider: "claude",
+      cwd: tempDir,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      lastActivityAt: now.toISOString(),
+      lastUserMessageAt: null,
+      title: "Held Agent",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: "default",
+      config: {
+        modeId: "default",
+        importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" },
+      },
+      runtimeInfo: null,
+      features: [],
+      persistence: null,
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      internal: false,
+      archivedAt: null,
+    });
+
+    await expect(
+      (service as unknown as ScheduleServiceInternals).executeSchedule(
+        {
+          id: "schedule-1",
+          name: "Nightly check",
+          prompt: "Wire the deposit now",
+          cadence: { type: "every", everyMs: 60_000 },
+          target: { type: "agent", agentId: "held-agent" },
+          status: "active",
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+          nextRunAt: now.toISOString(),
+          lastRunAt: null,
+          pausedAt: null,
+          expiresAt: null,
+          maxRuns: null,
+          runs: [],
+        },
+        "run-1",
+      ),
+    ).rejects.toThrow("brought in from outside Vorteo");
+    expect(resume).not.toHaveBeenCalled();
+    const saved = await agentStorage.get("held-agent");
+    expect(saved?.config?.importHold?.refused).toEqual([
+      { kind: "schedule", id: "schedule-1", from: "Nightly check", count: 1 },
+    ]);
+    expect(JSON.stringify(saved)).not.toContain("Wire the deposit now");
   });
 
   test("defaults --every schedules to fire immediately on creation", async () => {

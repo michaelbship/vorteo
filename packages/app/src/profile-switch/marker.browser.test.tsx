@@ -84,7 +84,10 @@ test("a carried switch offers recorded context only while the host reports a fai
       failedCarrySwitchId,
     };
     // Only the fields the offer reads; the rest of a session is irrelevant here.
-    const session = { agents: new Map([["agent-1", agent]]), client: { switchAgentProfile } };
+    const session = {
+      agents: new Map([["agent-1", agent]]),
+      client: { switchAgentProfile, supportsAgentProfileNodeAccess: () => true },
+    };
     act(() =>
       useSessionStore.setState({
         sessions: { ...previous, "server-1": session } as unknown as typeof previous,
@@ -118,6 +121,52 @@ test("a carried switch offers recorded context only while the host reports a fai
         ],
       ]),
     );
+  } finally {
+    act(() => useSessionStore.setState({ sessions: previous }));
+  }
+});
+
+test("recorded-context recovery checks a restricted profile before sending to an older Host", async () => {
+  const switchAgentProfile = vi.fn(async () => undefined);
+  const getDaemonConfig = vi.fn(async () => ({
+    config: {
+      agentProfiles: [
+        {
+          id: "fast-fixes",
+          name: "Fast fixes",
+          provider: "codex-account-2",
+          nodeAccess: { mode: "none" },
+        },
+      ],
+    },
+  }));
+  const previous = useSessionStore.getState().sessions;
+  const session = {
+    agents: new Map([
+      [
+        "agent-1",
+        {
+          provider: "codex-account-2",
+          model: "gpt-5.5",
+          profile: { id: "fast-fixes", name: "Fast fixes" },
+          failedCarrySwitchId: "switch-1",
+        },
+      ],
+    ]),
+    client: { switchAgentProfile, getDaemonConfig, supportsAgentProfileNodeAccess: () => false },
+  };
+  try {
+    act(() =>
+      useSessionStore.setState({
+        sessions: { ...previous, "server-1": session } as unknown as typeof previous,
+      }),
+    );
+    act(() =>
+      root.render(<ProfileSwitchMarker item={carried} serverId="server-1" agentId="agent-1" />),
+    );
+    await page.getByTestId("continue-with-recorded-context").click();
+    expect(switchAgentProfile).not.toHaveBeenCalled();
+    expect(getDaemonConfig).toHaveBeenCalledOnce();
   } finally {
     act(() => useSessionStore.setState({ sessions: previous }));
   }

@@ -5,7 +5,8 @@ import {
   type ReplicaSqliteConnection,
   type SqliteValue,
 } from "@/runtime/replica-cache/row-store-sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { deriveSidebarLoadingState } from "@/hooks/sidebar-workspaces-view-model";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DaemonClient,
   WorkspaceLabelListPayload,
@@ -248,7 +249,7 @@ const serverIds = new Set<string>();
 
 function createDirectory(
   serverId: string,
-  options?: { workspaceLabels?: boolean },
+  options?: { workspaceLabels?: boolean; checkpoints?: DirectoryCheckpointStorage },
 ): {
   client: FakeDirectoryClient;
   directory: DirectorySync;
@@ -256,12 +257,16 @@ function createDirectory(
   serverIds.add(serverId);
   const client = new FakeDirectoryClient();
   client.supportsWorkspaceLabels = options?.workspaceLabels === true;
-  const directory = new DirectorySync(serverId, {
-    onAgentStoppedRunning: () => undefined,
-    markAgentLoading: () => undefined,
-    markAgentReady: () => undefined,
-    markAgentError: () => undefined,
-  });
+  const directory = new DirectorySync(
+    serverId,
+    {
+      onAgentStoppedRunning: () => undefined,
+      markAgentLoading: () => undefined,
+      markAgentReady: () => undefined,
+      markAgentError: () => undefined,
+    },
+    options?.checkpoints,
+  );
   directory.connectionChanged({
     client: client as unknown as DaemonClient,
     status: "online",
@@ -322,6 +327,16 @@ function createWorkspaceEntry(id: string): WorkspaceFetchResult["entries"][numbe
   };
 }
 
+function sidebarLoading(serverId: string) {
+  const state = useSessionStore.getState();
+  return deriveSidebarLoadingState({
+    isActive: true,
+    serverIds: [serverId],
+    hydratedServerIds: selectWorkspaceDirectoryServerIds(state, [serverId]),
+    hasProjects: state.sessions[serverId].projects.size > 0,
+  });
+}
+
 afterEach(() => {
   for (const serverId of serverIds) useSessionStore.getState().clearSession(serverId);
   serverIds.clear();
@@ -329,6 +344,93 @@ afterEach(() => {
 });
 
 describe("DirectorySync session readiness", () => {
+  it.each([0, 1])(
+    "keeps a cache miss loading until the live directory returns %i projects",
+    async (count) => {
+      const serverId = "cold-directory";
+      const { client, directory } = createDirectory(serverId, {
+        checkpoints: {
+          readAgent: async () => undefined,
+          readWorkspace: async () => undefined,
+          readDirectory: async () => ({
+            agents: new Map(),
+            workspaces: new Map(),
+            projects: new Map(),
+          }),
+          commitDirectoryMutations: () => undefined,
+        },
+      });
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+      store.updateSessionServerInfo(serverId, {
+        serverId,
+        hostname: null,
+        version: "test",
+        features: { workspaceMultiplicity: true, projectList: true },
+      });
+      if (!count) client.projectResult = { requestId: "projects", projects: [] };
+      try {
+        await directory.restoreCachedDirectory();
+        expect(selectWorkspaceDirectoryServerIds(useSessionStore.getState(), [serverId])).toEqual(
+          [],
+        );
+        expect(sidebarLoading(serverId).isInitialLoad).toBe(true);
+        await directory.refreshWorkspaces();
+        expect(sidebarLoading(serverId).isLoading).toBe(false);
+        expect(useSessionStore.getState().sessions[serverId].projects.size).toBe(count);
+      } finally {
+        directory.dispose();
+      }
+    },
+  );
+
+  it.each(["recover", "release"] as const)(
+    "backs off after a first project timeout until %s",
+    async (outcome) => {
+      const serverId = "retry-projects";
+      const { client, directory } = createDirectory(serverId);
+      const store = useSessionStore.getState();
+      store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+      store.updateSessionServerInfo(serverId, {
+        serverId,
+        hostname: null,
+        version: "test",
+        features: { workspaceMultiplicity: true, projectList: true },
+      });
+      const demand = {};
+      const timeout = new Error("project request timed out");
+      const fetch = vi
+        .spyOn(client, "listProjects")
+        .mockRejectedValueOnce(timeout)
+        .mockRejectedValueOnce(timeout);
+      vi.useFakeTimers();
+      try {
+        directory.setDemand(demand, true);
+        await expect(directory.refreshDemand()).rejects.toBe(timeout);
+        expect(sidebarLoading(serverId).isInitialLoad).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(sidebarLoading(serverId).isInitialLoad).toBe(true);
+        if (outcome === "release") directory.setDemand(demand, false);
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(30001);
+        if (outcome === "recover") {
+          expect(fetch).toHaveBeenCalledTimes(3);
+          expect(sidebarLoading(serverId).isLoading).toBe(false);
+          expect(useSessionStore.getState().sessions[serverId].projects.has("project-1")).toBe(
+            true,
+          );
+        } else {
+          expect(fetch).toHaveBeenCalledTimes(2);
+        }
+      } finally {
+        directory.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("restores the cached directory before network demand", async () => {
     const serverId = "offline-cached-directory";
     serverIds.add(serverId);
@@ -384,6 +486,10 @@ describe("DirectorySync session readiness", () => {
     expect(selectWorkspaceDirectoryServerIds(useSessionStore.getState(), [serverId])).toEqual([
       serverId,
     ]);
+    expect(
+      useSessionStore.getState().sessions[serverId].projects.get(cachedProject.projectId),
+    ).toEqual(cachedProject);
+    expect(sidebarLoading(serverId).isInitialLoad).toBe(false);
     expect(client.fetchAgentsCalls).toBe(0);
     expect(client.fetchWorkspacesCalls).toBe(0);
     directory.dispose();

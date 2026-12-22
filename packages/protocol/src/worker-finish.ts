@@ -2,6 +2,7 @@ import type { AgentGoalState } from "./agent-goals.js";
 import type { AgentLifecycleStatus } from "./agent-lifecycle.js";
 import type { AgentQuestion } from "./agent-questions.js";
 import type { UsageLimitHold } from "./usage-limit.js";
+import { hasActiveUsageLimitHold } from "./usage-limit-hold.js";
 
 /**
  * Why a managed worker is not finished, in the order checked. Clear finished archives exactly
@@ -10,6 +11,9 @@ import type { UsageLimitHold } from "./usage-limit.js";
  * one rule.
  */
 export type WorkerHold = "needs_you" | "failed" | "working" | "waiting";
+
+/** The bulk archive's choice: only failed workers, or finished and failed ones. */
+export type WorkerArchiveMode = "failed" | "stopped";
 
 interface WaitTask {
   completed: boolean;
@@ -25,19 +29,23 @@ export interface WorkerFinishFacts {
   lastError?: string | null;
   /** Provider permission prompts and retained async questions waiting for an answer. */
   pendingPermissionCount: number;
-  /** The question box: open questions need the owner; answered ones wait to be delivered. */
-  questions?: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt">[] | null;
+  /** The question box: open owner questions need the owner; answered ones wait to be delivered. */
+  questions?: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt" | "audience">[] | null;
+  /** Open questions under quiet supervisor review; the supervisor's reply or promotion will wake the thread. */
+  triageQuestions?: readonly Pick<AgentQuestion, "status">[] | null;
   /** Checklist items: a blocked or review item waits on something that will wake the thread. */
   tasks?: readonly WaitTask[] | null;
-  usageLimitHold?: Pick<UsageLimitHold, "releasedAt"> | null;
+  usageLimitHold?: Pick<UsageLimitHold, "releasedAt" | "optOut" | "gaveUp"> | null;
   quotaPausedAt?: string | null;
   goalState?: AgentGoalState | null;
 }
 
 export function countOpenQuestions(
-  questions: readonly Pick<AgentQuestion, "status">[] | null | undefined,
+  questions: readonly Pick<AgentQuestion, "status" | "audience">[] | null | undefined,
 ): number {
-  return (questions ?? []).filter((question) => question.status === "open").length;
+  return (questions ?? []).filter(
+    (question) => question.status === "open" && question.audience !== "supervisor",
+  ).length;
 }
 
 /** Something on the thread's record that will wake it. */
@@ -48,12 +56,19 @@ export function hasRecordedWait(facts: WorkerFinishFacts): boolean {
   const undeliveredAnswer = (facts.questions ?? []).some(
     (question) => question.status === "answered" && !question.answerDeliveredAt,
   );
-  const usageHeld = Boolean(
-    (facts.usageLimitHold && !facts.usageLimitHold.releasedAt) || facts.quotaPausedAt,
-  );
+  const supervisorQuestion =
+    (facts.questions ?? []).some(
+      (question) => question.status === "open" && question.audience === "supervisor",
+    ) || (facts.triageQuestions ?? []).some((question) => question.status === "open");
+  const usageHeld = hasActiveUsageLimitHold(facts);
   const goal = facts.goalState?.goal?.status;
   return (
-    waitingTask || undeliveredAnswer || usageHeld || goal === "active" || goal === "usageLimited"
+    waitingTask ||
+    undeliveredAnswer ||
+    supervisorQuestion ||
+    usageHeld ||
+    goal === "active" ||
+    goal === "usageLimited"
   );
 }
 
@@ -65,6 +80,8 @@ export interface WorkerHoldInput {
   pendingPermissionCount: number;
   openQuestionCount: number;
   recordedWait: boolean;
+  /** Active usage-limit hold (not released, opted out, or gave up) or team quota pause. */
+  usageLimitHeld?: boolean;
 }
 
 /**
@@ -74,6 +91,11 @@ export interface WorkerHoldInput {
  */
 export function workerHoldOf(input: WorkerHoldInput): WorkerHold | null {
   if (input.pendingPermissionCount > 0 || input.openQuestionCount > 0) return "needs_you";
+  if (input.usageLimitHeld) {
+    return input.turnOpen || input.status === "running" || input.status === "initializing"
+      ? "working"
+      : "waiting";
+  }
   if (input.status === "error") return "failed";
   const stopped = input.status === "idle" || input.status === "closed";
   if (!stopped || input.turnOpen) return "working";
@@ -89,5 +111,6 @@ export function workerHold(facts: WorkerFinishFacts): WorkerHold | null {
     pendingPermissionCount: facts.pendingPermissionCount,
     openQuestionCount: countOpenQuestions(facts.questions),
     recordedWait: hasRecordedWait(facts),
+    usageLimitHeld: hasActiveUsageLimitHold(facts),
   });
 }

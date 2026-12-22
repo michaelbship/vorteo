@@ -2,20 +2,13 @@ import { describe, expect, it } from "vitest";
 import { resolveCloseAgentTabPolicy } from "./close-tab-policy";
 
 describe("resolveCloseAgentTabPolicy", () => {
-  it("archives root agents when their tab closes", () => {
-    expect(resolveCloseAgentTabPolicy({ parentAgentId: null })).toEqual({
-      kind: "archive-on-close",
-    });
-  });
-
-  it("keeps subagent tab close layout-only", () => {
-    expect(resolveCloseAgentTabPolicy({ parentAgentId: "parent-agent" })).toEqual({
-      kind: "layout-only",
-    });
-  });
-
-  it("preserves the existing archive fallback when the agent is missing", () => {
-    expect(resolveCloseAgentTabPolicy(null)).toEqual({ kind: "archive-on-close" });
-    expect(resolveCloseAgentTabPolicy(undefined)).toEqual({ kind: "archive-on-close" });
+  // Closing a tab once archived the thread; archiving now lives in the sidebar with Undo.
+  it.each([
+    { scenario: "root thread", agent: { parentAgentId: null } },
+    { scenario: "subagent", agent: { parentAgentId: "parent-agent" } },
+    { scenario: "missing agent (null)", agent: null },
+    { scenario: "missing agent (undefined)", agent: undefined },
+  ])("only closes the tab for a $scenario", ({ agent }) => {
+    expect(resolveCloseAgentTabPolicy(agent)).toEqual({ kind: "layout-only" });
   });
 });

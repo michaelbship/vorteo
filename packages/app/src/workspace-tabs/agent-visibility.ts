@@ -76,7 +76,13 @@ export function deriveWorkspaceAgentVisibility(input: {
 interface AgentMapsSnapshot {
   sessions: Record<
     string,
-    { agents: Map<string, Agent>; agentDetails: Map<string, Agent> } | undefined
+    | {
+        agents: Map<string, Agent>;
+        agentDetails: Map<string, Agent>;
+        workspaces?: Map<string, WorkspaceDescriptor>;
+        hasHydratedWorkspaces?: boolean;
+      }
+    | undefined
   >;
 }
 
@@ -89,13 +95,23 @@ export function createWorkspaceAgentVisibilitySelector(input: {
 }): (state: AgentMapsSnapshot) => WorkspaceAgentVisibility {
   let previousAgents: Map<string, Agent> | undefined;
   let previousAgentDetails: Map<string, Agent> | undefined;
+  let previousWorkspaces: Map<string, WorkspaceDescriptor> | undefined;
+  let previousHydratedWorkspaces: boolean | undefined;
   let previousVisibility: WorkspaceAgentVisibility | null = null;
 
   return (state) => {
     const session = state.sessions[input.serverId];
     const agents = session?.agents;
     const agentDetails = session?.agentDetails;
-    if (previousVisibility && agents === previousAgents && agentDetails === previousAgentDetails) {
+    const workspaces = session?.workspaces;
+    const hydratedWorkspaces = session?.hasHydratedWorkspaces;
+    if (
+      previousVisibility &&
+      agents === previousAgents &&
+      agentDetails === previousAgentDetails &&
+      workspaces === previousWorkspaces &&
+      hydratedWorkspaces === previousHydratedWorkspaces
+    ) {
       return previousVisibility;
     }
 
@@ -103,9 +119,12 @@ export function createWorkspaceAgentVisibilitySelector(input: {
       sessionAgents: agents,
       agentDetails,
       workspaceId: input.workspaceId,
+      workspaces: hydratedWorkspaces ? workspaces : undefined,
     });
     previousAgents = agents;
     previousAgentDetails = agentDetails;
+    previousWorkspaces = workspaces;
+    previousHydratedWorkspaces = hydratedWorkspaces;
     if (!previousVisibility || !workspaceAgentVisibilityEqual(previousVisibility, visibility)) {
       previousVisibility = visibility;
     }

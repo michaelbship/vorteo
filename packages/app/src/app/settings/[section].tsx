@@ -8,7 +8,6 @@ import SettingsScreen from "@/screens/settings-screen";
 import { StartupSplashScreen } from "@/screens/startup-splash-screen";
 import {
   buildSettingsHostSectionRoute,
-  buildSettingsSectionRoute,
   buildSettingsRoute,
   isSettingsSectionSlug,
   type SettingsSectionSlug,
@@ -43,7 +42,7 @@ export default function SettingsSectionRoute() {
     setting?: string;
   }>();
   const rawSection = typeof params.section === "string" ? params.section : "";
-  const section: SettingsSectionSlug = isSettingsSectionSlug(rawSection) ? rawSection : "general";
+  const section: SettingsSectionSlug = isSettingsSectionSlug(rawSection) ? rawSection : "profiles";
   const view = useMemo(() => ({ kind: "section" as const, section }), [section]);
 
   // COMPAT(settingsDaemonRedirect): added 2026-07-08, remove after 2027-01-08.
@@ -54,8 +53,6 @@ export default function SettingsSectionRoute() {
       </HostRouteBootstrapBoundary>
     );
   }
-
-  if (rawSection === "sidebar") return <Redirect href={buildSettingsSectionRoute("appearance")} />;
 
   return (
     <SettingsScreen

@@ -1,4 +1,4 @@
-import { expect, test } from "../support/fixtures";
+import { expect, test } from "@playwright/test";
 
 test.skip(
   process.env.EXPO_PUBLIC_DEMO_PREVIEW !== "1",
@@ -37,7 +37,7 @@ for (const width of [1800, 390]) {
     });
     await page.goto("/?demo=1");
     if (width === 390) await page.getByTestId("menu-button").click();
-    await page.getByTestId("sidebar-workspace-row-vorteo-demo:demo-workspace-0-1").click();
+    await page.getByTestId("sidebar-workspace-thread-demo-agent-1").click();
     const composer = page.getByRole("textbox", { name: "Message agent..." });
     await composer.fill("Show me the available themes");
     await page.getByRole("button", { name: "Send message", exact: true }).click();

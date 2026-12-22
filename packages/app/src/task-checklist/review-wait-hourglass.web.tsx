@@ -57,7 +57,7 @@ function useSandLoop({ keyframes, running }: SandLoop): RefCallback<NativeView> 
   }, []);
   useLayoutEffect(() => {
     const target = element.current;
-    if (!target) return;
+    if (!target || typeof target.animate !== "function") return;
     const animation = target.animate(keyframes, {
       duration: SAND_PERIOD_MS,
       // Steps apply to the whole loop; the flip's own easing still shapes the turn inside them.

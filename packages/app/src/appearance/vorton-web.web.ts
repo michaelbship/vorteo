@@ -131,6 +131,8 @@ export function applyVortonWeb(touch: boolean): () => void {
   document.head.appendChild(style);
   const stopObserving = observeWebViewport();
   const viewport = window.visualViewport;
+  let pressing = false;
+  let pressEnd: number | undefined;
   const syncKeyboardViewport = () => {
     const focused = document.activeElement;
     const editing =
@@ -147,12 +149,33 @@ export function applyVortonWeb(touch: boolean): () => void {
       root.style.setProperty("--vorton-visible-top", `${viewport.offsetTop}px`);
       root.style.setProperty("--vorton-visible-height", `${viewport.height}px`);
       root.dataset.vortonKeyboard = "true";
-    } else {
+    } else if (!pressing) {
       delete root.dataset.vortonKeyboard;
       root.style.removeProperty("--vorton-visible-top");
       root.style.removeProperty("--vorton-visible-height");
     }
   };
+  // Pressing a control blurs the editor. Moving the shell back before the release puts
+  // another element under the pointer, and the browser then sends the control no click.
+  const startPress = (event: MouseEvent) => {
+    if (event.button !== 0) return;
+    window.clearTimeout(pressEnd);
+    pressing = true;
+  };
+  const endPress = () => {
+    if (!pressing) return;
+    window.clearTimeout(pressEnd);
+    // The click follows mouseup in the same task.
+    pressEnd = window.setTimeout(() => {
+      pressing = false;
+      syncKeyboardViewport();
+    }, 0);
+  };
+  window.addEventListener("mousedown", startPress, true);
+  window.addEventListener("mouseup", endPress, true);
+  window.addEventListener("dragend", endPress, true);
+  // Without capture this hears only the window's own blur, not the editor's.
+  window.addEventListener("blur", endPress);
   viewport?.addEventListener("resize", syncKeyboardViewport);
   viewport?.addEventListener("scroll", syncKeyboardViewport);
   document.addEventListener("focusin", syncKeyboardViewport);
@@ -160,6 +183,11 @@ export function applyVortonWeb(touch: boolean): () => void {
   syncKeyboardViewport();
   return () => {
     stopObserving();
+    window.clearTimeout(pressEnd);
+    window.removeEventListener("mousedown", startPress, true);
+    window.removeEventListener("mouseup", endPress, true);
+    window.removeEventListener("dragend", endPress, true);
+    window.removeEventListener("blur", endPress);
     viewport?.removeEventListener("resize", syncKeyboardViewport);
     viewport?.removeEventListener("scroll", syncKeyboardViewport);
     document.removeEventListener("focusin", syncKeyboardViewport);

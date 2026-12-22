@@ -3,6 +3,7 @@ import { View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { PreviewHeight } from "@/assistant-selection-copy/selection-body";
 import { Button } from "@/components/ui/button";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { useProviderIcon } from "@/components/provider-icons";
@@ -11,6 +12,7 @@ import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
 
 const PREVIEW_HEIGHT = 240;
+const PREVIEW_DATASET = { clippedPreview: "true" };
 // Native View still clips with "scroll", but Yoga measures its children without
 // the height cap. "hidden" caps the measured body too, hiding the expand control.
 const previewStyle: ViewStyle = {
@@ -30,9 +32,14 @@ export function MessagePreview({ children }: { children: ReactNode }) {
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   return (
     <>
-      <View style={!expanded && previewStyle}>
+      <View
+        style={!expanded && previewStyle}
+        dataSet={overflowing && !expanded ? PREVIEW_DATASET : undefined}
+      >
         <View style={styles.body} onLayout={measure}>
-          {children}
+          <PreviewHeight value={overflowing && !expanded ? PREVIEW_HEIGHT : null}>
+            {children}
+          </PreviewHeight>
         </View>
         {overflowing && !expanded ? (
           <EdgeFade edge="bottom" solidFraction={0} backdrop="surface3" style={styles.fade} />

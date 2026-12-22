@@ -124,4 +124,41 @@ describe("splitLinkedText", () => {
       { kind: "text", text: "." },
     ]);
   });
+
+  it("supports Markdown and bare vorteo-artifact links while ignoring invalid version ids", () => {
+    const id = "abcd1234efgh5678";
+    expect(
+      stripStarts(
+        splitLinkedText(
+          `Review [Report \\[v2\\]](vorteo-artifact:${id}) or vorteo-artifact:${id}.`,
+        ),
+      ),
+    ).toEqual([
+      { kind: "text", text: "Review " },
+      { kind: "link", label: "Report [v2]", href: `vorteo-artifact:${id}` },
+      { kind: "text", text: " or " },
+      { kind: "link", label: `vorteo-artifact:${id}`, href: `vorteo-artifact:${id}` },
+      { kind: "text", text: "." },
+    ]);
+
+    expect(
+      stripStarts(
+        splitLinkedText("Ignore [Bad](vorteo-artifact:short) and bare vorteo-artifact:short."),
+      ),
+    ).toEqual([
+      {
+        kind: "text",
+        text: "Ignore [Bad](vorteo-artifact:short) and bare vorteo-artifact:short.",
+      },
+    ]);
+  });
+
+  it("ends a bare artifact link at the version id, before any punctuation", () => {
+    const id = "abcd1234efgh5678";
+    expect(stripStarts(splitLinkedText(`見てください vorteo-artifact:${id}。`))).toEqual([
+      { kind: "text", text: "見てください " },
+      { kind: "link", label: `vorteo-artifact:${id}`, href: `vorteo-artifact:${id}` },
+      { kind: "text", text: "。" },
+    ]);
+  });
 });

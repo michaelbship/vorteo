@@ -301,7 +301,9 @@ export class PluginService {
     });
   }
 
-  async listPlugins(): Promise<PluginListItem[]> {
+  async listPlugins(
+    options: { includeBuiltinProviders?: boolean } = {},
+  ): Promise<PluginListItem[]> {
     const config = this.configStore.get();
     const running = new Set(this.runtime.catalog().map((plugin) => plugin.id));
     const plugins = await Promise.all(
@@ -347,6 +349,23 @@ export class PluginService {
         return item;
       }),
     );
+    // Only enrollment requests these. Built-ins have no editable installation source.
+    if (options.includeBuiltinProviders) {
+      for (const [id, providerIds] of this.providerIdsByPlugin) {
+        if (!this.isBuiltinPluginLoaded(id) || Object.hasOwn(config.plugins ?? {}, id)) continue;
+        plugins.push({
+          id,
+          builtin: true,
+          path: "",
+          enabled: true,
+          status: "running",
+          providers: providerIds.map((providerId) => ({
+            id: providerId,
+            label: this.providers.get(providerId)!.label,
+          })),
+        });
+      }
+    }
     return plugins.sort((left, right) => left.id.localeCompare(right.id));
   }
 
@@ -992,6 +1011,13 @@ export class PluginService {
           command: provider.command,
           requiresConfiguration: provider.requiresConfiguration,
           accounts: this.buildProviderAccounts(pluginId, provider.id, provider.accounts),
+          openDeviceLoginSession: provider.hasDeviceLogin
+            ? async (context) => {
+                if (!this.runtime.openProviderAccountLoginSession)
+                  throw new Error("Plugin runtime cannot open device login");
+                return this.runtime.openProviderAccountLoginSession(pluginId, provider.id, context);
+              }
+            : undefined,
           status: provider.hasStatus
             ? (request) => {
                 if (!this.runtime.getProviderStatus)

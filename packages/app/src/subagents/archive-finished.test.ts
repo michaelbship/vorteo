@@ -2,12 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { MutationObserver, onlineManager, QueryClient } from "@tanstack/react-query";
 import {
   clearArchiveMutationFn,
+  bulkArchiveMessage,
   createArchiveFinishedSubagents,
   type ClearArchiveConnection,
   describeArchiveFinishedResult,
   type ManagedArchiveAnswer,
   type ManagedSubagentLookup,
 } from "./archive-finished";
+import { isManagedWorkerBulkArchivable } from "./row-group";
 import type { PaseoSubagentRow, ProviderSubagentRow } from "./select";
 
 function paseo(id: string, status: PaseoSubagentRow["status"] = "idle"): PaseoSubagentRow {
@@ -513,5 +515,217 @@ describe("createArchiveFinishedSubagents", () => {
     expect(descriptors.get("finished")).toBe(finished);
     expect(descriptors.get("running")).toBe(running);
     expect(archive.getState().result).toBeNull();
+  });
+
+  // Bulk archive is an allow list: a worker is archived only when every condition holds.
+  // Archiving another thread of the workspace, or the open thread, would be data loss.
+  it.each([
+    ["another thread of the workspace", { ...paseo("sibling"), ownWorker: false }, false, false],
+    ["the open thread", { ...paseo("open"), ownWorker: false, current: true }, false, false],
+    ["a worker with a turn open", paseo("busy", "running"), false, false],
+    [
+      "a worker with a running worker below",
+      { ...paseo("parent"), hasRunningBelow: true, unfinishedBelow: true },
+      false,
+      false,
+    ],
+    [
+      "a worker whose worker below waits for you",
+      { ...paseo("p"), unfinishedBelow: true },
+      false,
+      false,
+    ],
+    [
+      "a worker that waits for your answer",
+      { ...paseo("asking"), openQuestionCount: 1 },
+      false,
+      false,
+    ],
+    ["a failed worker", paseo("failed", "error"), true, true],
+    ["a finished worker", paseo("done"), false, true],
+    [
+      "a worker held on usage or with a recorded wait",
+      { ...paseo("held"), recordedWait: true },
+      false,
+      false,
+    ],
+  ] as const)("archives %s: failed %s, stopped %s", (_label, row, failed, stopped) => {
+    expect(isManagedWorkerBulkArchivable(row, "failed")).toBe(failed);
+    expect(isManagedWorkerBulkArchivable(row, "stopped")).toBe(stopped);
+  });
+
+  it("bulk sweep re-checks each worker on the host and keeps anything not allowed", async () => {
+    const failed = paseo("failed", "error");
+    const finished = paseo("finished");
+    const waiting: PaseoSubagentRow = { ...paseo("waiting"), recordedWait: true };
+    const waitingBelow: PaseoSubagentRow = { ...paseo("waiting-below"), unfinishedBelow: true };
+    const withRunningChild: PaseoSubagentRow = {
+      ...paseo("parent-live-child"),
+      unfinishedBelow: true,
+      hasRunningBelow: true,
+    };
+    const retried = paseo("retried", "running");
+    const asking: PaseoSubagentRow = { ...paseo("asking"), openQuestionCount: 1 };
+    const rows = [failed, finished, waiting, waitingBelow, withRunningChild, retried, asking];
+    const lookup = new Map<string, ManagedSubagentLookup>(rows.map((item) => [item.id, item]));
+    // A sibling thread or the open thread is not this thread's worker on the host: "moved".
+    lookup.set("sibling", "moved");
+    const hostArchived: string[] = [];
+
+    const archive = createArchiveFinishedSubagents(rows, {
+      getManagedSubagent: (address) => lookup.get(address.agentId) ?? "missing",
+      archiveManagedSubagent: async () => {
+        throw new Error("guarded archive should not be called by bulk sweep");
+      },
+      archiveBulkManagedSubagent: async (address, mode) => {
+        expect(mode).toBe("stopped");
+        hostArchived.push(address.agentId);
+        return ARCHIVED;
+      },
+      dismissProviderSubagents: () => {},
+    });
+
+    const outcome = await archive.archiveBulkStopped("stopped", [
+      ...rows.map((item) => item.address),
+      { serverId: "server-1", agentId: "sibling" },
+    ]);
+    expect(hostArchived).toEqual(["failed", "finished"]);
+    expect(outcome.archivedPaseoIds).toEqual(["failed", "finished"]);
+    expect(outcome.kept.map((item) => [item.worker.address.agentId, item.reason])).toEqual([
+      ["waiting", "waiting"],
+      ["waiting-below", "subagents"],
+      ["parent-live-child", "subagents"],
+      ["retried", "working"],
+      ["asking", "needs_you"],
+      ["sibling", "moved"],
+    ]);
+  });
+
+  it("in failed bulk mode, skips a worker that is no longer failed by the time its turn arrives", async () => {
+    const stillFailed = paseo("still-failed", "error");
+    const recovered = paseo("recovered", "idle");
+    const lookup = new Map<string, ManagedSubagentLookup>([
+      ["still-failed", stillFailed],
+      ["recovered", recovered],
+    ]);
+    const hostArchived: string[] = [];
+
+    const archive = createArchiveFinishedSubagents([stillFailed, recovered], {
+      getManagedSubagent: (address) => lookup.get(address.agentId) ?? "missing",
+      archiveManagedSubagent: async () => ARCHIVED,
+      archiveBulkManagedSubagent: async (address) => {
+        hostArchived.push(address.agentId);
+        return ARCHIVED;
+      },
+      dismissProviderSubagents: () => {},
+    });
+
+    const outcome = await archive.archiveBulkStopped("failed", [
+      stillFailed.address,
+      recovered.address,
+    ]);
+    expect(hostArchived).toEqual(["still-failed"]);
+    expect(outcome.kept.map((item) => [item.worker.label, item.reason])).toEqual([
+      ["recovered", "not_failed"],
+    ]);
+    expect(archive.getState().result?.clearedCount).toBe(1);
+  });
+
+  // The confirmation lists the threads it will archive, so none is archived unseen.
+  it("names up to ten of the sub-agents a bulk archive will archive, then counts the rest", () => {
+    const targets = Array.from({ length: 12 }, (_, index) => paseo(`worker-${index + 1}`));
+    const message = bulkArchiveMessage(targets, "");
+    for (const target of targets.slice(0, 10)) expect(message).toContain(target.title!);
+    expect(message).not.toContain("worker-11");
+    expect(message).toContain("2 more");
+  });
+
+  // The card's rule is a preview: the host's answer when it archives decides.
+  it("keeps a worker the host refuses at the moment of archiving, and asks no host without the bulk archive", async () => {
+    const failed = paseo("failed-then-review", "error");
+    const lookup = new Map<string, ManagedSubagentLookup>([["failed-then-review", failed]]);
+    const asked: string[] = [];
+    const withHost = createArchiveFinishedSubagents([failed], {
+      getManagedSubagent: (address) => lookup.get(address.agentId) ?? "missing",
+      archiveManagedSubagent: async () => ARCHIVED,
+      archiveBulkManagedSubagent: async (address, mode) => {
+        asked.push(`${address.agentId}:${mode}`);
+        return { refused: "waiting" };
+      },
+      dismissProviderSubagents: () => {},
+    });
+    const outcome = await withHost.archiveBulkStopped("failed", [failed.address]);
+    expect(asked).toEqual(["failed-then-review:failed"]);
+    expect(outcome.archivedPaseoIds).toEqual([]);
+    expect(outcome.kept.map((item) => item.reason)).toEqual(["waiting"]);
+
+    const plainArchive = vi.fn(async () => ARCHIVED);
+    const olderHost = createArchiveFinishedSubagents([failed], {
+      getManagedSubagent: (address) => lookup.get(address.agentId) ?? "missing",
+      archiveManagedSubagent: plainArchive,
+      dismissProviderSubagents: () => {},
+    });
+    const none = await olderHost.archiveBulkStopped("failed", [failed.address]);
+    expect(plainArchive).not.toHaveBeenCalled();
+    expect(none.archivedPaseoIds).toEqual([]);
+    expect(none.failures).toHaveLength(1);
+    // A read that finds no thread is not counted as archived; the host's "gone" is a failure.
+    const vanished = createArchiveFinishedSubagents([failed], {
+      getManagedSubagent: (address) => lookup.get(address.agentId) ?? "missing",
+      refreshManagedSubagent: async () => false,
+      archiveManagedSubagent: async () => ARCHIVED,
+      archiveBulkManagedSubagent: async () => ({ refused: "gone" }),
+      dismissProviderSubagents: () => {},
+    });
+    const gone = await vanished.archiveBulkStopped("failed", [failed.address]);
+    expect(gone.archivedPaseoIds).toEqual([]);
+    expect(gone.failures).toHaveLength(1);
+  });
+
+  it("refreshes locally-failed workers from host before the bulk archive and fails closed on refresh error", async () => {
+    const staleFailed = paseo("retried-on-host", "error");
+    const offlineFailed = paseo("offline-host", "error");
+    const reopenedTurn: PaseoSubagentRow = {
+      ...paseo("reopened-turn", "error"),
+      turn: { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null },
+    };
+    const lookup = new Map<string, ManagedSubagentLookup>([
+      ["retried-on-host", staleFailed],
+      ["offline-host", offlineFailed],
+      ["reopened-turn", reopenedTurn],
+    ]);
+    const hostArchived: string[] = [];
+
+    const archive = createArchiveFinishedSubagents([staleFailed, offlineFailed, reopenedTurn], {
+      getManagedSubagent: (address) => lookup.get(address.agentId) ?? "missing",
+      refreshManagedSubagent: async (address) => {
+        if (address.agentId === "retried-on-host") {
+          lookup.set("retried-on-host", paseo("retried-on-host", "running"));
+          return true;
+        }
+        if (address.agentId === "offline-host") {
+          throw new Error("connection lost");
+        }
+        return true;
+      },
+      archiveManagedSubagent: async () => ARCHIVED,
+      archiveBulkManagedSubagent: async (address) => {
+        hostArchived.push(address.agentId);
+        return ARCHIVED;
+      },
+      dismissProviderSubagents: () => {},
+    });
+
+    const outcome = await archive.archiveBulkStopped("failed", [
+      staleFailed.address,
+      offlineFailed.address,
+      reopenedTurn.address,
+    ]);
+    expect(hostArchived).toEqual([]);
+    expect(outcome.kept.map((item) => [item.worker.label, item.reason])).toEqual([
+      ["retried-on-host", "working"],
+      ["reopened-turn", "working"],
+    ]);
+    expect(outcome.failures.map((item) => item.worker.label)).toEqual(["offline-host"]);
   });
 });

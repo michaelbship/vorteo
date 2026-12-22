@@ -261,13 +261,13 @@ export class InstallationPanelModel {
     const generation = this.accessGeneration;
     try {
       const restored = await this.client.restoreSession();
-      // An expiry during the check wins over its stale answer.
-      const unlocked = restored && generation === this.accessGeneration;
+      // An expiry or manual unlock during the check wins over its stale answer.
+      if (!this.isCurrent(generation)) return;
       this.publish({
-        unlocked,
+        unlocked: restored,
         passwordFile: this.client.passwordFile,
         sessionsSupported: this.client.sessionsSupported,
-        ...(unlocked ? { visible: Boolean(this.options.openRequested) } : {}),
+        ...(restored ? { visible: Boolean(this.options.openRequested) } : {}),
       });
       if (this.shouldRunBootOnlyRefresh()) {
         await this.refreshBootStatus();
@@ -550,11 +550,12 @@ export class InstallationPanelModel {
         return;
       }
       if (scope === "boot") {
+        // This escalation runs recoveryAccess, serviceQueue, and loadAdminDetails, answering
+        // every full refresh queued before it started; later ones still run in finally.
+        this.pendingFullRefresh = false;
         await Promise.all([this.refreshRecoveryAccess(), this.readServiceQueue(true)]);
         if (!this.isCurrent(generation)) return;
       }
-      // This read answers every full refresh requested before it started; later ones still run.
-      this.pendingFullRefresh = false;
       await this.loadAdminDetails(generation, automationGeneration);
     } catch (error) {
       this.fail(error, generation);
@@ -617,20 +618,26 @@ export class InstallationPanelModel {
       // Neither of these cards blocks the rest of Installation controls: a coordinator that answers
       // in a shape this interface cannot parse leaves the card's last state and an error.
       (this.client.sessionHost?.() ?? Promise.resolve(null)).catch((error: unknown) => {
-        this.publish({
-          sessionHostError:
-            error instanceof Error ? error.message : "Session host status is unavailable",
-        });
+        if (error instanceof OwnerAccessExpired) throw error;
+        if (this.isCurrent(generation)) {
+          this.publish({
+            sessionHostError:
+              error instanceof Error ? error.message : "Session host status is unavailable",
+          });
+        }
         return this.state.sessionHost;
       }),
       (this.client.listInstructionRequests?.() ?? Promise.resolve(null)).catch((error: unknown) => {
-        this.publish({
-          instructionError: failureMessage(error, "Instruction requests are unavailable"),
-        });
+        if (error instanceof OwnerAccessExpired) throw error;
+        if (this.isCurrent(generation)) {
+          this.publish({
+            instructionError: failureMessage(error, "Instruction requests are unavailable"),
+          });
+        }
         return this.state.instructionRequests;
       }),
-      this.loadLiveDev(),
-      this.loadCustomDomain(),
+      this.loadLiveDev(generation),
+      this.loadCustomDomain(generation),
     ]);
     if (generation !== this.accessGeneration) return;
     const targets = new Set(
@@ -886,14 +893,16 @@ export class InstallationPanelModel {
   }
 
   /** The Delivery mode card never blocks the rest of Installation controls. */
-  private async loadLiveDev(): Promise<LiveDevStatus | null> {
+  private async loadLiveDev(generation: number): Promise<LiveDevStatus | null> {
     try {
       const status = (await this.client.liveDev?.()) ?? null;
-      this.publish({ liveDevError: null });
+      if (this.isCurrent(generation)) this.publish({ liveDevError: null });
       return status;
     } catch (error) {
       if (error instanceof OwnerAccessExpired) throw error;
-      this.publish({ liveDevError: failureMessage(error, "Live dev mode is unavailable") });
+      if (this.isCurrent(generation)) {
+        this.publish({ liveDevError: failureMessage(error, "Live dev mode is unavailable") });
+      }
       return this.state.liveDev;
     }
   }
@@ -924,14 +933,16 @@ export class InstallationPanelModel {
   }
 
   /** The Custom domain card never blocks the rest of Installation controls. */
-  private async loadCustomDomain(): Promise<CustomDomainStatus | null> {
+  private async loadCustomDomain(generation: number): Promise<CustomDomainStatus | null> {
     try {
       const status = (await this.client.customDomain?.()) ?? null;
-      this.publish({ customDomainError: null });
+      if (this.isCurrent(generation)) this.publish({ customDomainError: null });
       return status;
     } catch (error) {
       if (error instanceof OwnerAccessExpired) throw error;
-      this.publish({ customDomainError: failureMessage(error, "Custom domain is unavailable") });
+      if (this.isCurrent(generation)) {
+        this.publish({ customDomainError: failureMessage(error, "Custom domain is unavailable") });
+      }
       return this.state.customDomain;
     }
   }

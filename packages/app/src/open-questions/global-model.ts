@@ -3,6 +3,7 @@ import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
 import { resolveQuestionForgeContext, type QuestionForgeContext } from "./forge-references";
+import { compareOpenQuestionsFifo, isOwnerOpenQuestion } from "./model";
 
 /** One host's threads, as the global card reads them from the session store. */
 export interface QuestionHostInput {
@@ -51,12 +52,19 @@ export interface ThreadQuestions {
   forgeContext?: QuestionForgeContext | null;
 }
 
+/** One open question in the global FIFO queue, paired with the thread metadata that asked it. */
+export interface GlobalOpenQuestion {
+  key: string;
+  thread: ThreadQuestions;
+  question: AgentQuestion;
+}
+
 const EMPTY_TASKS: readonly TodoEntry[] = [];
 
 /**
  * Every unanswered question across hosts and projects, grouped by the thread that asked.
- * Threads whose questions block the most tasks come first, then the longest-waiting. Archived
- * threads and threads being archived are left out, matching the sidebar's question badges.
+ * Both threads and questions within each thread follow strict FIFO order (oldest `askedAt` first).
+ * Archived threads and threads being archived are left out, matching the sidebar's question badges.
  * Host labels appear only when more than one host has questions.
  */
 export function collectThreadQuestions(hosts: readonly QuestionHostInput[]): ThreadQuestions[] {
@@ -64,7 +72,9 @@ export function collectThreadQuestions(hosts: readonly QuestionHostInput[]): Thr
   for (const host of hosts) {
     for (const agent of host.agents) {
       if (agent.archivedAt || host.pendingArchive.has(agent.id)) continue;
-      const questions = (agent.questions ?? []).filter((question) => question.status === "open");
+      const questions = (agent.questions ?? [])
+        .filter(isOwnerOpenQuestion)
+        .sort(compareOpenQuestionsFifo);
       if (questions.length === 0) continue;
       const workspace = agent.workspaceId ? host.workspaces.get(agent.workspaceId) : undefined;
       threads.push({
@@ -96,6 +106,120 @@ export function collectThreadQuestions(hosts: readonly QuestionHostInput[]): Thr
   return threads.sort(compareThreads);
 }
 
+/**
+ * Flatten all open questions across threads into one strict FIFO queue (oldest `askedAt` first),
+ * so a new question on a thread with an older question never jumps ahead of another thread's
+ * older question.
+ */
+export function collectGlobalOpenQuestions(
+  threads: readonly ThreadQuestions[],
+): GlobalOpenQuestion[] {
+  const items: GlobalOpenQuestion[] = [];
+  for (const thread of threads) {
+    for (const question of thread.questions) {
+      items.push({
+        key: `${thread.key}:${question.id}`,
+        thread,
+        question,
+      });
+    }
+  }
+  return items.sort((left, right) => {
+    const byAsk = compareOpenQuestionsFifo(left.question, right.question);
+    if (byAsk !== 0) return byAsk;
+    return left.thread.key.localeCompare(right.thread.key);
+  });
+}
+
+/**
+ * One-click jump target for the desktop minimized Global "All open questions" quick pill.
+ * Prefers the oldest-waiting FIFO thread open question; when no open questions exist, falls back
+ * to the first pending thread approval/safety stop so the pill always lands on a real thread.
+ */
+export interface NextGlobalQuestionTarget {
+  kind: "question" | "permission";
+  serverId: string;
+  agentId: string;
+  id: string;
+  seq: number | null;
+  epoch: string | null;
+  threadTitle: string;
+  summary: string;
+}
+
+/**
+ * Deterministic FIFO target selector for the minimized desktop "Next ↗" pill and thread-rail
+ * queue momentum jumps:
+ * 1. Oldest-waiting FIFO open question (`globalQuestions[0]`), opening its thread & question card.
+ * 2. Otherwise the first waiting thread permission approval (`approvals[0]`).
+ * 3. `null` when nothing is waiting.
+ *
+ * Pass `exclude` to skip items belonging to a specific thread (for example, jumping from the
+ * currently open thread to the next waiting thread).
+ */
+export function selectNextGlobalQuestionTarget(
+  globalQuestions: readonly GlobalOpenQuestion[],
+  approvals: readonly ThreadApproval[] = [],
+  exclude?: { serverId: string; agentId: string } | null,
+): NextGlobalQuestionTarget | null {
+  const isExcluded = (serverId: string, agentId: string) =>
+    exclude != null && exclude.serverId === serverId && exclude.agentId === agentId;
+
+  const firstQuestion = globalQuestions.find(
+    (entry) => !isExcluded(entry.thread.serverId, entry.thread.agentId),
+  );
+  if (firstQuestion) {
+    return {
+      kind: "question",
+      serverId: firstQuestion.thread.serverId,
+      agentId: firstQuestion.thread.agentId,
+      id: firstQuestion.question.id,
+      seq: firstQuestion.question.askedSeq ?? null,
+      epoch: firstQuestion.question.askedEpoch ?? null,
+      threadTitle: firstQuestion.thread.threadTitle,
+      summary: firstQuestion.question.question,
+    };
+  }
+  const firstApproval = approvals.find(
+    (approval) => !isExcluded(approval.serverId, approval.agentId),
+  );
+  if (firstApproval) {
+    const askedSeq = firstApproval.request.metadata?.askedSeq;
+    const askedEpoch = firstApproval.request.metadata?.askedEpoch;
+    return {
+      kind: "permission",
+      serverId: firstApproval.serverId,
+      agentId: firstApproval.agentId,
+      id: firstApproval.request.id,
+      seq: typeof askedSeq === "number" ? askedSeq : null,
+      epoch: typeof askedEpoch === "string" ? askedEpoch : null,
+      threadTitle: firstApproval.threadTitle,
+      summary: firstApproval.request.description?.trim() || firstApproval.request.name,
+    };
+  }
+  return null;
+}
+
+/** Count of waiting questions and approvals outside a specific thread. */
+export function countOtherWaitingGlobalItems(
+  globalQuestions: readonly GlobalOpenQuestion[],
+  approvals: readonly ThreadApproval[],
+  exclude: { serverId: string; agentId: string },
+): number {
+  let count = 0;
+  for (const entry of globalQuestions) {
+    if (entry.thread.serverId !== exclude.serverId || entry.thread.agentId !== exclude.agentId) {
+      count += 1;
+    }
+  }
+  for (const approval of approvals) {
+    if (approval.serverId !== exclude.serverId || approval.agentId !== exclude.agentId) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /** Thread questions and outstanding tool approvals in the resizable questions section. */
 export function globalOpenQuestionCount(
   threads: readonly ThreadQuestions[],
@@ -116,21 +240,14 @@ function projectLabel(
   return name && name !== project ? `${project} · ${name}` : project;
 }
 
-function blockedCount(thread: ThreadQuestions): number {
-  return thread.questions.reduce((total, question) => total + (question.blocks?.length ?? 0), 0);
-}
-
-function oldestAsk(thread: ThreadQuestions): string {
-  return thread.questions.reduce(
-    (oldest, question) => (question.askedAt < oldest ? question.askedAt : oldest),
-    thread.questions[0]?.askedAt ?? "",
-  );
-}
-
 function compareThreads(left: ThreadQuestions, right: ThreadQuestions): number {
-  const blocked = blockedCount(right) - blockedCount(left);
-  if (blocked !== 0) return blocked;
-  return oldestAsk(left).localeCompare(oldestAsk(right));
+  const leftOldest = left.questions[0];
+  const rightOldest = right.questions[0];
+  if (leftOldest && rightOldest) {
+    const byOldest = compareOpenQuestionsFifo(leftOldest, rightOldest);
+    if (byOldest !== 0) return byOldest;
+  }
+  return left.key.localeCompare(right.key);
 }
 
 /** A thread stopped on a tool approval that no supervising thread can answer. */
@@ -180,6 +297,76 @@ export function approvalBelongsToOwner(
   return true;
 }
 
+const BYPASS_SAFETY_STOP_DESCRIPTION_PATTERN =
+  /safety check stopped this command|Bypass mode does not skip/i;
+// Claude Code's dangerous-removal safety-check reasons (mirrored from claude/agent.ts) so
+// ordinary Claude tool permission reasons and user ask-rule prompts never false-positive.
+const CLAUDE_REMOVAL_UNRESOLVED_DISPLAY_REASON =
+  /^(?:Dangerous (?:rm|rmdir) operation (?:on statically-unresolvable target: |not ruled out \u2014 )|This shell -c script runs rm and could not be checked$)/;
+const CLAUDE_REMOVAL_KNOWN_TARGET_DISPLAY_REASON =
+  /^Dangerous (?:rm|rmdir) operation on (?:critical path|working directory or its ancestor|possibly-empty variable path|drive root|mounted drive path|a Windows path this check cannot place)\b/;
+// oxlint-disable-next-line no-control-regex -- CLI reasons may carry ANSI SGR escape sequences
+const ANSI_ESCAPE_PATTERN = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/**
+ * Strip ANSI escape sequences and neutralize hidden/bidi/control characters before displaying
+ * agent-influenced permission metadata such as `decisionReason` or `deleteFinding`.
+ */
+export function sanitizePermissionText(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return visibleText(raw.replace(ANSI_ESCAPE_PATTERN, "")).trim();
+}
+
+/**
+ * Whether a pending tool approval is a bypass-mode safety stop (a safety check intercepted a
+ * command even when the thread runs in Bypass mode).
+ */
+export function isBypassSafetyStop(request: AgentPermissionRequest): boolean {
+  if (request.kind !== "tool") return false;
+  if (request.metadata?.matchedAskRule) return false;
+  if (
+    typeof request.metadata?.deleteFinding === "string" &&
+    request.metadata.deleteFinding.trim().length > 0
+  ) {
+    return true;
+  }
+  if (typeof request.metadata?.decisionReason === "string") {
+    const cleanReason = request.metadata.decisionReason.replace(ANSI_ESCAPE_PATTERN, "").trim();
+    if (
+      CLAUDE_REMOVAL_UNRESOLVED_DISPLAY_REASON.test(cleanReason) ||
+      CLAUDE_REMOVAL_KNOWN_TARGET_DISPLAY_REASON.test(cleanReason)
+    ) {
+      return true;
+    }
+  }
+  return (
+    typeof request.description === "string" &&
+    BYPASS_SAFETY_STOP_DESCRIPTION_PATTERN.test(request.description)
+  );
+}
+
+/**
+ * Extract sanitized warning reason and delete-finding details for a pending permission card.
+ * Empty/whitespace metadata values are omitted and control/bidi/ANSI escapes are neutralized.
+ */
+export function extractSafetyDetails(request: AgentPermissionRequest): {
+  isSafetyStop: boolean;
+  safetyReason: string;
+  deleteFinding: string | null;
+} {
+  const isSafetyStop = isBypassSafetyStop(request);
+  const description = sanitizePermissionText(request.description);
+  const reasonFallback = isSafetyStop
+    ? sanitizePermissionText(request.metadata?.decisionReason)
+    : "";
+  const trimmedDeleteFinding = sanitizePermissionText(request.metadata?.deleteFinding);
+  return {
+    isSafetyStop,
+    safetyReason: description || reasonFallback,
+    deleteFinding: trimmedDeleteFinding.length > 0 ? trimmedDeleteFinding : null,
+  };
+}
+
 /** An approval the daemon flagged as waiting too long for a supervising thread (#659). */
 function escalatedToOwner(request: AgentPermissionRequest): boolean {
   return request.metadata?.ownerEscalated === true;
@@ -203,7 +390,9 @@ export function collectThreadApprovals(hosts: readonly QuestionHostInput[]): Thr
       );
       if (blocking.length === 0) continue;
       const ownersThread = approvalBelongsToOwner(agent.id, byId);
-      const requests = ownersThread ? blocking : blocking.filter(escalatedToOwner);
+      const requests = ownersThread
+        ? blocking
+        : blocking.filter((request) => escalatedToOwner(request) || isBypassSafetyStop(request));
       if (requests.length === 0) continue;
       const workspace = agent.workspaceId ? host.workspaces.get(agent.workspaceId) : undefined;
       const modeLabel = agent.currentModeId
@@ -227,11 +416,76 @@ export function collectThreadApprovals(hosts: readonly QuestionHostInput[]): Thr
   return approvals;
 }
 
+/** Whether any host has an owner-visible pending bypass-mode safety stop. */
+export function hasOwnerVisibleSafetyStop(hosts: readonly QuestionHostInput[]): boolean {
+  return collectThreadApprovals(hosts).some((approval) => isBypassSafetyStop(approval.request));
+}
+
 /**
- * Above this many lines the card offers only Open thread: a fling can scroll a very long command
+ * Above this many lines the card offers only Go to thread: a fling can scroll a very long command
  * to its end without anyone reading it.
  */
 export const MAX_ACCEPT_LINES = 200;
+
+/** Short, clean commands shown untruncated immediately in All open questions. */
+export const SHORT_COMMAND_MAX_LINES = 4;
+export const SHORT_COMMAND_MAX_CHARS = 220;
+
+export interface ApprovalCommandClassification {
+  shown: string;
+  lines: string[];
+  firstLine: string;
+  escaped: boolean;
+  tooLong: boolean;
+  answerableHere: boolean;
+  isShortCommand: boolean;
+  showFullImmediately: boolean;
+}
+
+/**
+ * Classify a tool approval command for inline display and Accept eligibility.
+ * Short, clean tool commands (`<= 4` lines, `<= 220` chars, not blank, no hidden or control
+ * characters, no tabs or unusual spaces) render untruncated immediately with Accept enabled, when
+ * the command is the request's whole input; anything longer, escaped, >200 lines, non-tool, or
+ * carrying other input the card does not show keeps the expand/scroll or Go to thread gate.
+ */
+export function classifyApprovalCommand(
+  command: string,
+  kind: AgentPermissionRequest["kind"],
+  input: Record<string, unknown> | undefined,
+): ApprovalCommandClassification {
+  const shown = visibleText(command);
+  const lines = shown.split("\n");
+  const escaped = shown !== command;
+  const tooLong = lines.length > MAX_ACCEPT_LINES;
+  const answerableHere = kind === "tool";
+  // Tabs and spaces other than U+0020 (no-break, figure, ideographic) can stop a line from
+  // wrapping, so the end of the command might be clipped out of view: such a command is not short.
+  const unusualSpace = /[^\S \n]/u.test(shown);
+  // The card shows only the command, so any other input would be accepted unseen.
+  const commandOnly =
+    input !== undefined &&
+    Object.keys(input).length === 1 &&
+    typeof input.command === "string" &&
+    input.command === command;
+  const isShortCommand =
+    commandOnly &&
+    shown.trim() !== "" &&
+    !escaped &&
+    !unusualSpace &&
+    lines.length <= SHORT_COMMAND_MAX_LINES &&
+    shown.length <= SHORT_COMMAND_MAX_CHARS;
+  return {
+    shown,
+    lines,
+    firstLine: lines[0] ?? "",
+    escaped,
+    tooLong,
+    answerableHere,
+    isShortCommand,
+    showFullImmediately: answerableHere && !tooLong && isShortCommand,
+  };
+}
 
 /**
  * Shows characters that could make the text read differently from what runs: control characters

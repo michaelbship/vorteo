@@ -248,8 +248,14 @@ it("upgrades a setup-token Claude binding in place only after the definition rec
     installationInstructions: "",
     settings: { ...readInstallationSettings(initial), providerDefinitions: [definition] },
   };
+  let settingsRead = Promise.resolve();
   const store = new DaemonConfigStore(f.paseoHome, initial, undefined, {
-    installationSettingsReader: { read: async () => admission },
+    installationSettingsReader: {
+      read: async () => {
+        await settingsRead;
+        return admission;
+      },
+    },
   });
   const input = { paseoHome: f.paseoHome, store, creationId, name: "Claude 1" };
   const created = await createClaudeAccount(input);
@@ -267,23 +273,109 @@ it("upgrades a setup-token Claude binding in place only after the definition rec
   expect(claudeAccountUpgradedToFullSignIn(home)).toBe(false);
 
   definition.accountSetup.signIn = "full";
-  await expect(upgradeClaudeAccount(input)).resolves.toEqual({ ...created, changed: true });
+  // Two requests that overlap: only the one that switches the binding reports a change. While
+  // they wait for the installation's settings, another key is delivered and one is withdrawn:
+  // the switch writes the binding as it is by then, not as it was when the request arrived.
+  const reading = Promise.withResolvers<void>();
+  settingsRead = reading.promise;
+  const upgrades = Promise.all([upgradeClaudeAccount(input), upgradeClaudeAccount(input)]);
+  await new Promise((resolve) => setImmediate(resolve));
+  const delivered: Record<string, string> = {
+    ...before.env,
+    LATER_TOKEN: "synthetic-later",
+  };
+  delete delivered.EXTRA_TOKEN;
+  store.replaceProviderEnv(providerId, delivered);
+  reading.resolve();
+  await expect(upgrades).resolves.toEqual([
+    { ...created, changed: true },
+    { ...created, changed: false },
+  ]);
   expect(store.get().providers[providerId]).toEqual({
     ...before,
-    env: { ...before.env, VORTEO_CLAUDE_SIGN_IN: "full" },
+    env: { ...delivered, VORTEO_CLAUDE_SIGN_IN: "full" },
   });
   expect(claudeAccountUpgradedToFullSignIn(home)).toBe(true);
+  // The installation repeats the request on every reconcile pass: a repeat changes nothing.
   await expect(upgradeClaudeAccount(input)).resolves.toEqual({ ...created, changed: false });
   await expect(createClaudeAccount({ ...input, signIn: "full" })).resolves.toEqual(created);
   await expect(createClaudeAccount(input)).rejects.toThrow("already in use");
 });
 
+it("clears usage for a real switch only, and retries a failed catalogue from the repeats", async () => {
+  const { applyClaudeUpgradeEffects } = await import("./create-account.js");
+  const providerId = `claude-account-${randomUUID()}`;
+  const calls: string[] = [];
+  let failed = false;
+  let now = 0;
+  const effects = {
+    clearUsage: () => calls.push("usage"),
+    refreshCatalog: () => calls.push("catalog"),
+    catalogFailed: () => failed,
+    now: () => now,
+  };
+  /** The installation repeats the request every few seconds: here, every half minute up to a time. */
+  const repeatUntil = (minutes: number) => {
+    while (now < minutes * 60_000) {
+      now += 30_000;
+      applyClaudeUpgradeEffects({ providerId, changed: false }, effects);
+    }
+  };
+
+  applyClaudeUpgradeEffects({ providerId, changed: true }, effects);
+  expect(calls).toEqual(["usage", "catalog"]);
+  // A healthy account is left alone.
+  repeatUntil(30);
+  expect(calls).toEqual(["usage", "catalog"]);
+
+  // A catalogue that failed is tried again after 1, 5, then every 15 minutes, never the usage.
+  failed = true;
+  repeatUntil(31);
+  expect(calls).toEqual(["usage", "catalog"]);
+  repeatUntil(31.5);
+  expect(calls).toEqual(["usage", "catalog", "catalog"]);
+  repeatUntil(36);
+  expect(calls).toHaveLength(3);
+  repeatUntil(36.5);
+  expect(calls).toHaveLength(4);
+  repeatUntil(51);
+  expect(calls).toHaveLength(4);
+  repeatUntil(51.5);
+  expect(calls).toEqual(["usage", "catalog", "catalog", "catalog", "catalog"]);
+
+  // An account the installation stopped asking about is forgotten: asked again later, it starts
+  // from one minute instead of inheriting the fifteen-minute schedule.
+  now += 10 * 60_000;
+  repeatUntil(62.5);
+  expect(calls).toHaveLength(5);
+  repeatUntil(63);
+  expect(calls).toHaveLength(6);
+});
+
 it("creates a missing binding as a full sign-in account when upgrading", async () => {
-  const { upgradeClaudeAccount } = await import("./create-account.js");
+  const { createClaudeAccount, upgradeClaudeAccount } = await import("./create-account.js");
   const f = fixture();
   const creationId = randomUUID();
   const account = await upgradeClaudeAccount({ ...f, creationId, name: "Claude 2" });
   expect(account.changed).toBe(true);
+  // Another writer that is still creating the same binding leaves the upgrade nothing to change.
+  const gate = Promise.withResolvers<void>();
+  const slowStore: Parameters<typeof upgradeClaudeAccount>[0]["store"] = {
+    get: () => f.store.get(),
+    replaceProviderEnv: (...args) => f.store.replaceProviderEnv(...args),
+    readInstallationSettingsAuthority: () => f.store.readInstallationSettingsAuthority(),
+    createProviderAccountBinding: async (...args) => {
+      await gate.promise;
+      return f.store.createProviderAccountBinding(...args);
+    },
+  };
+  const raced = { ...f, store: slowStore, creationId: randomUUID(), name: "Claude 3" };
+  const creating = createClaudeAccount({ ...raced, signIn: "full" });
+  const upgrading = upgradeClaudeAccount(raced);
+  await new Promise((resolve) => setImmediate(resolve));
+  gate.resolve();
+  await creating;
+  expect((await upgrading).changed).toBe(false);
   expect(f.store.get().providers[account.providerId]?.env).toMatchObject({
     CLAUDE_CONFIG_DIR: path.join(f.paseoHome, "claude-accounts", account.providerId),
     VORTEO_CLAUDE_SIGN_IN: "full",

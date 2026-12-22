@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { createWorkspaceVisibilityPolicy } from "@/components/sidebar/sidebar-group-visibility";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -56,6 +56,13 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
     setItem: vi.fn().mockResolvedValue(undefined),
     removeItem: vi.fn().mockResolvedValue(undefined),
   },
+}));
+
+import { SidebarProjectEmptyState } from "./sidebar/empty-states";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+
+vi.mock("@/components/sidebar/sidebar-model", () => ({
+  useSidebarModel: () => useSidebarWorkspacesList(),
 }));
 
 const SERVER_ID = "sidebar-render-count";
@@ -328,6 +335,26 @@ async function renderProbe(counts: RenderCounts): Promise<{ root: Root; containe
 function renderSidebarFrame(root: Root, counts: RenderCounts) {
   root.render(<SidebarFrameProbe counts={counts} />);
 }
+
+it("waits for the selected host and lets an empty result return to all hosts", () => {
+  initializeSidebarState([]);
+  useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, false);
+  useSidebarViewStore.setState({ hostFilters: [SERVER_ID] });
+  const view = render(<SidebarProjectEmptyState />);
+  try {
+    expect(view.queryAllByRole("button")).toHaveLength(0);
+    act(() => useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true));
+    expect(view.getByText(makeHost().label!)).toBeDefined();
+    act(() => view.getByRole("button").click());
+    expect(useSidebarViewStore.getState().hostFilters).toEqual([]);
+    expect(view.getAllByRole("button")).toHaveLength(2);
+  } finally {
+    view.unmount();
+    useSidebarViewStore.setState({ hostFilters: [] });
+    setHostProfiles([]);
+    useSessionStore.getState().clearSession(SERVER_ID);
+  }
+});
 
 describe("sidebar workspace render isolation", () => {
   let root: Root | null = null;

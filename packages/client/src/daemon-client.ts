@@ -140,6 +140,7 @@ import type {
   DirectorySuggestionsResponse,
   PaseoWorktreeListResponse,
   PaseoWorktreeArchiveResponse,
+  ProjectColor,
   ProjectIconSource,
   ProjectIconResponse,
   ProjectIconGetResponse,
@@ -214,6 +215,7 @@ import type {
   AgentConfigApply,
   AgentProfileSwitchRequestMessage,
   AgentProfileSwitchResult,
+  AgentProfileThreadUpdateItem,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
 } from "@getpaseo/protocol/messages";
@@ -251,6 +253,7 @@ import {
   parseArchiveWorkerRefusal,
   type ArchiveWorkerRefusal,
 } from "@getpaseo/protocol/archive-worker-refusal";
+import type { WorkerArchiveMode } from "@getpaseo/protocol/worker-finish";
 import {
   normalizeListProviderModelsPayload,
   normalizeProviderSnapshotUpdateMessage,
@@ -317,6 +320,12 @@ type HelloAuth =
   | undefined;
 
 export type DaemonAuthFailureReason = "password_required" | "incorrect_password";
+
+/** Suggested names, and the account and model that wrote them when the daemon says. */
+export interface TitleSuggestions {
+  titles: string[];
+  writer: { provider: string; model: string | null } | null;
+}
 
 export class DaemonAuthenticationError extends Error {
   readonly reason: DaemonAuthFailureReason;
@@ -523,6 +532,8 @@ export interface DaemonClientConfig {
   clientId: string;
   /** Create one cache for the confirmed daemon identity, retained for this client lifetime. */
   createPluginClientBundleStore?: (serverId: string) => PluginClientBundleStore;
+  /** Verify live profile policy on replay when the Host cannot enforce profile Node access. */
+  verifyReplayProfileNodeAccess?: (profileId: string, client: DaemonClient) => Promise<void>;
   clientType?: "mobile" | "browser" | "cli" | "mcp" | "hub";
   appVersion?: string;
   runtimeGeneration?: number | null;
@@ -620,6 +631,11 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktreeName?: string;
   requestId?: string;
   labels?: Record<string, string>;
+  /**
+   * When no workspace is named and one must be made, reuse the live workspace at the same
+   * directory. Sent only when the daemon advertises `threadFolders`; older daemons make one.
+   */
+  reuseDirectoryRecord?: boolean;
 }
 
 export interface CreateWorkspaceRequestOptions {
@@ -633,7 +649,14 @@ export interface CreateWorkspaceRequestOptions {
   workspaceId?: string;
   agent?: Omit<
     CreateAgentRequestOptions,
-    "workspaceId" | "onEvent" | "worktree" | "git" | "worktreeName" | "idempotencyKey" | "requestId"
+    | "workspaceId"
+    | "onEvent"
+    | "worktree"
+    | "git"
+    | "worktreeName"
+    | "idempotencyKey"
+    | "requestId"
+    | "reuseDirectoryRecord"
   >;
   onEvent?: (snapshot: CreationSnapshot) => void;
   firstAgentContext?: WorkspaceCreateRequest["firstAgentContext"];
@@ -1020,6 +1043,23 @@ export interface ImportConversationsOptions {
    */
   stopSignal?: AbortSignal;
 }
+export type HostSourceFound = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.host_source.find_conversations.response" }
+>["payload"];
+export type HostSourceImportInput = Omit<
+  Extract<SessionInboundMessage, { type: "agent.import.host_source.import_conversations.request" }>,
+  "type" | "requestId"
+>;
+export type HostSourceImportResult = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.host_source.import_conversations.response" }
+>["payload"];
+export type HostSourceImportItem = HostSourceImportResult["items"][number];
+export type ImportLiftHoldResult = Extract<
+  SessionOutboundMessage,
+  { type: "agent.import.lift_hold.response" }
+>["payload"];
 type FetchWorkspacesPayload = Extract<
   SessionOutboundMessage,
   { type: "fetch_workspaces_response" }
@@ -1088,6 +1128,8 @@ export interface CreateScheduleOptions {
         type: "new-agent";
         config: {
           provider: AgentProvider;
+          /** COMPAT(scheduleProfileId): needs the Host's `scheduleProfileId` feature. */
+          profileId?: string;
           cwd: string;
           modeId?: string;
           model?: string;
@@ -1376,6 +1418,19 @@ export type AgentProfileSwitchTarget = Omit<
   AgentProfileSwitchRequestMessage,
   "type" | "agentId" | "requestId"
 >;
+
+function profileSwitchRouteFields(
+  target: Pick<AgentProfileSwitchTarget, "routeProfile" | "accountChosenByOwner">,
+  supported: boolean,
+): Partial<typeof target> {
+  if ((target.routeProfile || target.accountChosenByOwner) && !supported) {
+    throw new Error("Update the host to switch profiles using account order.");
+  }
+  return {
+    ...(target.routeProfile ? { routeProfile: true } : {}),
+    ...(target.accountChosenByOwner ? { accountChosenByOwner: true } : {}),
+  };
+}
 
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
 // A batch imports one conversation after another and streams each result, so it may run long.
@@ -2200,6 +2255,11 @@ export class DaemonClient {
   // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
   supportsWorkerNodeSharing(): boolean {
     return this.lastServerInfoMessage?.features?.workerNodeSharing === true;
+  }
+
+  // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
+  supportsAgentProfileNodeAccess(): boolean {
+    return this.lastServerInfoMessage?.features?.agentProfileNodeAccess === true;
   }
 
   canMutateExecutionNodesLive(): boolean {
@@ -3524,6 +3584,127 @@ export class DaemonClient {
     }
   }
 
+  supportsHostConversationSources(): boolean {
+    return this.lastServerInfoMessage?.features?.hostConversationSources === true;
+  }
+
+  supportsImportHold(): boolean {
+    return this.lastServerInfoMessage?.features?.agentImportHold === true;
+  }
+
+  /**
+   * Lists the Claude Code conversations in a folder the owner named on the host. Owner only; a
+   * refusal comes back as `code` with no listing.
+   */
+  async findHostSourceConversations(folder: string): Promise<HostSourceFound> {
+    if (!this.supportsHostConversationSources()) {
+      throw new Error("Update the host to bring in conversations from a folder.");
+    }
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.import.host_source.find_conversations.request",
+        requestId,
+        folder,
+      }),
+      timeout: FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.import.host_source.find_conversations.response" &&
+        msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+  }
+
+  /**
+   * Plans (`dryRun`) or runs a folder import. A real run reports each conversation as it ends and
+   * gives up only after the host has been quiet for a while.
+   */
+  async importHostSourceConversations(
+    input: HostSourceImportInput,
+    options: {
+      onItem?: (item: HostSourceImportItem, completed: number, total: number) => void;
+    } = {},
+  ): Promise<HostSourceImportResult> {
+    if (!this.supportsHostConversationSources()) {
+      throw new Error("Update the host to bring in conversations from a folder.");
+    }
+    const requestId = this.createRequestId();
+    const realRun = input.dryRun !== true;
+    const quiet = new AbortController();
+    let quietTimer: ReturnType<typeof setTimeout> | null = null;
+    const heardFromHost = () => {
+      if (!realRun) return;
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = setTimeout(
+        () =>
+          quiet.abort(
+            new DaemonConnectionError(
+              `The host sent nothing for ${IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS / 60_000} minutes`,
+              "DAEMON_REQUEST_TIMEOUT",
+            ),
+          ),
+        IMPORT_CONVERSATIONS_IDLE_TIMEOUT_MS,
+      );
+    };
+    let active = true;
+    const unsubscribe = this.subscribeRawMessages((message) => {
+      if (!active || message.type !== "agent.import.host_source.import_conversations.update")
+        return;
+      if (message.payload.requestId !== requestId) return;
+      heardFromHost();
+      options.onItem?.(message.payload.item, message.payload.completed, message.payload.total);
+    });
+    heardFromHost();
+    try {
+      return await this.sendRequest({
+        requestId,
+        message: SessionInboundMessageSchema.parse({
+          type: "agent.import.host_source.import_conversations.request",
+          requestId,
+          ...input,
+        }),
+        timeout: realRun ? 0 : FIND_IMPORT_CONVERSATIONS_TIMEOUT_MS,
+        abortSignal: realRun ? quiet.signal : undefined,
+        options: { skipQueue: true },
+        select: (msg) =>
+          msg.type === "agent.import.host_source.import_conversations.response" &&
+          msg.payload.requestId === requestId
+            ? msg.payload
+            : null,
+      });
+    } finally {
+      active = false;
+      unsubscribe();
+      if (quietTimer) clearTimeout(quietTimer);
+    }
+  }
+
+  /**
+   * The owner lifts the hold on a thread brought in from a folder, having acknowledged that its
+   * earlier messages were not written in Vorteo.
+   */
+  async liftImportHold(agentId: string): Promise<ImportLiftHoldResult> {
+    if (!this.supportsImportHold()) throw new Error("Update the host to lift this hold.");
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "agent.import.lift_hold.request",
+        requestId,
+        agentId,
+        acknowledged: true,
+      }),
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.import.lift_hold.response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+  }
+
   /** Asks a running batch to stop before its next conversation. False if the host has no such run. */
   async cancelImportConversations(importRequestId: string): Promise<boolean> {
     if (!this.supportsConversationImportCancel()) {
@@ -3974,12 +4155,14 @@ export class DaemonClient {
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
+    options?: { requireEmpty?: boolean },
   ): Promise<ArchiveWorkspacePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "archive_workspace_request",
         workspaceId,
+        ...(options?.requireEmpty === true ? { requireEmpty: true } : {}),
       },
       responseType: "archive_workspace_response",
     });
@@ -4114,7 +4297,50 @@ export class DaemonClient {
     },
     legacyAgent: (input) => this.createLegacyAgent(input),
     legacyWorkspace: (input) => this.createLegacyWorkspace(input, input.requestId),
+    beforeReplay: async (kind, input) => {
+      const config =
+        kind === "workspace"
+          ? (input.agent as CreateWorkspaceRequestOptions["agent"])?.config
+          : (input.config as AgentSessionConfig | undefined);
+      if (!config) return;
+      this.requireWorkflowLaunchSupport(config.profileId);
+      if (
+        config.toolAccess !== undefined &&
+        this.lastServerInfoMessage?.features?.agentToolAccess !== true
+      ) {
+        throw new Error("Update the Paseo host to create agents without tools.");
+      }
+      if (config.profileId && !this.supportsAgentProfileNodeAccess())
+        await this.verifyReplayProfileNodeAccess(config.profileId);
+    },
   });
+
+  private async verifyReplayProfileNodeAccess(profileId: string): Promise<void> {
+    const serverInfo = this.lastServerInfoMessage;
+    const verify = this.config.verifyReplayProfileNodeAccess;
+    if (verify) {
+      await verify(profileId, this);
+    } else {
+      // Loaded only on this fallback (an older Host and no verifier supplied): the profile
+      // schemas must stay out of the client's startup graph.
+      const [{ findMatchingProfilesInConfig }, { profileRequiresNodeAccessEnforcement }] =
+        await Promise.all([
+          import("@getpaseo/protocol/provider-preferences"),
+          import("@getpaseo/protocol/agent-profile"),
+        ]);
+      const { config } = await this.getDaemonConfig();
+      const profiles = findMatchingProfilesInConfig(profileId, config);
+      // The Host configuration cannot confirm the live installation library.
+      if (config.sharedProviderPreferences?.installation || profiles.length === 0)
+        throw new Error("Could not verify this profile's Node access. Retry the launch.");
+      if (profiles.some(profileRequiresNodeAccessEnforcement))
+        throw new Error("Update the Paseo host to launch profiles with Node access restrictions.");
+    }
+    if (serverInfo !== this.lastServerInfoMessage)
+      throw new Error(
+        "Connection changed before launch completed. Retry to verify this profile's Node access.",
+      );
+  }
 
   // Background workspaces are gated once at the transport boundary.
   private requireBackgroundWorkspaces(): void {
@@ -4137,8 +4363,14 @@ export class DaemonClient {
     )
       throw new Error("Update the Paseo host to create agents without tools.");
     if (options.background !== undefined) this.requireBackgroundWorkspaces();
+    const { reuseDirectoryRecord, ...request } = options;
+    // COMPAT(threadFolders): added 2026-12-19. An older daemon strips the field and makes a record,
+    // so send it only when the daemon advertises that it files threads.
+    const reuse =
+      reuseDirectoryRecord === true && this.lastServerInfoMessage?.features?.threadFolders === true;
     const result = await this.creations.createAgent({
-      ...options,
+      ...request,
+      ...(reuse ? { reuseDirectoryRecord: true } : {}),
       config,
     });
     if (result.error || !result.agent) {
@@ -4207,23 +4439,40 @@ export class DaemonClient {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
-    return this.requestAgentArchive(agentId);
+  /**
+   * `refuseIfBusy` asks the host to refuse (code `archive_worker_working` or
+   * `archive_worker_subagents`) rather than interrupt work; sent only to hosts that advertise
+   * `archiveRefuseIfBusy`, so an older host archives as before.
+   */
+  async archiveAgent(
+    agentId: string,
+    options?: { refuseIfBusy?: boolean },
+  ): Promise<{ archivedAt: string }> {
+    const refuseIfBusy =
+      options?.refuseIfBusy === true &&
+      this.lastServerInfoMessage?.features?.archiveRefuseIfBusy === true;
+    return this.requestAgentArchive(agentId, undefined, refuseIfBusy);
   }
 
   /**
-   * Clear finished's archive. Resolves with the archive time, or with the daemon's reason for
-   * leaving the worker alone. Other failures (a lost connection, a workspace rule) reject.
+   * Clear finished's archive, and with `mode` the bulk archive's. Resolves with the archive time,
+   * or with the daemon's reason for leaving the worker alone. Other failures (a lost connection, a
+   * workspace rule) reject.
    */
   async archiveFinishedWorker(
     agentId: string,
     parent: { serverId: string; agentId: string },
+    mode?: WorkerArchiveMode,
   ): Promise<{ archivedAt: string } | { refused: ArchiveWorkerRefusal; message: string }> {
-    if (this.lastServerInfoMessage?.features?.guardedWorkerArchive !== true) {
+    const features = this.lastServerInfoMessage?.features;
+    if (features?.guardedWorkerArchive !== true) {
       throw new Error("The connected server does not support guarded worker archive.");
     }
+    if (mode && features.bulkWorkerArchive !== true) {
+      throw new Error("The connected server does not support bulk worker archive.");
+    }
     try {
-      return await this.requestAgentArchive(agentId, parent);
+      return await this.requestAgentArchive(agentId, parent, false, mode);
     } catch (error) {
       const refused =
         error instanceof DaemonRpcError ? parseArchiveWorkerRefusal(error.code) : null;
@@ -4236,6 +4485,8 @@ export class DaemonClient {
   private async requestAgentArchive(
     agentId: string,
     ifFinishedWorkerOf?: { serverId: string; agentId: string },
+    refuseIfBusy = false,
+    workerArchiveMode?: WorkerArchiveMode,
   ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -4243,6 +4494,8 @@ export class DaemonClient {
       agentId,
       requestId,
       ...(ifFinishedWorkerOf ? { ifFinishedWorkerOf } : {}),
+      ...(refuseIfBusy ? { refuseIfBusy: true } : {}),
+      ...(workerArchiveMode ? { workerArchiveMode } : {}),
     });
     const result = await this.sendRequest({
       requestId,
@@ -4423,6 +4676,21 @@ export class DaemonClient {
     if (!payload.accepted) throw new Error(payload.error ?? "setProjectIcon rejected");
   }
 
+  async setProjectColor(
+    projectId: string,
+    color: string | null,
+    requestId?: string,
+  ): Promise<{ color: ProjectColor | null }> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.color.set.response">(
+      {
+        requestId,
+        message: { type: "project.color.set.request", projectId, color },
+      },
+    );
+    if (!payload.accepted) throw new Error(payload.error ?? "setProjectColor rejected");
+    return { color: payload.color };
+  }
+
   async removeProject(
     projectId: string,
     requestId?: string,
@@ -4441,13 +4709,32 @@ export class DaemonClient {
   }
 
   async suggestWorkspaceTitles(workspaceId: string, regenerate = false): Promise<string[]> {
+    return (await this.fetchWorkspaceTitleSuggestions(workspaceId, regenerate)).titles;
+  }
+
+  /** Suggested workspace titles and, from newer daemons, the account and model that wrote them. */
+  async fetchWorkspaceTitleSuggestions(
+    workspaceId: string,
+    regenerate = false,
+  ): Promise<TitleSuggestions> {
     const payload = await this.sendCorrelatedSessionRequest({
       message: { type: "workspace.title.suggest.request", workspaceId, regenerate },
       responseType: "workspace.title.suggest.response",
       timeout: 120_000,
     });
     if (payload.error) throw new Error(payload.error);
-    return payload.titles;
+    return { titles: payload.titles, writer: payload.writer ?? null };
+  }
+
+  /** Names for an agent's tab from its first message; requires `agentTitleSuggestions`. */
+  async fetchAgentTitleSuggestions(agentId: string, regenerate = false): Promise<TitleSuggestions> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "agent.title.suggest.request", agentId, regenerate },
+      responseType: "agent.title.suggest.response",
+      timeout: 120_000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return { titles: payload.titles, writer: payload.writer ?? null };
   }
 
   /**
@@ -5033,6 +5320,11 @@ export class DaemonClient {
     return this.sendAgentMessage(agentId, text, options);
   }
 
+  // COMPAT(rewindProgress): added 2026-12-19, remove after 2027-06-19 once all supported daemons advertise it.
+  supportsRewindProgress(): boolean {
+    return this.lastServerInfoMessage?.features?.rewindProgress === true;
+  }
+
   async rewindAgent(
     agentId: string,
     messageId: string,
@@ -5049,6 +5341,7 @@ export class DaemonClient {
     const payload = await this.sendRequest({
       requestId,
       message,
+      timeout: this.supportsRewindProgress() ? 0 : DEFAULT_SESSION_RPC_TIMEOUT_MS,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "agent.rewind.response") {
@@ -5060,16 +5353,22 @@ export class DaemonClient {
         return msg.payload;
       },
     });
-    if (!payload.ok) {
+    if (!payload.ok && !payload.stopped) {
       throw new Error(payload.error ?? "Agent rewind failed");
     }
     return payload;
   }
 
-  async cancelAgent(agentId: string): Promise<void> {
+  async cancelAgent(
+    agentId: string,
+    control?: { rewindId: string } | { dismissRewindId: string },
+  ): Promise<void> {
+    if (control && !this.supportsRewindProgress())
+      throw new Error("Targeted Rewind controls unavailable");
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "cancel_agent_request",
+      ...control,
       agentId,
       requestId,
     });
@@ -5276,6 +5575,22 @@ export class DaemonClient {
     };
   }
 
+  /**
+   * Holds demand for artifact change notices; read them with `on("previews.changed")`. Null when
+   * the host has no such subscription: hosts without owned subscriptions broadcast the notice to
+   * every socket, and owned-subscription hosts without the capability would reject the event name
+   * together with the rest of the request.
+   */
+  observePreviewChanges(options?: {
+    signal?: AbortSignal;
+  }): OwnedSubscription<
+    CorrelatedResponsePayload<"session.events.set_subscription.response">
+  > | null {
+    // COMPAT(previewsChangedEvents): added December 2026; drop the null result after 2027-06-14 once the daemon floor advertises it.
+    if (this.lastServerInfoMessage?.features?.previewsChangedEvents !== true) return null;
+    return this.observeEvents(["previews.changed"], options);
+  }
+
   /** Rate, remove, clear, or mint a one-time browser pairing ticket. */
   async previewsAction(
     action: import("@getpaseo/protocol/previews").PreviewsAction,
@@ -5307,6 +5622,38 @@ export class DaemonClient {
     return { gallery: result.gallery, ...(result.ticket ? { ticket: result.ticket } : {}) };
   }
 
+  private buildAnswerQuestionMessage({
+    agentId,
+    questionId,
+    answer,
+    typed,
+    attachments,
+    shownFingerprint,
+  }: {
+    agentId: string;
+    questionId: string;
+    answer: string;
+    typed: {
+      optionIds?: string[];
+      note?: string;
+      source?: import("@getpaseo/protocol/agent-questions").QuestionAnswerSource;
+    };
+    attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+    shownFingerprint?: string;
+  }) {
+    return {
+      type: "agent.questions.answer.request" as const,
+      agentId,
+      questionId,
+      answer,
+      ...(typed.optionIds?.length ? { optionIds: typed.optionIds } : {}),
+      ...(typed.note?.trim() ? { note: typed.note } : {}),
+      ...(typed.source ? { source: typed.source } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+      ...(shownFingerprint ? { shownFingerprint } : {}),
+    };
+  }
+
   async answerAgentQuestion(
     agentId: string,
     questionId: string,
@@ -5315,24 +5662,29 @@ export class DaemonClient {
       optionIds?: string[];
       note?: string;
       source?: import("@getpaseo/protocol/agent-questions").QuestionAnswerSource;
+      attachments?: import("@getpaseo/protocol/agent-questions").QuestionAnswerUpload[];
+      /** The version of the question the owner answered; see questionFingerprint. */
+      shownFingerprint?: string;
     },
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const features = this.lastServerInfoMessage?.features;
     if (features?.agentQuestions !== true)
       throw new Error("Update the daemon before answering open questions.");
+    // COMPAT(agentQuestionAnswerMedia): refuse sending attachments to older daemons that would strip them.
+    if (details?.attachments?.length && features.agentQuestionAnswerMedia !== true)
+      throw new Error("Update the daemon before attaching images to open question answers.");
     // COMPAT(agentQuestionInputs): older daemons receive only the answer text.
     const typed = features.agentQuestionInputs === true ? (details ?? {}) : {};
     const result =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.answer.response">({
-        message: {
-          type: "agent.questions.answer.request",
+        message: this.buildAnswerQuestionMessage({
           agentId,
           questionId,
           answer,
-          ...(typed.optionIds?.length ? { optionIds: typed.optionIds } : {}),
-          ...(typed.note?.trim() ? { note: typed.note } : {}),
-          ...(typed.source ? { source: typed.source } : {}),
-        },
+          typed,
+          attachments: details?.attachments,
+          shownFingerprint: details?.shownFingerprint,
+        }),
       });
     if (result.error || !result.questions) throw new Error(result.error ?? "Answer unconfirmed");
     return result.questions;
@@ -5941,6 +6293,10 @@ export class DaemonClient {
   ): Promise<AgentProfileSwitchResult | undefined> {
     const features = this.lastServerInfoMessage?.features;
     this.assertProfileSwitchTiming(target);
+    const routeFields = profileSwitchRouteFields(
+      target,
+      features?.agentProfileSwitchRoute === true,
+    );
     const requiresPreview =
       target.dryRun !== undefined ||
       target.explanation !== undefined ||
@@ -5954,7 +6310,7 @@ export class DaemonClient {
     }
     // An older host has no history lookups to allow, so the owner's answer is only sent where
     // it means something.
-    const { historyLookups, ...rest } = target;
+    const { historyLookups, routeProfile: _route, accountChosenByOwner: _picked, ...rest } = target;
     const answered = historyLookups !== undefined && features?.agentHistoryLookup === true;
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -5962,6 +6318,7 @@ export class DaemonClient {
       agentId,
       ...rest,
       ...(answered ? { historyLookups } : {}),
+      ...routeFields,
       requestId,
     });
     const payload = await this.sendRequest({
@@ -5981,6 +6338,60 @@ export class DaemonClient {
       throw new Error(payload.error ?? "switchAgentProfile rejected");
     }
     return payload.result;
+  }
+
+  /**
+   * Inspects (`dryRun: true`) or applies updated saved-profile lossless rules (instructions,
+   * skills, helper caps, quota reserve, and default effort/permissions) to existing threads on
+   * their next message. Gated on `server_info.features.agentProfileApplyUpdates`.
+   */
+  async applyProfileUpdates(input: {
+    profileId?: string;
+    agentIds?: readonly string[];
+    dryRun?: boolean;
+    applyInstructions?: boolean;
+    applySkills?: boolean;
+    applyHelperCaps?: boolean;
+    applyQuotaReserve?: boolean;
+    applyEffortAndPermissions?: boolean;
+  }): Promise<{ dryRun: boolean; items: AgentProfileThreadUpdateItem[] }> {
+    if (this.lastServerInfoMessage?.features?.agentProfileApplyUpdates !== true) {
+      throw new Error("Update the host to apply profile updates to existing threads.");
+    }
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.profile.apply_updates.request",
+      ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+      ...(input.agentIds !== undefined ? { agentIds: [...input.agentIds] } : {}),
+      ...(input.dryRun !== undefined ? { dryRun: input.dryRun } : {}),
+      ...(input.applyInstructions !== undefined
+        ? { applyInstructions: input.applyInstructions }
+        : {}),
+      ...(input.applySkills !== undefined ? { applySkills: input.applySkills } : {}),
+      ...(input.applyHelperCaps !== undefined ? { applyHelperCaps: input.applyHelperCaps } : {}),
+      ...(input.applyQuotaReserve !== undefined
+        ? { applyQuotaReserve: input.applyQuotaReserve }
+        : {}),
+      ...(input.applyEffortAndPermissions !== undefined
+        ? { applyEffortAndPermissions: input.applyEffortAndPermissions }
+        : {}),
+      requestId,
+    });
+    const payload = await this.sendRequest({
+      requestId,
+      message,
+      timeout: PROFILE_SWITCH_TIMEOUT_MS,
+      options: { skipQueue: true },
+      select: (msg) => {
+        if (msg.type !== "agent.profile.apply_updates.response") return null;
+        if (msg.payload.requestId !== requestId) return null;
+        return msg.payload;
+      },
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return { dryRun: payload.dryRun, items: payload.items };
   }
 
   private requireHeldRestart(options: RestartServerOptions | undefined): HeldRestart | undefined {
@@ -6941,7 +7352,16 @@ export class DaemonClient {
         "Update this environment before creating a workspace in the selected project.",
       );
     const resolvedRequestId = this.createRequestId(requestId ?? input.requestId);
-    if (input.agent) this.requireWorkflowLaunchSupport(resolveAgentConfig(input.agent).profileId);
+    if (input.agent) {
+      const agentConfig = resolveAgentConfig(input.agent);
+      this.requireWorkflowLaunchSupport(agentConfig.profileId);
+      // An older daemon would drop toolAccess and start the workspace's agent with every tool.
+      if (
+        agentConfig.toolAccess !== undefined &&
+        this.lastServerInfoMessage?.features?.agentToolAccess !== true
+      )
+        throw new Error("Update the Paseo host to create agents without tools.");
+    }
     if (input.background !== undefined || input.callerAgentId) this.requireBackgroundWorkspaces();
     if (input.agent?.background !== undefined)
       throw new Error("Configure background on the workspace, not its initial agent.");
@@ -7829,6 +8249,14 @@ export class DaemonClient {
     ) {
       throw new Error("Update the host to observe schedule changes.");
     }
+    // COMPAT(previewsChangedEvents): added December 2026; remove gate after 2027-06-14 once the
+    // supported daemon floor advertises previewsChangedEvents.
+    if (
+      events.includes("previews.changed") &&
+      this.lastServerInfoMessage?.features?.previewsChangedEvents !== true
+    ) {
+      throw new Error("Update the host to observe artifact changes.");
+    }
   }
 
   async changeSidebarState(change: SidebarStateChange) {
@@ -8359,11 +8787,20 @@ export class DaemonClient {
     }
   }
 
-  async listPlugins(): Promise<PluginListItem[]> {
+  async listPlugins(
+    options: { includeBuiltinProviders?: boolean } = {},
+  ): Promise<PluginListItem[]> {
     const requestId = this.createRequestId();
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
-      message: { type: "plugin.list.request", requestId },
+      message: {
+        type: "plugin.list.request",
+        requestId,
+        ...(options.includeBuiltinProviders &&
+        this.lastServerInfoMessage?.features?.pluginBuiltinProviders === true
+          ? { includeBuiltinProviders: true }
+          : {}),
+      },
       responseType: "plugin.list.response",
     });
     return payload.plugins;
@@ -9139,6 +9576,16 @@ export class DaemonClient {
   }
 
   async scheduleCreate(options: CreateScheduleOptions): Promise<ScheduleCreatePayload> {
+    // COMPAT(scheduleProfileId): added 2026-12-20, remove gate after 2027-06-20 when all supported Hosts advertise it.
+    // An older Host strips the unknown field and would run the schedule's stored account. Checked
+    // against the connected Host's server_info, which is cleared while reconnecting, so a create is
+    // refused rather than queued for a Host not yet known.
+    if (
+      options.target.type === "new-agent" &&
+      options.target.config.profileId !== undefined &&
+      this.lastServerInfoMessage?.features?.scheduleProfileId !== true
+    )
+      throw new Error("Update the host before scheduling a saved profile.");
     if (options.target.type === "new-agent" && options.target.config.quotaPolicy !== undefined)
       this.assertScheduleQuotaPolicySupport(
         Boolean(options.target.config.quotaPolicy?.estimatedHourly),
@@ -10255,6 +10702,8 @@ function createLegacyAgentMessage(
     ...extractNodeAttachmentFields(options, caps),
     ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
     ...(options.labels && Object.keys(options.labels).length > 0 ? { labels: options.labels } : {}),
+    // createAgent has already left this out unless the daemon files threads.
+    reuseDirectoryRecord: options.reuseDirectoryRecord,
   });
 }
 
@@ -10287,6 +10736,7 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     worktreeName: _worktreeName,
     requestId: _requestId,
     labels: _labels,
+    reuseDirectoryRecord: _reuseDirectoryRecord,
     ...overrides
   } = options;
 

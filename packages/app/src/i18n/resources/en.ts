@@ -574,8 +574,8 @@ export const en = {
       actions: "Actions",
       files: "Files",
       workspaces: "Workspaces",
-      agents: "Agents",
-      newAgent: "New agent",
+      agents: "Threads",
+      newAgent: "New thread",
       open: "Open {{name}}",
       openInSidePane: "Open {{name}} in side pane",
       openInFocusedPane: "Open {{name}} in focused pane",
@@ -687,7 +687,7 @@ export const en = {
       failedToSend: "Failed to send message",
       connectionLostWhileSending:
         "Connection lost while sending. Check whether the message arrived before resending.",
-      failedToCreateAgent: "Failed to create agent",
+      failedToCreateAgent: "Failed to create thread",
       noHostSelected: "No host selected",
       initialPromptRequired: "Initial prompt is required",
       alreadyLoading: "Already loading",
@@ -697,8 +697,8 @@ export const en = {
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
     clientCommands: {
-      archiveAgent: "Archive the current agent",
-      freshDraft: "Archive this agent and start a fresh draft",
+      archiveAgent: "Archive the current thread",
+      freshDraft: "Archive this thread and start a fresh draft",
     },
     github: {
       searching: "Searching...",
@@ -744,7 +744,7 @@ export const en = {
   agentStream: {
     empty: "Start chatting with this agent...",
     scrollToBottom: "Scroll to bottom",
-    historyLoadFailed: "Couldn't load agent history",
+    historyLoadFailed: "Couldn't load thread history",
     messageCapped: "This message was capped ({{bytes}} bytes).",
     permission: {
       rejectedPlan: "Rejected plan",
@@ -765,40 +765,75 @@ export const en = {
   },
   agentPanel: {
     states: {
-      notFound: "Agent not found",
-      failedToLoad: "Failed to load agent",
-      providerUnavailable: "This thread's provider is unavailable",
+      notFound: "Thread not found",
+      failedToLoad: "Failed to load thread",
+      providerUnavailable: "This thread's account is unavailable",
       providerRecovery:
-        "Choose a profile to continue this thread. Its saved conversation, tasks and journal stay here.",
+        "Choose a profile to continue this thread. Your conversation history, tasks, and journal stay intact in this thread.",
+      recovery: {
+        account: "this account",
+        loading: {
+          headline: "Checking this thread's account…",
+          body: "Your conversation history, tasks, and journal stay intact in this thread.",
+        },
+        disabled: {
+          status: "Account turned off",
+          headline: "“{{account}}” is turned off",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context — or turn {{account}} back on in Account settings to resume as-is.",
+        },
+        not_ready: {
+          status: "Account isn't ready",
+          headline: "“{{account}}” isn't ready right now",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context, or check {{account}} in Account settings.",
+        },
+        unconfigured: {
+          status: "Account not on this host",
+          headline: "This thread's previous account isn't on this host",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Switching starts a fresh model session with this thread's recorded context.",
+        },
+        noAccounts: {
+          status: "No accounts ready",
+          headline: "No accounts are ready on this host",
+          body: "Your conversation history, tasks, and journal stay intact in this thread. Turn on or reconnect an account in Account settings to continue.",
+        },
+        previous: "Previously used {{summary}}",
+        checkingAccounts: "Checking available accounts…",
+        loadingProfiles: "Loading profiles…",
+        openSettings: "Open Account settings",
+        quickSwitch: "Continue with {{profile}} on {{account}}",
+        chooseAnotherProfile: "Choose another profile",
+        chooseProfile: "Choose profile",
+        settings: "Account settings",
+      },
       loadingProviders: "Loading available providers...",
       reconnecting: "Reconnecting to host",
       updating: "Updating messages",
-      timelineSyncFailed: "Couldn't refresh agent history.",
+      timelineSyncFailed: "Couldn't refresh thread history.",
       timelineSyncRetrying: "Retrying…",
-      archivingTitle: "Archiving agent...",
-      archivingSubtitle: "Please wait while we archive this agent.",
+      archivingTitle: "Archiving thread...",
+      archivingSubtitle: "Please wait while we archive this thread.",
     },
     unavailable: {
       selectedHost: "Selected host",
       unknownHost:
-        "Cannot open this agent because {{serverLabel}} is not configured on this device.",
-      addHost: "Add the host in Settings or open an agent on a configured server to continue.",
+        "Cannot open this thread because {{serverLabel}} is not configured on this device.",
+      addHost: "Add the host in Settings or open a thread on a configured server to continue.",
       preparingSession: "Preparing {{serverLabel}} session...",
       connecting: "Connecting to {{serverLabel}}...",
-      showSoon: "We will show this agent in a moment.",
-      showWhenOnline: "We will show this agent once the host is online.",
+      showSoon: "We will show this thread in a moment.",
+      showWhenOnline: "We will show this thread once the host is online.",
       reconnectingTo: "Reconnecting to {{serverLabel}}...",
-      showAgainWhenReachable: "We will show this agent again as soon as the host is reachable.",
+      showAgainWhenReachable: "We will show this thread again as soon as the host is reachable.",
     },
     archived: {
-      callout: "This agent is archived",
+      callout: "This thread is archived",
       unarchive: "Unarchive",
     },
   },
   sessions: {
     title: "History",
-    empty: "No sessions yet",
-    noMatches: "No sessions match",
+    empty: "No threads yet",
+    noMatches: "No threads match",
     tooManyMatches: "Too many matches — narrow your search",
     messageSearchPartial_one: "1 session could not be searched by message text",
     messageSearchPartial_other: "{{count}} sessions could not be searched by message text",
@@ -810,7 +845,7 @@ export const en = {
     },
   },
   agentList: {
-    fallbackTitle: "New session",
+    fallbackTitle: "New thread",
     messageMatch: {
       user: "You:",
       assistant: "Reply:",
@@ -838,7 +873,7 @@ export const en = {
     },
     archiveSheet: {
       hostOffline: "Host offline",
-      runningAgent: "This agent is still running. Archiving it will stop the agent.",
+      runningAgent: "The agent in this thread is still running. Archiving the thread will stop it.",
       archive: "Archive",
     },
   },
@@ -855,13 +890,15 @@ export const en = {
     actions: {
       copyCode: "Copy code",
       copyTurn: "Copy turn",
+      selectionStart: "Selection start",
+      selectionEnd: "Selection end",
       copyMessage: "Copy message",
-      forkMenu: "Fork chat from here",
+      forkMenu: "Fork thread from here",
       forkInNewTab: "Fork in a new tab",
       forkInNewWorkspace: "Fork in a new workspace",
       forkUnavailable: "Update the host to use this.",
       forkMissingWorkspace: "This agent is not in a workspace.",
-      forkFailed: "Failed to fork chat",
+      forkFailed: "Failed to fork thread",
       openFile: "Open file",
       copied: "Copied",
     },
@@ -1047,7 +1084,7 @@ export const en = {
         afterTurn: "Switch on next turn",
         stopAndSwitch: "Stop turn and switch",
         stopping: "Stopping turn...",
-        newTask: "New task instead",
+        newTask: "New thread instead",
         historyLookups:
           "Let the new session look up this thread's earlier tool results, such as files it read and command output, with its history tool. They may come from another provider, so this sends them to the new one when it asks. Turning it off stops the history tool only: a session that can run commands on this computer could still read them.",
         historyLookupsDeclined: "You did not allow this on an earlier switch of this thread.",
@@ -1266,6 +1303,198 @@ export const en = {
     },
   },
   importSession: {
+    folder: {
+      title: "Bring in from a folder · step {{step}} of 4",
+      actions: {
+        look: "Look there",
+        lookAgain: "Look again",
+        check: "Check",
+        bringIn: "Bring in {{count}}",
+        done: "Done",
+      },
+      name: {
+        title: "Name the folder",
+        lead: "Place a copy of the Claude Code projects folder in the host’s home folder. Vorteo only reads the copy.",
+        folder: "Folder on the host",
+        copyOnlyProjects:
+          "Copy only projects from ~/.claude on the other computer. Leave out file-history and any sign-in, settings or history files.",
+      },
+      where: {
+        title: "Where they go",
+        lead: "Choose a folder on this host and a Claude account for each project you want to bring in.",
+        signInFiles:
+          "The copy contains sign-in or settings files from another computer. Vorteo left them unopened. Remove them from the copy.",
+        useRecorded: "Use the model recorded in each thread",
+        recordedHint:
+          "Uses the recorded model and effort when the account offers them. Speed and mode are left out of the copy.",
+        defaultHint: "Each thread uses the account’s default model and effort.",
+        noModel: "Model not recorded",
+        noLevel: "Effort not recorded",
+        modelCount: "{{model}} · {{count}}",
+        threads: "Threads · {{count}}",
+        folder: "Folder on this host",
+        emptyFolder: "Leave blank to skip this project",
+        useFolder: "Use {{path}}",
+        account: "Claude account",
+        chooseAccount: "Choose an account",
+        noAccount: "No Claude account on this host",
+      },
+      check: {
+        lead: "Nothing has changed yet.",
+        receiver:
+          "Threads continuing on {{account}} · {{count}}. When you continue a thread, its full text goes to the service that account uses, such as Anthropic or its configured gateway.",
+        recorded: "Each thread uses its recorded model and effort where the account offers them.",
+        contents:
+          "The copy keeps your messages, replies, tool calls and results. It leaves out stored instructions, settings, thinking, images, the side folder and rewind checkpoints.",
+        omissions: "Content left out of the copies",
+        hold: "Each thread starts on hold in Always Ask. Old messages keep their text. Always Ask still allows actions already permitted by the account or project settings, and reads inside the chosen folder.",
+        unknownVersion: "Unknown version",
+        untested:
+          "Threads from untested Claude Code versions · {{count}} ({{versions}}). These also start on hold.",
+        tooLarge: "Too large to bring in",
+        notShown: "Older threads left unread · {{count}}. The list shows up to the newest 500.",
+      },
+      labelValue: "{{label}} · {{value}}",
+      leftOut: "Left out",
+      run: {
+        title: "Bringing threads in",
+        progress: "{{completed}} of {{total}}",
+        starting: "Starting",
+      },
+      done: {
+        title: "Brought in · {{count}}",
+        lead: "The host confirmed the threads counted above.",
+        unconfirmed: "Could not confirm {{thread}} · {{reasons}}",
+      },
+      hold: {
+        refused: {
+          thread: "{{count}} messages from {{from}} were refused while this thread is on hold.",
+          thread_one: "{{count}} message from {{from}} was refused while this thread is on hold.",
+          thread_other:
+            "{{count}} messages from {{from}} were refused while this thread is on hold.",
+          schedule:
+            "{{count}} messages from the schedule {{from}} were refused while this thread is on hold.",
+          schedule_one:
+            "{{count}} message from the schedule {{from}} was refused while this thread is on hold.",
+          schedule_other:
+            "{{count}} messages from the schedule {{from}} were refused while this thread is on hold.",
+          worker: "{{count}} reports from {{from}} were refused while this thread is on hold.",
+          worker_one: "{{count}} report from {{from}} was refused while this thread is on hold.",
+          worker_other:
+            "{{count}} reports from {{from}} were refused while this thread is on hold.",
+          others:
+            "{{count}} messages from other senders were refused while this thread is on hold.",
+          others_one:
+            "{{count}} message from other senders was refused while this thread is on hold.",
+          others_other:
+            "{{count}} messages from other senders were refused while this thread is on hold.",
+          untitledThread:
+            "{{count}} messages from an untitled thread were refused while this thread is on hold.",
+          untitledThread_one:
+            "{{count}} message from an untitled thread was refused while this thread is on hold.",
+          untitledThread_other:
+            "{{count}} messages from an untitled thread were refused while this thread is on hold.",
+          untitledSchedule:
+            "{{count}} messages from an untitled schedule were refused while this thread is on hold.",
+          untitledSchedule_one:
+            "{{count}} message from an untitled schedule was refused while this thread is on hold.",
+          untitledSchedule_other:
+            "{{count}} messages from an untitled schedule were refused while this thread is on hold.",
+          untitledWorker:
+            "{{count}} reports from an untitled subagent were refused while this thread is on hold.",
+          untitledWorker_one:
+            "{{count}} report from an untitled subagent was refused while this thread is on hold.",
+          untitledWorker_other:
+            "{{count}} reports from an untitled subagent were refused while this thread is on hold.",
+        },
+        lift: "Lift the hold",
+        liftAll: "Lift the hold on all {{count}}",
+        liftAllTitle: "Lift the hold on these threads ({{count}})?",
+        liftAllWarning:
+          "Their earlier messages came from outside Vorteo. Anyone who could edit the copy could have changed them. Allow these threads to act without asking?",
+        lifted: "Holds lifted · {{count}}",
+        stays: "Threads stay in Always Ask until you lift the hold here or in the thread.",
+        reconnect: "Reconnect to the host and try again.",
+        liftFailed: "The hold could not be lifted.",
+        liftTitle: "Lift the hold?",
+        liftWarning:
+          "Earlier messages in this thread came from outside Vorteo. Anyone who could edit the copy could have changed them. Allow this thread to act without asking?",
+        imported: "Brought in on {{day}}.",
+        importedFrom: "Brought in from {{source}} on {{day}}.",
+        notice:
+          "Earlier messages came from outside Vorteo. While this thread is on hold, only you can answer its permission requests.",
+      },
+      refusal: {
+        owner_only: "Only the owner’s app can bring in threads from a folder.",
+        not_absolute: "Enter the full folder path, starting with a slash (/).",
+        not_found: "Vorteo could not find or read the folder.",
+        protected_folder:
+          "This folder is used by Vorteo, an account or Projects. Put the copy elsewhere in the host’s home folder.",
+        outside_home: "Put the copy inside the home folder of the account running Vorteo.",
+        link: "The projects folder is a link. Copy the folder itself.",
+        no_projects_folder: "The copy has no projects folder.",
+        not_owned: "The copy belongs to another user on this host.",
+        writable_by_others: "Other users can edit the copy. Make the copy private and try again.",
+        dev_container_present: "Folder import is unavailable on a host with a Dev container.",
+        installation_unknown: "Vorteo could not verify that this host supports folder import.",
+        listing_expired: "The folder listing expired. Look again to get a fresh list.",
+        too_many: "There are too many threads in this request.",
+        failed: "The host could not finish the import. Look again to see what remains.",
+        searchFailed: "The folder could not be read.",
+        checkFailed: "The host could not check these choices. Look again to refresh the listing.",
+        hostChanged: "The host connection changed. Look again before bringing in threads.",
+        interrupted:
+          "The host did not confirm the final result. Some threads may have been brought in. Look again to see what remains.",
+      },
+      reason: {
+        in_vorteo: "Already in Vorteo",
+        archived_in_vorteo: "Archived in Vorteo",
+        other_service: "Created with another service",
+        unknown_service: "No reply identifies a model",
+        bad_folder_text: "The project path could not be read",
+        folder_missing: "The project folder is missing",
+        cannot_check: "The host could not check the project folder",
+        still_open: "Still open elsewhere",
+        no_destination: "No folder or account chosen for this project",
+        not_importable: "The host could not safely read a record",
+        copy_without_thread: "A copy already exists in an account folder without a thread",
+        destination_refused: "The host refused the chosen folder",
+        account_refused: "The host refused the chosen account",
+        too_large: "Too large",
+        not_found: "No longer in the folder listing",
+        changed: "The source file changed",
+        long_line: "A record is too large",
+        broken_chain: "The message history is damaged",
+        no_conversation: "No messages could be brought in",
+        no_space: "The host ran out of disk space",
+        already_there: "A copy already exists at the destination",
+        not_identical: "The host could not verify the copy",
+        time: "The host ran out of time while copying",
+        import_failed: "The host could not bring in this thread",
+        not_verified: "The host could not confirm the imported thread",
+        unknown: "The host did not give a reason the app can show",
+      },
+      omission: {
+        otherBranch: "Messages outside the final reply chain",
+        thinking: "Model thinking",
+        images: "Images",
+        attachments: "Attachments",
+        hiddenMessages: "Hidden or unreadable messages",
+        toolDetails: "Hidden tool details",
+        settings: "Settings records",
+        checkpoints: "Rewind checkpoints",
+        other: "Other records",
+      },
+      verify: {
+        thread_exists: "Thread unavailable",
+        same_conversation: "Source thread did not match",
+        chosen_account: "Account did not match",
+        chosen_folder: "Folder did not match",
+        held: "Hold not confirmed",
+        history: "No history found",
+        unknown: "Host verification failed",
+      },
+    },
     title: "Import session",
     chooseHostTitle: "Import from host",
     searchPlaceholder: "Search sessions...",
@@ -1493,14 +1722,14 @@ export const en = {
     tabs: {
       loading: "Loading...",
       modified: "Unsaved changes",
-      loadingAgentTitle: "Loading agent title",
+      loadingAgentTitle: "Loading thread title",
       fallback: {
-        newAgent: "New agent",
+        newAgent: "New thread",
         setup: "Setup",
         workspaceSetup: "Workspace setup",
         terminal: "Terminal",
         browser: "Browser",
-        agent: "Agent",
+        agent: "Thread",
         workspace: "Workspace",
       },
       switcher: {
@@ -1511,7 +1740,7 @@ export const en = {
       menu: {
         openFor: "Open menu for {{label}}",
         copyResumeCommand: "Copy resume command",
-        copyAgentId: "Copy agent id",
+        copyAgentId: "Copy thread id",
         copyTerminalId: "Copy terminal id",
         copyFilePath: "Copy file path",
         rename: "Rename",
@@ -1524,13 +1753,14 @@ export const en = {
         reloadAgent: "Reload agent",
         reloadAgentTooltip: "Reload agent to update skills, MCPs or login status.",
         close: "Close",
+        closeKeepsThread: "Closes the tab. The thread stays in the sidebar.",
         renameTerminal: "Rename terminal",
-        renameAgent: "Rename agent",
+        renameAgent: "Rename thread",
       },
       actions: {
         exitFocusMode: "Exit focus mode",
         newTab: "New tab",
-        newAgent: "New agent",
+        newAgent: "New thread",
         newTerminal: "New terminal",
         preparingTerminal: "Preparing terminal tab",
         preparingTerminalTooltip: "Preparing terminal...",
@@ -1555,7 +1785,7 @@ export const en = {
       },
       toasts: {
         copyFailed: "Copy failed",
-        agentIdCopiedLabel: "Agent ID",
+        agentIdCopiedLabel: "Thread ID",
         terminalIdCopiedLabel: "Terminal ID",
         resumeCommandCopiedLabel: "resume command",
         filePathCopiedLabel: "File path",
@@ -1564,7 +1794,7 @@ export const en = {
         reloadingAgent: "Reloading agent...",
         reloadedAgent: "Reloaded agent",
         failedToReloadAgent: "Failed to reload agent",
-        failedToCloseAgent: "Failed to close agent",
+        failedToCloseAgent: "Failed to close thread",
       },
       confirmations: {
         close: "Close",
@@ -1578,23 +1808,23 @@ export const en = {
         bulkUnsaved: "{{count}} tab(s) have unsaved changes. Closing will discard those drafts.",
         closeTerminalTitle: "Close terminal?",
         closeTerminalMessage: "Any running process in this terminal will be stopped immediately.",
-        archiveRunningAgentTitle: "Archive running agent?",
+        archiveRunningAgentTitle: "Archive running thread?",
         archiveRunningAgentMessage:
-          "This agent is still running. Archiving it will stop the agent and close the tab.",
+          "The agent in this thread is still running. Archiving the thread will stop it and close the tab.",
         closeTabsLeftTitle: "Close tabs to the left?",
         closeTabsRightTitle: "Close tabs to the right?",
         closeOtherTabsTitle: "Close other tabs?",
         bulk: {
-          all: "This will archive {{agents}} agent(s), close {{terminals}} terminal(s), and close {{tabs}} tab(s). Any running process in a closed terminal will be stopped immediately.",
+          all: "This will archive {{agents}} thread(s), close {{terminals}} terminal(s), and close {{tabs}} tab(s). Any running process in a closed terminal will be stopped immediately.",
           agentsAndTerminals:
-            "This will archive {{agents}} agent(s) and close {{terminals}} terminal(s). Any running process in a closed terminal will be stopped immediately.",
+            "This will archive {{agents}} thread(s) and close {{terminals}} terminal(s). Any running process in a closed terminal will be stopped immediately.",
           terminalsAndTabs:
             "This will close {{terminals}} terminal(s) and close {{tabs}} tab(s). Any running process in a closed terminal will be stopped immediately.",
-          agentsAndTabs: "This will archive {{agents}} agent(s) and close {{tabs}} tab(s).",
+          agentsAndTabs: "This will archive {{agents}} thread(s) and close {{tabs}} tab(s).",
           terminals:
             "This will close {{terminals}} terminal(s). Any running process in a closed terminal will be stopped immediately.",
           tabs: "This will close {{tabs}} tab(s).",
-          agents: "This will archive {{agents}} agent(s).",
+          agents: "This will archive {{agents}} thread(s).",
         },
       },
     },
@@ -1602,7 +1832,7 @@ export const en = {
       actions: {
         workspaceActions: "Workspace actions",
         workspaceActionsUnhealthy: "Workspace actions, a service is unhealthy",
-        newAgent: "New agent",
+        newAgent: "New thread",
         newTerminal: "New terminal",
         newBrowser: "New browser tab",
         importSession: "Import session",
@@ -2091,7 +2321,7 @@ export const en = {
       agentStatus: "{{role}}: {{status}}",
       pullRequestChecks: "PR #{{number}} · {{checks}}",
       pullRequest: "PR #{{number}}",
-      noAgents: "No agents yet. Opens the issue.",
+      noAgents: "No threads yet. Opens the issue.",
       allTitle: "All Factories",
       openProject: "Open {{project}} Factory overview",
       chipCounts: "{{state}}. {{inFlight}} in flight",
@@ -2100,12 +2330,18 @@ export const en = {
     },
     statusGroupAccessibility: "{{label}} group",
     statusBucket: {
+      unfinished: "Unfinished",
       needsInput: "Needs input",
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
       done: "Idle",
       waiting: "Waiting",
+      usageLimit: "Usage limit",
+      usageLimitAt: "Usage limit · resets {{time}}",
+      usageLimitHeld: "{{account}} reached its limit. Resumes automatically when the limit resets.",
+      usageLimitHeldAt: "{{account}} reached its limit. Resumes automatically at {{time}}.",
+      usageLimitThisAccount: "This account",
     },
     threads: {
       show: "Show {{count}} threads",
@@ -2115,6 +2351,15 @@ export const en = {
       openQuestions: "{{count}} open questions",
       migratedFromDevBadge: "Imported",
       migratedFromDevTooltip: "Imported conversation",
+      pin: "Pin thread",
+      unpin: "Unpin thread",
+      archive: "Archive thread",
+      archivedTitled: "Archived “{{title}}”",
+      archived: "Thread archived",
+      archivedCount: "Archived {{count}} threads",
+      notArchived: "“{{title}}” was not archived: {{reason}}",
+      undo: "Undo",
+      undoArchive: "Undo archive",
     },
     display: {
       showBackground: "Show background",
@@ -2360,7 +2605,7 @@ export const en = {
     },
     launch: {
       title: "What to launch",
-      chat: "Chat",
+      chat: "Thread",
       terminal: "Terminal",
       manageProfiles: "Manage profiles",
       submit: "Launch",
@@ -2940,7 +3185,32 @@ export const en = {
     },
   },
   rewind: {
+    submit: "Rewind",
+    confirm: {
+      conversation: "Rewind conversation?",
+      files: "Rewind files?",
+      both: "Rewind conversation and files?",
+    },
+    removeOne: "This message leaves the chat.",
+    removeTail: "This message and all later messages leave the chat.",
+    removeLater: "This message and {{number}} later messages leave the chat.",
+    restoreFiles: "Files changed since this message go back.",
+    progress: {
+      conversation: "Rewinding conversation",
+      files: "Rewinding files",
+      both: "Rewinding conversation and files",
+    },
+    long: "Still rewinding. Stop if stuck",
+    elapsed: "{{seconds}}s",
+    partial: "Rewind stopped partway",
+    stopped: "Rewind stopped",
+    fileWarning:
+      "Some files may have gone back and others may not have. The chat was not changed. Check the file changes before the next message.",
+    unchanged: "The chat was not changed.",
+    dismissError: "Could not dismiss the Rewind notice.",
+    removePair: "This message and 1 later message leave the chat.",
     tooltip: "Rewind to this message",
+    confirmWarning: "This action cannot be undone.",
     warning: "This action cannot be undone",
     actions: {
       conversation: "Rewind conversation",
@@ -2948,7 +3218,7 @@ export const en = {
       both: "Rewind conversation and files",
     },
     errors: {
-      failed: "Failed to rewind agent",
+      failed: "Failed to rewind thread",
     },
   },
   diffViewer: {
@@ -2976,7 +3246,7 @@ export const en = {
     parent: {
       backToParent: "Back to parent",
       backTo: "Back to {{label}}",
-      parentAgent: "Parent agent",
+      parentAgent: "Supervisor",
       openParent: "Open parent",
     },
     title: "Threads",
@@ -2984,6 +3254,7 @@ export const en = {
     pillLabelOne: "1 thread",
     pillLabelMany: "{{count}} threads",
     pillLabelWorking: "{{count}} working",
+    pillLabelUsageLimit: "{{count}} usage limit",
     pillLabelFailed: "{{count}} failed",
     finishedCount: "{{count}} finished",
     pillLabelNeedsInputOne: "1 needs input",
@@ -3042,8 +3313,8 @@ export const en = {
   panels: {
     loadFailed: "Couldn't load this panel. Check the connection and retry.",
     draft: {
-      newAgent: "New Agent",
-      creatingAgent: "Creating agent",
+      newAgent: "New Thread",
+      creatingAgent: "Creating thread",
     },
     file: {
       filePanels: {
@@ -3168,6 +3439,11 @@ export const en = {
       one: "ran {{count}} command",
       other: "ran {{count}} commands",
     },
+    failedCommands: {
+      one: "{{count}} failed",
+      other: "{{count}} failed",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "read {{count}} file",
       other: "read {{count}} files",
@@ -3200,6 +3476,11 @@ export const en = {
     reload: "Reload",
   },
   buildQueue: {
+    emptyTitle: "Nothing is building",
+    emptyDetail:
+      "When a thread starts a build or test run, it shows here while it runs or waits its turn.",
+    goBack: "Go back",
+    fullPage: "Open the Build queue as a full page",
     counts: "{{running}} running · {{waiting}} waiting",
     holdsUp: "holds up {{n}} threads",
     holdsUpOne: "holds up 1 thread",
@@ -3270,7 +3551,7 @@ export const en = {
     feedback: {
       send: "Send feedback ({{count}})",
       sending: "Sending feedback ({{count}})",
-      chooseAgent: "Choose an agent",
+      chooseAgent: "Choose a thread",
       sent: "Feedback sent to {{recipient}}",
       "no-agents": "Open an agent tab in this workspace to send feedback.",
       disconnected: "Connect to the host to send feedback.",
@@ -3291,6 +3572,11 @@ export const en = {
     },
   },
   providerUsage: {
+    ownerAppRequired:
+      "Sign-in is off for this connection because it is not the owner's app with the Host password. Run the provider's sign-in command on the Host instead.",
+    hostSignIn: {
+      hint: "Sign in to {{name}} on the Host with a one-time code. You approve it in your browser.",
+    },
     codexSignOut: {
       action: "Sign out on every environment",
       title: "Sign out of Codex on every environment?",
@@ -3370,11 +3656,29 @@ export const en = {
     },
   },
   settings: {
+    rollover: {
+      title: "When a thread runs out of usage",
+      moves: "Move threads in this order",
+      off: "Off",
+      on: "Move in order",
+      orderHint: "Try the next available account with the same provider and model.",
+      next: "Continue on the profile's next model",
+      nextHint:
+        "If no account can continue, start a session with recorded context, possibly with another provider.",
+      disabled: "Turn on account moves first.",
+      gateways: "Pay-per-use gateways",
+      never: "Never",
+      listed: "Only gateways the profile lists",
+      saveFailed: "Could not save the choice: the Host is not connected.",
+    },
     title: "Settings",
     loading: "Loading settings...",
     groups: {
-      /** Top-level settings groups: settings stored on this device, and installation-wide. */
+      /** Top-level settings groups: AI, Work, This device (local), and System. */
+      ai: "AI",
+      work: "Work",
       thisDevice: "This device",
+      system: "System",
       vorteo: "Vorteo",
       app: "App",
       host: "Host",
@@ -3423,11 +3727,11 @@ export const en = {
             description: "Open files selected in the Explorer sidebar beside your work",
           },
           diffs: {
-            label: "Clicking a change in the Explorer sidebar or a chat",
-            description: "Open diffs from Explorer and agent conversations beside your work",
+            label: "Clicking a change in the Explorer sidebar or a thread",
+            description: "Open diffs from Explorer and threads beside your work",
           },
           chatFiles: {
-            label: "Clicking a file in an agent chat",
+            label: "Clicking a file in a thread",
             description: "Open file links and tool-call files beside the conversation",
           },
           diffFiles: {
@@ -3435,8 +3739,8 @@ export const en = {
             description: "Open source files selected from a diff beside it",
           },
           subagents: {
-            label: "Clicking a subagent in an agent chat",
-            description: "Open subagents beside their parent agent",
+            label: "Clicking a subagent in a thread",
+            description: "Open subagents beside their supervisor",
           },
           pullRequests: {
             label: "Clicking a pull request in the Explorer sidebar",
@@ -3560,13 +3864,19 @@ export const en = {
       selection: "Model selection",
       automatic: "Automatic",
       preferred: "Manual",
-      automaticHint: "Vorteo picks a fast available model",
-      preferredHint: "Choose the model Vorteo uses",
+      automaticHint:
+        "Haiku names Claude threads using the thread’s own account. Other threads keep their first line. New workspace titles and branch names use the first thread’s account.",
+      preferredHint:
+        "Your configured models write names and metadata for threads on every account. Automatic thread naming uses only models that can run without tools.",
       model: "Model",
       fallbackHint: "If it is unavailable, Vorteo falls back to another available model",
-      modelHint: "Only this model is used. If it fails, Vorteo does not try another model",
+      modelHint: "Vorteo tries this model first, then any other configured models in order.",
       docs: "Docs",
       saveError: "Unable to update metadata generation",
+      writtenBy: "Written by {{model}} on {{account}}",
+      writtenByAccount: "Written by {{account}}",
+      namesSource: "Names come from the model set in Metadata generation",
+      change: "Change",
     },
     voice: {
       offline: "Connect to this host to configure voice.",
@@ -3759,11 +4069,11 @@ export const en = {
           "Merge recorded in this interface build. Your daemon may run a different revision.",
         overdue: "More than a week since the last merge",
         instructions:
-          "Copy this weekly update task and run it in an agent session on your installation host. It preserves fork changes and requires approval before restarting the instance.",
+          "Copy this weekly update task and run it in a thread on your installation host. It preserves fork changes and requires approval before restarting the instance.",
         copy: "Copy host prompt",
         showPrompt: "Show prompt",
         hidePrompt: "Hide prompt",
-        copied: "Prompt copied. Paste it into an agent session on your host.",
+        copied: "Prompt copied. Paste it into a thread on your host.",
         copyFailed: "Could not copy. Show the prompt and select the text to copy it manually.",
       },
       vortonUpdates: {
@@ -3888,13 +4198,26 @@ export const en = {
         title: "Layout",
         contentWidth: "Content width",
         contentWidthHint: "Max width of chat and Markdown files on wide screens",
+        accountsShownBy: "Accounts shown by",
+        accountsShownByHint:
+          "App: Claude, Codex. Lab: Anthropic, OpenAI. Changes each account's letter in the sidebar's usage previews.",
+        accountsShownByApp: "App",
+        accountsShownByLab: "Lab",
         contentWidthAccessibility: "Content width in pixels",
         reset: "Reset",
         resetAccessibility: "Reset content width to default",
         browserTitleBar: "Browser title bar",
         browserTitleBarHidden: "Hidden",
         browserTitleBarShown: "Shown",
-        browserTitleBarUnavailable: "Not available",
+        browserTitleBarFullscreen: "Full screen",
+        browserTitleBarFullscreenHint:
+          "Exit full screen to use the title bar arrow in the installed app window.",
+        browserTitleBarMinimal: "Reload and reopen Vorteo",
+        browserTitleBarMinimalHint:
+          "Reload this window, close it, then launch Vorteo from its app icon. Use the arrow in the title bar to hide it while staying in a normal window.",
+        browserTitleBarTab: "Open in an app window",
+        browserTitleBarUnsupported: "Use a supported browser",
+        browserTitleBarDesktopApp: "Managed by Vorteo",
         browserTitleBarHiddenHint:
           "Vorteo's top row is the top of this window. To show the title bar again, click the arrow at the top right (Show title bar).",
         browserTitleBarShownHint:
@@ -4004,7 +4327,7 @@ export const en = {
       },
       commandLine: {
         title: "Command line",
-        description: "Control and script agents from your terminal",
+        description: "Control and script threads from your terminal",
         accessibilityLabel: "Install the Vorteo CLI",
       },
     },
@@ -4129,7 +4452,7 @@ export const en = {
         unavailable: "Connect to this host to manage orchestration",
         enableTools: {
           title: "Enable Vorteo tools",
-          hint: "Agents will be able to manage worktrees, agents and schedules",
+          hint: "Agents will be able to manage worktrees, threads and schedules",
           accessibilityLabel: "Inject Vorteo tools",
           updateFailed: "Unable to update Vorteo tools.",
         },
@@ -4148,9 +4471,9 @@ export const en = {
       agents: {
         unavailable: "Connect to this host to manage agents",
         resumeOnStartup: {
-          title: "Resume agents after restart",
-          info: "Send the resume prompt only to eligible, already loaded Codex sessions. Cold sessions and unsupported providers require manual resume. Existing tracked restart continuations are separate.",
-          hint: "Resume eligible loaded sessions automatically.",
+          title: "Resume threads after restart",
+          info: "Send the resume prompt only to eligible, already loaded threads on Codex. Cold threads and unsupported providers require manual resume. Existing tracked restart continuations are separate.",
+          hint: "Resume eligible loaded threads automatically.",
           prompt: "Resume prompt",
           edit: "Edit",
           editAccessibilityLabel: "Edit prompt",
@@ -4197,7 +4520,7 @@ export const en = {
         sectionTitle: "Agent profiles",
         unavailable: "Connect to this host to manage agent profiles",
         unsupported: "This host runs a daemon that does not support agent profiles yet",
-        emptyState: "No profiles yet. Add one to start agents from a saved provider and model.",
+        emptyState: "No profiles yet. Add one to start threads from a saved provider and model.",
         addProfileTitle: "Add agent profile",
         newProfile: "New profile",
         editProfile: "Edit profile",
@@ -4220,7 +4543,7 @@ export const en = {
         featureCountOne: "{{count}} feature",
         notesLabel: "When to use",
         notesPlaceholder: "Use for UI work — components, layout and design tokens.",
-        notesHint: "Helps agents choose this profile when starting another agent.",
+        notesHint: "Helps agents choose this profile when starting another thread.",
         save: "Save",
         saving: "Saving...",
         remove: "Remove",
@@ -4307,6 +4630,19 @@ export const en = {
     providers: {
       title: "Providers",
       addProvider: "Add provider",
+      setup: {
+        ready: "Ready on Host",
+        remaining: "Not installed yet",
+        installed: "Installed · Not connected",
+        notConnected: "Not connected",
+        add: "Add",
+        signIn: "Sign in",
+        remove: "Remove",
+        run: "Run this command on the Host, then check again.",
+        manual: "Sign in to {{name}} on the Host, then check again.",
+        check: "Check again",
+        checked: "Checked just now",
+      },
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
       unavailable: "Connect to this host to see providers",
@@ -4375,6 +4711,9 @@ export const en = {
         title: "Edit project",
         name: "Name",
         nameLabel: "Project name",
+        color: "Colour",
+        colorAutomatic: "Automatic",
+        colorNone: "None (grey)",
         icon: "Icon",
         chooseImage: "Choose image",
         useAutomatic: "Use automatic",
@@ -4555,11 +4894,28 @@ type WidenStringLeaves<T> = {
 type TranslationResourcesBase = WidenStringLeaves<typeof en>;
 type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 type DurationPluralKey = `${"days" | "hours" | "minutes"}_${PluralCategory}`;
+type RefusedSender =
+  | "thread"
+  | "schedule"
+  | "worker"
+  | "others"
+  | "untitledThread"
+  | "untitledSchedule"
+  | "untitledWorker";
+type RefusedPluralKey = `${RefusedSender}_${PluralCategory}`;
 type AgoPluralKey = `${"daysAgo" | "hoursAgo" | "minutesAgo"}_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
+  importSession: TranslationResourcesBase["importSession"] & {
+    folder: TranslationResourcesBase["importSession"]["folder"] & {
+      hold: TranslationResourcesBase["importSession"]["folder"]["hold"] & {
+        refused: TranslationResourcesBase["importSession"]["folder"]["hold"]["refused"] &
+          Partial<Record<RefusedPluralKey, string>>;
+      };
+    };
+  };
   providerUsage: TranslationResourcesBase["providerUsage"] & {
     duration: TranslationResourcesBase["providerUsage"]["duration"] &
       Partial<Record<DurationPluralKey, string>>;

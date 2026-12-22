@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_TREE_RAIL_WIDTH,
+  MAX_RIGHT_SIDEBAR_WIDTH,
+  MIN_RIGHT_SIDEBAR_WIDTH,
+  clampRightSidebarWidth,
   cycleDesktopSidebar,
+  resolveRequestedRightSidebarWidth,
   resolveResponsiveSidebar,
   migratePanelState,
   selectIsAgentListOpen,
@@ -23,6 +27,19 @@ function makePanelState(overrides: Partial<PanelCoreState> = {}): PanelCoreState
 }
 
 describe("panel-store migration", () => {
+  it("keeps the Setup & skills disclosure preference for each card placement", () => {
+    const state = migratePanelState(
+      {
+        supportingCardExpanded: { setupSkills: true },
+        inlineCardExpanded: { setupSkills: false },
+      },
+      19,
+    );
+
+    expect(state.supportingCardExpanded).toEqual({ setupSkills: true });
+    expect(state.inlineCardExpanded).toEqual({ setupSkills: false });
+  });
+
   it("defaults hidden-file visibility to showing hidden files", () => {
     const state = migratePanelState({}, 10);
 
@@ -222,4 +239,33 @@ describe("retired focus mode preferences", () => {
       expect(state.inlineCardExpanded).toEqual({ journal: false });
     },
   );
+});
+
+describe("global right-sidebar persistence", () => {
+  it("defaults rightSidebarWidth to null and rightSidebarCollapsed to false on upgrade", () => {
+    const migrated = migratePanelState({ sidebarWidth: 360 }, 20);
+    expect(migrated.rightSidebarWidth).toBeNull();
+    expect(migrated.rightSidebarCollapsed).toBe(false);
+  });
+
+  it("preserves and clamps persisted rightSidebarWidth and rightSidebarCollapsed across reloads", () => {
+    const restored = migratePanelState({ rightSidebarWidth: 540, rightSidebarCollapsed: true }, 21);
+    expect(restored.rightSidebarWidth).toBe(540);
+    expect(restored.rightSidebarCollapsed).toBe(true);
+
+    expect(migratePanelState({ rightSidebarWidth: 100 }, 21).rightSidebarWidth).toBe(
+      MIN_RIGHT_SIDEBAR_WIDTH,
+    );
+    expect(migratePanelState({ rightSidebarWidth: 9999 }, 21).rightSidebarWidth).toBe(
+      MAX_RIGHT_SIDEBAR_WIDTH,
+    );
+    expect(clampRightSidebarWidth(Number.NaN)).toBe(MIN_RIGHT_SIDEBAR_WIDTH);
+  });
+
+  it("prefers the global rightSidebarWidth over legacy per-workspace widths and falls back gracefully when unset", () => {
+    expect(resolveRequestedRightSidebarWidth(540, 320)).toBe(540);
+    expect(resolveRequestedRightSidebarWidth(540, undefined)).toBe(540);
+    expect(resolveRequestedRightSidebarWidth(null, 460)).toBe(460);
+    expect(resolveRequestedRightSidebarWidth(null, undefined)).toBeUndefined();
+  });
 });

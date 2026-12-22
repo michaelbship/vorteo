@@ -137,6 +137,58 @@ describe("project edit form model", () => {
     expect(model.getState().submission).toEqual({
       rename: { customName: "Renamed" },
       icon: { type: "upload", data: "aW1hZ2U=" },
+      color: null,
+    });
+  });
+
+  it("submits a chosen colour and treats re-selecting the already chosen colour as no change", () => {
+    const model = openProjectEditForm({
+      ...derivedName,
+      currentColor: { name: "blue", chosen: false },
+    });
+    expect(model.getState().isAutomaticColor).toBe(true);
+
+    model.setColor("brown");
+    expect(model.getState()).toMatchObject({
+      selectedColor: "brown",
+      previewColorName: "brown",
+      isAutomaticColor: false,
+      canSubmit: true,
+      submission: { rename: null, icon: null, color: { color: "brown" } },
+    });
+
+    const chosenModel = openProjectEditForm({
+      ...derivedName,
+      currentColor: { name: "brown", chosen: true },
+    });
+    expect(chosenModel.getState()).toMatchObject({
+      selectedColor: "brown",
+      isAutomaticColor: false,
+      canSubmit: false,
+    });
+    chosenModel.setColor("brown");
+    expect(chosenModel.getState().canSubmit).toBe(false);
+  });
+
+  it("resets an owner-chosen colour back to automatic and supports neutral grey", () => {
+    const chosenModel = openProjectEditForm({
+      ...derivedName,
+      currentColor: { name: "wine", chosen: true },
+    });
+    chosenModel.useAutomaticColor();
+    expect(chosenModel.getState()).toMatchObject({
+      selectedColor: null,
+      isAutomaticColor: true,
+      canSubmit: true,
+      submission: { rename: null, icon: null, color: { color: null } },
+    });
+
+    chosenModel.setColor("neutral");
+    expect(chosenModel.getState()).toMatchObject({
+      selectedColor: "neutral",
+      isAutomaticColor: false,
+      canSubmit: true,
+      submission: { rename: null, icon: null, color: { color: "neutral" } },
     });
   });
 

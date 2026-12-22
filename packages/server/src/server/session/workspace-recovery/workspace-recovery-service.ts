@@ -21,6 +21,7 @@ import {
   type PersistedWorkspaceRecord,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
+import type { WorkspaceLifecycleLock } from "../../workspace-lifecycle/lock.js";
 
 /** The registry serializes this comparison with the archive-state mutation. */
 export async function unarchiveWorkspaceGuarded(
@@ -96,6 +97,7 @@ export function createWorkspaceRecoveryService(deps: {
   unarchiveWorkspace: (workspace: PersistedWorkspaceRecord) => Promise<void>;
   /** Compare this retained snapshot again inside the serialized registry mutation. */
   unarchiveWorkspaceGuarded?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
+  workspaceLock?: WorkspaceLifecycleLock;
 }): WorkspaceRecoveryService {
   async function resolveRecovery(
     workspaceId: string,
@@ -190,44 +192,47 @@ export function createWorkspaceRecoveryService(deps: {
     workspaceId: string,
     guard?: WorkspaceRecoveryGuard,
   ): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }> {
-    const resolved = await resolveRecovery(workspaceId);
-    if (resolved.kind === "unavailable") {
-      throw new Error(resolved.message);
-    }
+    const run = async (): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }> => {
+      const resolved = await resolveRecovery(workspaceId);
+      if (resolved.kind === "unavailable") {
+        throw new Error(resolved.message);
+      }
 
-    if (guard) {
-      const workspace = structuredClone(resolved.workspace);
-      if (
-        guard.action !== "unarchive" ||
-        resolved.kind !== "unarchive" ||
-        deps.serverId !== guard.serverId ||
-        workspace.workspaceId !== workspaceId ||
-        workspace.projectId !== guard.projectId ||
-        workspace.cwd !== guard.cwd ||
-        workspace.kind !== guard.kind ||
-        workspace.archivedAt !== guard.archivedAt ||
-        workspace.updatedAt !== guard.updatedAt ||
-        recoveryRecordHash(workspace) !== guard.recordHash
-      )
-        throw new Error("Workspace recovery action or retained identity changed.");
-      const project = await deps.getProject(workspace.projectId);
-      if (!project || project.projectId !== workspace.projectId || project.archivedAt)
-        throw new Error("Guarded recovery requires the retained project to remain active.");
-      if (!deps.unarchiveWorkspaceGuarded)
-        throw new Error("Guarded workspace recovery is unavailable.");
-      // This checks existence, not an OS-level directory lease. A disappearing
-      // directory never triggers recreation and successful unarchive is not admission.
-      if (!(await deps.isDirectory(workspace.cwd)))
-        throw new Error("Guarded recovery directory is no longer available.");
-      await deps.unarchiveWorkspaceGuarded(workspace);
-      return { workspaceId, action: "unarchive" };
-    }
+      if (guard) {
+        const workspace = structuredClone(resolved.workspace);
+        if (
+          guard.action !== "unarchive" ||
+          resolved.kind !== "unarchive" ||
+          deps.serverId !== guard.serverId ||
+          workspace.workspaceId !== workspaceId ||
+          workspace.projectId !== guard.projectId ||
+          workspace.cwd !== guard.cwd ||
+          workspace.kind !== guard.kind ||
+          workspace.archivedAt !== guard.archivedAt ||
+          workspace.updatedAt !== guard.updatedAt ||
+          recoveryRecordHash(workspace) !== guard.recordHash
+        )
+          throw new Error("Workspace recovery action or retained identity changed.");
+        const project = await deps.getProject(workspace.projectId);
+        if (!project || project.projectId !== workspace.projectId || project.archivedAt)
+          throw new Error("Guarded recovery requires the retained project to remain active.");
+        if (!deps.unarchiveWorkspaceGuarded)
+          throw new Error("Guarded workspace recovery is unavailable.");
+        // This checks existence, not an OS-level directory lease. A disappearing
+        // directory never triggers recreation and successful unarchive is not admission.
+        if (!(await deps.isDirectory(workspace.cwd)))
+          throw new Error("Guarded recovery directory is no longer available.");
+        await deps.unarchiveWorkspaceGuarded(workspace);
+        return { workspaceId, action: "unarchive" };
+      }
 
-    if (resolved.kind === "restore") {
-      await recreateArchivedWorktree(resolved.workspace, resolved.sourceRepoRoot);
-    }
-    await deps.unarchiveWorkspace(resolved.workspace);
-    return { workspaceId, action: resolved.kind };
+      if (resolved.kind === "restore") {
+        await recreateArchivedWorktree(resolved.workspace, resolved.sourceRepoRoot);
+      }
+      await deps.unarchiveWorkspace(resolved.workspace);
+      return { workspaceId, action: resolved.kind };
+    };
+    return deps.workspaceLock ? deps.workspaceLock.withLock(workspaceId, run) : run();
   }
 
   async function recreateArchivedWorktree(

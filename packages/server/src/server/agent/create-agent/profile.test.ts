@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { resolveProfileLaunch } from "./profile.js";
+import {
+  PROFILE_LEVEL_LADDER,
+  PROFILE_PERMISSION_LEVELS,
+  type ProfilePermissionLevel,
+} from "@getpaseo/protocol/profile-permission-level";
+import { attendedClass, PERMISSION_MODE_TABLE } from "../access-ceiling/levels.js";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { planProviderPreferencesMigration } from "../provider-preferences/migration.js";
 import { sharedWorkflowProfileId, sharedProfileId } from "@getpaseo/protocol/provider-preferences";
 import { ProviderDefaultsSchema } from "@getpaseo/protocol/provider-preferences";
 import { AgentProfileSchema } from "@getpaseo/protocol/messages";
+import type { AgentProfile } from "@getpaseo/protocol/messages";
+import type { AgentSessionConfig } from "../agent-sdk-types.js";
+import { applyProfileNodeSelection, type ProfileNodeLaunch } from "./node-request.js";
 
 it("shares workflow permissions across accounts while freezing explicit reasoning and team selection", () => {
   const profiles = [
@@ -502,4 +511,209 @@ it("emits truthful uncapped instructions and freezes the selected policy", () =>
     0,
   );
   expect(resumed.profileLaunch?.profile.uncappedWorkers).toBe(true);
+});
+
+describe("profile Node selection at launch", () => {
+  const registry = {
+    listNodes: async () => [
+      { nodeId: "node_a", fingerprint: "fp_a_registry" },
+      { nodeId: "node_b", fingerprint: "fp_b_registry" },
+    ],
+  };
+  const logger = { info: () => {} };
+  const launchConfig = (
+    nodeAccess: AgentProfile["nodeAccess"],
+    extra: Partial<AgentSessionConfig> = {},
+  ): AgentSessionConfig => ({
+    provider: "codex",
+    cwd: "/tmp",
+    ...extra,
+    profileLaunch: {
+      profile: { id: "p", name: "Remote builder", provider: "codex", nodeAccess },
+    },
+  });
+  const apply = (config: AgentSessionConfig, launch: Partial<ProfileNodeLaunch> = {}) =>
+    applyProfileNodeSelection({
+      config,
+      launch: {
+        explicit: false,
+        caller: null,
+        ownerApp: false,
+        mayStartWithoutTools: false,
+        ...launch,
+      },
+      registry,
+      logger,
+    });
+
+  it("a profile without nodeAccess keeps today's launch", async () => {
+    const config = launchConfig(undefined, { attachedNodeIds: ["node_a"] });
+    expect(await apply(config)).toBe(config);
+  });
+
+  it("the owner's app gets the profile's Nodes, pinned at create (N18)", async () => {
+    const out = await apply(
+      launchConfig({ mode: "selected", nodeIds: ["node_a"], primaryNodeId: "node_a" }),
+      { ownerApp: true },
+    );
+    expect(out).toMatchObject({
+      attachedNodeIds: ["node_a"],
+      attachedNodeFingerprints: { node_a: "fp_a_registry" },
+      primaryNodeId: "node_a",
+    });
+  });
+
+  it("an unknown Node in the profile refuses the create and names the profile (N18)", async () => {
+    await expect(
+      apply(launchConfig({ mode: "selected", nodeIds: ["node_gone"] }), { ownerApp: true }),
+    ).rejects.toThrow(/Remote builder.*Unknown execution node\(s\): node_gone/);
+  });
+
+  it("a top-level start from anything but the owner's app gets no Nodes (N26)", async () => {
+    const out = await apply(launchConfig({ mode: "selected", nodeIds: ["node_a"] }));
+    expect(out.attachedNodeIds).toBeUndefined();
+    expect(out.attachedNodeFingerprints).toBeUndefined();
+  });
+
+  it("a helper gets the profile's list cut to its caller's Nodes, with the caller's pins (N19, N28)", async () => {
+    const out = await apply(
+      launchConfig(
+        { mode: "selected", nodeIds: ["node_a", "node_b"], primaryNodeId: "node_b" },
+        { attachedNodeIds: ["node_a"] },
+      ),
+      {
+        caller: {
+          id: "lead",
+          config: {
+            attachedNodeIds: ["node_a"],
+            attachedNodeFingerprints: { node_a: "fp_a_lead" },
+          },
+        },
+      },
+    );
+    expect(out.attachedNodeIds).toEqual(["node_a"]);
+    expect(out.attachedNodeFingerprints).toEqual({ node_a: "fp_a_lead" });
+    expect(out.primaryNodeId).toBeUndefined();
+  });
+
+  it("the owner's app on a Home-only profile starts with zero Nodes and no other primary (row 43)", async () => {
+    const out = await apply(
+      launchConfig({ mode: "selected", nodeIds: [] }, { primaryNodeId: "node_a" }),
+      { ownerApp: true },
+    );
+    expect(out.attachedNodeIds).toEqual([]);
+    expect(out.primaryNodeId).toBeUndefined();
+    expect(out.hostExcluded).toBeUndefined();
+  });
+
+  it("an empty overlap, or a caller with no Node field, starts the helper with zero Nodes (N19, N7)", async () => {
+    for (const callerConfig of [{ attachedNodeIds: ["node_b"] }, {}]) {
+      const out = await apply(launchConfig({ mode: "selected", nodeIds: ["node_a"] }), {
+        caller: { id: "lead", config: callerConfig },
+      });
+      expect(out.attachedNodeIds).toEqual([]);
+    }
+  });
+
+  it("an explicit list in the request wins, even an empty one (N20)", async () => {
+    const config = launchConfig({ mode: "selected", nodeIds: ["node_a"] }, { attachedNodeIds: [] });
+    expect(await apply(config, { explicit: true, ownerApp: true })).toBe(config);
+  });
+
+  it("a chat-only profile launches without tools and without Nodes for the owner or an agent", async () => {
+    const out = await apply(
+      launchConfig({ mode: "none" }, { attachedNodeIds: ["node_a"], primaryNodeId: "node_a" }),
+      {
+        explicit: true,
+        caller: { id: "lead", config: { attachedNodeIds: ["node_a"] } },
+        mayStartWithoutTools: true,
+      },
+    );
+    expect(out.toolAccess).toBe("none");
+    expect(out.attachedNodeIds).toBeUndefined();
+    expect(out.primaryNodeId).toBeUndefined();
+  });
+
+  it("a chat-only profile that names a worker gets only its own instructions (row 41b)", () => {
+    const lead: AgentProfile = {
+      id: "lead",
+      name: "Lead",
+      provider: "codex",
+      model: "astra",
+      instructions: "Answer briefly.",
+      workerProfileId: "worker",
+      nodeAccess: { mode: "none" },
+    };
+    const worker: AgentProfile = {
+      id: "worker",
+      name: "Worker",
+      provider: "codex",
+      model: "astra",
+    };
+    expect(
+      resolveProfileLaunch({ provider: "codex", cwd: "/work", profileId: "lead" }, [lead, worker])
+        .systemPrompt,
+    ).toBe("Answer briefly.");
+  });
+
+  it("a chat-only profile is refused for a caller that is neither the owner nor an agent", async () => {
+    await expect(apply(launchConfig({ mode: "none" }))).rejects.toThrow(
+      "Only the owner can create a thread without tools.",
+    );
+  });
+
+  it("Home off is passed on as a preference, not a fence (N25)", async () => {
+    const out = await apply(
+      launchConfig({ mode: "selected", includeMainHost: false, nodeIds: ["node_a"] }),
+      { ownerApp: true },
+    );
+    expect(out.hostExcluded).toBe(true);
+    expect(out.attachedNodeIds).toEqual(["node_a"]);
+  });
+});
+
+describe("one permission level for a whole profile", () => {
+  it("checks the profile ladder's tiers and attended classes against the access table", () => {
+    const classes: Partial<Record<ProfilePermissionLevel, ReturnType<typeof attendedClass>>> = {
+      "ask-first": "owner-gated-writes",
+      "accept-edits": "unprompted-writes",
+      auto: "machine-reviewed",
+    };
+    const tiers = {
+      "read-only": "read-only",
+      "ask-first": "attended",
+      "accept-edits": "attended",
+      auto: "attended",
+      "full-access": "unattended",
+    } as const;
+    for (const [provider, ladder] of Object.entries(PROFILE_LEVEL_LADDER)) {
+      if (!ladder) continue;
+      const rows = PERMISSION_MODE_TABLE.filter((row) => row.provider === provider);
+      if (rows.length === 0) continue;
+      for (const level of PROFILE_PERMISSION_LEVELS) {
+        const cell = ladder[level];
+        if (cell?.checkedBy !== "vorteo") continue;
+        const row = rows.find(({ mode }) => mode === cell.mode);
+        const description = `${provider}/${cell.mode} at ${level}`;
+        expect(row?.tier, description).toBe(tiers[level]);
+        const expectedClass = classes[level];
+        if (expectedClass) {
+          expect(attendedClass({ provider, modeId: cell.mode }), description).toBe(expectedClass);
+        }
+      }
+    }
+  });
+
+  it("a launch takes the level's mode, keeps a provider-set line, and refuses what cannot run", () => {
+    const launch = (provider: string, modeId: string, permissionLevel = "read-only") =>
+      resolveProfileLaunch({ provider, cwd: "/work", profileId: "role" }, [
+        { id: "role", name: "Reviewer", provider, model: "m", modeId, permissionLevel },
+      ]).modeId;
+    expect(launch("claude", "bypassPermissions")).toBe("plan");
+    expect(launch("claude", "plan", "full-access")).toBe("plan");
+    expect(launch("claude", "bypassPermissions", "auto")).toBe("auto");
+    expect(launch("opencode", "build", "ask-first")).toBe("build");
+    expect(() => launch("omp", "full")).toThrow("No permission mode of omp fits");
+    expect(() => launch("claude", "plan", "careful")).toThrow("This profile needs a newer Vorteo");
+  });
 });

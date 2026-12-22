@@ -196,7 +196,7 @@ test("names the signed-in default connection before adding a second account", as
   state.usage = [claudeUsage];
   const sheet = await openSheet();
   const notice = sheet.querySelector<HTMLElement>('[data-testid="claude-existing-connection"]')!;
-  expect(notice.textContent).toContain("Claude is already connected: Host CLI sign-in (Max 20x).");
+  expect(notice.textContent).toContain("Claude is already connected: Claude on Host (Max 20x).");
   expect(notice.textContent).toContain("second, separate Claude account");
   expect(sheet.querySelector("h2")!.textContent).toBe("Add another Claude account");
   expect(
@@ -219,7 +219,7 @@ test("a detected CLI and an added account both count as existing", async () => {
   const sheet = await openSheet();
   expect(
     sheet.querySelector<HTMLElement>('[data-testid="claude-existing-connection"]')!.textContent,
-  ).toContain("Claude is already connected: Host CLI, sign-in not confirmed, Claude 1.");
+  ).toContain("Claude is already connected: Claude on Host (sign-in not confirmed), Claude 1.");
 });
 
 test("with nothing connected the sheet adds the first account without a notice", async () => {

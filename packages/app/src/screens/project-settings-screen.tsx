@@ -281,7 +281,8 @@ function ProjectSettingsBody({
 
   const data = readQuery.data;
   const supportsCustomIcon = useHostFeature(selectedHost.serverId, "projectCustomIcon");
-  // The daemon owns the System project's name; its icon stays the operator's choice.
+  const supportsProjectColors = useHostFeature(selectedHost.serverId, "projectColors");
+  // The daemon owns the System project's name; its icon and colour stay the operator's choice.
   const systemProject = useIsSystemProject(selectedHost.serverId, selectedHost.projectId);
   const customIconRevision = selectedHost.customIconRevision ?? null;
   const projectIconTargets = useMemo(() => {
@@ -299,10 +300,12 @@ function ProjectSettingsBody({
       projectCustomName: selectedHost.projectCustomName,
       hasCustomIcon: customIconRevision !== null,
       currentIconDataUri: projectIconDataUri,
+      currentColor: selectedHost.projectColor ?? null,
     }),
     [
       customIconRevision,
       projectIconDataUri,
+      selectedHost.projectColor,
       selectedHost.projectCustomName,
       selectedHost.projectName,
     ],
@@ -334,7 +337,7 @@ function ProjectSettingsBody({
             <Text style={styles.projectTitle} numberOfLines={1}>
               {selectedHost.projectName}
             </Text>
-            {systemProject && !supportsCustomIcon ? null : (
+            {systemProject && !supportsCustomIcon && !supportsProjectColors ? null : (
               <Pressable
                 testID="project-edit-button"
                 accessibilityRole="button"
@@ -368,6 +371,7 @@ function ProjectSettingsBody({
           projectViewKey={project.viewKey}
           client={client}
           supportsCustomIcon={supportsCustomIcon}
+          supportsProjectColors={supportsProjectColors}
           nameLockedReason={systemProject ? t("settings.project.edit.nameLockedSystem") : null}
           snapshot={editSnapshot}
         />

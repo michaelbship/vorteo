@@ -34,8 +34,11 @@ The UI worklet owns transient motion:
 
 React publishes the active panel only when the canonical target and the UI-thread position agree at
 the final anchor. Retained content never observes gesture previews, progress, or an unsettled target.
-The gesture hosts stay mounted. The Gesture Handler web patch keeps initially disabled hosts
-from capturing paragraph pointers; that capture confines browser selection to its starting paragraph.
+The gesture hosts stay mounted. Disable both opening pan handlers on the web. Their
+pointer listeners capture a paragraph on both press and movement, even when manual
+activation eventually fails. Use the touch reservation on the outer 32 pixels for
+a deliberate horizontal swipe. A long press or an existing selection keeps the
+touch. Native handles block panel opening while a selection is active.
 Native worklets own overlay opacity and pointer events while
 React owns settled panel activity and accessibility. Keep hidden native overlays laid out: collapsing
 their scroll ranges makes Android spring retained offsets back to zero during touch cancellation or

@@ -1,6 +1,6 @@
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CircleAlert, CircleX } from "lucide-react-native";
+import { CircleAlert, CircleX, Clock } from "lucide-react-native";
 import { StatusRing } from "@/components/status-ring";
 import { ReviewWaitHourglass } from "@/task-checklist/review-wait-hourglass";
 import { ROW_SURFACE_VAR } from "@/styles/hover";
@@ -51,6 +51,7 @@ export interface StatusMarkProps {
 
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedCircleX = withUnistyles(CircleX);
+const ThemedClock = withUnistyles(Clock);
 
 // One mapping per surface and tone, made once, so a glyph's props keep their identity.
 const glyphMappings = new Map<string, (theme: Theme) => { color: string; fill: string }>();
@@ -63,6 +64,18 @@ function glyphMapping(surface: StatusMarkSurface, tone: StatusMarkTone, calm: bo
       fill: calm ? theme.colors.foregroundExtraMuted : statusMarkColor(theme, tone),
     });
     glyphMappings.set(key, mapping);
+  }
+  return mapping;
+}
+
+// The held clock is an outline in its tone's colour. It keeps that colour on a calm row: the
+// row stays calm because nothing is asked of the owner, and the amber says the wait has an end.
+const clockMappings = new Map<string, (theme: Theme) => { color: string }>();
+function clockMapping(tone: StatusMarkTone) {
+  let mapping = clockMappings.get(tone);
+  if (!mapping) {
+    mapping = (theme: Theme) => ({ color: statusMarkColor(theme, tone) });
+    clockMappings.set(tone, mapping);
   }
   return mapping;
 }
@@ -114,6 +127,18 @@ export function StatusMark({
           <ReviewWaitHourglass muted={calm} />
         </View>
       );
+    case "clock":
+      return (
+        <View testID={id} style={styles.glyph}>
+          <ThemedClock
+            size={STATUS_INDICATOR_ALERT_SIZE}
+            strokeWidth={2.5}
+            uniProps={clockMapping(mark.tone)}
+          />
+        </View>
+      );
+    case "list":
+      return <UnfinishedListMark testID={id} />;
     case "dot":
       return (
         <View
@@ -121,11 +146,30 @@ export function StatusMark({
           style={[
             halo ? styles.haloDot : styles.dot,
             halo && styles.halo(surface),
-            styles.dotTone(calm && mark.tone !== "faint" ? "calm" : mark.tone),
+            styles.dotTone(dotToneFor(mark.tone, calm)),
           ]}
         />
       );
   }
+}
+
+/** A calm row greys every dot except Idle, which is already the faintest. */
+function dotToneFor(tone: StatusMarkTone, calm: boolean): StatusMarkTone | "calm" {
+  return calm && tone !== "faint" ? "calm" : tone;
+}
+
+/** Unfinished: three short grey lines, a list with work left on it. */
+function UnfinishedListMark({ testID }: { testID: string }) {
+  return (
+    <View testID={testID} style={[styles.glyph, styles.list]}>
+      {[0, 1, 2].map((index) => (
+        <View key={index} style={styles.line}>
+          <View style={styles.bullet} />
+          <View style={[styles.stroke, index === 2 && styles.short]} />
+        </View>
+      ))}
+    </View>
+  );
 }
 
 /** A border that knocks out of the nearest row's published surface on web, else `fallback`. */
@@ -140,6 +184,16 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  list: { gap: 2, borderRadius: 2 },
+  line: { width: 10, flexDirection: "row", alignItems: "center", gap: 1.5 },
+  bullet: {
+    width: 1.5,
+    height: 1.5,
+    borderRadius: 1,
+    backgroundColor: theme.colors.foregroundMuted,
+  },
+  stroke: { width: 7, height: 1.5, borderRadius: 1, backgroundColor: theme.colors.foregroundMuted },
+  short: { width: 4 },
   dot: {
     width: STATUS_INDICATOR_FILLED_DOT_SIZE,
     height: STATUS_INDICATOR_FILLED_DOT_SIZE,

@@ -1,3 +1,4 @@
+import { ARTIFACT_LINK_PREFIX, parseArtifactLink } from "@getpaseo/protocol/artifact-link";
 import type { ForgeShorthand } from "@/git/forge-shorthand";
 import { isHttpUrl } from "@/utils/http-url";
 
@@ -9,13 +10,28 @@ export interface SplitLinkedTextOptions {
   shorthand?: ForgeShorthand | null;
 }
 
-// Matches either an explicit Markdown link `[label](https?://...)` or a bare `http(s)://...` URL.
-// Balanced parenthesized segments inside URLs stay included; trailing sentence punctuation is
-// trimmed below so URLs at the end of clauses keep punctuation outside the clickable link.
+// Matches either an explicit Markdown link `[label](href)` or a bare `http(s)://...` /
+// `vorteo-artifact:...` link. Balanced parenthesized segments inside URLs stay included; trailing
+// sentence punctuation is trimmed below so links at the end of clauses keep punctuation outside
+// the clickable span.
 const URL_CHAR = String.raw`[^\s<>()"'\x60]`;
 const URL_PAREN_GROUP = String.raw`\(${URL_CHAR}*\)`;
 const URL_BODY = String.raw`https?://(?:${URL_CHAR}|${URL_PAREN_GROUP})+`;
-const LINK_TOKEN = new RegExp(String.raw`\[([^\]\r\n]+)\]\((${URL_BODY})\)|(${URL_BODY})`, "g");
+// The version id alphabet only, so punctuation of any script after a bare link stays text.
+const ARTIFACT_BODY = String.raw`[Vv][Oo][Rr][Tt][Ee][Oo]-[Aa][Rr][Tt][Ii][Ff][Aa][Cc][Tt]:[A-Za-z0-9_-]+`;
+const LINK_TARGET = String.raw`(?:${URL_BODY}|${ARTIFACT_BODY})`;
+const LINK_TOKEN = new RegExp(
+  String.raw`\[((?:\\.|[^\]\\\r\n])+)\]\((${LINK_TARGET})\)|(${LINK_TARGET})`,
+  "g",
+);
+
+function isAllowedLinkHref(href: string): boolean {
+  return isHttpUrl(href) || parseArtifactLink(href) !== null;
+}
+
+function unescapeMarkdownLinkLabel(label: string): string {
+  return label.replace(/\\([\\[\]`<>&*_])/g, "$1");
+}
 
 const TRAILING_PUNCTUATION = new Set([".", ",", ";", ":", "!", "?", '"', "'", "`", ">"]);
 
@@ -90,9 +106,9 @@ function pushPlainOrShorthand(
 }
 
 /**
- * Splits user-facing prose into plain text and safe `http:`/`https:` link segments.
- * When `shorthand` is provided, also links recognized forge references (such as `#42` or `PR #42`)
- * in non-URL spans. Preserves exact text when no links are present.
+ * Splits user-facing prose into plain text and safe `http:`/`https:` or `vorteo-artifact:` link
+ * segments. When `shorthand` is provided, also links recognized forge references (such as `#42` or
+ * `PR #42`) in non-URL spans. Preserves exact text when no links are present.
  */
 export function splitLinkedText(
   text: string,
@@ -101,11 +117,12 @@ export function splitLinkedText(
   if (!text) return [];
   const shorthand = options?.shorthand ?? null;
   const hasHttp = text.includes("http://") || text.includes("https://");
-  if (!hasHttp && !shorthand) {
+  const hasArtifact = text.toLowerCase().includes(ARTIFACT_LINK_PREFIX);
+  if (!hasHttp && !hasArtifact && !shorthand) {
     return [{ kind: "text", start: 0, text }];
   }
 
-  if (!hasHttp) {
+  if (!hasHttp && !hasArtifact) {
     const segments: LinkedTextSegment[] = [];
     pushPlainOrShorthand(segments, 0, text, shorthand);
     return segments;
@@ -126,14 +143,19 @@ export function splitLinkedText(
     const bareCandidate = match[3];
 
     if (mdLabel !== undefined && mdHref !== undefined) {
-      if (isHttpUrl(mdHref)) {
-        segments.push({ kind: "link", start, label: mdLabel, href: mdHref });
+      if (isAllowedLinkHref(mdHref)) {
+        segments.push({
+          kind: "link",
+          start,
+          label: unescapeMarkdownLinkLabel(mdLabel),
+          href: mdHref,
+        });
       } else {
         pushPlainOrShorthand(segments, start, raw, shorthand);
       }
     } else if (bareCandidate !== undefined) {
       const { url, trailing } = trimTrailingUrlPunctuation(bareCandidate);
-      if (isHttpUrl(url)) {
+      if (isAllowedLinkHref(url)) {
         segments.push({ kind: "link", start, label: url, href: url });
         pushPlainOrShorthand(segments, start + url.length, trailing, shorthand);
       } else {

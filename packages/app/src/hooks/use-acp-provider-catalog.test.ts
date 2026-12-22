@@ -41,6 +41,11 @@ describe("ACP provider catalog", () => {
     }
   });
 
+  it("keeps the Grok icon without offering a second provider", () => {
+    expect(ACP_PROVIDER_CATALOG.find((entry) => entry.id === "grok")?.iconSvg).toContain("<svg");
+    expect(getAcpProviderCatalog().some((entry) => entry.id === "grok")).toBe(false);
+  });
+
   it("does not offer Pi's unsupported ACP adapter", () => {
     expect(ACP_PROVIDER_CATALOG.some((entry) => entry.id === "pi-acp")).toBe(false);
   });

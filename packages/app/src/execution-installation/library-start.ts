@@ -7,6 +7,7 @@ import { requestProfileLibrary } from "./profile-library-request";
 export interface LibraryStart {
   defaultProfileId: string | null;
   order: readonly string[];
+  aliases?: Readonly<Record<string, string>>;
 }
 
 export interface LibraryStartState {
@@ -44,6 +45,7 @@ export function useLibraryStartState(): LibraryStartState {
         ? {
             defaultProfileId: library.defaultProfileId,
             order: library.profiles.map((profile) => profile.id),
+            aliases: library.aliases,
           }
         : undefined,
     [library],

@@ -47,6 +47,18 @@ Clients and installation settings check the capability before requesting the bin
 Provider catalog entries can carry optional account metadata. An absent entry leaves
 the existing connection controls in place.
 
+### Saved project badge colours
+
+The optional `server_info.features.projectColors` flag means the daemon persists project badge
+colours (auto-assigned from the 20-colour ring and overridable via `project.color.set.request`
+/ `project.color.set.response`). `WorkspaceDescriptorPayload`, `WorkspaceProjectDescriptorPayload`,
+and `ProjectSyncEntry` carry optional `projectColor` / `color` (`{ name: string | null, chosen: boolean }`)
+using plain strings so older and newer releases tolerate future palette tokens. Host/Dev
+synchronization emits `set_color` and `create.color` only when peer entries report `color`,
+avoiding unknown sync fields on older daemons. Clients hide the Edit project colour picker when
+`projectColors` is absent and fall back to deterministic local assignment.
+`COMPAT(projectColors)`, added 2026-12-19; drop optional gates after 2027-06-19.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
@@ -129,6 +141,14 @@ source's permission mode, thinking option and features, and refuse targets that 
 them, including any target in another provider family. App switches send no explanation and
 keep their earlier behaviour, including switches between provider families.
 
+### Skill refresh in hosted sessions
+
+`COMPAT(hostedSkillRefresh)`, added 2026-12-19: a session host that advertises `capabilities.skillRefresh` accepts `refreshSkills`, which hands a thread's changed skills to its provider at the next turn. The daemon never sends the call to a host without the capability; a thread there keeps the skills it launched with. Retain the gate through 2027-06-19, once the session host floor supports it.
+
+### Applying saved profile updates to existing threads
+
+The optional `server_info.features.agentProfileApplyUpdates` capability gates `agent.profile.apply_updates.request` and `.response`. Clients require `true` before sending a `dryRun` check or a live apply. An update applies the saved profile's custom instructions, skill policy, helper caps and team, quota reserve policy, and the effort and permissions of the thread's matching model line (switchable with the optional `applyHelperCaps`, `applyQuotaReserve` and `applyEffortAndPermissions` booleans, reported with the optional `helperCapsChanged`, `quotaReserveChanged` and `effortAndPermissionsChanged` item booleans), without changing the thread's model or history. Node access changes never touch a running thread and are reported with `nodeAccessRequiresRecreate: true`. A change the provider cannot confirm, or that a busy session only takes after it restarts, is saved and reported with the optional `appliesAfterRestart`. A thread that moved to another profile while a batch waited is reported as skipped. Older hosts never receive the request; older clients ignore the flag and the optional fields. `COMPAT(agentProfileApplyUpdates)`, added 2026-12-16; retain the gate through 2027-06-16.
+
 ### Native session refusals and continuing in a copy
 
 `send_agent_message_response` may carry an optional `refusal` when the thread's native session
@@ -150,6 +170,14 @@ the `[native-session-busy-v1]` prefix on the existing hello release label. New h
 optional `nativeSessionBusy` error field only to those workers. Older hosts ignore the prefix
 and keep their text error. Older workers receive the same text-only frame from new hosts.
 The prefix preserves the existing Factory capability suffixes. `COMPAT(sessionHostNativeSessionBusy)`.
+
+## Rewind progress and recovery
+
+`COMPAT(rewindProgress)` was added on 2026-12-19. Remove the fallback after 2027-06-19 once all supported daemons advertise `server_info.features.rewindProgress`.
+
+With this flag the app waits for the Rewind response without the usual deadline. Optional snapshot fields `rewind` and `rewindNotice` describe the operation and any stop notice. The optional `stopping` flag marks a pending Stop. The app sends `rewindId` or `dismissRewindId` on `cancel_agent_request` only to supporting daemons. Older daemons would discard the identifier and cancel the current turn. The optional `stopped` response tells the initiating app to leave the draft alone.
+
+Older apps keep the existing request and cancellation behavior. Against older daemons the app keeps the pending menu and the original timeout. Notices survive a page reload and idle session closure. Restarting the daemon clears them.
 
 ## Client capability ownership
 
@@ -293,6 +321,12 @@ Confirmed execution termination can release an estimated-policy execution slot
 without a provider billing receipt; retained estimates still govern subsequent
 admission. Strict consumption policies retain their settlement requirements.
 
+## Schedule profiles
+
+`COMPAT(scheduleProfileId)`, added 2026-12-20, remove the gate after 2027-06-20 when all supported Hosts advertise it: a `new-agent` schedule target may carry an optional `profileId`. Each run then starts the way an agent's helper on that profile does: the live profile's models and the owner's account order choose the account even if the profile's provider family has changed, and the selected account is checked for room before the prompt is sent. The stored provider only determines whether the schedule's provider-specific options can carry over. A profile that no longer exists refuses the run, recorded in the schedule's run history; the run never falls back to the stored account. A schedule with a quota reservation keeps its reserved account. Records without the field run as before.
+
+A client must require `server_info.features.scheduleProfileId === true` before sending `schedule/create` with `target.config.profileId`. An older daemon would strip the unknown field and run the stored account, so the client refuses the write before transmission and never retries without it. The check reads the connected Host's `server_info`, which the client clears while it reconnects, and schedule writes use the nonqueued request path: a create cannot be queued or replayed onto a Host whose capabilities are not yet known. The daemon's own `create_schedule` agent tool needs no gate. Editing a schedule's profile is not offered; `schedule/update` carries no `profileId`.
+
 ## Governed run custody
 
 Before preparation, the scheduler saves an optional `governorPreparation` attempt identifier and occurrence timestamp. This record survives a crash before a run exists. A retained attempt requires trusted reconciliation before another preparation, and blocks deletion or custody-changing edits, including replacement by name. A missing driver cannot clear it. The driver must journal its exact reservation and execution custody before acquiring resources; scheduler metadata is not that authority journal.
@@ -319,7 +353,7 @@ Owner settings requests opt into this marker with `X-Vorteo-Provider-Removal: 1`
 
 ## Account chosen by the owner
 
-`COMPAT(accountChosenByOwner)`: the optional `accountChosenByOwner: true` on a new thread's create config says the owner pressed that account in the new-thread Account step. A profile launch then tries the profile's models, in order, on that account only, and holds with a readable reason when none can run; without it, the owner's account order decides. The flag describes one launch: the daemon removes it from the config before creating the agent, so it is never stored and never replayed by a restart, reload, switch or schedule. An older daemon strips the unknown key and launches as before; an older app never sends it, so its launches follow the order. No capability gate is needed because the older behaviour is the safe default. Only owner app create requests without a calling agent are routed; CLI and agent requests keep the account they name.
+`COMPAT(accountChosenByOwner)`: the optional `accountChosenByOwner: true` on a new thread's create config says the owner pressed that account in the new-thread Account step. A profile launch then tries the profile's models, in order, on that account only, and holds with a readable reason when none can run; without it, the owner's account order decides. The flag describes one launch: the daemon removes it from the config before creating the agent, so it is never stored and never replayed by a restart, reload, switch or schedule. An older daemon strips the unknown key and launches as before; an older app never sends it, so its launches follow the order. No capability gate is needed because the older behaviour is the safe default. Only the owner app's own create requests, without a calling agent, count the flag. Every other create request that carries a saved profile (a command-line client, an agent through a session) ignores it and follows the profile's order, so the account it names is not kept; one without a profile keeps its account. Today's `vorteo run` cannot name a profile, so its creates keep the account they name.
 
 ## Installation profile list
 
@@ -331,6 +365,28 @@ Owner settings requests opt into this marker with `X-Vorteo-Provider-Removal: 1`
 - **`shared-profiles/library.json`.** The list lives in its own file, so an older coordinator never reads, rewrites or drops it. Edits an older build makes to the groups meanwhile, including a group's default, are adopted into the list at the next start. The first creation of the list writes a record of what it could not carry over to `shared-profiles/migration-issues/` and logs it once. A `library.json` this build cannot read (a later version or a damaged file) is left exactly as it is: the coordinator starts without the list, serves no list to owner or daemons, refuses a list save with 400 `code: "profile_list_unavailable"`, and keeps per-provider saves working. Restoring the file and restarting brings the list back with those edits adopted. A list save writes a pending record, `shared-profiles/library.pending.json`, holding the save and the last confirmed groups and list; then the groups; then `library.json`. It answers success only once `library.json` holds it. After any failed write it tries to put both files back and reads both back: both holding the previous state answers 503 `{ error, code: "profile_list_not_saved" }` (nothing changed); anything other than the save or the previous state answers 503 with `code: "profile_save_unfinished"`, keeps the record, and later saves answer `profile_list_not_saved` until the record is settled. A start, a later save or a synchronization pass settles it from the groups on disk: the save's groups take the save's list, the previous groups the previous list, other groups `library.json` as it stands. Every reader takes the list as the reconcile of `library.json` with `state.json`, so an older coordinator's edits after a rollback arrive like an older app's. Older coordinators never read the pending file.
 
 The daemon also reports `server_info.features.profileLibrary: true`. Nothing reads it yet; the coordinator and the app rely on the opt-ins above instead.
+
+### Owner-confirmed profile deletion
+
+`COMPAT(profileUnlink)`, added 2026-12-19. The optional snapshot flag `preserveWorkerSettings` lets list editors send `preserveWorkerSettings: true` on the library PUT. The coordinator preserves stored helper fields by ID, including empty overrides and inheritance. Omit the option on older coordinators, which parse that body strictly. Group PATCH and existing list saves retain their original meaning.
+
+Only when the owner snapshot advertises `profileUnlink: true` can the editor POST to the following owner routes under `/api/installation/owner/profiles/`. The coordinator requires durable recovery storage and compatible environments. Unknown support disables the enhancement. Keep reading all existing fields and enforcing them at launch.
+
+- `delete-preview` accepts `profileId` and `expectedRevision`. It returns the target, affected profiles with remaining choices, changed provider defaults, the next default, the revision and an opaque confirmation. `defaultChanged` includes every installation, provider and helper default change. `nextDefault` names the installation default only. `providerDefaults` remains the list of changed helper defaults.
+- The optional `defaultChanges` array reports `previous` and `replacement` for each change. Installation and provider entries carry a named profile or null for none. Helper defaults carry ordered lists, empty when none remain. `affected` identifies incoming links and optional `outgoingHelpers` lists the target’s choices.
+- Confirm every deletion in a dialog that names the profile. Show the current impact before asking the owner to confirm. `requiresConfirmation: false` means only that no additional defaults or links change. A missing flag also requires confirmation. Discard the confirmation when the revision changes.
+- `delete` accepts those same inputs plus the confirmation. The coordinator recomputes the change and rejects a mismatch. It keeps true launch aliases protected. Removing the last member sets an explicit empty team, so the thread cannot acquire a wider choice of helpers.
+- The app shows no Undo control. The private owner recovery route `undo-delete` accepts the current `expectedRevision` and `operationId` from the optional `profileUndo` on the snapshot. Both writes return the updated snapshot including the list. A later edit closes the recovery window. A conflict requires a new read and confirmation.
+
+The private record in `shared-profiles/deletions` precedes the pending list write. Only the corresponding committed state can activate the record. The coordinator keeps up to 50 receipts, pruning the oldest inactive receipts first and preserving the current recovery. Recovery checks the source bindings as well as the ordered list and groups. Restore affected profiles before rolling back to a daemon that cannot enforce empty teams.
+
+## Profile Node access
+
+`COMPAT(agentProfileNodeAccess)`, added 2026-12-19: a profile may carry an optional `nodeAccess`, either `{ mode: "none" }` (chat-only: the thread launches without tools and without Nodes) or `{ mode: "selected", includeMainHost?, nodeIds?, primaryNodeId? }`. Daemons that apply it advertise `features.agentProfileNodeAccess`. The selection is only a starting point for a new thread: an explicit Node list in the create request wins, a thread started by another thread gets the profile's list cut to that thread's Nodes, a top-level start from anything but a direct owner app session gets none, and a profile switch never changes a thread's Nodes (a switch onto a chat-only profile only removes them). Both union arms pass unknown keys through. An older daemon strips the field and launches as before; an older app neither shows nor edits it. Apps must not offer, edit or launch a profile that carries `nodeAccess` on a Host that does not advertise the feature. Remove the gate after 2027-06-19, once the supported daemon floor applies it.
+
+## Profile permission level
+
+`COMPAT(profilePermissionLevel)`, added 2026-12-19: a saved profile can set one permission level for every model line, with effort still set per line. The recognized ids are `read-only`, `ask-first`, `accept-edits`, `auto` and `full-access`. The field stays an optional string, so a Host that meets an unknown word refuses that profile with “This profile needs a newer Vorteo.” A writer saves each resolved `modeId`, including a stricter fallback when the provider does not offer the chosen level. A Host or app that ignores the level can use those saved modes, so no capability flag is needed. Profiles without a level keep their existing mode choices. Remove the compatibility note after 2027-06-19.
 
 ## Automatic goal holds
 
@@ -392,6 +448,12 @@ Daemons advertise `features.agentJournal`. The interface gates the journal card 
 
 Daemons advertise `features.agentDefaultModel`. An agent snapshot may carry an optional `defaultModelId`: the model an imported thread was given because its conversation recorded no model the provider's catalog advertises. The field describes the fallback selected at import time. The daemon clears it after an explicit model or reasoning selection, a switch to a different provider or recovery of recorded settings when re-importing an archived thread. Clients can identify an untouched fallback when `model` equals `defaultModelId`. Only providers that read session files set it; others restore their own model or none. At import the daemon reads only the last model and reasoning level from the conversation's session file, after the provider's private-session check, and applies them only when the catalog advertises them; a missing, unreadable or unfamiliar file counts as unknown. Older clients ignore the field. Clients that consume it accept snapshots that omit it. A daemon that predates the field can drop it when saving a thread after rollback. `COMPAT(agentDefaultModel)`: added 2026-12-08; remove the gate after 2027-06-08, once the supported daemon floor includes it.
 
+Daemons advertise `features.agentImportHold`. An agent snapshot may carry an optional `importHold` with the time a thread was brought in from a folder, and `liftedAt` once the owner lifts its hold; the thread is held while `liftedAt` is absent. Clients may send `agent.import.lift_hold.request` (mapped to `daemon.manage`) only to daemons that advertise it. The daemon answers the lift only for the owner's own app, checked before anything else, and only with `acknowledged: true`; the reply goes to the asking connection with a fixed code. Older clients ignore the field and never send the request. `COMPAT(agentImportHold)`: added 2026-12-19; remove the gate after 2027-06-19, once the supported daemon floor includes it.
+
+Daemons advertise `features.heldRefusalNotice`. While a thread is held, the `importHold` snapshot field may carry an optional `refused` list: one entry per sender whose messages were refused, with its `kind` (`thread`, `schedule` or `worker`; clients read an unknown kind as `thread`), its name as of the latest refusal in `from`, and a `count`. The daemon counts per sender id, which it keeps to itself, and lists at most 20 senders; refusals from any further sender come as one last entry of kind `others` with an empty `from`. The refused text is never stored or sent. The list is cleared when the hold is lifted. Older clients ignore it. `COMPAT(heldRefusalNotice)`: added 2026-12-19; remove the gate after 2027-06-19, once the supported daemon floor includes it.
+
+Daemons advertise `features.hostConversationSources`. Clients send `agent.import.host_source.find_conversations.request` and `agent.import.host_source.import_conversations.request` (both `daemon.manage`) only to daemons that advertise it. The daemon answers only the owner's own app, checked before any file is touched; replies, including one `.update` per conversation of a real run, go only to the asking connection, and refusals are fixed codes. The import request names the listing it plans from and the conversation ids, never a path to read again; its optional `settings` is `account_default` (the default) or `own`. The `importHold` snapshot field may carry an optional `source`, the named folder's own name. Older clients never send the requests and ignore the field. `COMPAT(hostConversationSources)`: added 2026-12-19; remove the gate after 2027-06-19, once the supported daemon floor includes it.
+
 Daemons advertise `features.agentTimelinePromptIndexAfterSeq` when `agent.timeline.list_prompts.request` accepts optional `afterSeq` and returns only prompts after that timeline position. The interface sends the field only to capable daemons; older daemons would strip it and return the complete index, which older interfaces continue to request. Prompt rows keep their sequence once appended, so a suffix extends the held index for the same epoch.
 
 Journal entries and append input accept optional `machineContext` text for agent reference details. The card renders only `text`; machine context remains available in journal reads and snapshots and is not a secret store. Older entries omit it, and older clients ignore it. Agents must inspect the append tool schema before sending this field to an older daemon; no client write path assumes support. Retries must retain both text and machine context exactly. The short-summary limits are writing instructions, not a narrowing of the existing wire text schema; historical entries remain readable.
@@ -407,6 +469,16 @@ Daemons advertise `features.agentQuestions`. The interface gates the Open questi
 The daemon accepts answers only from sessions whose hello declared `mobile` or `browser`, and records `answeredBy` as `<client type>:<client id>`. The client type is self-declared, so this keeps bridges, CLIs and hubs from answering by mistake but is not authentication: every password or local-credential session is the same owner principal. A saved answer is marked `answerDeliveredAt` only after its message is durably queued under a stable operation ID; loading a thread queues any answer still missing that marker, so delivery survives crashes without duplicates. Journaling the answer is best effort after delivery. Snapshots omit withdrawn questions, and the daemon keeps the newest 20 closed questions once their answers are delivered. Rolling the app back to a version without question support drops cached thread rows that contain questions; the replica cache deletes rows it cannot parse and refetches them, so no directory read fails.
 
 Daemons that validate typed questions also advertise `features.agentQuestionInputs`. Questions gain optional `input`, `recommendedOptionIds`, `answerOptionIds`, `answerNote` and `answerSource` fields, and the answer request gains optional `optionIds`, `note` and `source`. `recommendedDefault` and `answer` stay required strings, so an older client shows a typed question as free text and can still answer it in text, which the daemon accepts. The client sends the new answer fields only when the daemon advertises the capability; an older daemon would strip them anyway. A typed question's `input` is part of the ask retry identity, so reusing an ID with different options is a conflict.
+
+Daemons that route subagents' questions quietly up the parent chain advertise `features.agentQuestionEscalation`. Questions gain optional `audience`, `reviewerAgentId`, `reviewerAssignedAt`, `escalationTrail`, `escalatedToOwnerAt`, `answeredByRole` and `answeredByTitle` fields, `ask` mutations accept an optional `audience` routing hint (`"auto" | "owner"`), and agent snapshots gain an optional `triageQuestions` array carrying open questions currently under supervisor review (`audience: "supervisor"`). To keep older clients from surfacing supervisor-stage questions prematurely in the owner's Global Open Questions inbox, `AgentSnapshotPayload.questions`, `agent.questions.answer.response` and `agent.questions.withdraw.response` omit open questions with `audience: "supervisor"`, and `countOpenQuestions` counts only owner-stage open questions while `workerHold` still holds supervisor-stage open questions as `"waiting"`. Older clients ignore `triageQuestions` and the new optional fields, and receive the card normally in `questions` once promoted to `audience: "owner"`; newer clients accept snapshots that omit them. `COMPAT(agentQuestionEscalation)`: added 2026-12-19; remove the gate after 2027-06-19, once the supported daemon floor includes it.
+
+### Answers bound to the question the owner saw
+
+`COMPAT(agentQuestionAnswerFingerprint)` (added 2026-12-19): `agent.questions.answer.request` gains an optional `shownFingerprint`, computed by `questionFingerprint()` in `agent-questions.ts` from the question's wording, reason, recommendation, options and recommended option ids. A daemon that receives it refuses the answer with a conflict when the question has changed since (an update by the asking thread or a rewrite during parent review), so a delayed reply can never answer a different question. Older daemons ignore the field and accept the answer as before; older clients omit it and are not checked. No capability is needed because both directions keep today's behaviour.
+
+### Open question answer media
+
+`COMPAT(agentQuestionAnswerMedia)` (added 2026-12-19; revisit after 2027-06-19 once the supported daemon floor includes it): daemons with preview storage enabled advertise optional `features.agentQuestionAnswerMedia`. `agent.questions.answer.request` gains an optional `attachments` array (up to 12 `upload_*` references uploaded via `file.upload.request`), and `AgentQuestion` gains an optional `answerMedia` array (`id`, optional `attachmentId`, `fileName`, `mimeType`, `size`) served from `/api/previews/question-media/:mediaId` without exposing raw host paths on the wire. `answer` remains a required non-empty string (photo-only replies synthesize readable text such as `[1 image attached]` or retain the chosen option label), so older clients still parse and display every answered question while ignoring `answerMedia`. Newer clients gate attach-photo controls on `features.agentQuestionAnswerMedia === true` and refuse to send `attachments` before transmission when the daemon lacks the capability, preventing older daemons from stripping unknown fields and silently dropping photos.
 
 ## Background work
 
@@ -489,6 +561,235 @@ folders, items and order move to its parent; parents must exist in the same scop
 would form a cycle returns to its previous parent; and projects can map only to root folders,
 workspaces only to folders of their own project when the flat orders show which project that is.
 The Host rejects only folder records stored under another id or naming themselves as parent.
+
+## Folders that hold threads
+
+`server_info.features.threadFolders` advertises that a thread can be filed in a sidebar folder
+and that the sidebar authority stores places (`COMPAT(threadFolders)`). Clients offer neither
+until it is advertised.
+
+A thread's folder is the reserved label `vorteo.folder-id` on the thread's own record, on
+whichever daemon runs it. Blank means the top level, by choice. Absent means nobody filed the
+thread: the folder sidebar then files it by rule, and the earlier sidebar shows it under its
+workspace as always. It is a label, not a sidebar field, because a daemon that is not the
+sidebar authority must be able to file the subagents it creates. A filed thread's position inside
+a folder is a `thread:<serverId>:<threadId>` entry in the folder sidebar's `treeOrder`, below.
+Thread entries are never written to `childOrder`: clients without thread support rewrite those
+lists from the workspaces and folders they know, and would erase them.
+
+The sidebar state gains three optional records, keyed beside the folder record and never on it,
+because an older client renames a folder by writing its whole record back:
+
+- `folderPlaces`: folder id to `{ serverId, path }`, where the folder's new threads start.
+- `startingPlaces`: daemon server id to `{ path }`, where that daemon's new threads start.
+- `folderForward`: a removed folder's id to the surviving folder its contents moved to, or
+  `null` for the top level.
+
+In patches `folderPlaces` and `startingPlaces` merge by key and a `null` removes the key. In
+`folderForward` a `null` is a value. A removed folder leaves a forward, so a thread whose daemon
+was off still shows in the right folder: readers follow forwards, stopping at the top level on a
+loop. When a place is dropped and which removals write forwards is settled for both kinds of
+folder together; see [the folder sidebar's tree](#the-folder-sidebars-tree).
+
+Older clients drop the three records on read and never send them; the Host merges by key, so
+their patches leave them stored. They ignore the label and the `thread:` entries and keep
+showing each thread under its workspace. An older Host strips the three records and still keeps
+any label it is given, so turning the capability off leaves only inert data.
+
+The label is reserved. The owner's app sets or clears it with `update_agent_request`; an empty
+value means the top level, because label writes merge by key and cannot remove one. Every other
+client, and an agent that sends it in `labels`, is refused. Agents use the optional `folderId`
+argument of `create_agent` instead: a new thread takes its starter's folder unless one is named,
+an empty `folderId` is the top level, and a starter the owner put at the top level hands that
+on. `update_agent` has no `folderId`, because the agent tool catalog has a size limit: an agent
+files a thread only when it creates it, and the owner's app moves any thread. The argument has
+no description in the tool schema for the same reason. A folder id that names no folder is stored as given; a reader follows forwards, and an id nobody
+knows leaves the thread filed by rule. A `sidebar.state.change.request` from anyone but the
+owner's app, as the owner, loses its `folderPlaces` and `startingPlaces` and otherwise applies.
+`folderForward` is the Host's: it is dropped from every client's change, the owner's included,
+because a forward also stops the set-up making a folder with that id. For the same reason only
+the owner's app writes a whole `treeFolders` record at an id the set-up derives from a workspace
+or a project (`s:…`, `p:…`); from anyone else that record is dropped and the rest applies. Such
+a folder is still renamed and moved by anyone with `treeFolderEdits`, and removed as any other.
+
+A thread an agent starts on another daemon is not filed in the agent's folder. The forwarded
+create request has no folder field and the label is reserved on the receiving daemon, so
+`create_agent` refuses a `folderId` for another daemon with a plain message, and the thread
+shows where the filing rule puts it, in its workspace's folder
+(`KNOWN-LIMITATION(folder-across-daemons)`).
+
+### The folder sidebar's tree
+
+The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders
+above, which it never rewrites. A Host that stops advertising `threadFolders` therefore shows
+the earlier sidebar exactly as it was. The state gains seven more optional fields:
+
+- `treeFolders`: folder id to `{ id, name, parentId, createdAt }`. No scope; a tree folder holds
+  folders and threads.
+- `treeOrder`: `root` or `folder:<id>` to entries, each `folder:<id>` or
+  `thread:<serverId>:<threadId>`.
+- `treeCollapsed` and `treePinned`: folder id to a flag.
+- `treeArchived`: folder id to `{ at, threads }`.
+- `treeSetup`: daemon server id to `{ at }`, once that daemon's set-up has run.
+- `sidebarViewMode`: a plain word. It is not `groupMode`, whose fixed list an older client
+  could not read with a word it does not know. A reader treats a word it does not know as its
+  default view. A patch replaces the word and cannot clear it.
+
+In patches `treeCollapsed`, `treePinned`, `treeArchived` and `treeSetup` merge by key and a
+`null` removes the key. `treeFolders` and `treeOrder` follow the rules for structural edits and
+saved order below. After every patch the Host keeps the tree whole: every folder's parent is
+live or the top, with no loop; every live folder has exactly one `folder:` entry, in its
+parent's list; a thread entry is in at most one list; and the fold, pin and archive records of
+folders that are gone are dropped. A tree folder and a scoped folder may share an id, which
+is how a thread filed before the set-up shows in the same folder afterwards. A place lasts while
+a folder of either kind has its id. Once a tree exists, only its removals write forwards, and a
+forward ends when a tree folder has its id again.
+
+The patch field `createIfAbsent` carries a set-up for each daemon, keyed by server id:
+`{ at, treeFolders, treeOrder?, treePinned?, folderPlaces? }`. The Host applies a daemon's
+set-up only while `treeSetup` does not name that daemon, then records it. It adds a folder only
+when no tree folder and no forward has its id, so a rename stands and a folder folded away is
+not made again. A new folder whose planned parent is gone lands where that parent's forward
+leads. Pins and places apply to the folders it added. Its `treeOrder` is a position hint: each
+added folder goes just before the first entry that follows it in the planned list and is
+already saved, else at the end, and every saved entry keeps its place. So a later daemon's
+Project lands where the saved Project order of the earlier sidebar puts it. Sending the same
+set-up again, or from a second device, changes nothing. It writes nothing to any thread,
+workspace or project.
+
+`resolveThreadTreeFolder` is the one filing rule: a thread shows in the folder its label names,
+else the folder made for its workspace (`treeFolderIdForSpace`), else the one made for its
+project (`treeFolderIdForProject`), else the top level, each followed through the forwards. A
+label that is present but empty and a folder forwarded to the top level are answers; an id
+nobody knows is not, and the next rule decides. Derived ids longer than 200 characters use a
+stable hash of the key.
+
+On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces` and
+`startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
+are dropped and the rest of the change applies. Before the first set-up is written to a sidebar
+file that has none, the Host copies the file to `sidebar-state.json.before-folders-<time>`.
+
+`create_agent_request` gains the optional `reuseDirectoryRecord`. When the request names no
+workspace and one must be made, the Host uses the oldest live workspace at exactly that
+directory instead: not archived, not background, not a system or Factory workspace, and in a
+project that is not archived. Without the field, or with no such workspace, it makes one as
+before. Older Hosts ignore the field. Agent tools do not carry it.
+
+Order lists hold at most 10,000 entries. A client's own list over that is refused, as before.
+Lists of the earlier sidebar that the Host builds after that check (a removed scoped folder's
+entries moved into its parent, placement) are bounded to the first 10,000 before saving. A
+folder-tree list is not cut either: a tree edit whose result would pass the limit is not taken,
+and the rest of its patch applies. Only an old stored file already over the limit is trimmed:
+reading it bounds the list, and settling it may leave a folder without its entry or drop a
+thread entry whose folder is gone, because a file that reads back (I9) comes first. The whole repaired state is checked as a reader checks it, so
+nothing derived can be saved and then refused on the next load. A stored file that already
+holds a longer list, of either kind, is read with the list bounded instead of being refused. Applying a patch that changes nothing leaves the stored text unchanged, so a
+set-up sent again writes nothing.
+
+#### Structural edits
+
+Structural edits carry an identity (`COMPAT(threadFolders)`, added 2026-12-20). A set-up
+(`createIfAbsent`), a whole `treeFolders` record (create), `treeFolders[id]: null` with or
+without `removeExpecting` (remove), `restoreFolders` with records (restore) and a `parentId` in
+`treeFolderEdits` (move) are structural kinds: each is an action whose result depends on the
+tree when it runs. Two optional patch fields and one optional stored key serve them, all under
+`threadFolders`. They travel on a patch only, except `appliedEdits`, and older Hosts strip them,
+so a client sends them only when the capability is advertised.
+
+- `editId`: a string of 1 to 200 characters naming one structural patch.
+- `dropEntries`: `thread:` entries whose saved position is deleted from every `treeOrder` list.
+- `appliedEdits`: the Host's record of the last 256 structural patch ids it applied, oldest
+  first. The Host drops it, and `folderForward`, from every client change, the owner's
+  included, and `applySidebarStatePatch` never takes either from a patch.
+
+A structural patch holds one kind, its `editId`, a `treeOrder` read only as a position hint,
+and for a restore the pin, fold, archive and place of the folders it restores. A patch that
+holds two kinds, or one kind beside any other key of the tree or of the earlier sidebar, or a
+name and a parent in one edit, is mixed. An empty list of the earlier sidebar (`projectOrder: []`
+and the like) is a clear, so it counts; an empty record says nothing. A Host refuses a mixed
+patch, and a structural patch without an `editId`, whole: nothing applies, nothing is recorded, and the answer is `rpc_error`
+code `sidebar_structural_patch_refused` (`SidebarStructuralPatchError`, reason `mixed` or
+`missing_edit_id`). Nothing else refuses a whole patch: an edit that cannot apply is dropped and
+the rest of its kind applies. A patch whose `editId` is in `appliedEdits` changes nothing. One
+whose every edit was dropped still records its id. A structural patch is never merged with
+another patch; a queue sends it alone.
+
+The Host judges a patch as the client sent it, before its owner check. A set-up or a restore
+from anyone but the owner's app, as the owner, goes whole, with its hint and everything it
+carried; it never becomes a create, a refusal or an arrangement. A create from anyone else loses
+its records at derived ids, and goes whole when none is left. Removals and moves are anyone's.
+
+The edits of one structural patch apply one after another, each against the tree the one before
+left. Removals run deepest first.
+
+- Create: only for an id that is neither a live folder nor a forward. A whole record never
+  updates a live folder; `treeFolderEdits` does.
+- Remove: of an id that is not live, ignored. With `removeExpecting` (folder id to
+  `{ entries }`), the removal is refused when the folder holds a child folder or a `thread:`
+  entry the guard does not name; naming more than the Host knows is fine, and a child removed
+  earlier in the same patch has handed its contents up first. A refused removal changes nothing.
+  A removal taken hands the folder's child folders and saved entries to its parent, where the
+  folder stood, with nothing listed twice, and leaves a forward to that parent. Every forward
+  that pointed at the folder is re-pointed there in the same step; readers still follow chains
+  for older files.
+- Restore: only for an id that is a forward now. Otherwise the record and the pin, fold,
+  archive and place it carried for that id are ignored, so an Undo sent again changes nothing.
+  It is owner-only on the Host, like `createIfAbsent`.
+- Move: refused when the folder or its new parent is not live, or when the move would make a
+  loop. Never repaired into something else. Moves of one patch run in folder id order, so a
+  move that would loop only until a later move of the same patch runs is refused; send the two
+  as two patches.
+- A create or restore whose parent is not live goes where that parent's forward leads, else the
+  top. One whose parent in the same patch was not made for lack of room is not made either. A created, restored or moved folder takes its place in its new parent's list by the hint:
+  just before the first entry that follows it in the hint and is already saved, else at the end.
+
+#### Saved order
+
+A saved order is a list of positions. A folder's place is its `parentId`, and a thread's folder
+is its label, so no client write takes an entry out of a list. In an ordinary patch a
+`treeOrder` list is an arrangement: the result is the sent entries that belong there, in that
+order, then every saved entry the list did not mention, in saved order.
+
+- A `folder:<id>` entry belongs only in the list of that folder's parent; a list cannot move a
+  folder.
+- A `thread:` entry moves to the list that names it and leaves any other. One named in two lists
+  of the same patch moves in neither, and keeps its place in its own list.
+- A list for a container that is not live is ignored whole, and so is a list whose result would
+  pass the limit. A `null` for a list is ignored. An entry that is neither `folder:<id>` nor a
+  well-formed `thread:<serverId>:<threadId>` is dropped.
+- `dropEntries` is the one way a thread entry leaves saved order. The owner's app sends it when
+  the owner archives a thread. Sending it again changes nothing.
+
+Names (`treeFolderEdits[id].name`), pins, folds, places, starting places and arrangements are not
+structural. They merge by key, names field by field.
+
+A patch that changes nothing in the tree leaves a state without a tree as it was: the tree
+records appear only when something is in them, so the earlier sidebar keeps writing its own
+forwards until there is a tree.
+
+An `initialize` change carries a device's whole sidebar to a Host that has none. The Host drops
+every folder-tree key from it, and the tree is made only by a set-up and structural patches.
+
+Limits that stay:
+
+- A Host that lost its sidebar file does not get its folder tree back from a device. The set-up
+  runs again and makes the derived folders; folders the owner made by hand are not made again.
+- A Host remembers the last 256 structural ids. A patch repeated after 256 others is applied
+  again against the tree as it is then, which the rules above keep safe: a create finds the id
+  taken, a removal finds it gone, a restore finds it live.
+- Only the owner's archive drops a thread's saved entry. A thread archived another way (by an
+  agent, the command line or the Host's own rules) keeps its entry, and a guarded removal of its
+  folder is refused. Only archiving the thread again from the owner's app drops it today
+  (`archived-thread-entry-kept`). That is the safe direction.
+
+The folder label needs the owner principal as well as the app's kind of client, the same as a
+place. Both read the client kind of the socket that sent the request, so a resumed session's
+first socket lends its kind to no other. A subagent takes the folder its starter was last saved
+in, so a filing whose save failed is not handed on.
+
+The Host configuration line `daemon.threadFolders: false` stops the Host advertising
+`threadFolders`. Clients then show the earlier sidebar from its own records, which the tree
+never rewrote, and the tree stays stored for when the line is removed. It is read at startup.
 
 ## Sidebar placement
 
@@ -633,9 +934,11 @@ The owner keeps one account order, edited in Settings > Accounts: provider famil
 
 `paidUsage { mode, accounts }` in shared settings is "When a plan runs out" (Settings › Accounts): `mode` is `keep-going`, `wait` or `per-account`, and `accounts` maps an account definition id to `use` or `pick` for Per account. Unset means `wait` (no account spends credits or extra usage past its plan unless the owner opts in), and in Per account mode unconfigured accounts default to `pick` for every provider. Like `accountOrderMoves`, coordinators send it only to readers that ask with `paidUsage=1` or the `X-Vorteo-Paid-Usage` header, and project it only to daemons that report the key, keyed by each daemon's own local account id; such daemons always report it. The daemon keeps its copy in `paid-usage.json` beside config.json, never inside it, writes it inside the same rollback as config.json, starts on `wait` when managed by a coordinator until the coordinator projects the setting again in that run (so an older coordinator that predates the setting never lets accounts spend credits automatically without owner controls), and accepts a change only when it equals the coordinator's admitted projection for this server. The coordinator splits it out of `shared-settings/state.json` and its backups into `shared-settings/paid-usage.json` on every write and merges it back on read, pairing each write with a digest of the exact `state.json` text and marking it committed only after `state.json` is flushed to disk. An unreadable `paid-usage.json` fails closed to `wait` on both sides. No account definition carries it, so the strict definition policy is unchanged. A rolled-back daemon and coordinator never read either file and behave as their own code does (a used-up plan blocks, credits or not); after the next upgrade the coordinator projects the owner's last choice again. `COMPAT(paidUsage)` marks the gates.
 
+COMPAT(usageRollover) added 2026-12-19. A daemon that supports next-model moves always reports the optional `usageRollover { nextModel, gateways }` in mutable config. `set_daemon_config_request` carries it as a patch of either field; only the owner's app may send it, and a change that turns paid moves on (next model on with gateways `profile`) needs the owner's app with the daemon password on a direct socket. Clients hide these controls when the key is absent. Older clients ignore it. Each daemon reads its own `usage-rollover.json` beside the strict config, so a downgrade ignores it. A missing file enables next-model moves with gateways set to `never`. An unreadable file disables both.
+
 `server_info.features.accountOrderStatus` means the daemon answers `usage.account_order.status`: for each account in the order, whether the move rule acts on it, whether a thread could move there now for the judged model, the rule's reason (for `route`, the optional `routeCause`, `plan` or `extra-usage`, taken from the same reading; clients name no cause without it), the limiting window's remaining percent and reset, and counts of loaded ordinary threads. Clients show an unknown later reason as not eligible. An older daemon does not advertise the feature and clients do not send the request. `COMPAT(accountOrderStatus)` marks the gate.
 
-When every account in the order is out, a thread stopped at its limit waits and records one journal line saying until when. Nothing asks the owner. At start, the daemon withdraws an end-of-order question that an earlier build left open, recognised by its exact text and its `wait` and `use:` options, using the existing question shapes.
+When every account in the order is out and no profile move applies, a thread stopped at its limit waits and records one journal line saying until when. Nothing asks the owner. At start, the daemon withdraws an end-of-order question that an earlier build left open, recognised by its exact text and its `wait` and `use:` options, using the existing question shapes.
 
 ## Provider memory pools
 
@@ -704,3 +1007,26 @@ Two request fields added on 2026-12-15 have no capability flag. The app sends ea
 The other optional status additions of that date need no gate because an older app ignores them: `keptFromHostConversations`, `bothChangedKeptHostCount` and `bothChangedPaths` on the migration result. An older app against a newer Host never sends either request field and receives the Host's refusal, whose text tells the owner to reload.
 
 Remove each gate after six months (2027-06-14 and 2027-06-15), once the supported Host floor includes it.
+
+## Workspace quota-held summary
+
+`WorkspaceDescriptorPayload` gains optional `quotaHold` (`{ resetsAt?, provider? } | null`, marked `COMPAT(workspaceQuotaHold)`). `WorkspaceStateBucketSchema` keeps its five existing values (`needs_input`, `failed`, `running`, `attention`, `done`) so older clients keep parsing workspace directory responses and updates unchanged and ignore the optional field. When a workspace's highest non-idle root activity is an active usage-limit hold (not released, not opted out, not given up) or `quotaPausedAt`, the daemon reports `status: "done"` alongside `quotaHold` so newer apps render the amber clock immediately before agent snapshots finish hydrating. Against older daemons that omit `quotaHold` and report `status: "failed"`, newer apps reconcile the workspace from hydrated agent snapshots (`usageLimitHold` / `quotaPausedAt`) while preserving `failed` whenever any root thread has a non-quota error. `WorkerHold` keeps its four existing values (`needs_you`, `failed`, `working`, `waiting`) and classifies active quota-held workers as `waiting` rather than `failed` before checking `status === "error"` or `lastError`, so guarded worker archive refusal codes remain unchanged on the wire.
+
+## Provider sign-in from the owner's app
+
+- `COMPAT(providerLoginOwnerApp)`, added 2026-12-19: `server_info.features.providerLoginAllowed` is sent per socket and is true only for the owner's app admitted with the daemon password on a direct socket. Every `provider.login.*` request from any other socket is answered with `rpc_error` code `owner_app_required`. Older daemons omit the flag and accept the requests as before; older apps see the refusal as an error.
+- `COMPAT(pluginDeviceLogin)`, added 2026-12-19: `server_info.features.pluginDeviceLogin` lists the plugin providers whose own CLI login this socket may start over `provider.login.*`. It is empty where the owner fence refuses or the daemon is not the installation's Host. Plugins declare the login with `openDeviceLoginSession`. Apps without the flag show the sign-in command to run on the Host.
+- `COMPAT(pluginBuiltinProviders)`, added 2026-12-19: `plugin.list.request` accepts optional `includeBuiltinProviders`, sent only to daemons that advertise `pluginBuiltinProviders`; list items for loaded built-ins carry `builtin: true`. Older daemons never receive the field.
+
+Remove each gate after the supported daemon floor includes it (2027-12-17).
+
+## Artifact change notices
+
+Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a session event category. `SessionEventSubscriptionSchema` gains `"previews.changed"` and the notice's payload gains an optional `subscriptionId`, which the daemon adds for subscribed modern sockets as it does for other events. The client's `observePreviewChanges()` subscribes only when the capability is present and returns `null` otherwise, and `observeEvents(["previews.changed"])` refuses before transmission when the capability is absent, because an owned-subscription daemon without it would reject the unknown event name together with the rest of the request. `COMPAT(previewsChangedEvents)` marks the schema entry, the capability, the client guard, and that null path.
+
+- Old app, new daemon: clients without owned subscriptions receive the notice implicitly, because `legacyWantsEvent` returns `true` by default for unlisted categories. Their schema accepts the payload because `subscriptionId` is optional.
+- New app, old daemon: a broadcast-era daemon broadcasts the notice and the app's existing listener reads it. An owned-subscription daemon without `previewsChangedEvents` receives no subscription request; cards update on mount and after their own actions.
+
+## Prose question extraction
+
+`COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means disabled (opt-in); setting `enabled: true` enables the post-turn model pass that extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). Older clients ignore the optional key. Because older daemons parse `config.json` strictly, unset `questionExtraction` before rolling back to a daemon that predates it. Remove the compatibility note after 2027-06-19.

@@ -64,7 +64,7 @@ it("clears a profile skill override without pinning inherited settings or losing
   expect(group.workflows[0].skillPolicy).toEqual({ mode: "selected", skills: ["old"] });
 });
 
-it("saves the exact installation account separately from the shared worker identity", () => {
+it("saves only the shared worker identity and keeps a saved worker account untouched", () => {
   const group: ProviderPreferences = {
     defaults: {},
     preferredModels: [],
@@ -72,36 +72,30 @@ it("saves the exact installation account separately from the shared worker ident
     defaultWorkflowId: "team",
     workflows: [{ id: "team", name: "Team", provider: "claude" }],
   };
+  const providers = { "codex-two": { extends: "codex", installationAccountId: "account-two" } };
   const model = openAgentProfileForm({ mode: "edit", profile: group.workflows[0] });
-  model.setWorkerAccount("codex-two");
   model.setWorkerProfileId("shared-workflow/codex-two/worker");
   const saved = editSharedProfile(
     group,
     "team",
     "claude",
     model.getState().submitValue!,
-    { "codex-two": { extends: "codex", installationAccountId: "account-two" } },
-    true,
+    providers,
   );
+  // A profile names no account for its helpers.
   expect(saved.workerProfileId).toBe("shared-profile/codex/worker");
-  expect(saved.workerAccount).toBe("installation-account/account-two");
-  const reopened = openAgentProfileForm({ mode: "edit", profile: saved });
+  expect(saved.workerAccount).toBeUndefined();
+  const older = { ...saved, workerAccount: "installation-account/account-two" };
+  const reopened = openAgentProfileForm({ mode: "edit", profile: older });
+  reopened.setInstructions("Review every change.");
   const next = editSharedProfile(
-    { ...group, workflows: [saved] },
+    { ...group, workflows: [older] },
     "team",
     "claude",
     reopened.getState().submitValue!,
+    providers,
   );
-  expect(next.workerAccount).toBe(saved.workerAccount);
-  reopened.setWorkerAccount("");
-  const cleared = editSharedProfile(
-    { ...group, workflows: [saved] },
-    "team",
-    "claude",
-    reopened.getState().submitValue!,
-  );
-  expect(cleared.workerAccount).toBeUndefined();
-  expect(cleared.workerProfileId).toBe("");
+  expect(next.workerAccount).toBe("installation-account/account-two");
 });
 
 it("preserves uncapped worker inheritance while moving delegation out of defaults", () => {

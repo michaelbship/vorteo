@@ -3,6 +3,7 @@ import { InlineFilesCard } from "./inline-files-card";
 import { JournalCard } from "@/journal/card";
 import { OpenQuestionsCard } from "@/open-questions/card";
 import { PreviewsCard } from "@/previews/card";
+import { SetupSkillsCard } from "@/agent-skills/setup-skills-card";
 import { ContextCard } from "@/components/context-breakdown/card";
 import { AgentHistoryTracks } from "@/panels/agent-tracks";
 import { useCallback, useState } from "react";
@@ -15,6 +16,7 @@ import { goalQueueNotice } from "@/goals/goal-presentation";
 import { LegacyQueueImport } from "@/message-queue/legacy-import";
 import { SignedOutNotice } from "@/signed-out/notice";
 import { UsageLimitNotice } from "@/usage-limit/notice";
+import { ImportHeldNotice } from "@/components/import-conversations/held-notice";
 
 const ignoreCreatedDraft = () => {};
 
@@ -60,6 +62,7 @@ export function AgentTaskCards({
           <PreviewsCard serverId={serverId} agentId={agentId} />
           <JournalCard serverId={serverId} agentId={agentId} />
           <ContextCard serverId={serverId} agentId={agentId} />
+          <SetupSkillsCard serverId={serverId} agentId={agentId} />
         </>
       )}
       {compact && workspaceId && !hasWorkspaceCards ? (
@@ -89,6 +92,7 @@ export function AgentQueueCards({
   const queuedCount = queue.snapshot?.items.length ?? 0;
   return (
     <>
+      <ImportHeldNotice serverId={serverId} agentId={agentId} />
       <SignedOutNotice serverId={serverId} agentId={agentId} queuedCount={queuedCount}>
         <UsageLimitNotice serverId={serverId} agentId={agentId} queuedCount={queuedCount} />
       </SignedOutNotice>

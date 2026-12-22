@@ -16,11 +16,16 @@ export function DomOverlayScrollbar({
   const syncMetrics = useCallback(() => {
     const scrollContainer = scrollContainerRef.current;
     if (!scrollContainer) return;
-    setMetrics({
-      offset: Math.max(0, scrollContainer.scrollTop),
-      viewportSize: Math.max(0, scrollContainer.clientHeight),
-      contentSize: Math.max(0, scrollContainer.scrollHeight),
-    });
+    const offset = Math.max(0, scrollContainer.scrollTop);
+    const viewportSize = Math.max(0, scrollContainer.clientHeight);
+    const contentSize = Math.max(0, scrollContainer.scrollHeight);
+    setMetrics((prev) =>
+      prev.offset === offset &&
+      prev.viewportSize === viewportSize &&
+      prev.contentSize === contentSize
+        ? prev
+        : { offset, viewportSize, contentSize },
+    );
   }, [scrollContainerRef]);
 
   useLayoutEffect(() => {

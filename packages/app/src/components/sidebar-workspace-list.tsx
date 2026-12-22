@@ -39,7 +39,12 @@ import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-densi
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
 import { DiffStat } from "@/components/diff-stat";
 import { aggregateProjectTasks, type ProjectTaskSummary } from "./sidebar/project-task-summary";
-import { WorkspaceThreadFoldToggle, WorkspaceThreadLines } from "./sidebar/workspace-thread-rows";
+import {
+  PinnedThreadLines,
+  WorkspaceThreadFoldToggle,
+  WorkspaceThreadLines,
+} from "./sidebar/workspace-thread-rows";
+import { usePinnedSidebarThreads } from "@/hooks/use-sidebar-thread-pins";
 import { useVortonTouch, VORTON_ACTION_SLOT } from "@/vorton-touch";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
@@ -154,7 +159,7 @@ import { useToast } from "@/contexts/toast-context";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
@@ -408,7 +413,7 @@ interface ProjectHeaderRowProps {
   project: SidebarProjectEntry;
   displayName: string;
   iconDataUri: string | null;
-  statusBucket: SidebarStateBucket | null;
+  statusBucket: SidebarStatusKeyState | null;
   selected?: boolean;
   chevron: "expand" | "collapse" | null;
   onPress: () => void;
@@ -709,7 +714,7 @@ function ProjectKebabMenu({
 }
 
 // Settings and Factory act on the same usable host, not blindly on the project's first host.
-function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
+export function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
   const serverIds = useMemo(() => project.hosts.map((host) => host.serverId), [project.hosts]);
   const statuses = useHostRuntimeConnectionStatuses(serverIds);
   const plugins = useInstalledPlugins();
@@ -3453,6 +3458,8 @@ function ProjectModeListContent({
   );
   // A filter narrows what is listed, so folders it leaves empty would be noise.
   const hideEmptyFolders = hasActiveHostFilter || hasActiveProjectFilter || hasActiveLabelFilter;
+  // Pinned threads join pinned workspaces in the Pinned section.
+  const pinnedThreads = usePinnedSidebarThreads(workspaceEntriesByKey);
 
   const {
     pinnedFactoryCards,
@@ -3472,7 +3479,7 @@ function ProjectModeListContent({
     rootFolders,
     collapsedProjectKeys,
     onFocusElsewhere,
-    hasPinned: pinnedGroups.pinnedChats.length > 0,
+    hasPinned: pinnedGroups.pinnedChats.length + pinnedThreads.length > 0,
   });
   const pinnedFocused = focus?.kind === "pinned";
 
@@ -3964,6 +3971,11 @@ function ProjectModeListContent({
           testID="sidebar-pinned-show-more"
         />
       ) : null}
+      <PinnedThreadLines
+        threads={pinnedThreads}
+        pinnedFocused={pinnedFocused}
+        onBeforeNavigate={onWorkspacePress}
+      />
     </>
   );
   const listBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
@@ -3976,10 +3988,11 @@ function ProjectModeListContent({
         focused={focus !== null}
         onBeforeNavigate={onWorkspacePress}
       />
-      {pinnedChats.length + pinnedFactoryCards.length > 0 && focus === null ? (
+      {pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length > 0 &&
+      focus === null ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
           <PinnedSectionRow
-            count={pinnedChats.length + pinnedFactoryCards.length}
+            count={pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length}
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
           />

@@ -60,6 +60,7 @@ export function ImportConversationsHost() {
       serverId={request.serverId}
       onClose={hide}
       onOpenThread={openThread}
+      folderClient={client}
     />
   );
 }

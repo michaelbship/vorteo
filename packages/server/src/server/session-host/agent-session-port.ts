@@ -98,13 +98,14 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
         ? (toHostedJson(session.goals.state) as HostedSessionSnapshot["goals"])
         : null,
       // This adapter ships with the host that implements atomic conditional close and answers
-      // context breakdown and runtime stop check calls.
+      // context breakdown and runtime stop check calls. Skill refresh also needs the provider.
       capabilities: {
         ...(toHostedJson(session.capabilities) as HostedSessionSnapshot["capabilities"]),
         conditionalIdleClose: true,
         contextBreakdown: true,
         runtimeStopCheck: true,
         backgroundWorkList: typeof session.getBackgroundWork === "function",
+        skillRefresh: session.refreshSkills !== undefined,
       },
     };
   }
@@ -219,6 +220,11 @@ export async function createAgentSessionPort(session: AgentSession): Promise<Hos
     async getBackgroundWork(call) {
       const read = requireMember(session.getBackgroundWork, call.method);
       return boundBackgroundWork(read.call(session));
+    },
+    async refreshSkills(call) {
+      const refresh = requireMember(session.refreshSkills, call.method);
+      await refresh.call(session, call.selection);
+      return null;
     },
     async streamHistory(call) {
       return historyPage(call.cursor);

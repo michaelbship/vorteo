@@ -2041,6 +2041,9 @@ describe("antigravity quota classification", () => {
     expect(parseAntigravityResetDurationMs("Resets in 1d 2h 3m 4s")).toBe(
       (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 1000,
     );
+    expect(parseAntigravityResetDurationMs("Resets in 159h.")).toBe(159 * 3_600_000);
+    expect(parseAntigravityResetDurationMs("Resets in 18m.")).toBe(18 * 60_000);
+    expect(parseAntigravityResetDurationMs("Resets in 24s.")).toBe(24_000);
     expect(parseAntigravityResetDurationMs("Resets in soon")).toBeNull();
     expect(parseAntigravityResetDurationMs("Resets in 0s")).toBeNull();
 
@@ -2056,7 +2059,7 @@ describe("antigravity quota classification", () => {
     });
   });
 
-  it("promotes an unproductive Individual quota reached end_turn to quota_exhausted failure", async () => {
+  it("distinguishes quota stops from explanations before and after tools", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");
       const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
@@ -2084,6 +2087,24 @@ describe("antigravity quota classification", () => {
         }
         if (method === "session/prompt") {
           const text = params.prompt.map((part) => part.text ?? "").join("");
+          if (text.startsWith("warning:")) {
+            const { reply, tools, earlier, explicit, rpc, beforeTool } = JSON.parse(text.slice("warning:".length));
+            const update = (update) => send({ method: "session/update", params: { sessionId: "native", update } });
+            const chunk = (text) => update({ sessionUpdate: "agent_message_chunk", messageId: explicit ? "reply-" + id : undefined, content: { type: "text", text } });
+            if (beforeTool) chunk(reply);
+            if (earlier) chunk("I will check the schedule.");
+            if (tools) update({ sessionUpdate: "tool_call", toolCallId: id.toString(), name: "read", title: "Read", status: "completed", kind: "read" });
+            if (!beforeTool) {
+              chunk(reply.slice(0, 12));
+              chunk(reply.slice(12));
+            }
+            if (rpc) {
+              send({ id, error: { code: -32603, message: reply } });
+              return;
+            }
+            send({ id, result: { stopReason: "end_turn" } });
+            return;
+          }
           if (text.includes("capacity")) {
             send({ method: "session/update", params: { sessionId: "native", update: {
               sessionUpdate: "agent_message_chunk",
@@ -2204,7 +2225,7 @@ describe("antigravity quota classification", () => {
       });
       await expect.poll(findCompleted).toHaveLength(1);
 
-      // Turn that already ran tools stays completed.
+      // A standalone countdown after tools stops the turn without discarding its work.
       await connection.send({
         type: "session.prompt",
         sessionId: "s1",
@@ -2214,7 +2235,15 @@ describe("antigravity quota classification", () => {
           input: { type: "message", content: [{ type: "text", text: "after-tool" }] },
         },
       });
-      await expect.poll(findCompleted).toHaveLength(2);
+      const failedTurns = () =>
+        events.filter((event) => event.type === "session.turn" && event.state === "failed");
+      await expect.poll(failedTurns).toHaveLength(2);
+      expect(failedTurns()[1]).toMatchObject({
+        error: {
+          code: "quota_exhausted",
+          usageLimit: { unproductive: false, resetsAt: expect.any(String) },
+        },
+      });
 
       // RPC error after streamed single-paragraph quota text remains unproductive.
       await connection.send({
@@ -2226,10 +2255,8 @@ describe("antigravity quota classification", () => {
           input: { type: "message", content: [{ type: "text", text: "rpc-quota-with-text" }] },
         },
       });
-      const failedTurns = () =>
-        events.filter((event) => event.type === "session.turn" && event.state === "failed");
-      await expect.poll(failedTurns).toHaveLength(2);
-      expect(failedTurns()[1]).toMatchObject({
+      await expect.poll(failedTurns).toHaveLength(3);
+      expect(failedTurns()[2]).toMatchObject({
         type: "session.turn",
         state: "failed",
         error: {
@@ -2247,11 +2274,119 @@ describe("antigravity quota classification", () => {
           input: { type: "message", content: [{ type: "text", text: "trigger capacity" }] },
         },
       });
-      await expect.poll(failedTurns).toHaveLength(3);
-      expect(failedTurns()[2]).toMatchObject({
+      await expect.poll(failedTurns).toHaveLength(4);
+      expect(failedTurns()[3]).toMatchObject({
         state: "failed",
         error: { code: "provider_unavailable" },
       });
+
+      const warnings = [
+        {
+          reply:
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 128h35m49s.",
+          window: undefined,
+          seconds: 128 * 3600 + 35 * 60 + 49,
+        },
+        {
+          reply:
+            "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h23m33s.",
+          window: "3p-5h",
+          seconds: 4 * 3600 + 23 * 60 + 33,
+        },
+        {
+          reply:
+            "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 159h18m24s.",
+          window: "3p-weekly",
+          seconds: 159 * 3600 + 18 * 60 + 24,
+        },
+      ];
+      for (const { reply, window, seconds } of warnings) {
+        for (const [duration, durationSeconds] of [
+          ["159h", 159 * 3600],
+          ["4h23m", 4 * 3600 + 23 * 60],
+          ["18m", 18 * 60],
+        ] as const) {
+          const variant = reply.replace(/in [0-9hms]+\.$/, "in " + duration + ".");
+          expect(classifyAntigravityQuotaMessage(variant, 0)).toMatchObject({
+            ...(window ? { window } : {}),
+            resetsAt: new Date(durationSeconds * 1000).toISOString(),
+          });
+        }
+        const plain = reply.replace(/^⚠ /, "");
+        const variants = [
+          { reply },
+          { reply, tools: true },
+          { reply: reply.slice(0, -1), tools: true, completed: !window },
+          { reply, tools: true, earlier: true, explicit: true },
+          { reply, rpc: true },
+          { reply: plain, rpc: true },
+          { reply: plain, rpc: true, tools: true },
+          { reply: reply.replace("⚠", "⚠️").slice(0, -1) + "  \n" },
+          { reply, tools: true, beforeTool: true, completed: true },
+          { reply: plain, tools: !window, completed: true },
+          { reply: reply.replace(/in [0-9hms]+\.$/, "in 0s."), tools: true, completed: true },
+          { reply: reply + "\nI checked the account.", tools: true, completed: true },
+          { reply: `> ${reply}`, completed: true },
+          { reply: "```\n" + reply + "\n```", completed: true },
+          { reply: `Header\n${reply}\nFooter`, completed: true },
+          {
+            reply: `The coordinator reported: "${reply}" Here is what I checked.`,
+            tools: true,
+            earlier: true,
+            completed: true,
+          },
+          {
+            reply: `The following line appeared in the earlier thread.\n\n${reply}`,
+            completed: true,
+          },
+          { reply: `${reply} That is the warning I reproduced in the test.`, completed: true },
+        ];
+        for (const scenario of variants) {
+          const start = events.length;
+          const before = Date.now();
+          await connection.send({
+            type: "session.prompt",
+            sessionId: "s1",
+            prompt: {
+              clientMessageId: `warning-${start}`,
+              delivery: "auto",
+              input: {
+                type: "message",
+                content: [{ type: "text", text: "warning:" + JSON.stringify(scenario) }],
+              },
+            },
+          });
+          const terminal = () =>
+            events
+              .slice(start)
+              .find(
+                (event) =>
+                  event.type === "session.turn" &&
+                  (event.state === "completed" || event.state === "failed"),
+              );
+          await expect.poll(terminal).toBeDefined();
+          const turn = terminal();
+          if (scenario.completed) {
+            expect(turn).toMatchObject({ state: "completed" });
+            continue;
+          }
+          expect(turn).toMatchObject({
+            state: "failed",
+            error: {
+              code: "quota_exhausted",
+              message: scenario.reply.trim(),
+              usageLimit: { unproductive: !scenario.tools },
+            },
+          });
+          if (turn?.type !== "session.turn" || !turn.error?.usageLimit?.resetsAt) {
+            throw new Error("Expected a reset timestamp");
+          }
+          expect(turn.error.usageLimit.window).toBe(window);
+          const stopped = Date.parse(turn.error.usageLimit.resetsAt) - seconds * 1000;
+          expect(stopped).toBeGreaterThanOrEqual(before);
+          expect(stopped).toBeLessThanOrEqual(Date.now());
+        }
+      }
     } finally {
       await connection.close();
     }
@@ -2372,6 +2507,125 @@ describe("antigravity quota classification", () => {
             }),
           }),
         );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("denies Antigravity native ask_question permission requests when Paseo MCP is attached", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      let permissionOutcome = null;
+      let pendingPromptId = null;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.id === "perm-ask-1" && "result" in message) {
+          permissionOutcome = message.result;
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-session",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: JSON.stringify(permissionOutcome) },
+              },
+            },
+          });
+          send({ id: pendingPromptId, result: { stopReason: "end_turn" } });
+          return;
+        }
+        const { id, method } = message;
+        const update = (u) => send({ method: "session/update", params: { sessionId: "agy-session", update: u } });
+        switch (method) {
+          case "initialize":
+            send({ id, result: { protocolVersion: 1 } });
+            break;
+          case "session/new":
+            send({ id, result: { sessionId: "agy-session", modes: {
+              currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+            } } });
+            update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+            break;
+          case "session/prompt":
+            pendingPromptId = id;
+            send({
+              id: "perm-ask-1",
+              method: "session/request_permission",
+              params: {
+                sessionId: "agy-session",
+                toolCall: { toolCallId: "tc-ask-1", name: "ask_question", title: "ask_question" },
+                options: [
+                  { optionId: "opt-yes", name: "Yes", kind: "allow_once" },
+                  { optionId: "opt-no", name: "Reject", kind: "reject_once" },
+                ],
+              },
+            });
+            break;
+          case "session/close":
+            send({ id, result: {} });
+            break;
+        }
+      });
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-ask-deny",
+        sessionId: "s-ask-deny",
+        history: "skip",
+        config: {
+          cwd: directory,
+          env: {},
+          mcpServers: {
+            paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=a1" },
+          },
+          settings: {},
+          persist: false,
+        },
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({ type: "session.ready", sessionId: "s-ask-deny" }),
+        );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s-ask-deny",
+        prompt: {
+          clientMessageId: "ask-deny-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Ask me something." }] },
+        },
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({
+            type: "session.turn",
+            sessionId: "s-ask-deny",
+            state: "completed",
+          }),
+        );
+      expect(events.some((event) => event.type === "session.permission")).toBe(false);
+      const reply = events.find(
+        (event) => event.type === "timeline.item" && event.item.type === "assistant_message",
+      );
+      expect(
+        reply && reply.type === "timeline.item" && reply.item.type === "assistant_message"
+          ? JSON.parse(reply.item.text)
+          : null,
+      ).toEqual({
+        outcome: { outcome: "selected", optionId: "opt-no" },
+        _meta: { reason: expect.stringContaining("update_questions") },
+      });
     } finally {
       await connection.close();
     }

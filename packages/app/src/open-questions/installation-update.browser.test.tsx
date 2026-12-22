@@ -32,8 +32,28 @@ vi.mock("./expanded-modal", () => ({ ExpandedOpenQuestionsModal: () => null }));
 vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
 vi.mock("@/agent-profiles/model-release-notices", () => ({ ModelReleaseNotices: () => null }));
 vi.mock("./approval-item", () => ({ ApprovalItem: () => null }));
-vi.mock("expo-router", () => ({ useRouter: () => ({ push: mocks.push }) }));
-vi.mock("@/runtime/host-runtime", () => ({ useHosts: () => [] }));
+vi.mock("expo-router", () => ({
+  router: { push: mocks.push },
+  useRouter: () => ({ push: mocks.push }),
+}));
+vi.mock("@/runtime/host-runtime", () => ({
+  getHostRuntimeStore: () => undefined,
+  hasConfiguredLocalDaemonOverride: () => false,
+  isHostRuntimeConnected: () => true,
+  isHostRuntimeDirectoryLoading: () => false,
+  useHostConfirmation: () => undefined,
+  useHostMutations: () => undefined,
+  useHostRegistryLoaded: () => true,
+  useHostRegistryStatus: () => undefined,
+  useHostRuntimeAgentDirectoryStatus: () => undefined,
+  useHostRuntimeClient: () => null,
+  useHostRuntimeConnectionStatus: () => "online",
+  useHostRuntimeConnectionStatuses: () => new Map(),
+  useHostRuntimeIsConnected: () => true,
+  useHostRuntimeLastError: () => null,
+  useHostRuntimeSnapshot: () => undefined,
+  useHosts: () => [],
+}));
 vi.mock("@/stores/session-store", () => ({ useSessionStore: () => [] }));
 vi.mock("@/hooks/use-archive-agent", () => ({
   selectPendingArchiveAgentIds: () => [],

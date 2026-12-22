@@ -598,6 +598,10 @@ function forwardPromptFits(inner: AgentSession): AgentSession["assertPromptFits"
   return inner.assertPromptFits?.bind(inner);
 }
 
+function forwardSkillRefresh(inner: AgentSession): AgentSession["refreshSkills"] {
+  return inner.refreshSkills?.bind(inner);
+}
+
 // Every session member must cross this boundary, including optional capabilities.
 type ForwardedAgentSession = { [K in keyof Required<AgentSession>]: AgentSession[K] };
 
@@ -656,9 +660,11 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     setModel: inner.setModel?.bind(inner),
     setThinkingOption: inner.setThinkingOption?.bind(inner),
     setFeature: inner.setFeature?.bind(inner),
+    liftImportHold: inner.liftImportHold?.bind(inner),
     revertConversation: inner.revertConversation?.bind(inner),
     revertFiles: inner.revertFiles?.bind(inner),
     revertBoth: inner.revertBoth?.bind(inner),
+    refreshSkills: forwardSkillRefresh(inner),
     tryHandleOutOfBand: inner.tryHandleOutOfBand?.bind(inner),
   } satisfies ForwardedAgentSession;
 }
@@ -819,6 +825,9 @@ function wrapClientProvider(
       : undefined,
     resolveCreateConfig: inner.resolveCreateConfig?.bind(inner),
     ...accountClientOperations(inner),
+    // An alias cannot start the default provider's login in another home.
+    openDeviceLoginSession:
+      provider === inner.provider ? inner.openDeviceLoginSession?.bind(inner) : undefined,
     openQuotaGovernedSession: inner.openQuotaGovernedSession
       ? async (input) =>
           wrapSessionProvider(

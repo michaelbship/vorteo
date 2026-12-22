@@ -1,17 +1,27 @@
+import { router } from "expo-router";
+import { Maximize2 } from "lucide-react-native";
 import { useCallback, useMemo, useState } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
-import { TaskCard, TaskCardHeader } from "@/agent-stream/task-card";
+import {
+  CardTriageStrip,
+  type CardHeaderSummary,
+  type CardTriagePill,
+} from "@/agent-stream/card-triage-strip";
+import {
+  TaskCard,
+  TaskCardAction,
+  TaskCardActions,
+  TaskCardHeader,
+} from "@/agent-stream/task-card";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TaskCardRow, TaskCardRowIcon } from "@/agent-stream/task-card-row";
 import { TASK_CARD_BODY_INSET, taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { ComposerTrackMark, ComposerTrackRow } from "@/composer/tracks";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { CountBadge } from "@/components/ui/count-badge";
 import {
   IDENTITY_COLOR_NAMES,
   identityForeground,
@@ -78,29 +88,39 @@ function BuildQueueCardContent({
   onToggle: () => void;
 }) {
   const { t } = useTranslation();
-  const compact = useIsCompactFormFactor();
+  const openFullPage = useCallback(() => router.navigate("/build-queue"), []);
   const countsText = t("buildQueue.counts", {
     running: view.runningCount,
     waiting: view.waitingCount,
   });
-  const counts = useMemo(
-    () => (
-      <View style={styles.counts} testID="build-queue-counts">
-        {view.runningCount > 0 ? <ComposerTrackMark bucket="running" /> : null}
-        <Text style={taskCardStyles.rowText}>{countsText}</Text>
-      </View>
-    ),
-    [countsText, view.runningCount],
-  );
-  const badge = useMemo(
-    () => (
-      <CountBadge
-        label={String(view.runningCount + view.waitingCount)}
-        accessibilityLabel={countsText}
-        testID="build-queue-count"
-      />
-    ),
-    [countsText, view.runningCount, view.waitingCount],
+  const summary = useMemo<CardHeaderSummary>(() => {
+    const pills: CardTriagePill[] = [];
+    if (view.runningCount > 0) {
+      pills.push({
+        tone: "running",
+        mark: "running",
+        label: String(view.runningCount),
+        accessibilityLabel: `${view.runningCount} running`,
+        testID: "build-queue-running-count",
+      });
+    }
+    if (view.waitingCount > 0) {
+      pills.push({
+        tone: "waiting",
+        mark: "waiting",
+        label: String(view.waitingCount),
+        accessibilityLabel: `${view.waitingCount} waiting`,
+        testID: "build-queue-waiting-count",
+      });
+    }
+    return {
+      pills,
+      accessibilityLabel: countsText,
+    };
+  }, [countsText, view.runningCount, view.waitingCount]);
+  const triage = useMemo(
+    () => <CardTriageStrip summary={summary} testID="build-queue-count" />,
+    [summary],
   );
   return (
     <TaskCard flushBody testID="build-queue-card" bodyVisible={expanded}>
@@ -110,23 +130,41 @@ function BuildQueueCardContent({
           title={t("buildQueue.title")}
           expanded={expanded}
           onPress={onToggle}
-          trailing={compact ? null : counts}
-          count={badge}
+          triage={triage}
           testID="build-queue-toggle"
         />
+        <TaskCardActions>
+          <TaskCardAction
+            iconOnly
+            leftIcon={Maximize2}
+            onPress={openFullPage}
+            accessibilityLabel={t("buildQueue.fullPage")}
+            tooltipDescription={t("buildQueue.fullPage")}
+            testID="build-queue-full-page"
+          />
+        </TaskCardActions>
       </TaskCardHeader>
-      {expanded ? (
-        <View style={styles.body}>
-          {/* Every other card here belongs to the open thread; this one is the whole computer's. */}
-          <Text style={[taskCardStyles.rowText, styles.inset]} testID="build-queue-scope">
-            {view.environments.length > 1 ? t("buildQueue.scopeMany") : t("buildQueue.scope")}
-          </Text>
-          {view.environments.map((environment) => (
-            <EnvironmentSection key={environment.serverId} environment={environment} />
-          ))}
-        </View>
-      ) : null}
+      {expanded ? <BuildQueueEnvironmentList view={view} /> : null}
     </TaskCard>
+  );
+}
+
+/**
+ * Every environment's running and waiting jobs as timelines, with the scope line above them.
+ * Shared by the thread card's body and the full-page `/build-queue` view.
+ */
+export function BuildQueueEnvironmentList({ view }: { view: BuildQueueView }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.body}>
+      {/* Every other card here belongs to the open thread; this one is the whole computer's. */}
+      <Text style={[taskCardStyles.rowText, styles.inset]} testID="build-queue-scope">
+        {view.environments.length > 1 ? t("buildQueue.scopeMany") : t("buildQueue.scope")}
+      </Text>
+      {view.environments.map((environment) => (
+        <EnvironmentSection key={environment.serverId} environment={environment} />
+      ))}
+    </View>
   );
 }
 
@@ -576,7 +614,6 @@ const styles = StyleSheet.create((theme) => {
   return {
     body: { gap: theme.spacing[3], paddingBottom: theme.spacing[2] },
     inset: { paddingHorizontal: TASK_CARD_BODY_INSET },
-    counts: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
     environment: { gap: theme.spacing[1] },
     environmentHead: { flexDirection: "row", alignItems: "baseline", gap: theme.spacing[2] },
     environmentName: {

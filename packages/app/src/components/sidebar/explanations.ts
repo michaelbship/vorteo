@@ -1,4 +1,4 @@
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import type { MarkExplanation } from "@/components/ui/mark-hint";
 
 export const FOCUS_EXPLANATION =
@@ -43,11 +43,15 @@ export const CHECK_FOR_UPDATES_EXPLANATION: MarkExplanation = {
   description: "Shows update status in Settings.",
 };
 
-export const STATUS_EXPLANATION: Record<SidebarStateBucket, string> = {
+export const STATUS_EXPLANATION: Record<SidebarStatusKeyState, string> = {
   needs_input: "An agent is waiting for your approval or answer. Open the workspace to respond.",
   failed: "An agent stopped with an error. Open the workspace to see it.",
   running: "An agent is running here. Nothing is needed from you.",
   attention: "An agent finished. Open the workspace to see the result.",
+  waiting:
+    "An agent waits on a review, on your answer to a question a task depends on, or on another thread to finish.",
+  quota_held: "An agent is paused at its usage limit and can continue after reset.",
+  unfinished: "Work has stopped with open tasks and no confirmed wait.",
   done: "No agent is running and nothing is waiting for you.",
 };
 

@@ -344,6 +344,9 @@ vi.mock("@/utils/confirm-dialog", () => ({
 import { ACP_PROVIDER_CATALOG } from "@/data/acp-provider-catalog";
 import { InstallationSettingsSchema } from "@getpaseo/protocol/installation-settings";
 import type { useInstallationSettings } from "@/execution-installation/settings";
+import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
+import { buildPluginSettingsRoute } from "@/plugins/settings/routes";
+import { PluginSettingsEntriesContext, pluginSettingsEntries } from "./plugin-settings-entries";
 import { ProvidersSection, providerListState } from "./providers-section";
 
 function unexpectedToast(): never {
@@ -458,12 +461,14 @@ describe("ProvidersSection", () => {
     vi.unstubAllGlobals();
   });
 
-  function render(): void {
+  function render(screens: ReturnType<typeof pluginSettingsEntries> = []): void {
     act(() => {
       root?.render(
         <QueryClientProvider client={queryClient}>
           <ToastApiProvider api={toastApi}>
-            <ProvidersSection serverId="server-1" />
+            <PluginSettingsEntriesContext.Provider value={screens}>
+              <ProvidersSection serverId="server-1" />
+            </PluginSettingsEntriesContext.Provider>
           </ToastApiProvider>
         </QueryClientProvider>,
       );
@@ -631,6 +636,43 @@ describe("ProvidersSection", () => {
       expect(sharedSave).toHaveBeenCalledTimes(reason === "save rejected" ? 1 : 0);
     },
   );
+
+  it("opens a provider's plugin settings from its row only on a supported host", () => {
+    const push = vi.fn();
+    const title = "Feed filters";
+    const hosts = ["server-1", "server-2"].map((serverId) => ({ serverId, label: serverId }));
+    const plugins = hosts.map(({ serverId }) => ({
+      serverId,
+      id: "sample-provider",
+      locale: "en",
+      i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
+      settingsScreens: [{ id: "filters", title, icon: "Search", Component: () => null }],
+    }));
+    const screens = pluginSettingsEntries({
+      plugins,
+      hosts,
+      push,
+      supported: new Map([
+        ["server-1", true],
+        ["server-2", false],
+      ]),
+    });
+    snapshotState.entries = [claudeEntry];
+    configState.config = makeConfig();
+    render(screens);
+    const supported = screens.filter((entry) => entry.serverId === "server-1");
+    expect(supported).toHaveLength(1);
+    const selector = `[data-testid="${supported[0].id}"]`;
+    expect(container?.querySelector(selector)).toBeNull();
+    snapshotState.entries = [{ ...disabledCodexEntry, provider: "sample", label: "Sample" }];
+    render(screens);
+    const links = container?.querySelectorAll<HTMLElement>(selector);
+    expect(links).toHaveLength(1);
+    act(() => links?.[0].click());
+    const route = buildPluginSettingsRoute("server-1", "sample-provider", "filters");
+    expect(push.mock.calls).toEqual([[route]]);
+    for (const plugin of plugins) plugin.i18n.dispose();
+  });
 
   it("renders the disabled provider with its server-provided label in snapshot order", () => {
     snapshotState.entries = [claudeEntry, disabledCodexEntry];

@@ -54,7 +54,7 @@ vi.mock("./use-message-queue", () => ({
       revision: 0,
       paused: state.paused,
       deliveryError: state.goalError
-        ? "A goal change could not be confirmed. Review and set the task goal before continuing."
+        ? "A goal change could not be confirmed. Review and set the thread goal before continuing."
         : undefined,
       items: state.empty
         ? []
@@ -206,6 +206,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
 vi.mock("lucide-react-native", () => ({
   Activity: () => null,
   Info: () => null,
+  Layers: () => null,
   Files: () => null,
   GitCompareArrows: () => null,
   GitPullRequest: () => null,
@@ -215,7 +216,11 @@ vi.mock("lucide-react-native", () => ({
   BrushCleaning: () => null,
   ChartGantt: () => null,
   ChartPie: () => null,
+  CircleAlert: () => null,
+  CircleX: () => null,
+  Clock: () => null,
   Globe: () => null,
+  Hourglass: () => null,
   Images: () => null,
   FileText: () => null,
   MessageCircleQuestion: () => null,
@@ -375,7 +380,9 @@ it("marks a locally saved image before host acknowledgement without counting its
   expect(container.querySelectorAll('[aria-label="1 attachment"]')).toHaveLength(2);
   expect(container.textContent).toContain("Local image");
   const card = container.querySelector('[data-testid="shared-message-queue"]');
-  expect(card?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe("3");
+  expect(card?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe(
+    "3 queued",
+  );
   // Capabilities may disappear during reconnect while the cached queue is still valid.
   state.pending = false;
   state.reconnecting = true;
@@ -395,7 +402,9 @@ it("labels the queue and keeps goal recovery within the goal card", async () => 
   const queue = container.querySelector('[data-testid="shared-message-queue"]');
   const goal = container.querySelector('[data-testid="agent-goal-bar"]');
   expect(queue?.textContent).toContain("Queue");
-  expect(queue?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe("2");
+  expect(queue?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe(
+    "2 queued",
+  );
   expect(queue?.textContent).not.toContain("goal change");
   expect(container.textContent).not.toContain("Retry delivery");
   expect(goal?.textContent).toContain("Message delivery is blocked");

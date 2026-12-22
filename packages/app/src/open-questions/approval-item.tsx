@@ -18,7 +18,14 @@ import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { openConversationTarget } from "./conversation-target";
-import { MAX_ACCEPT_LINES, visibleText, type ThreadApproval } from "./global-model";
+import { onGoToThreadFromGlobal } from "./single-slot";
+import {
+  MAX_ACCEPT_LINES,
+  classifyApprovalCommand,
+  extractSafetyDetails,
+  visibleText,
+  type ThreadApproval,
+} from "./global-model";
 
 /** The command a tool approval would run, in full, or its input when it is not a shell command. */
 export function approvalCommand(input: Record<string, unknown> | undefined): string {
@@ -44,11 +51,13 @@ export function ApprovalItem({
   const { request } = approval;
   const client = useSessionStore((state) => state.sessions[approval.serverId]?.client ?? null);
   const command = useMemo(() => approvalCommand(request.input), [request.input]);
-  const shown = useMemo(() => visibleText(command), [command]);
-  const lines = useMemo(() => shown.split("\n"), [shown]);
-  const tooLong = lines.length > MAX_ACCEPT_LINES;
-  const escaped = shown !== command;
-  const firstLine = lines[0] ?? "";
+  // A short, clean command is shown in full at once, so Accept is ready; anything
+  // longer, escaped or over the line limit keeps the expand-and-read-to-the-end rule.
+  const { shown, lines, firstLine, escaped, tooLong, answerableHere, isShortCommand } = useMemo(
+    () => classifyApprovalCommand(command, request.kind, request.input),
+    [command, request.kind, request.input],
+  );
+  const showFullImmediately = answerableHere && !tooLong && isShortCommand;
   const [expanded, setExpanded] = useState(false);
   const toggle = useCallback(() => setExpanded((value) => !value), []);
   // Accept waits until every line has been on screen: the whole command fit in the box, or the
@@ -79,7 +88,6 @@ export function ApprovalItem({
     if (contentOffset.y + layoutMeasurement.height >= contentSize.height - 2) setSeenFull(true);
   }, []);
   // Plan, mode and other approvals carry choices this card does not offer (#659).
-  const answerableHere = request.kind === "tool";
   const mutation = useMutation({
     mutationFn: async (response: AgentPermissionResponse) => {
       if (!client) throw new Error("This host is not connected.");
@@ -96,6 +104,7 @@ export function ApprovalItem({
     [mutate],
   );
   const openThread = useCallback(() => {
+    onGoToThreadFromGlobal();
     onBeforeNavigate?.();
     const askedSeq = request.metadata?.askedSeq;
     const askedEpoch = request.metadata?.askedEpoch;
@@ -111,7 +120,7 @@ export function ApprovalItem({
       navigateToAgent,
     );
   }, [approval.agentId, approval.serverId, onBeforeNavigate, request.id, request.metadata]);
-  const canAccept = answerableHere && seenFull && !tooLong;
+  const canAccept = answerableHere && !tooLong && (isShortCommand || seenFull);
   const lineCount = lines.length === 1 ? "1 line" : `${lines.length} lines`;
   return (
     <View
@@ -119,38 +128,23 @@ export function ApprovalItem({
       testID={`global-approval-${request.id}`}
     >
       <ApprovalContext approval={approval} />
-      {expanded ? (
-        <ScrollView
-          style={styles.commandScroll}
-          edgeFade={false}
-          onLayout={onBoxLayout}
-          onContentSizeChange={onContentSize}
-          onScroll={onBoxScroll}
-          scrollEventThrottle={64}
-          testID={`global-approval-command-${request.id}`}
-        >
-          <Text style={styles.command} selectable={isNative || undefined}>
-            {shown}
-          </Text>
-        </ScrollView>
-      ) : (
-        <Text style={styles.command} selectable={isNative || undefined} numberOfLines={1}>
-          {firstLine}
-        </Text>
-      )}
-      <Button
-        variant="ghost"
-        size="sm"
-        onPress={toggle}
-        testID={`global-approval-expand-${request.id}`}
-      >
-        {expanded ? `Hide full command (${lineCount})` : `Show full command (${lineCount})`}
-      </Button>
+      <ApprovalCommand
+        requestId={request.id}
+        shown={shown}
+        firstLine={firstLine}
+        lineCount={lineCount}
+        showFullImmediately={showFullImmediately}
+        expanded={expanded}
+        onToggle={toggle}
+        onBoxLayout={onBoxLayout}
+        onContentSize={onContentSize}
+        onBoxScroll={onBoxScroll}
+      />
       <ApprovalNotices
         escaped={escaped}
         tooLong={tooLong}
         answerableHere={answerableHere}
-        awaitingScroll={expanded && !seenFull}
+        awaitingScroll={!showFullImmediately && expanded && !seenFull}
       />
       {isError ? (
         <Text style={styles.error} accessibilityRole="alert">
@@ -206,10 +200,79 @@ export function ApprovalItem({
   );
 }
 
+/** The command: in full at once when short and clean, otherwise its first line with an expander. */
+function ApprovalCommand({
+  requestId,
+  shown,
+  firstLine,
+  lineCount,
+  showFullImmediately,
+  expanded,
+  onToggle,
+  onBoxLayout,
+  onContentSize,
+  onBoxScroll,
+}: {
+  requestId: string;
+  shown: string;
+  firstLine: string;
+  lineCount: string;
+  showFullImmediately: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  onBoxLayout: (event: LayoutChangeEvent) => void;
+  onContentSize: (width: number, height: number) => void;
+  onBoxScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+}) {
+  if (showFullImmediately) {
+    return (
+      <Text
+        style={styles.command}
+        selectable={isNative || undefined}
+        testID={`global-approval-command-${requestId}`}
+      >
+        {shown}
+      </Text>
+    );
+  }
+  return (
+    <>
+      {expanded ? (
+        <ScrollView
+          style={styles.commandScroll}
+          edgeFade={false}
+          onLayout={onBoxLayout}
+          onContentSizeChange={onContentSize}
+          onScroll={onBoxScroll}
+          scrollEventThrottle={64}
+          testID={`global-approval-command-${requestId}`}
+        >
+          <Text style={styles.command} selectable={isNative || undefined}>
+            {shown}
+          </Text>
+        </ScrollView>
+      ) : (
+        <Text style={styles.command} selectable={isNative || undefined} numberOfLines={1}>
+          {firstLine}
+        </Text>
+      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        onPress={onToggle}
+        testID={`global-approval-expand-${requestId}`}
+      >
+        {expanded ? `Hide full command (${lineCount})` : `Show full command (${lineCount})`}
+      </Button>
+    </>
+  );
+}
+
 /** Which thread is stopped, in what mode and where, and why it asks. */
 function ApprovalContext({ approval }: { approval: ThreadApproval }) {
-  // What Vorteo's own scan found that deletes, when it found something (#659, part B).
-  const deleteFinding = approval.request.metadata?.deleteFinding;
+  // A safety check's reason stands out, and so does what Vorteo's own scan found that deletes
+  // (#659, part B).
+  const { isSafetyStop, safetyReason, deleteFinding } = extractSafetyDetails(approval.request);
   return (
     <>
       {/* The title is the agent's own: quoted and on one line, so it can't read as reassurance. */}
@@ -226,21 +289,50 @@ function ApprovalContext({ approval }: { approval: ThreadApproval }) {
           {`Working directory: ${approval.cwd}`}
         </Text>
       ) : null}
-      {approval.request.description ? (
-        <LinkedText selectable={isNative || undefined} style={styles.reason}>
-          {approval.request.description}
-        </LinkedText>
-      ) : null}
-      {typeof deleteFinding === "string" ? (
-        <Text
-          selectable={isNative || undefined}
-          style={styles.deletes}
-          testID={`global-approval-deletes-${approval.request.id}`}
-        >
-          {`Deletes: ${deleteFinding}`}
-        </Text>
+      <ApprovalReason
+        requestId={approval.request.id}
+        safetyReason={isSafetyStop ? safetyReason : ""}
+        description={approval.request.description}
+      />
+      {deleteFinding ? (
+        <View style={styles.deletesCallout}>
+          <Text
+            selectable={isNative || undefined}
+            style={styles.deletes}
+            testID={`global-approval-deletes-${approval.request.id}`}
+          >
+            {`Deletes: ${deleteFinding}`}
+          </Text>
+        </View>
       ) : null}
     </>
+  );
+}
+
+/** Why the thread asks: a safety check's reason as a callout, otherwise the agent's description. */
+function ApprovalReason({
+  requestId,
+  safetyReason,
+  description,
+}: {
+  requestId: string;
+  safetyReason: string;
+  description: string | undefined;
+}) {
+  if (safetyReason) {
+    return (
+      <View style={styles.safetyCallout} testID={`global-approval-safety-callout-${requestId}`}>
+        <LinkedText selectable={isNative || undefined} style={styles.safetyCalloutText}>
+          {safetyReason}
+        </LinkedText>
+      </View>
+    );
+  }
+  if (!description) return null;
+  return (
+    <LinkedText selectable={isNative || undefined} style={styles.reason}>
+      {description}
+    </LinkedText>
   );
 }
 
@@ -302,6 +394,28 @@ const styles = StyleSheet.create((theme) => ({
   },
   commandScroll: { maxHeight: 240 },
   error: { color: theme.colors.statusDanger, fontSize: theme.fontSize.base },
+  safetyCallout: {
+    backgroundColor: theme.colors.statusWarningTint,
+    borderColor: theme.colors.statusWarning,
+    borderWidth: theme.borderWidth[1],
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
+  safetyCalloutText: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  deletesCallout: {
+    backgroundColor: theme.colors.statusDangerTint,
+    borderColor: theme.colors.statusDanger,
+    borderWidth: theme.borderWidth[1],
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
   deletes: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,

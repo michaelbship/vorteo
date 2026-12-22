@@ -7,6 +7,14 @@ import { DEFAULT_SIDEBAR_WIDTH, SIDEBAR_COMPACT_SNAP_WIDTH } from "@/stores/pane
 import { sidebarPresentationWidth } from "./sidebar-width";
 import { SidebarProjectEmptyState } from "./empty-states";
 
+// The host list the empty state reads brings in app navigation. Every name it imports from
+// expo-router must exist here, or the whole file fails to load.
+vi.mock("expo-router", () => ({
+  router: { back: vi.fn(), push: vi.fn() },
+  useLocalSearchParams: () => ({}),
+  usePathname: () => "/",
+}));
+
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
 

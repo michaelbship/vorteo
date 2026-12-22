@@ -1,5 +1,8 @@
+import type { WorkspaceQuotaHold } from "@getpaseo/protocol/usage-limit";
 import type { ReactNode } from "react";
 import { StatusKey } from "@/components/sidebar/status-key";
+import { useQuotaHoldSummary } from "@/usage-limit/use-quota-hold-summary";
+import { useSessionStore } from "@/stores/session-store";
 import type { TodoEntry } from "@/types/stream";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -38,8 +41,8 @@ import {
   ChecklistProgressFlower,
   formatChecklistProgressDetail,
 } from "@/task-checklist/progress-flower";
-import { reviewWaitSummary, showsReviewWait } from "@/task-checklist/review-wait";
-import { useWorkspaceReviewTasks } from "@/task-checklist/use-workspace-review-tasks";
+import { reviewWaitSummary } from "@/task-checklist/review-wait";
+import { useWorkspaceStatusState } from "@/workspace-status/use-workspace-status-state";
 import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
 import { resolveWorkspaceScriptLink } from "@/utils/workspace-script-links";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
@@ -90,12 +93,21 @@ function IconLegendRow({
 function StatusIconRow({
   state,
   reviewTasks,
+  serverId,
+  quotaHold,
 }: {
   state: SidebarStatusKeyState;
   reviewTasks: readonly TodoEntry[];
+  serverId: string;
+  quotaHold?: WorkspaceQuotaHold | null;
 }) {
   const { t } = useTranslation();
   const label = agentStateWord(state, t);
+  const quotaSummary = useQuotaHoldSummary({
+    serverId,
+    quotaHold,
+    enabled: state === "quota_held",
+  });
 
   if (state === "running") {
     return (
@@ -111,6 +123,13 @@ function StatusIconRow({
       </IconLegendRow>
     );
   }
+  if (state === "unfinished") {
+    return (
+      <IconLegendRow label={label} testID="hover-card-icon-status-unfinished">
+        <StatusMark state="unfinished" surface="popover" />
+      </IconLegendRow>
+    );
+  }
   if (state === "waiting") {
     const summary = reviewWaitSummary(reviewTasks);
     const firstTitle = summary.rows[0]?.title;
@@ -118,6 +137,21 @@ function StatusIconRow({
     return (
       <IconLegendRow label={reviewLabel} testID="hover-card-icon-status-review">
         <StatusMark state="waiting" surface="popover" />
+      </IconLegendRow>
+    );
+  }
+  // A held workspace names the account that ran out and when it resets, as its threads do.
+  if (state === "quota_held" && quotaSummary) {
+    return (
+      <IconLegendRow label={quotaSummary.description} testID="hover-card-icon-status-quota-held">
+        <StatusMark state="quota_held" surface="popover" />
+      </IconLegendRow>
+    );
+  }
+  if (state === "quota_held") {
+    return (
+      <IconLegendRow label={label} testID="hover-card-icon-status-quota-held">
+        <StatusMark state="quota_held" surface="popover" />
       </IconLegendRow>
     );
   }
@@ -328,13 +362,29 @@ export function WorkspaceHoverIconRows({
   hasFactoryReview?: boolean;
 }) {
   const { t } = useTranslation();
-  const reviewTasks = useWorkspaceReviewTasks(workspace.serverId, workspace.workspaceId);
-  const bucket = loading ? "running" : workspace.statusBucket;
-  const waitsForReview = !showProjectIcon && showsReviewWait(bucket, reviewTasks.length);
-  const current = waitsForReview ? "waiting" : bucket;
+  const { state, reviewTasks } = useWorkspaceStatusState({
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
+    bucket: loading ? "running" : workspace.statusBucket,
+  });
+  // A row shown with its project icon reports the workspace's own status, without the wait.
+  const shown = showProjectIcon && state === "waiting" ? workspace.statusBucket : state;
+  // The row draws the held clock from the Host's report before threads load; the card follows it.
+  const current = shown === "done" && workspace.usageLimitHeld ? "quota_held" : shown;
+  // The sidebar entry carries only whether it is held; the Host's hold names the account.
+  const quotaHold = useSessionStore(
+    (session) =>
+      session.sessions[workspace.serverId]?.workspaces.get(workspace.workspaceId)?.quotaHold ??
+      null,
+  );
   return (
     <>
-      <StatusIconRow state={current} reviewTasks={reviewTasks} />
+      <StatusIconRow
+        state={current}
+        reviewTasks={reviewTasks}
+        serverId={workspace.serverId}
+        quotaHold={quotaHold}
+      />
       {showThreadFold ? <ThreadFoldIconRow workspace={workspace} /> : null}
       {showPinMarker ? (
         <IconLegendRow label="Pinned" testID="hover-card-icon-pinned">

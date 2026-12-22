@@ -1,7 +1,7 @@
 import { useMemo, type ReactElement, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { cornerStateMark, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { cornerStateMark, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { StatusMark } from "@/components/status-mark";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
@@ -9,7 +9,7 @@ import { STATUS_INDICATOR_DOT_SIZE } from "@/utils/status-indicator-geometry";
 
 interface StatusIconProps {
   children: ReactNode;
-  statusBucket: SidebarStateBucket | null;
+  statusBucket: SidebarStatusKeyState | null;
   size?: number;
   backdrop: SurfaceBackdrop;
 }

@@ -352,6 +352,88 @@ test("restoration retains account identity and stays excluded until portable pol
   );
 });
 
+test("only authenticated built-ins enroll without a configured source or local override", async () => {
+  const { enrollInstallationPluginProviders } = await import("./providers.js");
+  const { MutableDaemonConfigSchema } = await import("@getpaseo/protocol/messages");
+  const { readInstallationSettings } = await import("./projection.js");
+  const settings = {
+    ...readInstallationSettings(
+      MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } }),
+    ),
+    pluginsEnabled: false,
+    plugins: [],
+    providerDefinitions: [],
+  };
+  const plugin = {
+    id: "grok-provider",
+    builtin: true as const,
+    path: "",
+    enabled: true,
+    status: "running" as const,
+    providers: [{ id: "grok", label: "Grok" }],
+  };
+  const input = { settings, serverId: "host", plugins: [plugin], providers: {} };
+  const discovered = enrollInstallationPluginProviders(input);
+  expect(discovered).toEqual([
+    {
+      id: "plugin/grok-provider/grok",
+      providerType: "grok",
+      bindings: { host: "grok" },
+      policy: { label: "Grok" },
+    },
+  ]);
+  discovered[0]!.policy.enabled = true;
+  expect(() => projectInstallationProviders(discovered, "host", {})).toThrow(
+    "local runtime binding",
+  );
+  const directory = {
+    ...plugin,
+    builtin: undefined,
+    path: "/plugins/grok",
+    installation: { identity: { kind: "directory" as const, path: "/plugins/grok" } },
+  };
+  const external = {
+    ...input,
+    plugins: [directory],
+    providers: { grok: {} },
+    settings: { ...settings, pluginsEnabled: true },
+  };
+  expect(enrollInstallationPluginProviders(external)).toEqual([]);
+  expect(
+    enrollInstallationPluginProviders({ ...external, plugins: [{ ...directory, builtin: true }] }),
+  ).toEqual([]);
+  const plugins = [{ id: plugin.id, enabled: true, source: { kind: "directory" as const } }];
+  expect(
+    enrollInstallationPluginProviders({ ...external, settings: { ...settings, plugins } }),
+  ).toEqual([]);
+  expect(
+    enrollInstallationPluginProviders({ ...external, settings: { ...external.settings, plugins } }),
+  ).toHaveLength(1);
+  for (const override of [
+    { enabled: false },
+    { status: "disabled" as const },
+    { status: "failed" as const },
+  ]) {
+    expect(
+      enrollInstallationPluginProviders({ ...input, plugins: [{ ...plugin, ...override }] }),
+    ).toEqual([]);
+  }
+  expect(
+    enrollInstallationPluginProviders({ ...input, providers: { grok: { removed: true } } }),
+  ).toEqual([]);
+  for (const grok of [{ extends: "codex" }, { installationAccountId: accountId }]) {
+    expect(() => enrollInstallationPluginProviders({ ...input, providers: { grok } })).toThrow(
+      "conflicting local account",
+    );
+  }
+  settings.resourceExclusions.host = {
+    terminalProfileIds: [],
+    metadataProviderIds: [],
+    pluginIds: [plugin.id],
+  };
+  expect(enrollInstallationPluginProviders(input)).toEqual([]);
+});
+
 test("plugin enrollment requires an approved running source and rejects local account shadows", async () => {
   const { enrollInstallationPluginProviders } = await import("./providers.js");
   const { InstallationSettingsSchema } = await import("@getpaseo/protocol/installation-settings");

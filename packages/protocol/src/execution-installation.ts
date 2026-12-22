@@ -844,7 +844,61 @@ export const ProfileSharingStatusSchema = z.object({
 });
 export type ProfileSharingStatus = z.infer<typeof ProfileSharingStatusSchema>;
 
+// COMPAT(profileUnlink): added 2026-12-19. Keep the gate until all list writers support unlink.
+export const ProfileDeleteRequestSchema = z.strictObject({
+  expectedRevision: z.number().int().positive(),
+  profileId: z.string().min(1),
+});
+export const ProfileDeleteConfirmationSchema = ProfileDeleteRequestSchema.extend({
+  confirmation: z.string().length(64),
+});
+export const ProfileDeleteUndoSchema = z.strictObject({
+  expectedRevision: z.number().int().positive(),
+  operationId: z.string().uuid(),
+});
+const ProfileNameSchema = z.object({ id: z.string(), name: z.string() });
+const ProfileDefaultChangeSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("installation"),
+    previous: ProfileNameSchema.nullable(),
+    replacement: ProfileNameSchema.nullable(),
+  }),
+  z.object({
+    kind: z.literal("provider"),
+    provider: z.string(),
+    previous: ProfileNameSchema.nullable(),
+    replacement: ProfileNameSchema.nullable(),
+  }),
+  z.object({
+    kind: z.literal("helpers"),
+    provider: z.string(),
+    previous: z.array(ProfileNameSchema),
+    replacement: z.array(ProfileNameSchema),
+  }),
+]);
+export type ProfileDefaultChange = z.infer<typeof ProfileDefaultChangeSchema>;
+export const ProfileDeleteImpactSchema = z.object({
+  revision: z.number().int().positive(),
+  target: ProfileNameSchema,
+  affected: z.array(ProfileNameSchema.extend({ remaining: z.array(ProfileNameSchema) })),
+  providerDefaults: z.array(z.string()),
+  defaultChanged: z.boolean(),
+  // COMPAT(profileUnlink): confirm every deletion by name. False means no additional link or default impact.
+  defaultChanges: z.array(ProfileDefaultChangeSchema).optional(),
+  requiresConfirmation: z.boolean().optional(),
+  outgoingHelpers: z.array(ProfileNameSchema).optional(),
+  nextDefault: ProfileNameSchema.nullable(),
+  confirmation: z.string(),
+});
+export type ProfileDeleteImpact = z.infer<typeof ProfileDeleteImpactSchema>;
+export type ProfileDeleteRequest = z.infer<typeof ProfileDeleteRequestSchema>;
+export type ProfileDeleteConfirmation = z.infer<typeof ProfileDeleteConfirmationSchema>;
+export type ProfileDeleteUndo = z.infer<typeof ProfileDeleteUndoSchema>;
+
 export const InstallationProfilesSnapshotSchema = ProfileSharingStatusSchema.extend({
+  preserveWorkerSettings: z.boolean().optional(),
+  profileUnlink: z.boolean().optional(),
+  profileUndo: z.object({ operationId: z.string().uuid(), target: ProfileNameSchema }).optional(),
   workerAccounts: z.boolean().optional(),
   // COMPAT(workerTeams): older installation authorities do not store worker teams.
   workerTeams: z.boolean().optional(),
@@ -869,6 +923,7 @@ export type InstallationProfilesPatch = z.infer<typeof InstallationProfilesPatch
 export const InstallationProfileLibraryPatchSchema = z.strictObject({
   expectedRevision: z.number().int().positive(),
   library: ProfileLibrarySchema,
+  preserveWorkerSettings: z.boolean().optional(),
 });
 export type InstallationProfileLibraryPatch = z.infer<typeof InstallationProfileLibraryPatchSchema>;
 

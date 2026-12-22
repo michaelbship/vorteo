@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { applyVortonWeb } from "./vorton-web.web";
 
 let stop = () => {};
@@ -71,4 +72,22 @@ it("keeps the shell inside the keyboard viewport and releases it for zoom and bl
   expect(document.documentElement.dataset.vortonKeyboard).toBeUndefined();
   viewport.dispatchEvent(new Event("resize"));
   expect(document.documentElement.dataset.vortonKeyboard).toBeUndefined();
+});
+
+it("keeps the shell still until a press that closes the keyboard has reached its control", async () => {
+  const viewport = window.visualViewport!;
+  vi.spyOn(viewport, "height", "get").mockReturnValue(window.innerHeight - 300);
+  vi.spyOn(viewport, "offsetTop", "get").mockReturnValue(120);
+  const root = document.getElementById("root")!;
+  const input = document.createElement("textarea");
+  root.appendChild(input);
+  const button = root.querySelector("button")!;
+  const onClick = vi.fn();
+  button.addEventListener("click", onClick);
+  stop = applyVortonWeb(true);
+  input.focus();
+  expect(root.getBoundingClientRect().top).toBe(120);
+  await userEvent.click(button);
+  expect(onClick).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(document.documentElement.dataset.vortonKeyboard).toBeUndefined());
 });

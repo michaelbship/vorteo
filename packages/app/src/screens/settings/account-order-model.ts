@@ -1,5 +1,5 @@
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
-import { groupInstallationProviders } from "./shared-providers-model";
+import { groupInstallationProviders, type ProviderDetectionSource } from "./shared-providers-model";
 
 /**
  * The owner's one account order. Provider families keep their rank in `policy.order`; inside a
@@ -34,9 +34,10 @@ export function rankedOrder(rank: number, place: number): number {
 /** Each active definition's account place within its family, in array order. */
 export function accountPlaces(
   definitions: readonly InstallationProvider[],
+  sources: readonly ProviderDetectionSource[] = [],
 ): ReadonlyMap<string, number> {
   const places = new Map<string, number>();
-  for (const family of groupInstallationProviders(inSettingsOrder(definitions), "active"))
+  for (const family of groupInstallationProviders(inSettingsOrder(definitions), "active", sources))
     family.accounts.forEach((account, place) => {
       for (const definition of account.definitions) places.set(definition.id, place);
     });
@@ -66,8 +67,9 @@ export function moveAccount(
   familyId: string,
   accountId: string,
   offset: -1 | 1,
+  sources: readonly ProviderDetectionSource[] = [],
 ): InstallationProvider[] | null {
-  const family = groupInstallationProviders(inSettingsOrder(definitions), "active").find(
+  const family = groupInstallationProviders(inSettingsOrder(definitions), "active", sources).find(
     (entry) => entry.id === familyId,
   );
   if (!family) return null;
@@ -92,9 +94,10 @@ export function moveAccount(
 export function familyAccountOrder(
   definitions: readonly InstallationProvider[],
   familyId: string,
+  sources: readonly ProviderDetectionSource[] = [],
 ): string[] {
   return (
-    groupInstallationProviders(inSettingsOrder(definitions), "active")
+    groupInstallationProviders(inSettingsOrder(definitions), "active", sources)
       .find((entry) => entry.id === familyId)
       ?.accounts.map((account) => account.name) ?? []
   );

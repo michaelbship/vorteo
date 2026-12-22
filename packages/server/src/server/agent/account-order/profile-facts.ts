@@ -23,8 +23,7 @@ import type {
 /**
  * The facts the profile resolver judges, per account and per model the profile names. Built
  * here, separately from the account-order mover's rows (readOrderRows), so the mover's
- * Claude-only, direct-sign-in rule stays exactly as it is: a profile only decides where a NEW
- * thread starts or which model a launch uses; it never moves an existing thread.
+ * own rules for each provider family stay separate from launch and profile switch routing.
  */
 
 /** How a non-Claude, non-gateway account (Codex first) may be used by a profile launch. */

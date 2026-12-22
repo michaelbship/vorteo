@@ -18,6 +18,8 @@ import {
   createPersistedWorkspaceRecord,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
+import { AgentStorage, parseStoredAgentRecord } from "../../agent/agent-storage.js";
+import { createWorkspaceLifecycleLock } from "../../workspace-lifecycle/lock.js";
 import { WorkspaceGitServiceImpl } from "../../workspace-git-service.js";
 import { WorkspaceReconciliationService } from "../../workspace-reconciliation-service.js";
 import { createWorkspaceRecoveryService } from "../workspace-recovery/workspace-recovery-service.js";
@@ -54,6 +56,7 @@ let restoredMergedChangeRequestUrl: string | null;
 let workspaceRegistry: FileBackedWorkspaceRegistry;
 let projectRegistry: FileBackedProjectRegistry;
 let provisioning: WorkspaceProvisioningService;
+let agentStorage: AgentStorage;
 
 function gitService() {
   return createNoopWorkspaceGitService({
@@ -116,10 +119,13 @@ beforeEach(async () => {
   );
   await workspaceRegistry.initialize();
   await projectRegistry.initialize();
+  agentStorage = new AgentStorage(path.join(tmpDir, "agents"), logger);
+  await agentStorage.initialize();
   provisioning = createWorkspaceProvisioningService({
     workspaceRegistry,
     projectRegistry,
     workspaceGitService: gitService(),
+    workspaceLock: createWorkspaceLifecycleLock(),
     isDirectory,
     logger,
   });
@@ -573,6 +579,94 @@ test("resolveOrCreateWorkspaceIdForCreateAgent creates a titled workspace when n
   expect(created?.title).toBe("My Title");
 });
 
+// One record for each directory, for new threads started from a folder. Rows S6 to S9.
+async function startThreadAt(cwd: string, reuseDirectoryRecord?: boolean): Promise<string> {
+  return provisioning.resolveOrCreateWorkspaceIdForCreateAgent({
+    createdWorktree: null,
+    cwd,
+    initialTitle: null,
+    ...(reuseDirectoryRecord === undefined ? {} : { reuseDirectoryRecord }),
+  });
+}
+
+test("reuseDirectoryRecord returns a live record at the directory and makes none", async () => {
+  const dir = path.join(tmpDir, "site");
+  const first = await provisioning.createWorkspaceForDirectory(dir);
+  const second = await provisioning.createWorkspaceForDirectory(dir);
+
+  // The oldest wins; two made in the same millisecond are told apart by id, so either may win
+  // here, but the same one every time.
+  const chosen = await startThreadAt(dir, true);
+  expect([first.workspaceId, second.workspaceId]).toContain(chosen);
+  expect(await startThreadAt(dir, true)).toBe(chosen);
+  expect(await workspaceRegistry.list()).toHaveLength(2);
+});
+
+test("S6: reuseDirectoryRecord with no live record for the directory makes one", async () => {
+  const dir = path.join(tmpDir, "site");
+
+  const id = await startThreadAt(dir, true);
+
+  expect((await workspaceRegistry.get(id))?.cwd).toBe(dir);
+  expect(await workspaceRegistry.list()).toHaveLength(1);
+});
+
+// A system workspace is left out by the same listing that leaves out a hidden one; only daemon
+// startup can write one, so this test cannot make it.
+test("S7: reuseDirectoryRecord never reuses an archived, hidden or Factory record", async () => {
+  const dir = path.join(tmpDir, "site");
+  const archived = await provisioning.createWorkspaceForDirectory(dir);
+  await workspaceRegistry.archive(archived.workspaceId, ARCHIVED_AT);
+  const hidden = await provisioning.createWorkspaceForDirectory(dir, undefined, undefined, {
+    background: true,
+  });
+  const factory = await provisioning.createWorkspaceForDirectory(dir);
+  const installationId = "project-factory:test";
+  await workspaceRegistry.setProjectFactoryMember(
+    factory.workspaceId,
+    { installationId, projectId: factory.projectId, serverId: "srv", role: "worker" },
+    installationId,
+  );
+  const unusable = [archived, hidden, factory].map((record) => record.workspaceId);
+
+  const id = await startThreadAt(dir, true);
+
+  expect(unusable).not.toContain(id);
+  expect(await workspaceRegistry.list()).toHaveLength(4);
+});
+
+test("S8: reuseDirectoryRecord never reuses a record across directories, worktrees included", async () => {
+  const repo = path.join(tmpDir, "repo");
+  const worktree = path.join(tmpDir, "repo-worktrees", "fix");
+  const main = await provisioning.createWorkspaceForDirectory(repo);
+
+  const inWorktree = await startThreadAt(worktree, true);
+  expect(inWorktree).not.toBe(main.workspaceId);
+  expect((await workspaceRegistry.get(inWorktree))?.cwd).toBe(worktree);
+  // A worktree made for this thread keeps its own record whatever the directory holds.
+  const createdWorktree = {
+    workspace: { workspaceId: "ws-from-worktree" },
+  } as unknown as CreatePaseoWorktreeWorkflowResult;
+  expect(
+    await provisioning.resolveOrCreateWorkspaceIdForCreateAgent({
+      createdWorktree,
+      cwd: repo,
+      initialTitle: null,
+      reuseDirectoryRecord: true,
+    }),
+  ).toBe("ws-from-worktree");
+});
+
+test("S9: a create without reuseDirectoryRecord makes a record, exactly as before", async () => {
+  const dir = path.join(tmpDir, "site");
+  const first = await provisioning.createWorkspaceForDirectory(dir);
+
+  for (const reuse of [undefined, false]) {
+    expect(await startThreadAt(dir, reuse)).not.toBe(first.workspaceId);
+  }
+  expect(await workspaceRegistry.list()).toHaveLength(3);
+});
+
 test("createWorkspaceForDirectory always mints a fresh workspace even when one already occupies the cwd", async () => {
   const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
@@ -676,7 +770,7 @@ test("runInImportWorkspace uses an active requested workspace without creating a
   const workspace = await provisioning.createWorkspaceForDirectory(cwd);
 
   const result = await provisioning.runInImportWorkspace(
-    { cwd, requestedWorkspaceId: workspace.workspaceId },
+    { cwd, agentStorage, requestedWorkspaceId: workspace.workspaceId },
     async (target) => target.workspaceId,
   );
 
@@ -690,7 +784,7 @@ test("runInImportWorkspace reuses an active workspace for an untargeted import",
   const workspace = await provisioning.createWorkspaceForDirectory(cwd);
 
   const result = await provisioning.runInImportWorkspace(
-    { cwd },
+    { cwd, agentStorage },
     async (target) => target.workspaceId,
   );
 
@@ -705,7 +799,7 @@ test("runInImportWorkspace unarchives a workspace for an untargeted import", asy
   await workspaceRegistry.archive(workspace.workspaceId, ARCHIVED_AT);
 
   const result = await provisioning.runInImportWorkspace(
-    { cwd },
+    { cwd, agentStorage },
     async (target) => target.workspaceId,
   );
 
@@ -724,7 +818,7 @@ test("runInImportWorkspace leaves a reused workspace intact when import fails", 
   const project = await projectRegistry.get(workspace.projectId);
 
   await expect(
-    provisioning.runInImportWorkspace({ cwd }, async () => {
+    provisioning.runInImportWorkspace({ cwd, agentStorage }, async () => {
       throw new Error("provider session is unavailable");
     }),
   ).rejects.toThrow("provider session is unavailable");
@@ -748,7 +842,7 @@ test.each(["missing", "archived"] as const)(
 
     await expect(
       provisioning.runInImportWorkspace(
-        { cwd, requestedWorkspaceId: workspace.workspaceId },
+        { cwd, agentStorage, requestedWorkspaceId: workspace.workspaceId },
         async () => {
           imported = true;
         },
@@ -773,7 +867,7 @@ test.each(["missing", "archived"] as const)(
 
     await expect(
       provisioning.runInImportWorkspace(
-        { cwd, requestedWorkspaceId: workspace.workspaceId },
+        { cwd, agentStorage, requestedWorkspaceId: workspace.workspaceId },
         async () => {
           imported = true;
         },
@@ -791,7 +885,7 @@ test("runInImportWorkspace accepts a filesystem-equivalent requested cwd", async
   const workspace = await provisioning.createWorkspaceForDirectory(cwd);
 
   const result = await provisioning.runInImportWorkspace(
-    { cwd: alias, requestedWorkspaceId: workspace.workspaceId },
+    { cwd: alias, agentStorage, requestedWorkspaceId: workspace.workspaceId },
     async (target) => target.workspaceId,
   );
 
@@ -808,7 +902,7 @@ test("runInImportWorkspace rejects a requested workspace with a different cwd", 
 
   await expect(
     provisioning.runInImportWorkspace(
-      { cwd: otherCwd, requestedWorkspaceId: workspace.workspaceId },
+      { cwd: otherCwd, agentStorage, requestedWorkspaceId: workspace.workspaceId },
       async () => {
         imported = true;
       },
@@ -822,7 +916,7 @@ test("runInImportWorkspace creates one fresh workspace for an untargeted import"
   mkdirSync(cwd);
 
   const result = await provisioning.runInImportWorkspace(
-    { cwd },
+    { cwd, agentStorage },
     async (workspace) => workspace.workspaceId,
   );
 
@@ -843,7 +937,7 @@ test.each(["missing", "archived"] as const)(
     }
 
     await expect(
-      provisioning.runInImportWorkspace({ cwd }, async () => {
+      provisioning.runInImportWorkspace({ cwd, agentStorage }, async () => {
         throw new Error("provider session is unavailable");
       }),
     ).rejects.toThrow("provider session is unavailable");
@@ -852,6 +946,61 @@ test.each(["missing", "archived"] as const)(
     expect(await projectRegistry.list()).toEqual(previousProject ? [previousProject] : []);
   },
 );
+
+test("a failed import keeps a new workspace that gained another thread", async () => {
+  const cwd = path.join(tmpDir, "shared-import");
+  mkdirSync(cwd);
+  const agentId = "other-thread";
+  const input = { cwd, agentStorage };
+
+  await expect(
+    provisioning.runInImportWorkspace(input, async (workspace) => {
+      await agentStorage.upsert(
+        parseStoredAgentRecord({
+          id: agentId,
+          provider: "claude",
+          cwd,
+          workspaceId: workspace.workspaceId,
+          createdAt: ARCHIVED_AT,
+          updatedAt: ARCHIVED_AT,
+          config: {},
+          persistence: null,
+        }),
+      );
+      throw new Error("provider resume failed");
+    }),
+  ).rejects.toThrow("provider resume failed");
+
+  const [workspace] = await workspaceRegistry.list();
+  expect(workspace).toMatchObject({ cwd, archivedAt: null });
+  if (!workspace) throw new Error("Expected the workspace to remain");
+  expect(await agentStorage.get(agentId)).toMatchObject({ workspaceId: workspace.workspaceId });
+  expect(await projectRegistry.get(workspace.projectId)).toMatchObject({ archivedAt: null });
+});
+
+test("a failed import re-archives a reopened workspace and keeps its new name", async () => {
+  const cwd = path.join(tmpDir, "renamed-import");
+  mkdirSync(cwd);
+  const { workspaceId } = await provisioning.findOrCreateWorkspaceForDirectory(cwd);
+  await workspaceRegistry.archive(workspaceId, ARCHIVED_AT);
+  const input = { cwd, agentStorage };
+
+  await expect(
+    provisioning.runInImportWorkspace(input, async (workspace) => {
+      expect(workspace.archivedAt).toBeNull();
+      await workspaceRegistry.update(workspaceId, (current) => ({
+        ...current,
+        displayName: "Renamed during import",
+      }));
+      throw new Error("provider resume failed");
+    }),
+  ).rejects.toThrow("provider resume failed");
+
+  expect(await workspaceRegistry.get(workspaceId)).toMatchObject({
+    archivedAt: ARCHIVED_AT,
+    displayName: "Renamed during import",
+  });
+});
 
 test("a failed import keeps an archived worktree's placement when its directory is gone", async () => {
   // The git port here is the production read: getCheckoutStatus against the real
@@ -914,7 +1063,7 @@ test("a failed import keeps an archived worktree's placement when its directory 
   });
 
   await expect(
-    realCheckoutProvisioning.runInImportWorkspace({ cwd: worktreeCwd }, async () => {
+    realCheckoutProvisioning.runInImportWorkspace({ cwd: worktreeCwd, agentStorage }, async () => {
       throw new Error("provider resume failed");
     }),
   ).rejects.toThrow("provider resume failed");

@@ -9,8 +9,16 @@ import type {
   InstallationSettings,
   InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
+import {
+  PluginSettingsEntriesContext,
+  type pluginSettingsEntries,
+} from "@/screens/settings/plugin-settings-entries";
 import { SharedProvidersPage } from "@/screens/settings/shared-providers-page";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
+import type { ToastApi } from "@/components/toast-host";
 import { i18n } from "@/i18n/i18next";
+import { useSessionStore } from "@/stores/session-store";
+import type { ProviderLoginState } from "@getpaseo/protocol/provider-login";
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
 
 // "When a plan runs out" on the real Settings › Accounts page: Keep going, Wait and Per account.
@@ -64,15 +72,25 @@ const fixture = vi.hoisted(() => ({
   },
   client: null as unknown,
   readings: [] as unknown[],
+  detection: [] as import("@/screens/settings/shared-providers-model").ProviderDetectionSource[],
+  refresh: vi.fn(async (_providers?: string[]) => undefined),
+  detectionListeners: new Set<() => void>(),
 }));
 vi.mock("@/hooks/use-action-error", () => ({
   useReportActionError: () => () => undefined,
   useResetOnReconnect: () => undefined,
 }));
-vi.mock("@/screens/settings/use-provider-detection", () => ({
-  useProviderDetection: () => [],
-  useSignInSources: () => [],
-}));
+vi.mock("@/screens/settings/use-provider-detection", async () => {
+  const { useSyncExternalStore } = await import("react");
+  function subscribe(listener: () => void) {
+    fixture.detectionListeners.add(listener);
+    return () => fixture.detectionListeners.delete(listener);
+  }
+  return {
+    useProviderDetection: () => useSyncExternalStore(subscribe, () => fixture.detection),
+    useSignInSources: () => [],
+  };
+});
 vi.mock("@/screens/settings/automatic-primary", () => ({
   PrimaryConnectionRow: () => null,
   AutomaticEligibilityRow: () => null,
@@ -121,7 +139,7 @@ vi.mock("@/runtime/host-features", () => ({
   selectHostFeature: () => false,
 }));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
-  useProvidersSnapshot: () => ({ entries: undefined }),
+  useProvidersSnapshot: () => ({ entries: undefined, refresh: fixture.refresh }),
   fetchProvidersSnapshot: vi.fn(),
   prefetchProvidersSnapshot: vi.fn(),
   refreshAndApplyProvidersSnapshot: vi.fn(),
@@ -295,10 +313,15 @@ function fakeOwnerRoutes(realFetch: typeof fetch): typeof fetch {
 
 // Copied to the work folder's paid-usage-captures after the run (Vite writes only inside the repo).
 const captures = ".vitest-screenshots/paid-usage";
+const toasts: ToastApi = {
+  show: () => () => {},
+  copied: () => {},
+  error: () => {},
+};
 const query = (id: string) => page.getByTestId(id).query();
 const rowOf = (entry: InstallationProvider) => `settings-paid-usage-row-${entry.id}`;
 
-async function mount() {
+async function mount(screens: ReturnType<typeof pluginSettingsEntries> = []) {
   const element = document.createElement("div");
   document.body.appendChild(element);
   const root = createRoot(element);
@@ -309,7 +332,11 @@ async function mount() {
     root.render(
       <QueryClientProvider client={cache}>
         <main style={{ padding: "12px", fontFamily: "system-ui" }}>
-          <SharedProvidersPage />
+          <ToastApiProvider api={toasts}>
+            <PluginSettingsEntriesContext.Provider value={screens}>
+              <SharedProvidersPage />
+            </PluginSettingsEntriesContext.Provider>
+          </ToastApiProvider>
         </main>
       </QueryClientProvider>,
     ),
@@ -415,6 +442,242 @@ test("a coordinator from before the setting: no block, and nothing it could not 
     expect(writes).toEqual([]);
   } finally {
     unmount();
+    vi.unstubAllGlobals();
+  }
+}, 60000);
+
+test("an installed provider is added before sign-in and its own settings become accessible", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("fetch", fakeOwnerRoutes(fetch));
+  await i18n.changeLanguage("en");
+  const grok = {
+    id: "plugin/grok-provider/grok",
+    providerType: "grok",
+    policy: { label: "Grok" },
+    bindings: { "demo-host": "grok" },
+  };
+  const pluginRow: ReturnType<typeof pluginSettingsEntries>[number] = {
+    id: "plugin:demo-host:grok-provider:x-search",
+    providerId: "grok",
+    serverId: "demo-host",
+    pane: "accounts.providers",
+    section: "accounts",
+    scope: "environment",
+    context: [],
+    label: "X search",
+    breadcrumb: "Grok",
+    open: vi.fn(),
+  };
+  try {
+    settings = {
+      ...BASE,
+      providerDefinitions: [
+        account(1, "claude", "claude-1", "Redwood Homes", 0),
+        account(2, "codex", "codex-1", "Redwood Homes", 1),
+        {
+          id: "environment/host/pi",
+          providerType: "pi",
+          policy: {},
+          bindings: { "demo-host": "pi" },
+        },
+        grok,
+      ],
+    };
+    writes.length = 0;
+    coordinatorKnowsPaidUsage = true;
+    fixture.detection = [
+      {
+        serverId: "demo-host",
+        kind: "host",
+        entries: [
+          { provider: "claude-1", status: "ready" },
+          { provider: "codex-1", status: "ready" },
+          { provider: "pi", status: "unavailable", detected: "missing" },
+          { provider: "grok", status: "unavailable", detected: "signed-out" },
+        ],
+      },
+    ];
+    await page.viewport(1280, 844);
+    const unmount = await mount([pluginRow]);
+    try {
+      await expect.element(page.getByTestId("provider-family-claude")).toBeVisible();
+      expect(query("provider-family-grok")).toBeNull();
+
+      await page.getByTestId("shared-providers-add").click();
+      await expect.element(page.getByTestId("provider-add-sheet-scroll")).toBeVisible();
+      await expect.element(page.getByTestId("provider-family-pi")).toBeVisible();
+      expect(query(pluginRow.id)).toBeNull();
+
+      const add = page.getByTestId("provider-add-grok");
+      await expect.element(add).toBeVisible();
+      expect(
+        query("provider-add-grok")!.compareDocumentPosition(query("provider-family-pi")!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await add.click();
+      await expect.poll(() => writes.length).toBe(1);
+      expect(
+        writes[0]?.settings.providerDefinitions?.find((entry) => entry.id === grok.id),
+      ).toEqual({ ...grok, policy: { ...grok.policy, enabled: true } });
+      await expect.poll(() => query("provider-add-sheet-scroll")).toBeNull();
+      await expect.element(page.getByTestId("provider-sign-in-grok")).toBeVisible();
+      expect(
+        query("provider-family-grok")?.querySelector('input[type="checkbox"],[role="switch"]'),
+      ).toBeNull();
+      await expect.element(page.getByTestId(pluginRow.id)).toBeVisible();
+
+      await expect.poll(() => document.activeElement === query("provider-sign-in-grok")).toBe(true);
+      await page.getByTestId("provider-check-grok").click();
+      await expect.poll(() => fixture.refresh.mock.calls.length).toBe(1);
+      expect(fixture.refresh).toHaveBeenCalledWith(["grok"]);
+
+      await page.getByTestId("provider-family-open-grok").click();
+      await expect.element(page.getByTestId("provider-start-sign-in-grok")).toBeVisible();
+      await page.getByTestId("provider-start-sign-in-grok").click();
+      await expect.element(page.getByTestId("provider-check-grok")).toBeVisible();
+
+      await page.getByTestId("provider-remove-setup-grok").click();
+      await expect.poll(() => writes.length).toBe(2);
+      expect(
+        writes[1]?.settings.providerDefinitions?.find((entry) => entry.id === grok.id),
+      ).toEqual(grok);
+      await expect.poll(() => query("provider-family-grok")).toBeNull();
+      await page.getByTestId("shared-providers-add").click();
+      await expect.element(page.getByTestId("provider-add-grok")).toBeVisible();
+    } finally {
+      unmount();
+    }
+    // A disabled CLI has no account record or readiness probe. Its switch must still work.
+    settings = {
+      ...BASE,
+      providerDefinitions: [{ ...grok, policy: { ...grok.policy, enabled: false } }],
+    };
+    fixture.detection = [
+      {
+        serverId: "demo-host",
+        kind: "host",
+        entries: [{ provider: "grok", status: "unavailable" }],
+      },
+    ];
+    writes.length = 0;
+    const close = await mount([pluginRow]);
+    try {
+      const toggle = page.getByTestId("provider-family-grok").getByRole("checkbox");
+      await expect.element(toggle).not.toBeChecked();
+      fixture.detection = [
+        {
+          serverId: "demo-host",
+          kind: "host",
+          entries: [{ provider: "grok", status: "error", detected: "signed-out" }],
+        },
+      ];
+      await toggle.click();
+      await expect
+        .poll(() => writes[0]?.settings.providerDefinitions?.[0]?.policy.enabled)
+        .toBe(true);
+      await expect.element(page.getByTestId("provider-check-grok")).toBeVisible();
+      expect(
+        query("provider-family-grok")?.querySelector('input[type="checkbox"],[role="switch"]'),
+      ).toBeNull();
+    } finally {
+      close();
+    }
+  } finally {
+    fixture.refresh.mockClear();
+    fixture.detection = [];
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a Host that runs Grok's own login shows its link and code, then the card connects", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("fetch", fakeOwnerRoutes(fetch));
+  await i18n.changeLanguage("en");
+  const grok = {
+    id: "plugin/grok-provider/grok",
+    providerType: "grok",
+    policy: { label: "Grok", enabled: true },
+    bindings: { "demo-host": "grok" },
+  };
+  const waiting: ProviderLoginState = {
+    status: "waiting",
+    attemptId: "attempt-1",
+    verificationUrl: "https://accounts.x.ai/oauth2/device?user_code=AB12-CD34",
+    userCode: "AB12-CD34",
+    expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+  };
+  let login: ProviderLoginState = { status: "idle" };
+  const started: string[] = [];
+  fixture.client = {
+    readProviderLogin: async () => ({ state: login }),
+    startProviderLogin: async (providerId: string) => {
+      started.push(providerId);
+      login = waiting;
+      return { state: login };
+    },
+    cancelProviderLogin: async () => ({ state: { status: "cancelled", attemptId: "attempt-1" } }),
+  };
+  const sessions = useSessionStore.getState().sessions;
+  useSessionStore.setState({
+    sessions: {
+      ...sessions,
+      "demo-host": {
+        serverInfo: {
+          serverId: "demo-host",
+          hostname: "host",
+          version: "26.12.1703",
+          features: { pluginDeviceLogin: ["grok"] },
+          permissions: ["daemon.manage"],
+        },
+      } as never,
+    },
+  });
+  fixture.detection = [
+    {
+      serverId: "demo-host",
+      kind: "host",
+      entries: [{ provider: "grok", status: "unavailable", detected: "signed-out" }],
+    },
+  ];
+  fixture.refresh.mockImplementation(async () => {
+    fixture.detection = [
+      { serverId: "demo-host", kind: "host", entries: [{ provider: "grok", status: "ready" }] },
+    ];
+    for (const listener of fixture.detectionListeners) listener();
+  });
+  settings = { ...BASE, providerDefinitions: [grok] };
+  const unmount = await mount();
+  try {
+    await page.getByTestId("provider-start-sign-in-grok").click();
+    await expect.element(page.getByTestId("provider-sign-in-grok")).toBeVisible();
+    // The Host runs the login, so the terminal command and its Check again are not offered.
+    expect(query("provider-check-grok")).toBeNull();
+    // Before a sign-in starts, the panel offers one action: start it.
+    await page.getByTestId("provider-login-panel").getByRole("button").click();
+    await expect.poll(() => started).toEqual(["grok"]);
+    await expect.element(page.getByTestId("provider-login-code-value")).toHaveValue("AB12-CD34");
+    await expect
+      .element(page.getByTestId("provider-login-url-value"))
+      .toHaveValue("https://accounts.x.ai/oauth2/device?user_code=AB12-CD34");
+
+    login = { status: "succeeded", attemptId: "attempt-1", accountLabel: null };
+    await expect
+      .poll(() => fixture.refresh.mock.calls, { timeout: 10_000 })
+      .toContainEqual([["grok"]]);
+    // The family's switch comes first; its default account row has one too.
+    const toggle = page
+      .getByRole("checkbox", {
+        name: i18n.t("settings.providers.enableProvider", { name: "Grok" }),
+      })
+      .first();
+    await expect.element(toggle).toBeChecked();
+    expect(query("provider-sign-in-grok")).toBeNull();
+  } finally {
+    unmount();
+    fixture.client = null;
+    fixture.refresh.mockReset();
+    fixture.detection = [];
+    useSessionStore.setState({ sessions });
     vi.unstubAllGlobals();
   }
 }, 60000);

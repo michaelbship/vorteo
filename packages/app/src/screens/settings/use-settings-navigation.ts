@@ -70,6 +70,10 @@ function availableTarget<T extends { section: SettingsSectionId; pane: string | 
   target: T,
   sections: readonly SettingsPageSection[],
 ): T | { section: SettingsSectionId; pane: null } {
+  const hasSection = sections.some((section) => section.id === target.section);
+  if (!hasSection) {
+    return { section: sections[0]?.id ?? target.section, pane: null };
+  }
   if (!target.pane) return target;
   const rendered = sections.some((section) =>
     section.panes.some((pane) => pane.id === target.pane),
@@ -89,11 +93,12 @@ interface SettingsNavigationInput {
   entries: readonly ResolvedSettingsEntry[];
 }
 
-/**
- * Search, the section in view, and scroll requests for the settings page.
- * Sidebar choices scroll the continuous page on desktop and navigate on
- * compact layouts or from drill-in pages.
- */
+function detailSectionForView(view: SettingsView): SettingsSectionId | null {
+  if (view.kind === "project") return "projects";
+  if (view.kind === "plugin") return "tools";
+  return null;
+}
+
 export function useSettingsNavigation({
   view,
   preserveAddress = false,
@@ -111,11 +116,11 @@ export function useSettingsNavigation({
   const results = useMemo(() => searchSettings(entries, query), [entries, query]);
   const matchedPanes = useMemo(() => matchPanes(sections, query), [sections, query]);
 
-  const detailSection = view.kind === "project" || view.kind === "plugin" ? "projects" : null;
+  const detailSection = detailSectionForView(view);
   const routeSection = view.kind === "section" ? view.section : detailSection;
   const routeTarget = useMemo(() => {
     if (!routeSection) return null;
-    // Existing restart links reveal their review in System; installation links keep owner controls.
+    // Existing restart links reveal their review in Host & Updates; installation links keep owner controls.
     if (installationRequested && hasInstallation) {
       return {
         section: "system" as const,
@@ -131,18 +136,16 @@ export function useSettingsNavigation({
   const routeAnchorId = focusAnchorId(view, routeTarget?.pane ?? null);
   const routeFocus =
     routeEntry?.id === "maintenance.updates.status" || routeTarget?.pane === "system.health";
+  const defaultSection = sections[0]?.id ?? "profiles";
   const [request, setRequest] = useState<SettingsScrollRequest>(() =>
     scrollRequest(
-      routeTarget?.section ?? "general",
+      routeTarget?.section ?? defaultSection,
       routeTarget?.pane ?? null,
       null,
       false,
       routeAnchorId,
       routeFocus,
     ),
-  );
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    routeTarget?.section ?? "general",
   );
   const routeEntryId = routeEntry?.id ?? null;
   useEffect(() => {
@@ -164,7 +167,6 @@ export function useSettingsNavigation({
 
   const handleActiveSectionChange = useCallback(
     (section: SettingsSectionId) => {
-      setActiveSection(section);
       // Keep the address on the section being read, so a reload or a copied
       // link returns here, without adding a history entry per section.
       if (!preserveAddress && isWeb && view.kind === "section" && typeof window !== "undefined") {
@@ -200,8 +202,7 @@ export function useSettingsNavigation({
     (section: SettingsSectionId) => {
       setQuery("");
       if (view.kind === "section" && !isCompactLayout) {
-        setActiveSection(section);
-        // Focus follows the jump, so keyboard and screen reader users land on the section.
+        // Focus follows the page change so keyboard and screen reader users land on its title.
         setRequest(scrollRequest(section, null, null, true, null, true));
         return;
       }
@@ -237,7 +238,6 @@ export function useSettingsNavigation({
         ? (entries.find((candidate) => candidate.id === target.settingId) ?? null)
         : null;
       setQuery("");
-      setActiveSection(entry?.section ?? pane.section);
       setRequest(
         scrollRequest(
           entry?.section ?? pane.section,
@@ -297,7 +297,6 @@ export function useSettingsNavigation({
     matchedPanes,
     selectedResult,
     request,
-    activeSection,
     handleActiveSectionChange,
     handleSelectSection,
     handleSelectResult,

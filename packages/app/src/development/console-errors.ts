@@ -4,8 +4,40 @@ interface ConsoleErrorRecorder {
   listeners: Set<() => void>;
 }
 
-type DevelopmentWindow = Window & { vorteoConsoleErrors?: ConsoleErrorRecorder };
+type DevelopmentWindow = Window & {
+  vorteoConsoleErrors?: ConsoleErrorRecorder;
+  vorteoResizeObserverErrorGuard?: boolean;
+};
 const empty: readonly string[] = [];
+
+const BENIGN_RESIZE_OBSERVER_MESSAGES = new Set([
+  "ResizeObserver loop completed with undelivered notifications.",
+  "ResizeObserver loop limit exceeded",
+]);
+
+/**
+ * Chromium and WebKit fire a benign spec ErrorEvent (with `error === null`) when a ResizeObserver
+ * callback defers remaining observations to the next animation frame (for example after an
+ * intentional pre-paint measurement). Never suppress real Error instances.
+ */
+export function isBenignResizeObserverError(event: Pick<ErrorEvent, "error" | "message">): boolean {
+  return event.error == null && BENIGN_RESIZE_OBSERVER_MESSAGES.has(event.message);
+}
+
+/**
+ * Install before Expo's Metro runtime (`setupHMR`) so benign browser ResizeObserver loop
+ * notifications neither emit `Web ERROR null` from Metro nor trigger the dev error notice.
+ */
+export function suppressBenignResizeObserverErrors(): void {
+  if (typeof window === "undefined") return;
+  const devWindow = window as DevelopmentWindow;
+  if (devWindow.vorteoResizeObserverErrorGuard) return;
+  devWindow.vorteoResizeObserverErrorGuard = true;
+  window.addEventListener("error", (event) => {
+    if (!isBenignResizeObserverError(event)) return;
+    event.stopImmediatePropagation();
+  });
+}
 
 function recorder() {
   return (window as DevelopmentWindow).vorteoConsoleErrors;
@@ -73,9 +105,10 @@ export function startDevelopmentConsoleCapture() {
       forwarding = false;
     }
   }
-  window.addEventListener("error", (event) =>
-    captureUncaught("error", event.error ?? event.message),
-  );
+  window.addEventListener("error", (event) => {
+    if (isBenignResizeObserverError(event)) return;
+    captureUncaught("error", event.error ?? event.message);
+  });
   window.addEventListener("unhandledrejection", (event) =>
     captureUncaught("unhandledrejection", event.reason),
   );

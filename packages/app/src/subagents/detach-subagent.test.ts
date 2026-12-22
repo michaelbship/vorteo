@@ -68,7 +68,7 @@ describe("resolveDetachSubagentDialog", () => {
   it("uses non-destructive copy for named subagents", () => {
     expect(resolveDetachSubagentDialog({ title: "Review branch" })).toEqual({
       title: "Detach subagent?",
-      message: "Review branch will leave this track and continue as a standalone agent.",
+      message: "Review branch will leave this track and continue as a standalone thread.",
       confirmLabel: "Detach",
       cancelLabel: "Cancel",
       destructive: false,
@@ -78,7 +78,7 @@ describe("resolveDetachSubagentDialog", () => {
   it("falls back to this subagent when the title is not displayable", () => {
     expect(resolveDetachSubagentDialog({ title: "New Agent" })).toEqual({
       title: "Detach subagent?",
-      message: "This subagent will leave this track and continue as a standalone agent.",
+      message: "This subagent will leave this track and continue as a standalone thread.",
       confirmLabel: "Detach",
       cancelLabel: "Cancel",
       destructive: false,

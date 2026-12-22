@@ -7,11 +7,14 @@ import {
 } from "@getpaseo/protocol/agent-profile";
 import type { ProviderPreferences } from "@getpaseo/protocol/messages";
 import {
+  isLibraryOnlyProfile,
   projectedModelIndex,
   sharedProfileType,
+  UNIVERSAL_PROFILE_PROVIDER_SCOPE,
 } from "@getpaseo/protocol/profile-library-migration";
 import { canonicalProfileId } from "@getpaseo/protocol/provider-preferences";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import { linesThatCannotRun } from "@getpaseo/protocol/profile-permission-level";
 
 export class ProfileLibraryInvalid extends Error {
   constructor(
@@ -87,6 +90,10 @@ export function projectLibraryToProviders(
     groups[type] = { ...structuredClone(group), workflows: [] };
   }
   for (const profile of library.profiles) {
+    // Profiles whose models moved wholly off their id's legacy provider, or provider-neutral
+    // (`shared-profile/any/...`) profiles, live authoritatively in `library.json` and are not
+    // projected into legacy per-provider workflow groups that cannot represent them.
+    if (isLibraryOnlyProfile(profile)) continue;
     const type = sharedProfileType(profile.id) as string;
     const workflowId = decodeURIComponent(profile.id.split("/")[2]);
     groups[type] ??= {
@@ -101,9 +108,13 @@ export function projectLibraryToProviders(
       legacyWorkflow({ profile, type, workflowId, prior, group: groups[type], previous }),
     );
   }
-  const defaultType = library.defaultProfileId
-    ? sharedProfileType(library.defaultProfileId)
+  const defaultProfile = library.defaultProfileId
+    ? library.profiles.find((profile) => profile.id === library.defaultProfileId)
     : undefined;
+  const defaultType =
+    defaultProfile && !isLibraryOnlyProfile(defaultProfile)
+      ? sharedProfileType(defaultProfile.id)
+      : undefined;
   for (const [type, group] of Object.entries(groups)) {
     const ids = group.workflows.map((workflow) => workflow.id);
     if (type === defaultType && library.defaultProfileId) {
@@ -124,7 +135,7 @@ function decodable(segment: string): boolean {
   }
 }
 
-/** Refuses what the per-provider groups, the resolver or the editor cannot represent. */
+/** Refuses what the profile library, resolver or editor cannot represent. */
 function assertLibrary(
   library: ProfileLibrary,
   previous: Readonly<Record<string, ProviderPreferences>>,
@@ -136,8 +147,11 @@ function assertLibrary(
       throw new ProfileLibraryInvalid(profile.id, "This profile id is not valid.");
     const type = sharedProfileType(profile.id);
     if (type === undefined)
-      throw new ProfileLibraryInvalid(profile.id, "A shared profile id names its provider type.");
-    if (!knownTypes.has(type))
+      throw new ProfileLibraryInvalid(profile.id, "A shared profile id names its provider scope.");
+    const workflowId = decodeURIComponent(profile.id.split("/")[2] ?? "");
+    if (workflowId.trim() === "")
+      throw new ProfileLibraryInvalid(profile.id, "This profile id is missing its workflow name.");
+    if (type !== UNIVERSAL_PROFILE_PROVIDER_SCOPE && !knownTypes.has(type))
       throw new ProfileLibraryInvalid(
         profile.id,
         `No environment has a provider of type "${type}" for this profile.`,
@@ -147,28 +161,45 @@ function assertLibrary(
     if (ids.has(profile.id))
       throw new ProfileLibraryInvalid(profile.id, "Profile ids must be unique.");
     ids.add(profile.id);
-    const models = new Set<string>();
-    for (const entry of profileModels(profile)) {
-      const key = `${entry.provider}\u0000${entry.model ?? ""}`;
-      if (models.has(key))
-        throw new ProfileLibraryInvalid(
-          profile.id,
-          `${profile.name} lists ${entry.model ?? "the same model"} twice. Keep each model once.`,
-        );
-      models.add(key);
-    }
-    // KNOWN-LIMITATION(profile-provider-fixed-by-id): a profile must keep at least one model
-    // from the provider type in its id, so it cannot move wholly to another provider; accepted
-    // because ids must stay unchanged and older readers file it under that provider; to close:
-    // record the move as an alias once older readers are retired.
-    if (projectedModelIndex(profile) < 0)
-      throw new ProfileLibraryInvalid(
-        profile.id,
-        "Keep at least one model from the provider this profile was created for.",
-      );
+    assertProfileModels(profile);
   }
   if (library.defaultProfileId && !ids.has(library.defaultProfileId))
     throw new ProfileLibraryInvalid(library.defaultProfileId, "The default profile is missing.");
+}
+
+/** Refuses a profile's model list that the resolver cannot launch as saved. */
+function assertProfileModels(profile: AgentProfile): void {
+  const entries = profileModels(profile);
+  if (entries.length === 0)
+    throw new ProfileLibraryInvalid(profile.id, "Add at least one model to this profile.");
+  const models = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.provider?.trim())
+      throw new ProfileLibraryInvalid(
+        profile.id,
+        `${profile.name} has a model entry without a provider.`,
+      );
+    const key = `${entry.provider}\u0000${entry.model ?? ""}`;
+    if (models.has(key))
+      throw new ProfileLibraryInvalid(
+        profile.id,
+        `${profile.name} lists ${entry.model ?? "the same model"} twice. Keep each model once.`,
+      );
+    models.add(key);
+  }
+  // A line no mode fits at the level would keep its wider saved mode for a reader that
+  // ignores the level.
+  // KNOWN-LIMITATION(profile-save-account-lines-unchecked): a line naming an account id rather
+  // than a provider type is not checked here, because the list service holds no account
+  // ancestry at save time; accepted because the editor resolves accounts and refuses such a save,
+  // and the launch passes the line over; to close: give the service the environments' provider
+  // settings and map each line with resolveProviderType.
+  const [blocked] = linesThatCannotRun(profile, entries, (provider) => provider);
+  if (blocked)
+    throw new ProfileLibraryInvalid(
+      profile.id,
+      `${profile.name}: ${blocked.model ?? blocked.provider} cannot run at this permission level. Remove it or choose another level.`,
+    );
 }
 
 function legacyWorkflow(input: {

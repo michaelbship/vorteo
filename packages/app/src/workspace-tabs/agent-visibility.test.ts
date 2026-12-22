@@ -941,6 +941,69 @@ it("carries known foreign ownership into environment workspace reconciliation", 
   expect(visibility.foreignAgentIds).toEqual(new Set([foreign.id]));
 });
 
+// A thread moved with the workspace move keeps its parent label; the workspace it moved to
+// owns its tab, and the tab in its parent's workspace is pruned.
+it("marks threads moved to another workspace of the same project as foreign in their parent's workspace so stale tabs prune", () => {
+  const coordinator = makeAgent({
+    id: "coord",
+    workspaceId: "wks_office",
+    cwd: "/redwood-homes",
+  });
+  const movedThread = makeAgent({
+    id: "tile-grout",
+    workspaceId: "wks_kitchen",
+    cwd: "/redwood-homes",
+    parentAgentId: "coord",
+  });
+  const office: WorkspaceDescriptor = {
+    id: "wks_office",
+    createdAt: null,
+    lastUserMessageAt: null,
+    projectId: "prj_redwood",
+    projectDisplayName: "Redwood Homes",
+    projectRootPath: "/redwood-homes",
+    workspaceDirectory: "/redwood-homes",
+    projectKind: "git",
+    workspaceKind: "local_checkout",
+    name: "Office",
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+  };
+  const kitchen: WorkspaceDescriptor = {
+    ...office,
+    id: "wks_kitchen",
+    name: "Oak St Kitchen Remodel",
+  };
+  const workspaces = new Map([
+    [office.id, office],
+    [kitchen.id, kitchen],
+  ]);
+  const sessionAgents = new Map([
+    [coordinator.id, coordinator],
+    [movedThread.id, movedThread],
+  ]);
+
+  const officeVisibility = deriveWorkspaceAgentVisibility({
+    sessionAgents,
+    workspaceId: office.id,
+    workspaces,
+  });
+  expect(officeVisibility.activeAgentIds).toEqual(new Set(["coord"]));
+  expect(officeVisibility.foreignAgentIds).toEqual(new Set(["tile-grout"]));
+
+  const kitchenVisibility = deriveWorkspaceAgentVisibility({
+    sessionAgents,
+    workspaceId: kitchen.id,
+    workspaces,
+  });
+  expect(kitchenVisibility.activeAgentIds).toEqual(new Set(["tile-grout"]));
+  expect(kitchenVisibility.autoOpenAgentIds).toEqual(new Set(["tile-grout"]));
+  expect(kitchenVisibility.foreignAgentIds).toEqual(new Set(["coord"]));
+});
+
 it("refreshes environment foreign ownership when agent details arrive", () => {
   const serverId = "foreign-details-cache";
   useSessionStore.getState().initializeSession(serverId, null, 1);

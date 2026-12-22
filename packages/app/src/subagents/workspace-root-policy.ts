@@ -8,14 +8,17 @@ type WorkspaceAgent = Pick<Agent, "parentAgentId" | "workspaceId">;
 
 export function isWorkspaceRootAgent(
   agent: WorkspaceAgent,
-  parentAgent: Pick<Agent, "workspaceId"> | undefined,
+  parentAgent: (Pick<Agent, "workspaceId"> & { archivedAt?: Date | string | null }) | undefined,
 ): boolean {
   if (!agent.parentAgentId) {
     return true;
   }
+  if (!parentAgent || parentAgent.archivedAt) {
+    return true;
+  }
 
   const workspaceId = normalizeWorkspaceOpaqueId(agent.workspaceId);
-  const parentWorkspaceId = normalizeWorkspaceOpaqueId(parentAgent?.workspaceId);
+  const parentWorkspaceId = normalizeWorkspaceOpaqueId(parentAgent.workspaceId);
   return Boolean(workspaceId && parentWorkspaceId && workspaceId !== parentWorkspaceId);
 }
 
@@ -43,6 +46,15 @@ function isDurableWorkspace(workspace: WorkspaceDescriptor): boolean {
   );
 }
 
+function hasDistinctExplicitProjectMembership(
+  left: Pick<WorkspaceDescriptor, "projectMembership">,
+  right: Pick<WorkspaceDescriptor, "projectMembership">,
+): boolean {
+  const leftKey = left.projectMembership?.key ?? null;
+  const rightKey = right.projectMembership?.key ?? null;
+  return Boolean(leftKey && leftKey !== rightKey);
+}
+
 function blocksCrossWorkspaceClimb(
   workspaces: Map<string, WorkspaceDescriptor>,
   currentWorkspaceId: string | null,
@@ -50,7 +62,17 @@ function blocksCrossWorkspaceClimb(
 ): boolean {
   if (!currentWorkspaceId || currentWorkspaceId === parentWorkspaceId) return false;
   const currentWorkspace = findWorkspace(workspaces, currentWorkspaceId);
-  return Boolean(currentWorkspace && isDurableWorkspace(currentWorkspace));
+  if (!currentWorkspace) return false;
+  // Only ephemeral git worktree workspaces (such as isolated worker worktrees) climb into their
+  // parent's workspace. Every durable, local checkout or directory workspace owns its own
+  // threads, so a moved thread never leaks into another workspace's tab bar or sidebar.
+  if (isDurableWorkspace(currentWorkspace) || currentWorkspace.workspaceKind !== "worktree") {
+    return true;
+  }
+  const parentWorkspace = findWorkspace(workspaces, parentWorkspaceId);
+  return Boolean(
+    parentWorkspace && hasDistinctExplicitProjectMembership(currentWorkspace, parentWorkspace),
+  );
 }
 
 export function resolveAgentPresentation(input: {

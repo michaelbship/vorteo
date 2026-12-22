@@ -28,9 +28,16 @@ import { archiveCommand } from "./worktree/commands.js";
 
 import { createWorktree, listPaseoWorktrees, type WorktreeConfig } from "../utils/worktree.js";
 
-import type { ManagedAgent } from "./agent/agent-manager.js";
+import { AgentManager, type ManagedAgent } from "./agent/agent-manager.js";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 
-import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
+import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
+import {
+  createPersistedWorkspaceRecord,
+  FileBackedWorkspaceRegistry,
+} from "./workspace-registry.js";
+import { createWorkspaceLifecycleLock } from "./workspace-lifecycle/lock.js";
 
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 
@@ -408,6 +415,44 @@ describe("archiveByScope", () => {
     assertArchiveResult(result, { archivedWorkspaceIds: [workspaceId], removedDirectory: true });
     expect(result.directoryLeftBehind).toBeUndefined();
     expect(existsSync(worktree.worktreePath)).toBe(false);
+  });
+
+  test("a workspace restored before its folder is removed keeps the folder", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const worktree = await createPaseoOwnedWorktree(repoDir, paseoHome, "restored-mid-archive");
+    const workspaceId = "ws-restored-mid-archive";
+    const record: ActiveWorkspaceRef = {
+      workspaceId,
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+    };
+    const workspaceLock = createWorkspaceLifecycleLock();
+    let state: "active" | "archived" | "restored" = "active";
+    const dependencies = createArchiveDeps({ paseoHome, activeWorkspaces: [record] });
+
+    const result = await archiveByScope(
+      {
+        ...dependencies,
+        workspaceLock,
+        listActiveWorkspaces: async () => (state === "archived" ? [] : [record]),
+        archiveWorkspaceRecord: async () => {
+          state = "archived";
+        },
+        // A second device restores the workspace after it is archived, while the archive goes on.
+        cleanupWorkspacePreviews: () =>
+          workspaceLock.withLock(workspaceId, async () => {
+            state = "restored";
+          }),
+      },
+      { scope: { kind: "workspace", workspaceId }, requestId: "req-restored-mid-archive" },
+    );
+
+    expect(result.archivedWorkspaceIds).toEqual([workspaceId]);
+    expect(result.removedDirectory).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 
   test("workspace scope runs teardown while keeping a directory referenced by a sibling", async () => {
@@ -940,28 +985,43 @@ describe("archiveByScope", () => {
         { workspaceId: targetWorkspaceId, cwd: worktree.worktreePath, kind: "worktree" },
       ],
     });
+    const storedByWorkspace = new Map<string, StoredAgentRecord[]>([
+      [
+        targetWorkspaceId,
+        [
+          { id: targetStoredAgentId, workspaceId: targetWorkspaceId, archivedAt: null },
+        ] as StoredAgentRecord[],
+      ],
+      [
+        otherWorkspaceId,
+        [
+          { id: otherStoredAgentId, workspaceId: otherWorkspaceId, archivedAt: null },
+        ] as StoredAgentRecord[],
+      ],
+    ]);
+    const liveAgents = new Map<string, ManagedAgent>([
+      [liveAgentId, { id: liveAgentId, workspaceId: targetWorkspaceId } as ManagedAgent],
+    ]);
     deps.agentManager = {
-      listAgents: () => [{ id: liveAgentId, workspaceId: targetWorkspaceId }] as ManagedAgent[],
-      getAgent: (agentId: string) =>
-        agentId === liveAgentId ? ({ id: liveAgentId } as ManagedAgent) : null,
+      listAgents: () => [...liveAgents.values()],
+      getAgent: (agentId: string) => liveAgents.get(agentId) ?? null,
       archiveAgent: vi.fn(async (agentId: string) => {
         deps.archivedAgentIds.push(agentId);
+        liveAgents.delete(agentId);
         return { archivedAt: new Date().toISOString() };
       }),
-      archiveSnapshot: vi.fn(async (agentId: string, _archivedAt: string) => {
+      archiveSnapshot: vi.fn(async (agentId: string, archivedAt: string) => {
         deps.archivedSnapshotIds.push(agentId);
+        for (const records of storedByWorkspace.values()) {
+          for (const record of records) {
+            if (record.id === agentId) record.archivedAt = archivedAt;
+          }
+        }
         return {};
       }),
     };
     deps.agentStorage = {
-      listByWorkspace: async (workspaceId: string) =>
-        workspaceId === targetWorkspaceId
-          ? ([
-              { id: targetStoredAgentId, workspaceId: targetWorkspaceId, archivedAt: null },
-            ] as StoredAgentRecord[])
-          : ([
-              { id: otherStoredAgentId, workspaceId: otherWorkspaceId, archivedAt: null },
-            ] as StoredAgentRecord[]),
+      listByWorkspace: async (workspaceId: string) => storedByWorkspace.get(workspaceId) ?? [],
     } as Pick<AgentStorage, "listByWorkspace">;
 
     const result = await archiveByScope(deps, {
@@ -989,18 +1049,26 @@ describe("archiveByScope", () => {
       paseoHome,
       activeWorkspaces: [{ workspaceId, cwd: repoDir, kind: "local_checkout" }],
     });
+    const raceStored = [{ id: agentId, workspaceId, archivedAt: null }] as StoredAgentRecord[];
+    let liveClosed = false;
     deps.agentManager = {
-      listAgents: () => [{ id: agentId, workspaceId }] as ManagedAgent[],
-      getAgent: () => null,
+      listAgents: () => (liveClosed ? [] : ([{ id: agentId, workspaceId }] as ManagedAgent[])),
+      getAgent: () => {
+        liveClosed = true;
+        return null;
+      },
       archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
-      archiveSnapshot: vi.fn(async (id: string) => {
+      archiveSnapshot: vi.fn(async (id: string, archivedAt: string) => {
         deps.archivedSnapshotIds.push(id);
+        for (const record of raceStored) {
+          if (record.id === id) record.archivedAt = archivedAt;
+        }
         return {};
       }),
     };
     deps.agentStorage = {
-      list: async () => [{ id: agentId, workspaceId, archivedAt: null }] as StoredAgentRecord[],
-    } as Pick<AgentStorage, "list">;
+      listByWorkspace: async () => raceStored,
+    } as Pick<AgentStorage, "listByWorkspace">;
 
     const result = await archiveByScope(deps, {
       scope: { kind: "workspace", workspaceId },
@@ -1610,5 +1678,356 @@ describe("archiveByScope preview broker cleanup", () => {
     expect(
       (await unreadableFixture.previews.galleryFor("agent-1")).versions.map((v) => v.id).sort(),
     ).toEqual([unreadableFixture.brokerUrl.id, unreadableFixture.snapshot.id].sort());
+  });
+
+  test("fails closed without archiving workspace when listByWorkspace or archiveSnapshot throws", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+
+    const listFailDeps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId: "ws-list-fail", cwd: repoDir, kind: "local_checkout" }],
+    });
+    const listFailRecordSpy = vi.fn(listFailDeps.archiveWorkspaceRecord);
+    listFailDeps.archiveWorkspaceRecord = listFailRecordSpy;
+    listFailDeps.agentStorage = {
+      listByWorkspace: async () => {
+        throw new Error("storage read failed");
+      },
+    };
+
+    await expect(
+      archiveByScope(listFailDeps, {
+        scope: { kind: "workspace", workspaceId: "ws-list-fail" },
+        requestId: "req-list-fail",
+      }),
+    ).rejects.toThrow(/storage read failed|ws-list-fail/i);
+    expect(listFailRecordSpy).not.toHaveBeenCalled();
+
+    const agentFailDeps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId: "ws-agent-fail", cwd: repoDir, kind: "local_checkout" }],
+    });
+    const agentFailRecordSpy = vi.fn(agentFailDeps.archiveWorkspaceRecord);
+    agentFailDeps.archiveWorkspaceRecord = agentFailRecordSpy;
+    agentFailDeps.agentStorage = {
+      listByWorkspace: async () =>
+        [
+          { id: "agent-stuck", workspaceId: "ws-agent-fail", archivedAt: null },
+        ] as StoredAgentRecord[],
+    };
+    agentFailDeps.agentManager.archiveSnapshot = vi.fn(async () => {
+      throw new Error("agent archive refused");
+    });
+
+    await expect(
+      archiveByScope(agentFailDeps, {
+        scope: { kind: "workspace", workspaceId: "ws-agent-fail" },
+        requestId: "req-agent-fail",
+      }),
+    ).rejects.toThrow(/agent-stuck|agent archive refused/i);
+    expect(agentFailRecordSpy).not.toHaveBeenCalled();
+  });
+
+  test("serializes concurrent archiveByScope and unarchiveSnapshot under shared workspaceLock so zero unarchived orphans remain", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const logger = pino({ level: "silent" });
+    const workspaceId = "ws-concurrent-lock";
+    const storage = new AgentStorage(path.join(paseoHome, "agents"), logger);
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(paseoHome, "projects", "workspaces.json"),
+      logger,
+    );
+    await storage.initialize();
+    await workspaceRegistry.initialize();
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId,
+        projectId: "prj_concurrent",
+        cwd: repoDir,
+        kind: "local_checkout",
+        displayName: "Concurrent",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      }),
+    );
+    await storage.upsert({
+      id: "agent-race-archived",
+      provider: "codex",
+      cwd: repoDir,
+      workspaceId,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      lastActivityAt: "2026-12-01T00:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Race thread",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: null,
+      config: null,
+      runtimeInfo: { provider: "codex", sessionId: null },
+      persistence: null,
+      archivedAt: "2026-12-01T01:00:00.000Z",
+    });
+
+    const baseWorkspaceLock = createWorkspaceLifecycleLock();
+    let unarchiveWaitingOnLock!: () => void;
+    const unarchiveEnteredLock = new Promise<void>((resolve) => {
+      unarchiveWaitingOnLock = resolve;
+    });
+    let lockCalls = 0;
+    const workspaceLock = {
+      withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+        lockCalls += 1;
+        if (lockCalls === 2) {
+          unarchiveWaitingOnLock();
+        }
+        return baseWorkspaceLock.withLock(id, fn);
+      },
+    };
+    const manager = new AgentManager({
+      registry: storage,
+      logger,
+      workspaceLookup: (id) => workspaceRegistry.get(id),
+      workspaceLock,
+    });
+
+    let releaseArchiveGate!: () => void;
+    const archiveEntered = new Promise<void>((resolve) => {
+      releaseArchiveGate = resolve;
+    });
+    let allowArchiveFinish!: () => void;
+    const finishArchive = new Promise<void>((resolve) => {
+      allowArchiveFinish = resolve;
+    });
+
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId, cwd: repoDir, kind: "local_checkout" }],
+    });
+    deps.workspaceLock = workspaceLock;
+    deps.agentManager = manager;
+    deps.agentStorage = storage;
+    deps.archiveWorkspaceRecord = async (id) => {
+      releaseArchiveGate();
+      await finishArchive;
+      await workspaceRegistry.archive(id, new Date().toISOString());
+    };
+
+    const archivePromise = archiveByScope(deps, {
+      scope: { kind: "workspace", workspaceId },
+      requestId: "req-concurrent-lock",
+    });
+    await archiveEntered;
+
+    // Concurrent unarchive queues behind workspaceLock while archiveByScope holds it.
+    // Capture rejection synchronously so Node never emits an unhandled rejection warning.
+    const unarchiveError = manager.unarchiveSnapshot("agent-race-archived").then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await unarchiveEnteredLock;
+    allowArchiveFinish();
+
+    await archivePromise;
+    expect(await unarchiveError).toMatchObject({ code: "agent_workspace_archived" });
+    expect((await workspaceRegistry.get(workspaceId))?.archivedAt).toEqual(expect.any(String));
+    expect((await storage.get("agent-race-archived"))?.archivedAt).toEqual(expect.any(String));
+  });
+
+  test("archives a workspace with live parent, live same-workspace child, and live internal child cleanly without Unknown agent failure", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const workspaceId = "wks_parent_child_teardown";
+    const logger = pino({ level: "silent" });
+    const storage = new AgentStorage(path.join(paseoHome, "agents"), logger);
+    await storage.initialize();
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(paseoHome, "projects", "workspaces.json"),
+      logger,
+    );
+    await workspaceRegistry.initialize();
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId,
+        projectId: "prj_parent_child",
+        cwd: repoDir,
+        kind: "local_checkout",
+        displayName: "Parent child workspace",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      }),
+    );
+
+    const workspaceLock = createWorkspaceLifecycleLock();
+    const manager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+      workspaceLookup: (id) => workspaceRegistry.get(id),
+      workspaceLock,
+    });
+
+    const parent = await manager.createAgent(
+      { provider: "codex", cwd: repoDir, title: "Parent" },
+      undefined,
+      { workspaceId },
+    );
+    const child = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: repoDir,
+        title: "Public child",
+        labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+      },
+      undefined,
+      { workspaceId },
+    );
+    const internalChild = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: repoDir,
+        title: "Internal child",
+        internal: true,
+        labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+      },
+      undefined,
+      { workspaceId },
+    );
+
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId, cwd: repoDir, kind: "local_checkout" }],
+    });
+    deps.workspaceLock = workspaceLock;
+    deps.agentManager = manager;
+    deps.agentStorage = storage;
+    deps.archiveWorkspaceRecord = async (id) => {
+      await workspaceRegistry.archive(id, new Date().toISOString());
+    };
+
+    const result = await archiveByScope(deps, {
+      scope: { kind: "workspace", workspaceId },
+      requestId: "req-parent-child-teardown",
+    });
+
+    expect(result.archivedWorkspaceIds).toEqual([workspaceId]);
+    expect(result.archivedAgentIds).toEqual(
+      expect.arrayContaining([parent.id, child.id, internalChild.id]),
+    );
+    expect(manager.listAgents({ includeInternal: true })).toHaveLength(0);
+    expect((await storage.get(parent.id))?.archivedAt).toEqual(expect.any(String));
+    expect((await storage.get(child.id))?.archivedAt).toEqual(expect.any(String));
+    expect((await workspaceRegistry.get(workspaceId))?.archivedAt).toEqual(expect.any(String));
+  });
+
+  test("fails closed when a live public agent remains in agentManager after archive pass", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const workspaceId = "wks_live_postcheck";
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId, cwd: repoDir, kind: "local_checkout" }],
+    });
+    const stuckLiveAgent = { id: "agent-still-live", workspaceId } as ManagedAgent;
+    deps.agentManager = {
+      listAgents: () => [stuckLiveAgent],
+      getAgent: () => stuckLiveAgent,
+      archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
+      archiveSnapshot: vi.fn(async () => ({})),
+    };
+    deps.agentStorage = {
+      listByWorkspace: async () => [],
+    } as Pick<AgentStorage, "listByWorkspace">;
+
+    await expect(
+      archiveByScope(deps, {
+        scope: { kind: "workspace", workspaceId },
+        requestId: "req-live-postcheck",
+      }),
+    ).rejects.toMatchObject({
+      code: "workspace_archive_failed",
+      workspaceId,
+      failedAgentIds: ["agent-still-live"],
+    });
+    expect(deps.activeWorkspaces.map((workspace) => workspace.workspaceId)).toEqual([workspaceId]);
+  });
+
+  test("archiveEmptyWorkspace serializes assertEmpty and record archive under workspaceLock", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const paseoHome = path.join(tempDir, ".paseo");
+    const workspaceId = "wks_empty_lock_race";
+    const workspaceLock = createWorkspaceLifecycleLock();
+    const events: string[] = [];
+    let workspaceHasThread = false;
+    let releaseConcurrentJoin!: () => void;
+    const joinedGate = new Promise<void>((resolve) => {
+      releaseConcurrentJoin = resolve;
+    });
+    let concurrentEntered!: () => void;
+    const enteredGate = new Promise<void>((resolve) => {
+      concurrentEntered = resolve;
+    });
+
+    const deps = createArchiveDeps({
+      paseoHome,
+      activeWorkspaces: [{ workspaceId, cwd: repoDir, kind: "local_checkout" }],
+    });
+    deps.workspaceLock = workspaceLock;
+
+    // A concurrent writer (such as move_agent or createAgent) holds the workspace lock while
+    // adding a thread to the workspace.
+    const concurrentJoin = workspaceLock.withLock(workspaceId, async () => {
+      events.push("join:start");
+      concurrentEntered();
+      await joinedGate;
+      workspaceHasThread = true;
+      events.push("join:done");
+    });
+    await enteredGate;
+
+    const archivePromise = archiveByScope(deps, {
+      scope: { kind: "workspace", workspaceId },
+      requestId: "req-empty-lock-race",
+      assertEmpty: async () => {
+        events.push("assertEmpty");
+        if (workspaceHasThread) {
+          throw new Error("Workspace is no longer empty");
+        }
+      },
+    });
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(events).toEqual(["join:start"]);
+
+    releaseConcurrentJoin();
+    await concurrentJoin;
+    await expect(archivePromise).rejects.toThrow("Workspace is no longer empty");
+    expect(events).toEqual(["join:start", "join:done", "assertEmpty"]);
+    expect(deps.activeWorkspaces.map((workspace) => workspace.workspaceId)).toEqual([workspaceId]);
+  });
+
+  test("refuses a request carrying both assertEmpty and assertNoThreads before anything changes", async () => {
+    const workspaceId = "wks_checks_conflict";
+    const deps = createArchiveDeps({
+      paseoHome: "/tmp/paseo-checks-conflict",
+      activeWorkspaces: [
+        { workspaceId, cwd: "/tmp/paseo-checks-conflict/repo", kind: "local_checkout" },
+      ],
+    });
+    const markWorkspaceArchiving = vi.fn();
+    deps.markWorkspaceArchiving = markWorkspaceArchiving;
+
+    await expect(
+      archiveByScope(deps, {
+        scope: { kind: "workspace", workspaceId },
+        requestId: "req-checks-conflict",
+        assertEmpty: async () => {},
+        assertNoThreads: async () => {},
+      }),
+    ).rejects.toMatchObject({ code: "archive_checks_conflict" });
+    expect(markWorkspaceArchiving).not.toHaveBeenCalled();
+    expect(deps.activeWorkspaces.map((workspace) => workspace.workspaceId)).toEqual([workspaceId]);
   });
 });

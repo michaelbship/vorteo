@@ -107,6 +107,9 @@
         "autoArchiveAfterMerge": {
           "type": "boolean"
         },
+        "threadFolders": {
+          "type": "boolean"
+        },
         "enableTerminalAgentHooks": {
           "type": "boolean"
         },
@@ -333,6 +336,49 @@
                   "type": "string",
                   "enum": ["host", "container"]
                 }
+              },
+              "nodeAccess": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "type": "string",
+                        "const": "none"
+                      }
+                    },
+                    "required": ["mode"],
+                    "additionalProperties": {}
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "type": "string",
+                        "const": "selected"
+                      },
+                      "includeMainHost": {
+                        "type": "boolean"
+                      },
+                      "nodeIds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "primaryNodeId": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": ["mode"],
+                    "additionalProperties": {}
+                  }
+                ]
+              },
+              "permissionLevel": {
+                "type": "string"
               },
               "nickname": {
                 "type": "string"
@@ -602,6 +648,49 @@
                   "defaults": {
                     "type": "object",
                     "properties": {
+                      "nodeAccess": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mode": {
+                                "type": "string",
+                                "const": "none"
+                              }
+                            },
+                            "required": ["mode"],
+                            "additionalProperties": {}
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mode": {
+                                "type": "string",
+                                "const": "selected"
+                              },
+                              "includeMainHost": {
+                                "type": "boolean"
+                              },
+                              "nodeIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "primaryNodeId": {
+                                "type": "string",
+                                "minLength": 1
+                              }
+                            },
+                            "required": ["mode"],
+                            "additionalProperties": {}
+                          }
+                        ]
+                      },
+                      "permissionLevel": {
+                        "type": "string"
+                      },
                       "nickname": {
                         "type": "string"
                       },
@@ -810,6 +899,49 @@
                             "type": "string",
                             "enum": ["host", "container"]
                           }
+                        },
+                        "nodeAccess": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "none"
+                                }
+                              },
+                              "required": ["mode"],
+                              "additionalProperties": {}
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "const": "selected"
+                                },
+                                "includeMainHost": {
+                                  "type": "boolean"
+                                },
+                                "nodeIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  }
+                                },
+                                "primaryNodeId": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "required": ["mode"],
+                              "additionalProperties": {}
+                            }
+                          ]
+                        },
+                        "permissionLevel": {
+                          "type": "string"
                         },
                         "nickname": {
                           "type": "string"

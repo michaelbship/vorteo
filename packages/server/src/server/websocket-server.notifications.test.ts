@@ -1,3 +1,4 @@
+import { ImportHoldError } from "./agent/import-hold.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { SessionDelivery } from "./session/owned-subscriptions/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,7 +55,7 @@ interface WebSocketServerInternals {
     session: unknown,
     socket: unknown,
   ): {
-    features: { coordinatorBootstrapSourceUpdateTooling: boolean };
+    features: { coordinatorBootstrapSourceUpdateTooling: boolean; threadFolders?: boolean };
   };
   broadcastAgentAttention(params: {
     agentId: string;
@@ -95,6 +96,7 @@ class RecordingPushNotificationSender implements PushNotificationSender {
 function createServer(
   agentManagerOverrides?: Record<string, unknown>,
   coordinatorBootstrap?: BootstrapReviewService,
+  hostConfiguration: { threadFolders?: boolean } = {},
 ) {
   const pushNotifications = new RecordingPushNotificationSender();
   const agentManager = {
@@ -136,7 +138,7 @@ function createServer(
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(), coordinatorBootstrap },
+    { allowedOrigins: new Set(), coordinatorBootstrap, ...hostConfiguration },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     undefined,
@@ -242,6 +244,33 @@ function readAttentionRequiredMessage(ws: ReturnType<typeof createOpenSocket>) {
   expect(message.message.payload.event.type).toBe("attention_required");
   return message.message.payload.event;
 }
+
+test("a held thread records a refused agent message from an untitled sender", async () => {
+  const noteHeldRefusal = vi.fn(async () => {});
+  const { server } = createServer({
+    getAgent: () => ({
+      config: { importHold: { since: "2026-12-10T00:00:00.000Z", modeId: "default" } },
+    }),
+    noteHeldRefusal,
+  });
+  try {
+    expect(() =>
+      server.agentMessages.enqueue({
+        recipientId: "held-thread",
+        prompt: "Continue",
+        source: { kind: "agent-message", agentId: "untitled-sender" },
+        activeTurnBehavior: "steer",
+      }),
+    ).toThrow(ImportHoldError);
+    expect(noteHeldRefusal).toHaveBeenCalledWith("held-thread", {
+      kind: "thread",
+      id: "untitled-sender",
+      from: "",
+    });
+  } finally {
+    await server.closeAgentDeliveries();
+  }
+});
 
 describe("VoiceAssistantWebSocketServer notification payloads", () => {
   afterEach(() => {
@@ -390,6 +419,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
 const closedFeatureGates = {
   canMutateExecutionNodes: () => false,
   canManageWebPush: () => false,
+  canRunHostDeviceLogin: () => false,
 };
 
 // Clients draw the daemon's pace forecast only when the daemon says it sends one.
@@ -408,6 +438,33 @@ it("advertises the quota pace forecast", async () => {
   });
   await server.close();
 });
+
+// The way back for one installation: with the line set to false, clients are told the Host does
+// not file threads, and draw the earlier sidebar from its own records.
+it.each([
+  ["absent", {}, true],
+  ["true", { threadFolders: true }, true],
+  ["false", { threadFolders: false }, false],
+] as const)(
+  "advertises thread folders unless daemon.threadFolders is false: %s",
+  async (_line, hostConfiguration, advertised) => {
+    const { server } = createServer(undefined, undefined, hostConfiguration);
+    const internals = asInternals<WebSocketServerInternals>(server);
+    // Every session method the server-info payload reads, answered as a plain client would.
+    const session = {
+      getPermissions: () => [],
+      getHostSourceId: () => "owner",
+      allowsPermission: () => false,
+      ownerCommandRefusal: () => "not offered",
+      canMutateExecutionNodes: () => false,
+      canManageWebPush: () => false,
+      canRunHostDeviceLogin: () => false,
+    };
+    const { features } = internals.buildServerInfoStatusPayload(session, createOpenSocket());
+    expect(features.threadFolders).toBe(advertised);
+    await server.close();
+  },
+);
 
 it.each(["ready", "failed", "absent"] as const)(
   "broadcasts tooling capability only after validated bootstrap readiness: %s",

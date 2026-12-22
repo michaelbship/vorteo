@@ -72,12 +72,15 @@ describe("workspace agent membership", () => {
       { id: "other", workspaceId: "ws-other" },
     );
     function workspaces(archivingRoot: boolean): Map<string, WorkspaceDescriptor> {
-      const entry = (id: string, archivingAt: string | null) =>
-        [id, { id, archivingAt } as unknown as WorkspaceDescriptor] as const;
+      const entry = (
+        id: string,
+        archivingAt: string | null,
+        workspaceKind: WorkspaceDescriptor["workspaceKind"] = "worktree",
+      ) => [id, { id, archivingAt, workspaceKind } as unknown as WorkspaceDescriptor] as const;
       return new Map([
-        entry("ws-root", archivingRoot ? "2026-03-08T10:00:00.000Z" : null),
-        entry("ws-child", null),
-        entry("ws-other", null),
+        entry("ws-root", archivingRoot ? "2026-03-08T10:00:00.000Z" : null, "local_checkout"),
+        entry("ws-child", null, "worktree"),
+        entry("ws-other", null, "local_checkout"),
       ]);
     }
 

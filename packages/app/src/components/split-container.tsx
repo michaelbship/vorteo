@@ -56,6 +56,7 @@ import { SupportingViewCards } from "@/screens/workspace/supporting-view-cards";
 import { SupportingCardsContext } from "@/screens/workspace/supporting-cards-context";
 import { COLUMN_BREAKPOINT } from "@/agent-stream/columns/geometry";
 import { SupportingCardGroup } from "@/screens/workspace/supporting-card-group";
+import { resolveRequestedRightSidebarWidth, usePanelStore } from "@/stores/panel-store";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { useIsDockedChrome, useThemeDimension } from "@/appearance/shape";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
@@ -235,10 +236,15 @@ export function SplitContainer({
     [workspaceKey],
   );
   const renderedRoot = useMemo(() => mainRoot ?? createDefaultLayout().root, [mainRoot]);
-  const storedExplorerSidebarWidth = useWorkspaceLayoutStore(
+  const globalRightSidebarWidth = usePanelStore((state) => state.rightSidebarWidth);
+  const setRightSidebarWidth = usePanelStore((state) => state.setRightSidebarWidth);
+  const legacyExplorerSidebarWidth = useWorkspaceLayoutStore(
     (state) => state.explorerSidebarWidthByWorkspace[workspaceKey],
   );
-  const resizeExplorerSidebar = useWorkspaceLayoutStore((state) => state.resizeExplorerSidebar);
+  const storedExplorerSidebarWidth = resolveRequestedRightSidebarWidth(
+    globalRightSidebarWidth,
+    legacyExplorerSidebarWidth,
+  );
   const { workspaceShellWidth, handleWorkspaceShellLayout } = useWorkspaceShellMeasurement();
   const [previewExplorerSidebarWidth, setPreviewExplorerSidebarWidth] = useState<number | null>(
     null,
@@ -357,8 +363,7 @@ export function SplitContainer({
       setPreviewExplorerSidebarWidth(null);
       const nextRatio = sizes[1];
       if (nextRatio !== undefined) {
-        resizeExplorerSidebar(
-          workspaceKey,
+        setRightSidebarWidth(
           resolveExplorerSidebarWidth({
             requestedWidth: nextRatio * workspaceShellWidth,
             containerWidth: workspaceShellWidth,
@@ -366,7 +371,7 @@ export function SplitContainer({
         );
       }
     },
-    [resizeExplorerSidebar, workspaceKey, workspaceShellWidth],
+    [setRightSidebarWidth, workspaceShellWidth],
   );
   const renderRoot = useMemo(() => wrapRootPaneForStableMount(renderedRoot), [renderedRoot]);
   const sidebarResizeHandle = useMemo(

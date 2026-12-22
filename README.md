@@ -44,7 +44,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 <img width="400" alt="Server authoritative goal direction for the Codex integration" src="https://github.com/user-attachments/assets/ed51f89f-077f-43c3-90b6-768ad8a4538d" />
 
-- **Automatic recovery after usage limits.** When a Claude or Codex account reaches its limit, waiting threads resume in order after the reset and verify completed work. One card above the composer names the account, shows the reset window, and offers instant recovery actions. See [quota behavior](docs/agent-presets.md#quota-stops-and-explicit-successors).
+- **Automatic recovery after usage limits.** With account moves enabled, a stopped thread can continue on another account or the next available model in its profile. Otherwise, waiting threads resume in order after the reset and verify completed work. One card above the composer names the account, shows the reset window, and offers instant recovery actions. See [quota behavior](docs/agent-presets.md#quota-stops-and-explicit-successors).
 
 - **Track builds across threads.** Each thread maintains a persistent checklist beside or below the conversation, and the workspace flower combines progress across active threads. Blocked tasks explain their prerequisite and wake automatically when monitored conditions clear, alongside a live **Build queue** card. See [checklists and workspace progress](docs/vorteo-customizations.md#goals-queues-and-supervised-workers).
 
@@ -78,11 +78,13 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 - **Inspect what survives compaction.** Expand any compaction marker to read, copy, or export the saved summary and inspect token counts.
 
+- **Threads in folders.** On a Host that files threads in folders, the sidebar shows your threads in folders by default. The first time, it makes a folder for each Project and Space in the order you already had. Drag threads and folders on the web, or use a folder's menu or a thread's **Move to folder** button; let **Tidy** fold away folders that hold a single thread (with Undo), switch to **By directory** to group threads by where they work, and **Focus** the sidebar on one folder. See the Folder sidebar entries in [Vorteo customizations](docs/vorteo-customizations.md) and the protocol's [folders that hold threads](docs/protocol-compatibility.md#folders-that-hold-threads).
+
 - **Keep your sidebar across devices.** Project and workspace order, nested folders, expanded sections, grouping, and filters sync across connected devices. Focus the sidebar on one project or folder with a breadcrumb back out.
 
 - **Continue related active workspaces.** New workspace suggests related active workspaces and carries your draft, attachments, and model straight over. Configure suggestions in **Settings > New workspace**.
 
-- **Find any setting fast.** Settings is one scrolling page in two groups: **This device** and **Vorteo**. **System** opens with a Health list and Fix buttons for anything needing attention, followed by **Nodes**, with typo-tolerant search jumping directly to any row.
+- **Find any setting fast.** Settings has ten sections in four groups: **AI**, **Work**, **This device** and **System**, each opening on its own page. **Host & Updates** opens with a Health list and Fix buttons for anything needing attention, and typo-tolerant search covers all sections and jumps directly to the matching row.
 
 - **Explore with Demo mode.** Choose **Demo** on the browser welcome page to explore simulated projects, tasks, conversations, files, and changes across six Vorton themes (Dark Star by default) with a persistent zoom slider (`Cmd/Ctrl +`/`-`). Demo edits stay inside the current browser tab.
 

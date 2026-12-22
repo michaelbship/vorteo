@@ -26,6 +26,9 @@ export interface ProviderUsageFetcher {
   readonly displayName: string;
   /** Minimum wait between non-user-initiated refreshes; omitted means every refresh runs. */
   readonly minPollIntervalMs?: number;
+  /** Enforces the floor for resolved reads and returns the same object on a cache hit.
+   * The service still enforces the floor for rejected requests. */
+  readonly cachesPollResults?: boolean;
   fetchUsage(options?: ProviderUsageFetchOptions): Promise<ProviderUsage>;
 }
 

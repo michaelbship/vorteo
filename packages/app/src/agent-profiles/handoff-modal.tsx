@@ -156,7 +156,7 @@ export function ProfileHandoffModal({
       <View style={styles.body}>
         <Text style={styles.text}>
           {description ??
-            "Review and edit the handoff before starting a new task. The original stays unchanged. Stop its active workers first. The new chat uses the selected profile's permissions."}
+            "Review and edit the handoff before starting a new thread. The original stays unchanged. Stop its active workers first. The new thread uses the selected profile's permissions."}
         </Text>
         {warning ? (
           <Alert variant="warning" title="Incomplete handoff" description={warning} />
