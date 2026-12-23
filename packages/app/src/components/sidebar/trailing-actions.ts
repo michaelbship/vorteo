@@ -1,10 +1,28 @@
+import { createContext, createElement, useContext, type ReactNode } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
+
+const SidebarRowActionFillContext = createContext(false);
+
+/**
+ * Wraps floating desktop sidebar row hover-overlay buttons so each control stretches to the full
+ * height of the illuminated row with no top, bottom, or right-edge gap.
+ */
+export function SidebarRowFullHeightActions({ children }: { children: ReactNode }) {
+  return createElement(SidebarRowActionFillContext.Provider, { value: true }, children);
+}
+
+/** True inside a floating desktop sidebar row's full-height trailing action overlay. */
+export function useSidebarRowActionFill(): boolean {
+  return useContext(SidebarRowActionFillContext);
+}
 
 /**
  * The right-hand action rail of a sidebar row: focus, ⋮ and similar icon controls. Pair `kebab`
  * with `useSidebarActionSize()` so each control is a fixed, centered box (44px on touch), and add
- * `railTouch` on touch layouts.
+ * `railTouch` on touch layouts. Inside a floating desktop hover overlay, use `kebabFullHeight`
+ * (plus `kebabFullHeightEdge` on the rightmost button) so hit targets fill the full row height
+ * flush to the right edge.
  */
 export const sidebarTrailingActionStyles = StyleSheet.create((theme) => ({
   rail: {
@@ -31,5 +49,23 @@ export const sidebarTrailingActionStyles = StyleSheet.create((theme) => ({
       { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
       { color: theme.colors.foregroundMuted },
     ),
+  },
+  kebabFullHeight: {
+    alignSelf: "stretch",
+    height: "100%",
+    width: 32,
+    minWidth: 32,
+    borderRadius: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    ...hoverStyle(
+      { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
+      { color: theme.colors.foregroundMuted },
+    ),
+  },
+  kebabFullHeightEdge: {
+    borderTopRightRadius: theme.borderRadius.lg,
+    borderBottomRightRadius: theme.borderRadius.lg,
   },
 }));

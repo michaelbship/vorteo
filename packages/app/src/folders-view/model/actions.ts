@@ -500,6 +500,26 @@ export function setFolderCollapsedPatch(
 }
 
 /**
+ * Sets collapsed state across every listed folder in a single patch. Returns null when every
+ * listed folder is already in the requested state (or missing from the tree).
+ */
+export function setAllFoldersCollapsedPatch(
+  tree: TreeState,
+  folderIds: readonly string[],
+  collapsed: boolean,
+): TreePatch | null {
+  const treeCollapsed: Record<string, boolean | null> = {};
+  let changed = false;
+  for (const folderId of folderIds) {
+    if (!tree.treeFolders[folderId]) continue;
+    if ((tree.treeCollapsed[folderId] === true) === collapsed) continue;
+    treeCollapsed[folderId] = collapsed ? true : null;
+    changed = true;
+  }
+  return changed ? { treeCollapsed } : null;
+}
+
+/**
  * The one setter for a folder's preferred place. Null when nothing is stored: the folder is not
  * in the tree, there is no place to clear, or the place is not one the protocol's schema accepts.
  * A daemon id or a path made only of spaces, or a path holding a NUL, names no directory.

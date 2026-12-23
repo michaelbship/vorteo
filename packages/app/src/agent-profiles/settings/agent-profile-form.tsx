@@ -488,7 +488,7 @@ export function AgentProfileForm({
       </Section>
       {modelDetails?.(disabled)}
       {!defaults ? (
-        <Section title="Node access">
+        <Section title="Nodes">
           <ProfileNodeAccessField
             serverId={serverId}
             value={state.nodeAccess}

@@ -38,7 +38,9 @@ import { router, usePathname } from "expo-router";
 import { useVortonCompatibilityCallout } from "./vorton-compatibility-callout";
 import {
   Search,
+  ChevronsDownUp,
   ChevronsUp,
+  ChevronsUpDown,
   FolderPlus,
   Link2,
   Folder,
@@ -162,8 +164,11 @@ import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { buildSchedulesRoute, buildSessionsRoute, buildSettingsRoute } from "@/utils/host-routes";
 import { openHostOverview } from "@/navigation/settings-navigation";
+import { isDemoSession } from "@/demo/mode";
+import { isIsolatedDemoPreview } from "@/demo/preview";
 import { SidebarBottomFooter } from "@/components/sidebar/sidebar-bottom-footer";
 import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
+import { SidebarSkeletonReveal } from "@/components/sidebar/sidebar-skeleton-reveal";
 import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
@@ -173,12 +178,31 @@ import {
   FolderSidebarSwitch,
   useSidebarNewFolderAction,
 } from "@/folders-view/list/folder-sidebar-mount";
+import { useFolderCollapseAllState } from "@/folders-view/list/folder-requests";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import { NEW_FOLDER_LABEL, NEW_LABEL, NEW_THREAD_LABEL } from "@/folders-view/dialogs/words";
 import type { SidebarStructure } from "@/folders-view/model/structure";
 import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
 import { focusSidebarProject } from "@/sidebar-focus/context";
 
 type SidebarTheme = Theme;
+
+function isSidebarSkeletonLoading({
+  isInitialLoad,
+  hasActiveHostFilter,
+  groupMode,
+  sidebarStructure,
+}: {
+  isInitialLoad: boolean;
+  hasActiveHostFilter: boolean;
+  groupMode: SidebarGroupMode;
+  sidebarStructure: SidebarStructure;
+}): boolean {
+  if (isInitialLoad && !hasActiveHostFilter) return true;
+  const demo = isDemoSession() || isIsolatedDemoPreview;
+  return !demo && groupMode !== "status" && sidebarStructure === "loading";
+}
 
 // Live dev already shows its floating marker at lower right, so the sidebar omits that label.
 const RAW_DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
@@ -1025,9 +1049,50 @@ function SidebarToolbar({
       project: <FolderPlus size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
       workspace: <Plus size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
       folder: <Folder size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
+      expandAll: <ChevronsUpDown size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
+      collapseAll: <ChevronsDownUp size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
     }),
     [theme.iconSize.sm, theme.colors.foregroundMuted],
   );
+  const folderCollapseAll = useFolderCollapseAllState();
+  const { projects: sidebarProjects } = useSidebarModel();
+  const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedProjectKeys,
+  );
+  const setAllProjectsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.setAllProjectsCollapsed,
+  );
+  const collapseAllAction = useMemo(() => {
+    if (folderCollapseAll.collapsibleFolderIds.length > 0 && folderCollapseAll.setAllCollapsed) {
+      const nextCollapsed = folderCollapseAll.anyExpanded;
+      const run = folderCollapseAll.setAllCollapsed;
+      return {
+        anyExpanded: nextCollapsed,
+        onSelect: () => run(nextCollapsed),
+      };
+    }
+    const collapsibleProjectKeys = sidebarProjects
+      .filter((project) => project.workspaces.length > 0)
+      .map((project) => project.viewKey);
+    if (collapsibleProjectKeys.length === 0) return null;
+    const anyExpanded = collapsibleProjectKeys.some((key) => !collapsedProjectKeys.has(key));
+    return {
+      anyExpanded,
+      onSelect: () => {
+        setAllProjectsCollapsed(collapsibleProjectKeys, anyExpanded);
+        if (anyExpanded) {
+          useSidebarThreadFoldStore.getState().clearAllWorkspaceThreads();
+        }
+      },
+    };
+  }, [
+    collapsedProjectKeys,
+    folderCollapseAll.anyExpanded,
+    folderCollapseAll.collapsibleFolderIds.length,
+    folderCollapseAll.setAllCollapsed,
+    setAllProjectsCollapsed,
+    sidebarProjects,
+  ]);
   const width = useSidebarWidth();
   const hairline = useIsHairlineAffordance();
   const docked = useIsDockedChrome();
@@ -1171,6 +1236,18 @@ function SidebarToolbar({
             </View>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>View</DropdownMenuLabel>
+            {collapseAllAction ? (
+              <DropdownMenuItem
+                testID="sidebar-toggle-collapse-all"
+                closeOnSelect={false}
+                onSelect={collapseAllAction.onSelect}
+                leading={
+                  collapseAllAction.anyExpanded ? menuIcons.collapseAll : menuIcons.expandAll
+                }
+              >
+                {collapseAllAction.anyExpanded ? "Collapse all" : "Expand all"}
+              </DropdownMenuItem>
+            ) : null}
             {display.rows}
           </DropdownMenuContent>
         </DropdownMenu>
@@ -1194,6 +1271,7 @@ function SidebarToolbar({
       labels.settings,
       t,
       menuIcons,
+      collapseAllAction,
     ],
   );
   const history = (
@@ -1501,6 +1579,46 @@ function MobileSidebar({
       handleOpenHostSettings={handleOpenHostSettings}
     />
   );
+  const mobileSkeleton = (
+    <>
+      {navigation}
+      <SidebarAgentListSkeleton />
+    </>
+  );
+  const mobileWorkspaceList = (
+    <FolderSidebarSwitch
+      structure={sidebarStructure}
+      groupMode={groupMode}
+      workspaceEntries={workspaceEntriesByKey}
+      projects={projects}
+      listTopComponent={navigation}
+      onBeforeNavigate={closeSidebar}
+    >
+      <SidebarWorkspaceList
+        collapsedProjectKeys={collapsedProjectKeys}
+        onToggleProjectCollapsed={toggleProjectCollapsed}
+        shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+        groupMode={groupMode}
+        workspaceGroups={workspaceGroups}
+        projectIconTargets={projectIconTargets}
+        pinnedGroups={pinnedGroups}
+        projects={projects}
+        hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+        hasActiveProjectFilter={hasActiveProjectFilter}
+        workspaceEntriesByKey={workspaceEntriesByKey}
+        isRefreshing={isManualRefresh && isRevalidating}
+        onRefresh={handleRefresh}
+        onWorkspacePress={handleWorkspacePress}
+        onAddProject={handleOpenProject}
+        onImportSession={handleImportSession}
+        parentGestureRef={closeGestureRef}
+        dragGestureHostActive={active}
+        showPinnedSection={placement.pinnedInList}
+        listTopComponent={navigation}
+        listHeaderComponent={undefined}
+      />
+    </FolderSidebarSwitch>
+  );
   return (
     <MobilePanelOverlay
       panel="agent-list"
@@ -1525,49 +1643,22 @@ function MobileSidebar({
           {toolbar}
 
           <View style={styles.workspaceSection}>
-            {isInitialLoad && !hasActiveHostFilter ? (
-              <>
-                {navigation}
-                <SidebarAgentListSkeleton />
-              </>
-            ) : (
-              <FolderSidebarSwitch
-                structure={sidebarStructure}
-                groupMode={groupMode}
-                workspaceEntries={workspaceEntriesByKey}
-                projects={projects}
-                listTopComponent={navigation}
-                onBeforeNavigate={closeSidebar}
-              >
-                <SidebarWorkspaceList
-                  collapsedProjectKeys={collapsedProjectKeys}
-                  onToggleProjectCollapsed={toggleProjectCollapsed}
-                  shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-                  groupMode={groupMode}
-                  workspaceGroups={workspaceGroups}
-                  projectIconTargets={projectIconTargets}
-                  pinnedGroups={pinnedGroups}
-                  projects={projects}
-                  hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-                  hasActiveProjectFilter={hasActiveProjectFilter}
-                  workspaceEntriesByKey={workspaceEntriesByKey}
-                  isRefreshing={isManualRefresh && isRevalidating}
-                  onRefresh={handleRefresh}
-                  onWorkspacePress={handleWorkspacePress}
-                  onAddProject={handleOpenProject}
-                  onImportSession={handleImportSession}
-                  parentGestureRef={closeGestureRef}
-                  dragGestureHostActive={active}
-                  showPinnedSection={placement.pinnedInList}
-                  listTopComponent={navigation}
-                  listHeaderComponent={undefined}
-                />
-              </FolderSidebarSwitch>
-            )}
+            <SidebarSkeletonReveal
+              loading={isSidebarSkeletonLoading({
+                isInitialLoad,
+                hasActiveHostFilter,
+                groupMode,
+                sidebarStructure,
+              })}
+              skeleton={mobileSkeleton}
+            >
+              {mobileWorkspaceList}
+            </SidebarSkeletonReveal>
           </View>
 
           <SidebarBottomFooter
             includeGlobalCards={placement.footerGlobals}
+            includeFolderMaintenance
             onBeforeNavigate={closeSidebar}
           />
         </SidebarPresentation>
@@ -1962,42 +2053,54 @@ function DesktopSidebar({
       ) : null}
     </View>
   );
-  const desktopWorkspaceContent =
-    isInitialLoad && !hasActiveHostFilter ? (
-      <>
-        {desktopNavigation}
-        <SidebarAgentListSkeleton />
-      </>
-    ) : (
-      <FolderSidebarSwitch
-        structure={sidebarStructure}
-        groupMode={groupMode}
-        workspaceEntries={workspaceEntriesByKey}
-        projects={projects}
-        listTopComponent={desktopNavigation}
+  const desktopSkeleton = (
+    <>
+      {desktopNavigation}
+      <SidebarAgentListSkeleton />
+    </>
+  );
+  const desktopWorkspaceSection = (
+    <View style={styles.workspaceSection}>
+      <SidebarSkeletonReveal
+        loading={isSidebarSkeletonLoading({
+          isInitialLoad,
+          hasActiveHostFilter,
+          groupMode,
+          sidebarStructure,
+        })}
+        skeleton={desktopSkeleton}
       >
-        <SidebarWorkspaceList
-          collapsedProjectKeys={collapsedProjectKeys}
-          onToggleProjectCollapsed={toggleProjectCollapsed}
-          shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+        <FolderSidebarSwitch
+          structure={sidebarStructure}
           groupMode={groupMode}
-          workspaceGroups={workspaceGroups}
-          projectIconTargets={projectIconTargets}
-          pinnedGroups={pinnedGroups}
+          workspaceEntries={workspaceEntriesByKey}
           projects={projects}
-          hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-          hasActiveProjectFilter={hasActiveProjectFilter}
-          workspaceEntriesByKey={workspaceEntriesByKey}
-          isRefreshing={isManualRefresh && isRevalidating}
-          onRefresh={handleRefresh}
-          onAddProject={handleOpenProject}
-          onImportSession={handleImportSession}
-          showPinnedSection={placement.pinnedInList}
           listTopComponent={desktopNavigation}
-          listHeaderComponent={undefined}
-        />
-      </FolderSidebarSwitch>
-    );
+        >
+          <SidebarWorkspaceList
+            collapsedProjectKeys={collapsedProjectKeys}
+            onToggleProjectCollapsed={toggleProjectCollapsed}
+            shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+            groupMode={groupMode}
+            workspaceGroups={workspaceGroups}
+            projectIconTargets={projectIconTargets}
+            pinnedGroups={pinnedGroups}
+            projects={projects}
+            hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+            hasActiveProjectFilter={hasActiveProjectFilter}
+            workspaceEntriesByKey={workspaceEntriesByKey}
+            isRefreshing={isManualRefresh && isRevalidating}
+            onRefresh={handleRefresh}
+            onAddProject={handleOpenProject}
+            onImportSession={handleImportSession}
+            showPinnedSection={placement.pinnedInList}
+            listTopComponent={desktopNavigation}
+            listHeaderComponent={undefined}
+          />
+        </FolderSidebarSwitch>
+      </SidebarSkeletonReveal>
+    </View>
+  );
   return (
     <SidebarPresentation
       width={sidebarListWidth(
@@ -2050,10 +2153,11 @@ function DesktopSidebar({
             ) : (
               <DesktopSidebarSections twoPanel={twoPanel}>
                 {sidebarTop}
-                <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
+                {desktopWorkspaceSection}
                 <SidebarBottomFooter
                   surface="sidebar"
                   includeGlobalCards={placement.footerGlobals}
+                  includeFolderMaintenance
                 />
               </DesktopSidebarSections>
             )}

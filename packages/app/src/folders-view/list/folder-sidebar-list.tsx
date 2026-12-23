@@ -41,6 +41,7 @@ import { useFolderSetupInFlight } from "../state/use-folder-setup";
 import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { presentFolderSidebar, useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRow } from "./folder-row";
+import { FolderRowHoverCard } from "./folder-rail-preview";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
 import { FolderThreadLine, type FolderThreadMenuState } from "./folder-thread-line";
 import { useFolderTreeDrop } from "./folder-tree-drop";
@@ -129,6 +130,10 @@ function FolderSidebarRows({
     }
     return map;
   }, [workspaceEntries]);
+  const previewData = useMemo(
+    () => ({ rollups, marks, workspaceEntries, placeNames: projectNames }),
+    [marks, projectNames, rollups, workspaceEntries],
+  );
   const renderRow = useCallback(
     (item: SidebarRow): ReactElement => {
       if (item.kind === "folder") {
@@ -137,7 +142,7 @@ function FolderSidebarRows({
         const { id } = node.folder;
         const placeKey = marks.folders.get(id) ?? null;
         const placeName = placeKey === null ? "" : (projectNames.get(placeKey) ?? "");
-        return createElement(FolderRow, {
+        const row = createElement(FolderRow, {
           node,
           depth,
           rollup: rollups.get(id),
@@ -148,6 +153,7 @@ function FolderSidebarRows({
           menu: null,
           renderMenu: renderFolderMenu ? (state) => renderFolderMenu(node, state) : undefined,
         });
+        return createElement(FolderRowHoverCard, { folder: node, previewData }, row);
       }
 
       const { thread } = item.node;
@@ -175,6 +181,7 @@ function FolderSidebarRows({
       levelOffset,
       marks,
       onBeforeNavigate,
+      previewData,
       projectNames,
       renderFolderMenu,
       renderNewButton,

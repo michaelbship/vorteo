@@ -107,7 +107,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     id: "profiles",
     group: "AI",
     label: "Profiles",
-    subtitle: "Models · Effort · Instructions · Node access",
+    subtitle: "Models · Effort · Instructions · Nodes",
     keywords: ["profiles", "presets", "workflows", "models", "effort", "fallback", "node access"],
   },
   {

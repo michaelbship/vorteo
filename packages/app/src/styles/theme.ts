@@ -554,6 +554,33 @@ export const FONT_SIZE = {
   "4xl": 26,
 } as const;
 
+/** Classic themes (Starship, Dark Star, Ember) scale typography by 1.1× so 100% zoom matches 110%. */
+export const CLASSIC_THEME_FONT_SCALE = 1.1;
+
+/**
+ * Scale the canonical `FONT_SIZE` ramp from the requested UI, content, and code sizes.
+ * Classic themes apply `CLASSIC_THEME_FONT_SCALE` while plugin themes (e.g. Strata) stay at 1×.
+ */
+export function scaleThemeFontSize(
+  uiBaseSize: number,
+  contentSize: number,
+  codeSize: number,
+  themeScale = 1,
+): Record<keyof typeof FONT_SIZE, number> {
+  const r = (uiBaseSize * themeScale) / FONT_SIZE.base;
+  return {
+    sm: Math.round(FONT_SIZE.sm * r),
+    base: Math.round(FONT_SIZE.base * r),
+    lg: Math.round(FONT_SIZE.lg * r),
+    xl: Math.round(FONT_SIZE.xl * r),
+    "2xl": Math.round(FONT_SIZE["2xl"] * r),
+    "3xl": Math.round(FONT_SIZE["3xl"] * r),
+    "4xl": Math.round(FONT_SIZE["4xl"] * r),
+    content: Math.round(contentSize * themeScale),
+    code: Math.round(codeSize * themeScale),
+  };
+}
+
 export const LINE_HEIGHT = {
   diff: 22,
 } as const;
@@ -943,8 +970,16 @@ function buildAppearanceTheme(id: AppearanceId) {
   const base = light
     ? buildLightTheme(buildLightSemanticColors(config))
     : buildDarkTheme(buildDarkSemanticColors(config));
+  const classicFontSize = scaleThemeFontSize(
+    FONT_SIZE.base,
+    FONT_SIZE.content,
+    FONT_SIZE.code,
+    CLASSIC_THEME_FONT_SCALE,
+  );
   return {
     ...base,
+    fontSize: classicFontSize,
+    lineHeight: { ...base.lineHeight, diff: Math.round(classicFontSize.code * 1.5) },
     colors: {
       ...base.colors,
       surfaceSidebar: p.subtleSurface,
@@ -1003,30 +1038,57 @@ export function statusFamilyColors(status: typeof lightStatusColors, light: bool
  * painted before these tokens existed; `hairline` frames clickable controls and flattens passive
  * counts and badges.
  */
+function classicStockAffordanceColors(base: BaseTheme, classic: AppearancePalette) {
+  const zoomControlBackground =
+    base.colorScheme === "light" ? base.colors.surface0 : classic.subtleBadge;
+  return {
+    statusBadgeBackground: classic.subtleBadge,
+    statusBadgeBorder: "transparent",
+    countBadgeBackground: classic.subtleBadge,
+    buttonOutlineBackground: classic.subtleBadge,
+    buttonOutlineBorder: "transparent",
+    iconButtonRestingBackground: "transparent",
+    iconButtonRestingBorder: "transparent",
+    toolbarTriggerRestingBackground: "transparent",
+    toolbarTriggerRestingBorder: "transparent",
+    dropdownTriggerBackground: "transparent",
+    floatingPanelBorder: "transparent",
+    cardBorder: "transparent",
+    cardHeaderHover: classic.subtleHover,
+    composerBorder: "transparent",
+    popoverBorder: "transparent",
+    controlBorder: "transparent",
+    controlBorderAccent: "transparent",
+    zoomControlBackground,
+    ...pointerColors(base),
+  };
+}
+
 function affordanceColors(base: BaseTheme) {
   const { colors } = base;
   const classic = base.appearance ? APPEARANCE_PALETTES[base.appearance.id] : null;
-  const softSurfaces = classic !== null;
   const light = base.colorScheme === "light";
   if (base.affordance !== "hairline") {
+    if (classic) return classicStockAffordanceColors(base, classic);
     return {
-      statusBadgeBackground: classic ? classic.subtleBadge : colors.surface3,
-      statusBadgeBorder: softSurfaces ? "transparent" : colors.border,
-      countBadgeBackground: classic ? classic.subtleBadge : colors.surface2,
-      buttonOutlineBackground: classic ? classic.subtleBadge : colors.surface2,
+      statusBadgeBackground: colors.surface3,
+      statusBadgeBorder: colors.border,
+      countBadgeBackground: colors.surface2,
+      buttonOutlineBackground: colors.surface2,
       buttonOutlineBorder: "transparent",
       iconButtonRestingBackground: "transparent",
       iconButtonRestingBorder: "transparent",
       toolbarTriggerRestingBackground: "transparent",
       toolbarTriggerRestingBorder: "transparent",
       dropdownTriggerBackground: "transparent",
-      floatingPanelBorder: softSurfaces ? "transparent" : colors.border,
-      cardBorder: softSurfaces ? "transparent" : colors.border,
-      cardHeaderHover: classic ? classic.subtleHover : colors.surfaceSidebarHover,
-      composerBorder: softSurfaces ? "transparent" : colors.borderAccent,
-      popoverBorder: softSurfaces ? "transparent" : colors.borderAccent,
-      controlBorder: softSurfaces ? "transparent" : colors.border,
-      controlBorderAccent: softSurfaces ? "transparent" : colors.borderAccent,
+      floatingPanelBorder: colors.border,
+      cardBorder: colors.border,
+      cardHeaderHover: colors.surfaceSidebarHover,
+      composerBorder: colors.borderAccent,
+      popoverBorder: colors.borderAccent,
+      controlBorder: colors.border,
+      controlBorderAccent: colors.borderAccent,
+      zoomControlBackground: colors.surface1,
       ...pointerColors(base),
     };
   }
@@ -1049,6 +1111,7 @@ function affordanceColors(base: BaseTheme) {
     popoverBorder: colors.borderAccent,
     controlBorder: colors.border,
     controlBorderAccent: colors.borderAccent,
+    zoomControlBackground: colors.surface1,
     ...pointerColors(base),
   };
 }

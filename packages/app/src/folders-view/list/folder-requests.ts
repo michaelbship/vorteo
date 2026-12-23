@@ -67,6 +67,82 @@ export const useTidyNoticeDismissal = create<{ dismissed: boolean; dismiss: () =
   ),
 );
 
+export interface FolderTidyNoticeSnapshot {
+  count: number;
+  waitsFor: readonly string[] | null;
+}
+
+function sameStringList(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.length !== b.length) return false;
+  return a.every((value, index) => value === b[index]);
+}
+
+/**
+ * Live tidy maintenance notice state published by the active folder sidebar and rendered in the
+ * bottom sidebar system-maintenance footer beside model release notices.
+ */
+export const useFolderTidyNoticeState = create<
+  FolderTidyNoticeSnapshot & {
+    publish: (next: FolderTidyNoticeSnapshot) => void;
+    clear: () => void;
+  }
+>((set) => ({
+  count: 0,
+  waitsFor: null,
+  publish: (next) =>
+    set((current) =>
+      current.count === next.count && sameStringList(current.waitsFor, next.waitsFor)
+        ? current
+        : next,
+    ),
+  clear: () =>
+    set((current) =>
+      current.count === 0 && current.waitsFor === null ? current : { count: 0, waitsFor: null },
+    ),
+}));
+
+export interface FolderCollapseAllSnapshot {
+  /** Every folder currently in the tree that has children. */
+  collapsibleFolderIds: readonly string[];
+  /** True when at least one collapsible folder is currently expanded. */
+  anyExpanded: boolean;
+  /** Atomically collapses or expands every collapsible folder (plus nested subagent/thread folds). */
+  setAllCollapsed: ((collapsed: boolean) => void) | null;
+}
+
+const EMPTY_COLLAPSE_ALL: FolderCollapseAllSnapshot = {
+  collapsibleFolderIds: [],
+  anyExpanded: false,
+  setAllCollapsed: null,
+};
+
+/** Live expand-all / collapse-all state published by the active folder sidebar for the top ⋮ menu. */
+export const useFolderCollapseAllState = create<
+  FolderCollapseAllSnapshot & {
+    publish: (next: FolderCollapseAllSnapshot) => void;
+    clear: () => void;
+  }
+>((set) => ({
+  ...EMPTY_COLLAPSE_ALL,
+  publish: (next) =>
+    set((current) =>
+      current.anyExpanded === next.anyExpanded &&
+      current.setAllCollapsed === next.setAllCollapsed &&
+      sameStringList(current.collapsibleFolderIds, next.collapsibleFolderIds)
+        ? current
+        : next,
+    ),
+  clear: () =>
+    set((current) =>
+      current.collapsibleFolderIds.length === 0 &&
+      !current.anyExpanded &&
+      current.setAllCollapsed === null
+        ? current
+        : EMPTY_COLLAPSE_ALL,
+    ),
+}));
+
 export interface FolderRequestHandlers {
   onNew: (request: NewRequest) => void;
   onMenuRequest: (request: FolderMenuRequest) => void;

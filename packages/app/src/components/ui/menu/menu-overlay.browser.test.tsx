@@ -270,4 +270,29 @@ describe("anchored menu entrance and reduced motion", () => {
     expect(panel.getAnimations()).toHaveLength(0);
     expect(getComputedStyle(panel).opacity).toBe("1");
   });
+
+  it("focuses the menu surface rather than highlighting the first item on open", async () => {
+    mountMenuAbovePill(
+      <>
+        <MenuItem testID="first-row">Settings</MenuItem>
+        <MenuItem testID="second-row">Workspace</MenuItem>
+      </>,
+    );
+    let panel: HTMLElement | null = null;
+    for (let frame = 0; frame < 120; frame += 1) {
+      const candidate = element("panel");
+      if (candidate.getBoundingClientRect().left >= 0) {
+        panel = candidate;
+        break;
+      }
+      await nextFrame();
+    }
+    expect(panel).not.toBeNull();
+    // Wait two frames so the post-placement focus effect runs.
+    await nextFrame();
+    await nextFrame();
+    const firstRow = element("first-row");
+    expect(document.activeElement).toBe(panel);
+    expect(document.activeElement).not.toBe(firstRow);
+  });
 });

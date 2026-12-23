@@ -5,7 +5,10 @@ import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { ThreadOutlineRow, useOpenThread } from "@/components/sidebar/thread-outline";
-import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
+import {
+  SidebarRowFullHeightActions,
+  sidebarTrailingActionStyles,
+} from "@/components/sidebar/trailing-actions";
 import { WorkspaceThreadLine } from "@/components/sidebar/workspace-thread-rows";
 import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import {
@@ -161,7 +164,7 @@ function DockedOutlinedThread({
       trailing={children}
       onBeforeNavigate={onBeforeNavigate}
     >
-      {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} />}
+      {({ lit, disclosure }) => <WorkspaceThreadLine {...line} lit={lit} disclosure={disclosure} />}
     </ThreadOutlineRow>
   );
 }
@@ -231,7 +234,7 @@ function FloatingFolderThreadLine({
         >
           <TrailingActionScrim backdrop={scrimBackdrop} variant="fade" testID="sidebar-menu-fade" />
           <View style={[styles.menuOverlayAction, styles.menuOverlaySolid(scrimBackdrop)]}>
-            {menuNode}
+            <SidebarRowFullHeightActions>{menuNode}</SidebarRowFullHeightActions>
           </View>
         </View>
       ) : null,
@@ -290,7 +293,9 @@ function FloatingFolderThreadLine({
       rowStyle={styles.rowGroup}
       onBeforeNavigate={onBeforeNavigate}
     >
-      {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} rowOwnsSurface />}
+      {({ lit, disclosure }) => (
+        <WorkspaceThreadLine {...line} lit={lit} disclosure={disclosure} rowOwnsSurface />
+      )}
     </ThreadOutlineRow>
   ) : (
     <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
@@ -351,9 +356,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   menuOverlayAction: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "stretch",
     justifyContent: "center",
-    paddingRight: theme.spacing[1],
+    paddingRight: 0,
   },
   menuOverlaySolid: (backdrop: SidebarSurfaceBackdrop) => followRowSurface(theme.colors[backdrop]),
   kebabReveal: revealOnGroupHover(FOLDER_THREAD_ROW_HOVER_GROUP),

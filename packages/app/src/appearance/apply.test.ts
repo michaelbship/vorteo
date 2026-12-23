@@ -123,7 +123,8 @@ describe("applyAppearance", () => {
     updateTheme.mockClear();
     applyAppearance(makeInput({ uiBaseFontSize: 18 }));
     expect(updateTheme).toHaveBeenCalledTimes(ALL_THEME_KEYS.length);
-    expect(themes.get("ember")?.fontSize.base).toBe(18);
+    // Classic themes apply the 1.1x typography scale (18 * 1.1 -> 20).
+    expect(themes.get("ember")?.fontSize.base).toBe(20);
   });
 
   it("patches the active theme before inactive registry entries", () => {
@@ -193,15 +194,46 @@ describe("applyAppearance", () => {
     expect(runCapturedUpdater().fontFamily.ui).toBe("Menlo");
   });
 
-  it("scales the whole UI ramp proportionally while preserving ratios", () => {
+  it("scales the whole UI ramp proportionally while preserving ratios (1.1x on classic themes)", () => {
     applyAppearance(makeInput({ uiBaseFontSize: 15 }));
 
     const { fontSize } = runCapturedUpdater();
-    expect(fontSize.base).toBe(15);
-    expect(fontSize.sm).toBe(13);
-    expect(fontSize.lg).toBe(17);
-    expect(fontSize.xl).toBe(19);
-    expect(fontSize["4xl"]).toBe(28);
+    expect(fontSize.base).toBe(17);
+    expect(fontSize.sm).toBe(14);
+    expect(fontSize.lg).toBe(19);
+    expect(fontSize.xl).toBe(21);
+    expect(fontSize["4xl"]).toBe(31);
+  });
+
+  it("keeps plugin themes (Strata) at 1x font sizes while classic themes scale by 1.1x", () => {
+    const pluginTheme = { ...REGISTERED_THEMES.pluginDark, appearance: null };
+    const pluginSlot = ALL_THEME_KEYS.indexOf("pluginDark");
+    const classicSlot = ALL_THEME_KEYS.indexOf("dark");
+
+    applyAppearance(makeInput({ contributedTheme: pluginTheme }));
+
+    expect(runCapturedUpdater(pluginSlot).fontSize).toEqual({
+      sm: 12,
+      base: 14,
+      lg: 16,
+      xl: 18,
+      "2xl": 20,
+      "3xl": 22,
+      "4xl": 26,
+      content: 15,
+      code: 12,
+    });
+    expect(runCapturedUpdater(classicSlot).fontSize).toEqual({
+      sm: 13,
+      base: 15,
+      lg: 18,
+      xl: 20,
+      "2xl": 22,
+      "3xl": 24,
+      "4xl": 29,
+      content: 17,
+      code: 13,
+    });
   });
 
   it("derives the UI ramp from the canonical sizes, not the live theme (no compounding)", () => {
@@ -224,39 +256,39 @@ describe("applyAppearance", () => {
     };
 
     const { fontSize } = updater(alreadyScaled);
-    expect(fontSize.base).toBe(15); // rebuilt from FONT_SIZE, not the live value of 4
-    expect(fontSize.lg).toBe(17);
+    expect(fontSize.base).toBe(17); // rebuilt from FONT_SIZE * 1.1, not the live value of 4
+    expect(fontSize.lg).toBe(19);
   });
 
   it("leaves the UI ramp at authored sizes when only the code size changes", () => {
     applyAppearance(makeInput({ uiBaseFontSize: 14, codeFontSize: 10 }));
 
     const { fontSize } = runCapturedUpdater();
-    expect(fontSize.base).toBe(14);
-    expect(fontSize.lg).toBe(16);
-    expect(fontSize.sm).toBe(12);
-    expect(fontSize.code).toBe(10);
+    expect(fontSize.base).toBe(15);
+    expect(fontSize.lg).toBe(18);
+    expect(fontSize.sm).toBe(13);
+    expect(fontSize.code).toBe(11);
   });
 
   it("sets content size independently of the interface and code sizes", () => {
     applyAppearance(makeInput({ uiBaseFontSize: 14, contentFontSize: 19, codeFontSize: 10 }));
 
     const { fontSize } = runCapturedUpdater();
-    expect(fontSize.base).toBe(14);
-    expect(fontSize.content).toBe(19);
-    expect(fontSize.code).toBe(10);
+    expect(fontSize.base).toBe(15);
+    expect(fontSize.content).toBe(21);
+    expect(fontSize.code).toBe(11);
   });
 
-  it("sets fontSize.code to codeFontSize regardless of the UI font size", () => {
+  it("sets fontSize.code to codeFontSize (scaled 1.1x on classic) regardless of the UI font size", () => {
     applyAppearance(makeInput({ uiBaseFontSize: 14, codeFontSize: 18 }));
 
-    expect(runCapturedUpdater().fontSize.code).toBe(18);
+    expect(runCapturedUpdater().fontSize.code).toBe(20);
   });
 
-  it("couples lineHeight.diff to the code font size", () => {
+  it("couples lineHeight.diff to the resolved code font size", () => {
     applyAppearance(makeInput({ codeFontSize: 18 }));
 
-    expect(runCapturedUpdater().lineHeight.diff).toBe(Math.round(18 * 1.5)); // 27
+    expect(runCapturedUpdater().lineHeight.diff).toBe(Math.round(20 * 1.5)); // 30
   });
 
   it("swaps colors.syntax to the resolved palette for the named theme", () => {
@@ -305,7 +337,7 @@ describe("applyContributedTheme", () => {
         headerHeight: theme.shape.headerHeight,
       });
     });
-    const authored = REGISTERED_THEMES.pluginDark;
+    const authored = { ...REGISTERED_THEMES.pluginDark, appearance: null };
     const compact = { ...authored, shape: { ...authored.shape, headerHeight: 36 } };
 
     applyContributedTheme(compact, makeInput({ contentFontSize: 19, contentMaxWidth: 1000 }));

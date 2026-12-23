@@ -1486,3 +1486,51 @@ test("provisions ready providers once, preserves profiles and remembers deleted 
     restarted.snapshot()?.providers,
   );
 });
+
+test("a worker that inherits its provider's default model stays valid once the profile list is read", () => {
+  // The list entry leaves an inherited model unset; it must not hide the resolved definition.
+  const check = (workerModel?: string) =>
+    validateProviderPreferences({
+      preferences: {
+        version: 1,
+        revision: 1,
+        legacyProfiles: {},
+        providers: {
+          codex: {
+            defaults: {},
+            preferredModels: [],
+            preferredThinkingOptions: [],
+            defaultWorkflowId: "lead",
+            workflows: [
+              {
+                id: "lead",
+                name: "Lead",
+                provider: "codex",
+                model: "astra",
+                workerProfileId: "shared-workflow/pi/local-fast",
+              },
+            ],
+          },
+          pi: {
+            defaults: workerModel ? { model: workerModel } : {},
+            preferredModels: [],
+            preferredThinkingOptions: [],
+            defaultWorkflowId: "local-fast",
+            workflows: [{ id: "local-fast", name: "Local", provider: "pi" }],
+          },
+        },
+      },
+      providers: {},
+      legacyProfiles: [],
+      libraryProfiles: [
+        {
+          id: "shared-profile/pi/local-fast",
+          name: "Local",
+          provider: "pi",
+          models: [{ provider: "pi" }],
+        },
+      ],
+    });
+  expect(() => check("local/qwen")).not.toThrow();
+  expect(() => check()).toThrow("Choose an existing worker with an explicit model");
+});

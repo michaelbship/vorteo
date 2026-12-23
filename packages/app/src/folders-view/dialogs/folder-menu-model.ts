@@ -8,6 +8,8 @@ import type { PlaceDirectory } from "./set-place-dialog";
 
 export type FolderMenuItemId =
   | "new-folder"
+  | "expand"
+  | "collapse"
   | "focus"
   | "project-settings"
   | "rename"
@@ -26,6 +28,10 @@ interface FolderMenuInput {
   hasPlace: boolean;
   /** The folder can be focused: it is not already the focused top of the list. */
   canFocus: boolean;
+  /** True when the folder has subfolders or threads that can expand/collapse. */
+  hasChildren?: boolean;
+  /** Current collapsed state of the folder (used when `hasChildren` is true). */
+  collapsed?: boolean;
   /** The folder is a Project's own folder whose settings can open, as today's project row offers. */
   projectSettings?: boolean;
   /** The folder is a Space's folder and the sidebar still lists that Space. */
@@ -34,6 +40,7 @@ interface FolderMenuInput {
 
 export function folderMenuItems(input: FolderMenuInput): FolderMenuEntry[] {
   const items: FolderMenuEntry[] = ["new-folder"];
+  if (input.hasChildren) items.push(input.collapsed ? "expand" : "collapse");
   if (input.canFocus) items.push("focus");
   if (input.projectSettings) items.push("project-settings");
   items.push("rename", "move", input.pinned ? "unpin" : "pin", "set-place");

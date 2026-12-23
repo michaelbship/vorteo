@@ -42,13 +42,19 @@ export interface ThemeDepth {
   readonly tabWebBoxShadow: string;
 }
 
-const FLAT_SHADOW: DepthShadow = {
+export const FLAT_SHADOW: DepthShadow = {
   shadowColor: "transparent",
   shadowOpacity: 0,
   shadowOffset: { width: 0, height: 0 },
   shadowRadius: 0,
   elevation: 0,
 };
+
+/** Flat shadow override for card surfaces in classic themes (removes RN + web drop shadows). */
+export const CARD_NO_SHADOW = {
+  ...FLAT_SHADOW,
+  _web: { boxShadow: "none" },
+} as const;
 
 /** No declared depth: cards and tabs stay flat, as they always have. */
 export const UNDECLARED_DEPTH: ThemeDepth = {

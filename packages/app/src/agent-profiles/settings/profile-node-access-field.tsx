@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { Check } from "lucide-react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveProfileNodeAccess, type ProfileNodeAccess } from "@getpaseo/protocol/agent-profile";
 import type { NodeSummary } from "@getpaseo/protocol/nodes";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -10,12 +11,15 @@ import {
   buildNodeAccessCards,
   makeLinkedNodePrimary,
   makeMainHostPrimary,
-  setNodeAccessMode,
   toggleLinkedNode,
   toggleMainHost,
   type NodeAccessCardItem,
 } from "./node-access-model";
 import { useExecutionNodes } from "./use-execution-nodes";
+import type { Theme } from "@/styles/theme";
+import { hoverStyle } from "@/styles/hover";
+
+const CheckIcon = withUnistyles(Check);
 
 export interface ProfileNodeAccessFieldProps {
   serverId: string;
@@ -29,13 +33,19 @@ export interface ProfileNodeAccessFieldProps {
   nodes?: readonly NodeSummary[];
 }
 
-function NodeCardRow({
+const checkColor = (theme: Theme) => ({
+  color: theme.colors.accentForeground ?? theme.colors.surface0,
+});
+
+function NodeRow({
   card,
+  last,
   disabled,
   onToggle,
   onMakePrimary,
 }: {
   card: NodeAccessCardItem;
+  last: boolean;
   disabled: boolean;
   onToggle: (card: NodeAccessCardItem) => void;
   onMakePrimary: (card: NodeAccessCardItem) => void;
@@ -48,12 +58,9 @@ function NodeCardRow({
   );
 
   let selectionText = "Not selected";
-  if (card.isPrimary) {
-    selectionText = "Primary node";
-  } else if (card.selected) {
-    selectionText = "Checked";
-  }
-  const subtitle = `${card.statusLabel} · ${card.tierLabel} · ${selectionText}`;
+  if (card.isPrimary) selectionText = "Primary node";
+  else if (card.selected) selectionText = "Selected";
+  const subtitle = `${card.statusLabel} · ${card.tierLabel}`;
 
   let primaryControl: ReactElement | null = null;
   if (card.isPrimary) {
@@ -79,11 +86,7 @@ function NodeCardRow({
 
   return (
     <View
-      style={[
-        styles.nodeCard,
-        card.selected && styles.nodeCardSelected,
-        card.missing && styles.nodeCardMissing,
-      ]}
+      style={[styles.nodeRow, !last && styles.nodeRowDivider]}
       testID={`profile-node-card-${card.id}`}
     >
       <PressHighlight
@@ -91,59 +94,42 @@ function NodeCardRow({
         disabled={disabled}
         accessibilityRole="checkbox"
         accessibilityState={checkboxState}
-        accessibilityLabel={`${card.label}, ${subtitle}`}
-        style={styles.nodeCardMain}
+        accessibilityLabel={`${card.label}, ${subtitle} · ${selectionText}`}
+        style={styles.nodeRowMain}
         testID={`profile-node-toggle-${card.id}`}
       >
-        <View style={styles.nodeTitleRow}>
-          <View
-            style={[
-              styles.statusDot,
-              card.online ? styles.statusDotOnline : styles.statusDotOffline,
-            ]}
-          />
-          <Text style={styles.nodeName} numberOfLines={1}>
-            {card.label}
+        <View style={[styles.check, card.selected && styles.checkOn]}>
+          {card.selected ? <CheckIcon size={14} strokeWidth={3} uniProps={checkColor} /> : null}
+        </View>
+        <View style={styles.nodeText}>
+          <View style={styles.nodeTitleRow}>
+            <Text
+              style={[styles.nodeName, card.missing && styles.nodeNameMissing]}
+              numberOfLines={1}
+            >
+              {card.label}
+            </Text>
+            <View
+              style={[
+                styles.statusDot,
+                card.online ? styles.statusDotOnline : styles.statusDotOffline,
+              ]}
+            />
+          </View>
+          <Text style={styles.nodeSubtitle} numberOfLines={2}>
+            {subtitle}
           </Text>
         </View>
-        <Text style={styles.nodeSubtitle} numberOfLines={2}>
-          {subtitle}
-        </Text>
       </PressHighlight>
-
-      <View style={styles.nodeActions}>
-        {primaryControl}
-
-        {!card.isPrimary ? (
-          <PressHighlight
-            onPress={handleToggle}
-            disabled={disabled}
-            accessibilityRole="button"
-            accessibilityLabel={card.selected ? `Disable ${card.label}` : `Enable ${card.label}`}
-            style={[styles.statePill, card.selected ? styles.statePillOn : styles.statePillOff]}
-            testID={`profile-node-state-${card.id}`}
-          >
-            <Text
-              style={[
-                styles.statePillText,
-                card.selected ? styles.statePillTextOn : styles.statePillTextOff,
-              ]}
-            >
-              {card.selected ? "✓ On" : "Off"}
-            </Text>
-          </PressHighlight>
-        ) : null}
-      </View>
+      {primaryControl ? <View style={styles.nodeActions}>{primaryControl}</View> : null}
     </View>
   );
 }
 
 /**
- * Locked A1 per-profile Node access selector:
- * - 2-way segmented toggle: `None (Chat only)` vs `Selected nodes`
- * - Calm plain-English chat-only card when `None (Chat only)` is active
- * - Selectable node cards for Home + linked Execution Nodes with live status, access tier,
- *   and `★ Primary` selector when multiple nodes are checked.
+ * Per-profile Nodes selector: one card listing Home and the linked Execution Nodes. Each row is
+ * selected or deselected on its own, with a `★ Primary` choice once several are selected. With
+ * every row deselected the profile is chat-only, and a note under the list says so.
  */
 export function ProfileNodeAccessField({
   serverId,
@@ -172,16 +158,6 @@ export function ProfileNodeAccessField({
     [value, nodes, mainHostLabel],
   );
 
-  const selectNone = useCallback(() => {
-    if (isNone || effectiveDisabled) return;
-    onChange(setNodeAccessMode(value, "none"));
-  }, [effectiveDisabled, isNone, onChange, value]);
-
-  const selectNodes = useCallback(() => {
-    if (!isNone || effectiveDisabled) return;
-    onChange(setNodeAccessMode(value, "selected"));
-  }, [effectiveDisabled, isNone, onChange, value]);
-
   const handleToggleCard = useCallback(
     (card: NodeAccessCardItem) => {
       if (effectiveDisabled) return;
@@ -209,82 +185,46 @@ export function ProfileNodeAccessField({
   const hasRemoteNodes = cards.length > 1;
   const isRemoteOnlyGuidance =
     resolved.mode === "selected" && !resolved.includeMainHost && resolved.nodeIds.length > 0;
-  const noneTabState = useMemo(
-    () => ({ selected: isNone, disabled: effectiveDisabled }),
-    [isNone, effectiveDisabled],
-  );
-  const selectedTabState = useMemo(
-    () => ({ selected: !isNone, disabled: effectiveDisabled }),
-    [isNone, effectiveDisabled],
-  );
 
   return (
     <View style={styles.container} testID="profile-node-access-field">
       {!supportsEnforcement ? (
-        <View style={styles.chatOnlyCard} testID="profile-node-access-unsupported">
-          <Text style={styles.chatOnlyTitle}>Daemon update required</Text>
-          <Text style={styles.chatOnlyBody}>{PROFILE_NODE_ACCESS_UPDATE_MESSAGE}</Text>
+        <View style={styles.note} testID="profile-node-access-unsupported">
+          <Text style={styles.noteTitle}>Daemon update required</Text>
+          <Text style={styles.noteBody}>{PROFILE_NODE_ACCESS_UPDATE_MESSAGE}</Text>
         </View>
       ) : null}
-      <View style={styles.segmented} accessibilityRole="tablist">
-        <PressHighlight
-          onPress={selectNone}
-          disabled={effectiveDisabled}
-          accessibilityRole="tab"
-          accessibilityState={noneTabState}
-          style={[styles.segment, isNone && styles.segmentSelected]}
-          testID="profile-node-access-mode-none"
-        >
-          <Text style={[styles.segmentText, isNone && styles.segmentTextSelected]}>
-            None (Chat only)
-          </Text>
-        </PressHighlight>
-        <PressHighlight
-          onPress={selectNodes}
-          disabled={effectiveDisabled}
-          accessibilityRole="tab"
-          accessibilityState={selectedTabState}
-          style={[styles.segment, !isNone && styles.segmentSelected]}
-          testID="profile-node-access-mode-selected"
-        >
-          <Text style={[styles.segmentText, !isNone && styles.segmentTextSelected]}>
-            Selected nodes
-          </Text>
-        </PressHighlight>
+      <View style={styles.nodeList} testID="profile-node-access-node-list">
+        {cards.map((card, index) => (
+          <NodeRow
+            key={card.id}
+            card={card}
+            last={index === cards.length - 1}
+            disabled={effectiveDisabled}
+            onToggle={handleToggleCard}
+            onMakePrimary={handleMakePrimary}
+          />
+        ))}
       </View>
-
       {isNone && supportsEnforcement ? (
-        <View style={styles.chatOnlyCard} testID="profile-node-access-chat-only-note">
-          <Text style={styles.chatOnlyTitle}>Chat-only mode</Text>
-          <Text style={styles.chatOnlyBody}>
-            This profile behaves like a cloud chatbot with no file reads, writes, or local tools on
-            any node.
+        <View style={styles.note} testID="profile-node-access-chat-only-note">
+          <Text style={styles.noteTitle}>Chat-only mode</Text>
+          <Text style={styles.noteBody}>
+            No Nodes are selected, so this profile behaves like a cloud chatbot with no file reads,
+            writes, or local tools on any node.
           </Text>
         </View>
       ) : null}
-      {!isNone ? (
-        <View style={styles.nodeList} testID="profile-node-access-node-list">
-          {cards.map((card) => (
-            <NodeCardRow
-              key={card.id}
-              card={card}
-              disabled={effectiveDisabled}
-              onToggle={handleToggleCard}
-              onMakePrimary={handleMakePrimary}
-            />
-          ))}
-          {isRemoteOnlyGuidance ? (
-            <Text style={styles.emptyHint} testID="profile-node-access-remote-only-hint">
-              Threads still start on Home; with Home off, the thread is told to work on the Nodes
-              instead. It is a preference, not a fence.
-            </Text>
-          ) : null}
-          {!hasRemoteNodes ? (
-            <Text style={styles.emptyHint} testID="profile-node-access-empty-hint">
-              No Nodes linked yet. Home is ready for coding, or choose None (Chat only).
-            </Text>
-          ) : null}
-        </View>
+      {isRemoteOnlyGuidance ? (
+        <Text style={styles.emptyHint} testID="profile-node-access-remote-only-hint">
+          Threads still start on Home; with Home off, the thread is told to work on the Nodes
+          instead. It is a preference, not a fence.
+        </Text>
+      ) : null}
+      {!hasRemoteNodes && !isNone ? (
+        <Text style={styles.emptyHint} testID="profile-node-access-empty-hint">
+          No Nodes linked yet. Home is ready for coding; deselect it for a chat-only profile.
+        </Text>
       ) : null}
     </View>
   );
@@ -292,87 +232,67 @@ export function ProfileNodeAccessField({
 
 const styles = StyleSheet.create((theme) => ({
   container: {
-    gap: theme.spacing[3],
-  },
-  segmented: {
-    flexDirection: "row",
     gap: theme.spacing[2],
-    padding: 3,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
   },
-  segment: {
-    flex: 1,
-    minHeight: 38,
+  note: {
     paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: "transparent",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  segmentSelected: {
-    backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.accent,
-  },
-  segmentText: {
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
-    color: theme.colors.foregroundMuted,
-    textAlign: "center",
-  },
-  segmentTextSelected: {
-    color: theme.colors.foreground,
-    fontWeight: theme.fontWeight.semibold,
-  },
-  chatOnlyCard: {
-    paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[3],
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.statusSuccess,
-    backgroundColor: theme.colors.surface1,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
     gap: theme.spacing[1],
   },
-  chatOnlyTitle: {
+  noteTitle: {
     fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.semibold,
+    fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },
-  chatOnlyBody: {
+  noteBody: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
-    lineHeight: 20,
   },
+  // One card, like the Models list above it.
   nodeList: {
-    gap: theme.spacing[2],
-  },
-  nodeCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[3],
-    borderRadius: theme.borderRadius.lg,
+    borderRadius: theme.borderRadius.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface1,
+    overflow: "hidden",
   },
-  nodeCardSelected: {
-    borderColor: theme.colors.statusSuccess,
-    backgroundColor: theme.colors.surface1,
+  nodeRow: {
+    flexDirection: "row",
+    alignItems: "center",
   },
-  nodeCardMissing: {
-    borderStyle: "dashed",
+  nodeRowDivider: {
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.border,
   },
-  nodeCardMain: {
+  nodeRowMain: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
+  },
+  check: {
+    width: 20,
+    height: 20,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: 1.5,
+    borderColor: theme.colors.foregroundExtraMuted,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  checkOn: {
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accent,
+  },
+  nodeText: {
+    flex: 1,
+    minWidth: 0,
   },
   nodeTitleRow: {
     flexDirection: "row",
@@ -394,26 +314,24 @@ const styles = StyleSheet.create((theme) => ({
   nodeName: {
     flexShrink: 1,
     fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.semibold,
+    fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },
-  nodeSubtitle: {
-    fontSize: theme.fontSize.code,
+  nodeNameMissing: {
     color: theme.colors.foregroundMuted,
-    paddingLeft: 16,
+  },
+  nodeSubtitle: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   nodeActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
     flexShrink: 0,
+    paddingRight: theme.spacing[3],
   },
   primaryBadge: {
     paddingHorizontal: theme.spacing[2],
     paddingVertical: 5,
     borderRadius: 999,
-    borderWidth: 1,
-    borderColor: theme.colors.statusWarning,
     backgroundColor: theme.colors.statusWarningTint,
   },
   primaryBadgeText: {
@@ -425,8 +343,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[2],
     paddingVertical: 5,
     borderRadius: 999,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
   },
   makePrimaryText: {
@@ -434,36 +350,8 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
   },
-  statePill: {
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
-    minWidth: 44,
-    alignItems: "center",
-  },
-  statePillOn: {
-    borderColor: theme.colors.statusSuccess,
-    backgroundColor: theme.colors.statusSuccessTint,
-  },
-  statePillOff: {
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-  },
-  statePillText: {
-    fontSize: theme.fontSize.code,
-    fontWeight: theme.fontWeight.semibold,
-  },
-  statePillTextOn: {
-    color: theme.colors.statusSuccess,
-  },
-  statePillTextOff: {
-    color: theme.colors.foregroundMuted,
-  },
   emptyHint: {
-    fontSize: theme.fontSize.code,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
-    paddingHorizontal: theme.spacing[1],
-    marginTop: 2,
   },
 }));

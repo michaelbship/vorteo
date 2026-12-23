@@ -225,6 +225,7 @@ export function sameRootSubagentSummary(
 interface SidebarSubagentFoldState {
   overridesByParent: ReadonlyMap<string, boolean>;
   setParentExpanded: (parentAgentId: string, expanded: boolean) => void;
+  setAllOverrides: (expanded: boolean) => void;
 }
 
 export const useSidebarSubagentFoldStore = create<SidebarSubagentFoldState>((set) => ({
@@ -233,6 +234,15 @@ export const useSidebarSubagentFoldStore = create<SidebarSubagentFoldState>((set
     set((state) => {
       const overridesByParent = new Map(state.overridesByParent);
       overridesByParent.set(parentAgentId, expanded);
+      return { overridesByParent };
+    }),
+  setAllOverrides: (expanded) =>
+    set((state) => {
+      if (state.overridesByParent.size === 0) return state;
+      const overridesByParent = new Map<string, boolean>();
+      for (const parentId of state.overridesByParent.keys()) {
+        overridesByParent.set(parentId, expanded);
+      }
       return { overridesByParent };
     }),
 }));
