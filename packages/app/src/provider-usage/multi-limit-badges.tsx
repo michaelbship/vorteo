@@ -12,6 +12,7 @@ import {
 } from "lucide-react-native";
 import { FadeText } from "@/components/ui/fade-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Theme } from "@/styles/theme";
 import type {
@@ -258,13 +259,13 @@ export const ProfileRouteStrip = memo(function ProfileRouteStrip({
             {summary.next ? <RouteNextSlot next={summary.next} /> : null}
             {canOpenOrder ? (
               <PressHighlight
-                style={styles.orderLink}
+                style={[styles.orderLink, styles.orderLinkHoverable]}
                 onPress={handleOpenOrder}
                 accessibilityRole="button"
                 accessibilityLabel="Open account order in Settings"
                 testID="profile-route-order-link"
               >
-                <Text style={styles.orderLinkText}>Order</Text>
+                <Text style={[styles.orderLinkText, styles.orderLinkTextHoverable]}>Order</Text>
                 <ThemedChevronRight size={11} strokeWidth={2} uniProps={ICON_MUTED} />
               </PressHighlight>
             ) : null}
@@ -394,9 +395,16 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.sm,
     flexShrink: 0,
   },
+  orderLinkHoverable: hoverGroup(
+    "profile-route-order",
+    hoverStyle({ backgroundColor: theme.colors.interactionHighlight })._web,
+  ),
   orderLinkText: {
     fontSize: 11,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
   },
+  orderLinkTextHoverable: groupHoverStyle("profile-route-order", {
+    color: theme.colors.foreground,
+  }),
 }));

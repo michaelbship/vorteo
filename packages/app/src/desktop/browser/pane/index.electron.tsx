@@ -1719,7 +1719,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   },
   selectorActiveButton: {
     // A derived token: on web the stylesheet sees the accent as a CSS variable, and appending

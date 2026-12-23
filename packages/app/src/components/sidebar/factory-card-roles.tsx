@@ -371,7 +371,7 @@ const styles = StyleSheet.create((theme) => ({
   chipPrimaryHoverable: hoverStyle({ backgroundColor: theme.colors.accentSubtleHovered }),
   chipTouch: { minHeight: LIST_ROW_TOUCH_HEIGHT },
   chipHoverable: hoverStyle({
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.interactionHighlight,
     borderColor: theme.colors.borderAccent,
   }),
   // Tiles already rest on a fill, so selection adds an outline as well as a stronger fill.

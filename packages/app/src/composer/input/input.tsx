@@ -2358,6 +2358,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         touch && styles.touchButton,
         submitLabel ? styles.sendButtonLabeled : undefined,
         (isNewlineAction || highlightQueue) && styles.sendButtonNewline,
+        !buttonDisabled &&
+          (isNewlineAction || highlightQueue
+            ? styles.sendButtonNewlineHoverable
+            : styles.sendButtonHoverable),
         buttonDisabled && styles.buttonDisabled,
       ],
       [buttonDisabled, isNewlineAction, highlightQueue, submitLabel, touch],
@@ -2996,9 +3000,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  sendButtonHoverable: hoverStyle({
+    backgroundColor: theme.colors.accentHover,
+  }),
   sendButtonNewline: {
     backgroundColor: theme.colors.surface3,
   },
+  sendButtonNewlineHoverable: hoverStyle({
+    backgroundColor: theme.colors.surface4,
+  }),
   sendButtonLabeled: {
     width: "auto",
     minWidth: 28,
@@ -3012,7 +3022,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   // `color` tints the icon, which inherits it on web through `iconInheritedColorMapping`.
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
   iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },

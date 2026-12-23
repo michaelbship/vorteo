@@ -245,7 +245,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[3],
   },
-  rowHovered: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  rowHovered: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   rowPressed: {
     backgroundColor: theme.colors.surface3,
   },

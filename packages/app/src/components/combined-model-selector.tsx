@@ -302,7 +302,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius["2xl"],
   },
-  triggerHovered: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  triggerHovered: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   toolbarGlyph16: {
     width: 16,
     height: 16,

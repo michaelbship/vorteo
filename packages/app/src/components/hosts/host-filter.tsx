@@ -114,7 +114,9 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
   },
-  filterTriggerHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  filterTriggerHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+  }),
   filterTriggerPressed: {
     backgroundColor: theme.colors.surface3,
   },

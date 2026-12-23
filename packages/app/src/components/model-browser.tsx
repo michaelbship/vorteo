@@ -1674,9 +1674,9 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   browserModelRow: isWeb ? {} : { marginBottom: theme.spacing[1] },
-  browserRowHovered: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  browserRowHovered: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   browserRowHoveredElevated: hoverStyle({
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.interactionHighlight,
   }),
   browserRowPressed: {
     backgroundColor: theme.colors.surface1,
@@ -1765,7 +1765,7 @@ const styles = StyleSheet.create((theme) => ({
   rowSpinner: {
     transform: [{ scale: 0.7 }],
   },
-  rowIconButtonHovered: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  rowIconButtonHovered: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   rowIconButtonPressed: {
     backgroundColor: theme.colors.surface1,
   },

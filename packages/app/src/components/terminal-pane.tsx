@@ -1303,7 +1303,9 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     paddingHorizontal: theme.spacing[1],
     backgroundColor: theme.colors.surface1,
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({
+      backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+    }),
   },
   keyButtonHovered: {
     backgroundColor: theme.colors.surface2,

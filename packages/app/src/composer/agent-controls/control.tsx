@@ -135,7 +135,7 @@ const styles = StyleSheet.create((theme) => ({
   sheetRowInteractive: {
     backgroundColor: theme.colors.surface2,
   },
-  sheetRowHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  sheetRowHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   sheetGlyph: {
     width: 20,
     height: 20,
@@ -158,7 +158,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
   },
-  hoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  hoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   pressed: {
     backgroundColor: theme.colors.surface0,
   },

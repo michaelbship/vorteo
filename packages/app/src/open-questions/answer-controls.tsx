@@ -1475,7 +1475,7 @@ const styles = StyleSheet.create((theme) => ({
   deleteButtonDesktop: { width: 32, height: 32 },
   deleteButtonTouch: { width: 44, height: 44 },
   deleteButtonHoverable: hoverStyle({
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.interactionHighlight,
     color: theme.colors.statusDanger,
   }),
   deleteButtonSidebarHoverable: hoverStyle({
@@ -1494,7 +1494,7 @@ const styles = StyleSheet.create((theme) => ({
   attachPhotoButtonDesktop: { width: 32, height: 32 },
   attachPhotoButtonTouch: { width: 44, height: 44 },
   attachPhotoButtonHoverable: hoverStyle({
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.interactionHighlight,
     color: theme.colors.foreground,
   }),
   attachPhotoButtonSidebarHoverable: hoverStyle({
@@ -1529,7 +1529,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.lg,
   },
   optionRowSidebarHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
-  optionRowRaisedHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  optionRowRaisedHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   optionWithNote: {
     flexDirection: "row",
     alignItems: "center",

@@ -647,7 +647,7 @@ const styles = StyleSheet.create((theme) => ({
   running: { color: theme.colors.foreground },
   doneFoldButton: {
     borderRadius: theme.borderRadius.md,
-    ...hoverStyle({ backgroundColor: theme.colors.surface1 }),
+    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   },
   doneFold: { flex: 1, minWidth: 0, color: theme.colors.foregroundMuted },
   completed: { color: theme.colors.foregroundExtraMuted, textDecorationLine: "line-through" },

@@ -475,7 +475,7 @@ const styles = StyleSheet.create((theme) => ({
   itemHovered: {
     backgroundColor: theme.colors.surface2,
   },
-  itemHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  itemHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   itemPressed: {
     backgroundColor: theme.colors.surface2,
   },

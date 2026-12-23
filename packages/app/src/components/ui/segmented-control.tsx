@@ -298,7 +298,7 @@ const styles = StyleSheet.create((theme) => {
       backgroundColor: theme.colors.surface3,
       borderColor: theme.colors.foregroundMuted,
     },
-    segmentHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    segmentHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
     segmentPressed: {
       backgroundColor: theme.colors.surface3,
     },

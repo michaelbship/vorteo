@@ -357,7 +357,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   itemActive: {
     backgroundColor: theme.colors.surface2,
   },
-  itemHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  itemHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   itemMain: {
     flex: 1,
     minWidth: 0,

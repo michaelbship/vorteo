@@ -1806,8 +1806,8 @@ const styles = StyleSheet.create((theme) => ({
           marginBottom: theme.spacing[1],
         }),
   },
-  comboboxItemHoverable: hoverStyle({ backgroundColor: theme.colors.surface1 }),
-  comboboxItemHoverableElevated: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  comboboxItemHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  comboboxItemHoverableElevated: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   comboboxItemPressed: {
     backgroundColor: theme.colors.surface1,
   },

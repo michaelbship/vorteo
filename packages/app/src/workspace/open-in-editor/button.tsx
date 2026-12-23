@@ -324,7 +324,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   // Left out while opening, since the disabled button never reported hover.
-  splitButtonPrimaryHover: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  splitButtonPrimaryHover: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   splitButtonPrimaryDisabled: {
     opacity: 0.6,
   },
@@ -349,7 +349,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.shape.controlRadius,
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   },
   splitButtonCaretHovered: {
     backgroundColor: theme.colors.surface2,

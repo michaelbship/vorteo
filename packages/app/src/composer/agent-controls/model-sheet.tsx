@@ -387,7 +387,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius["2xl"],
     backgroundColor: "transparent",
   },
-  triggerHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  triggerHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   triggerPressed: {
     backgroundColor: theme.colors.surface0,
   },

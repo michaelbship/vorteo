@@ -748,7 +748,7 @@ const styles = StyleSheet.create((theme) => ({
     marginRight: -ROW_HOVER_BLEED,
     paddingRight: ROW_HOVER_BLEED,
   },
-  rowToggleHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  rowToggleHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   rowTogglePressed: { backgroundColor: theme.colors.surface2 },
   nameCell: { flexDirection: "row", alignItems: "center", gap: CARET_GAP },
   name: {

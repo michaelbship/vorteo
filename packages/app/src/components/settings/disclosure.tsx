@@ -146,7 +146,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   heading: { flexGrow: 1, flexShrink: 1, minWidth: 100 },
   trigger: {
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
     minHeight: { xs: 44, md: 44 + theme.spacing[2] * 2 },
     justifyContent: "center",
     paddingVertical: { xs: theme.spacing[4], md: theme.spacing[2] },

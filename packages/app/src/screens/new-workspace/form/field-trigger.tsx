@@ -165,7 +165,7 @@ const styles = StyleSheet.create((theme) => ({
   highlighted: {
     backgroundColor: theme.colors.surface2,
   },
-  highlightedOnHover: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  highlightedOnHover: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   badgePressed: {
     backgroundColor: theme.colors.surface0,
   },

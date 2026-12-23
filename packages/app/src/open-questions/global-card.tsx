@@ -737,7 +737,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   expandActionButtonHoverable: hoverStyle(
     {
-      backgroundColor: theme.colors.surface2,
+      backgroundColor: theme.colors.interactionHighlight,
       color: theme.colors.foreground,
     },
     { color: theme.colors.foregroundMuted },

@@ -2711,7 +2711,9 @@ const permissionStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
     borderColor: theme.colors.borderAccent,
   },
-  optionButtonHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  optionButtonHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+  }),
   optionButtonPressed: {
     opacity: 0.9,
   },

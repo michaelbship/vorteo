@@ -661,7 +661,7 @@ const styles = StyleSheet.create((theme) => ({
       md: theme.spacing[2],
     },
     justifyContent: "center",
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   },
   splitButtonPrimaryHovered: {
     backgroundColor: theme.colors.surface2,

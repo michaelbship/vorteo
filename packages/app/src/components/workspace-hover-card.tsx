@@ -521,7 +521,7 @@ const styles = StyleSheet.create((theme) => ({
     height: 1,
     backgroundColor: theme.colors.border,
   },
-  listRowHovered: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  listRowHovered: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   checksSummaryHoverGroup: hoverGroup("workspace-card-checks"),
   checksSummaryIdleIcon: groupHoverStyle("workspace-card-checks", { display: "none" }),
   checksSummaryHoverIcon: groupHoverStyle(

@@ -295,10 +295,15 @@ function buildCancelButtonStyle(
   isCancellingAgent: boolean,
   touch: boolean,
 ): object[] {
-  const disabled = !isConnected || isCancellingAgent ? styles.buttonDisabled : undefined;
-  return [styles.cancelButton, touch ? styles.touchActionButton : undefined, disabled].filter(
-    (value): value is object => Boolean(value),
-  );
+  const isDisabled = !isConnected || isCancellingAgent;
+  const disabled = isDisabled ? styles.buttonDisabled : undefined;
+  const hoverable = isDisabled ? undefined : styles.cancelButtonHoverable;
+  return [
+    styles.cancelButton,
+    touch ? styles.touchActionButton : undefined,
+    hoverable,
+    disabled,
+  ].filter((value): value is object => Boolean(value));
 }
 
 function buildRealtimeVoiceButtonStyle(
@@ -3086,9 +3091,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   // `color` tints the icon, which inherits it on web through `iconInheritedColorMapping`.
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
+  cancelButtonHoverable: hoverStyle({ opacity: 0.85 }),
   iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },
   attachmentTray: {
     flexDirection: "row",

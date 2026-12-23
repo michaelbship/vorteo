@@ -534,7 +534,7 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.foregroundMuted,
   },
   segmentPressed: { backgroundColor: theme.colors.surface3 },
-  segmentHover: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  segmentHover: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   segmentDisabled: { opacity: 0.5 },
   segmentLabel: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   segmentLabelChecked: { color: theme.colors.foreground, fontWeight: theme.fontWeight.medium },

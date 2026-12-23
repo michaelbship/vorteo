@@ -1078,14 +1078,14 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   neutralActionButton: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
     { color: theme.colors.foregroundExtraMuted },
   ),
   deleteActionButton: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.statusDanger },
+    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.statusDanger },
     { color: theme.colors.foregroundExtraMuted },
   ),
-  restartActionButton: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  restartActionButton: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   spinnerBox: {
     alignItems: "center",
     justifyContent: "center",

@@ -63,6 +63,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
 import { getAgentFeatureIcon } from "@/agent-controls/icons";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
+import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { findThreadChromeFeature, THREAD_CHROME_FEATURE_ID } from "./thread-chrome-switch";
 import {
@@ -463,24 +464,40 @@ const PopoverTabs = memo(function PopoverTabs({
   return (
     <View style={styles.tabBar} testID="unified-composer-tabs" accessibilityRole="tablist">
       <PressHighlight
-        style={[styles.tabButton, activeTab === "profiles" && styles.tabButtonActive]}
+        style={[
+          styles.tabButton,
+          activeTab === "profiles" ? styles.tabButtonActive : styles.tabButtonHoverable,
+        ]}
         onPress={onSelectProfiles}
         accessibilityRole="tab"
         accessibilityState={profilesState}
         testID="unified-tab-profiles"
       >
-        <Text style={[styles.tabLabel, activeTab === "profiles" && styles.tabLabelActive]}>
+        <Text
+          style={[
+            styles.tabLabel,
+            activeTab === "profiles" ? styles.tabLabelActive : styles.tabLabelHoverable,
+          ]}
+        >
           Profiles
         </Text>
       </PressHighlight>
       <PressHighlight
-        style={[styles.tabButton, activeTab === "manual" && styles.tabButtonActive]}
+        style={[
+          styles.tabButton,
+          activeTab === "manual" ? styles.tabButtonActive : styles.tabButtonHoverable,
+        ]}
         onPress={onSelectManual}
         accessibilityRole="tab"
         accessibilityState={manualState}
         testID="unified-tab-manual"
       >
-        <Text style={[styles.tabLabel, activeTab === "manual" && styles.tabLabelActive]}>
+        <Text
+          style={[
+            styles.tabLabel,
+            activeTab === "manual" ? styles.tabLabelActive : styles.tabLabelHoverable,
+          ]}
+        >
           Manual
         </Text>
       </PressHighlight>
@@ -505,7 +522,11 @@ const ProfileRowItem = memo(function ProfileRowItem({
   );
   return (
     <PressHighlight
-      style={[styles.profileRow, row.active && styles.profileRowActive]}
+      style={[
+        styles.profileRow,
+        row.active && styles.profileRowActive,
+        !row.active && !disabled && !row.unavailable && styles.profileRowHoverable,
+      ]}
       onPress={handlePress}
       disabled={disabled || row.unavailable}
       accessibilityRole="button"
@@ -553,12 +574,14 @@ const ProfilesPanel = memo(function ProfilesPanel({
       {rows.length === 0 ? <Text style={styles.emptyText}>No saved profiles yet.</Text> : null}
       {onManage ? (
         <PressHighlight
-          style={styles.actionFooterRow}
+          style={[styles.actionFooterRow, styles.actionFooterRowHoverable]}
           onPress={onManage}
           accessibilityRole="button"
           testID="preset-manage-profiles"
         >
-          <Text style={styles.actionFooterText}>Manage profiles…</Text>
+          <Text style={[styles.actionFooterText, styles.actionFooterTextHoverable]}>
+            Manage profiles…
+          </Text>
           <MutedArrowRight size={14} />
         </PressHighlight>
       ) : null}
@@ -589,7 +612,10 @@ const ModelOptionRow = memo(function ModelOptionRow({
   );
   return (
     <PressHighlight
-      style={[styles.inlineOptionRow, selected && styles.inlineOptionRowSelected]}
+      style={[
+        styles.inlineOptionRow,
+        selected ? styles.inlineOptionRowSelected : styles.inlineOptionRowHoverable,
+      ]}
       onPress={handlePress}
       testID={`unified-manual-model-option-${option.id}`}
     >
@@ -635,7 +661,7 @@ const ManualModelSection = memo(function ManualModelSection({
       testID="unified-manual-row-model"
     >
       <PressHighlight
-        style={styles.manualRow}
+        style={[styles.manualRow, !disabled && styles.manualRowHoverable]}
         onPress={onToggle}
         disabled={disabled}
         accessibilityRole="button"
@@ -702,14 +728,25 @@ const SegmentButton = memo(function SegmentButton({
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
   return (
     <PressHighlight
-      style={[styles.segmentItem, selected && styles.segmentItemSelected]}
+      style={[
+        styles.segmentItem,
+        selected && styles.segmentItemSelected,
+        !selected && !disabled && styles.segmentItemHoverable,
+      ]}
       onPress={handlePress}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       testID={testID}
     >
-      <Text style={[styles.segmentText, selected && styles.segmentTextSelected]} numberOfLines={1}>
+      <Text
+        style={[
+          styles.segmentText,
+          selected && styles.segmentTextSelected,
+          !selected && !disabled && styles.segmentTextHoverable,
+        ]}
+        numberOfLines={1}
+      >
         {label}
       </Text>
     </PressHighlight>
@@ -792,7 +829,7 @@ const ManualFeatureRow = memo(function ManualFeatureRow({
   }
   return (
     <PressHighlight
-      style={[styles.manualRow, styles.manualRowTopDivider]}
+      style={[styles.manualRow, styles.manualRowTopDivider, !disabled && styles.manualRowHoverable]}
       onPress={handleToggle}
       disabled={disabled}
       accessibilityRole="switch"
@@ -828,7 +865,10 @@ const ModeOptionRow = memo(function ModeOptionRow({
   );
   return (
     <PressHighlight
-      style={[styles.inlineOptionRow, selected && styles.inlineOptionRowSelected]}
+      style={[
+        styles.inlineOptionRow,
+        selected ? styles.inlineOptionRowSelected : styles.inlineOptionRowHoverable,
+      ]}
       onPress={handlePress}
       testID={`unified-manual-mode-option-${mode.id}`}
     >
@@ -863,7 +903,7 @@ const ManualModeSection = memo(function ManualModeSection({
   return (
     <View style={styles.manualRowTopDivider} testID="unified-manual-row-mode">
       <PressHighlight
-        style={styles.manualRow}
+        style={[styles.manualRow, !disabled && styles.manualRowHoverable]}
         onPress={onToggle}
         disabled={disabled}
         accessibilityRole="button"
@@ -910,7 +950,10 @@ const AccountOptionRow = memo(function AccountOptionRow({
   const handlePress = useCallback(() => onSelect(provider), [onSelect, provider]);
   return (
     <PressHighlight
-      style={[styles.inlineOptionRow, selected && styles.inlineOptionRowSelected]}
+      style={[
+        styles.inlineOptionRow,
+        selected ? styles.inlineOptionRowSelected : styles.inlineOptionRowHoverable,
+      ]}
       onPress={handlePress}
       testID={testID}
     >
@@ -952,7 +995,7 @@ const ManualAccountSection = memo(function ManualAccountSection({
   return (
     <View testID="unified-manual-row-account">
       <PressHighlight
-        style={styles.manualRow}
+        style={[styles.manualRow, !disabled && styles.manualRowHoverable]}
         onPress={onToggle}
         disabled={disabled}
         accessibilityRole="button"
@@ -991,7 +1034,7 @@ const ManualAccountSection = memo(function ManualAccountSection({
           ))}
           {!existingConversation && onUseAccountDefaults ? (
             <PressHighlight
-              style={styles.inlineOptionRow}
+              style={[styles.inlineOptionRow, styles.inlineOptionRowHoverable]}
               onPress={onUseAccountDefaults}
               testID="preset-account-defaults"
             >
@@ -1439,12 +1482,14 @@ const ManualPanel = memo(function ManualPanel({
 
       {onSaveOwn ? (
         <PressHighlight
-          style={styles.actionFooterRow}
+          style={[styles.actionFooterRow, styles.actionFooterRowHoverable]}
           onPress={onSaveOwn}
           accessibilityRole="button"
           testID="preset-save-own-settings"
         >
-          <Text style={styles.actionFooterText}>Save as profile…</Text>
+          <Text style={[styles.actionFooterText, styles.actionFooterTextHoverable]}>
+            Save as profile…
+          </Text>
           <MutedPlus size={14} />
         </PressHighlight>
       ) : null}
@@ -2249,8 +2294,9 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
       styles.triggerPill,
       hasUsageCapsule && styles.triggerPillWithCapsule,
       summary.isProfileMode ? styles.pillProfile : styles.pillManual,
+      !selectionDisabled && styles.triggerPillHoverable,
     ],
-    [hasUsageCapsule, summary.isProfileMode],
+    [hasUsageCapsule, selectionDisabled, summary.isProfileMode],
   );
   const accessibilityLabel = useMemo(() => {
     let label = buildSelectorAccessibilityLabel({
@@ -2449,6 +2495,9 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     borderColor: theme.colors.controlBorder,
   },
+  triggerPillHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+  }),
   faceRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2547,6 +2596,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  tabButtonHoverable: hoverGroup(
+    "unified-tab",
+    hoverStyle({ backgroundColor: theme.colors.interactionHighlight })._web,
+  ),
   tabButtonActive: {
     backgroundColor: theme.colors.surface2,
   },
@@ -2555,6 +2608,7 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
   },
+  tabLabelHoverable: groupHoverStyle("unified-tab", { color: theme.colors.foreground }),
   tabLabelActive: {
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.semibold,
@@ -2578,6 +2632,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 10,
     borderRadius: theme.borderRadius.lg,
   },
+  profileRowHoverable: hoverStyle({
+    backgroundColor: theme.colors.interactionHighlight,
+  }),
   profileRowActive: {
     backgroundColor: theme.colors.surface2,
   },
@@ -2622,7 +2679,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[1.5],
     minHeight: 38,
+    borderRadius: theme.borderRadius.md,
   },
+  manualRowHoverable: hoverStyle({
+    backgroundColor: theme.colors.interactionHighlight,
+  }),
   manualRowLabel: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
@@ -2658,6 +2719,10 @@ const styles = StyleSheet.create((theme) => ({
     borderRightWidth: 1,
     borderRightColor: theme.colors.border,
   },
+  segmentItemHoverable: hoverGroup(
+    "unified-segment",
+    hoverStyle({ backgroundColor: theme.colors.interactionHighlight })._web,
+  ),
   segmentItemSelected: {
     backgroundColor: theme.colors.accent,
   },
@@ -2666,6 +2731,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontWeight: theme.fontWeight.medium,
   },
+  segmentTextHoverable: groupHoverStyle("unified-segment", { color: theme.colors.foreground }),
   segmentTextSelected: {
     color: theme.colors.accentForeground,
     fontWeight: theme.fontWeight.semibold,
@@ -2733,6 +2799,9 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     gap: theme.spacing[2],
   },
+  inlineOptionRowHoverable: hoverStyle({
+    backgroundColor: theme.colors.interactionHighlight,
+  }),
   inlineOptionRowSelected: {
     backgroundColor: theme.colors.surface2,
   },
@@ -2760,12 +2829,20 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.spacing[1],
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
+    borderRadius: theme.borderRadius.md,
   },
+  actionFooterRowHoverable: hoverGroup(
+    "unified-footer-action",
+    hoverStyle({ backgroundColor: theme.colors.interactionHighlight })._web,
+  ),
   actionFooterText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     fontWeight: theme.fontWeight.medium,
   },
+  actionFooterTextHoverable: groupHoverStyle("unified-footer-action", {
+    color: theme.colors.foreground,
+  }),
   manualHint: {
     fontSize: 11,
     color: theme.colors.foregroundExtraMuted,
