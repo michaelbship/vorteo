@@ -1336,6 +1336,7 @@ function MobileSidebar({
                   onImportSession={handleImportSession}
                   parentGestureRef={closeGestureRef}
                   dragGestureHostActive={active}
+                  showPinnedSection={false}
                   listTopComponent={navigation}
                   listHeaderComponent={undefined}
                 />
@@ -1749,6 +1750,7 @@ function DesktopSidebar({
           onRefresh={handleRefresh}
           onAddProject={handleOpenProject}
           onImportSession={handleImportSession}
+          showPinnedSection={false}
           listTopComponent={undefined}
           listHeaderComponent={undefined}
         />

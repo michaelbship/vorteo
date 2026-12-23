@@ -410,6 +410,8 @@ interface SidebarWorkspaceListProps {
   dragGestureHostActive?: boolean;
   /** False where the list shows a single project, such as the compact rail's flyout. */
   rootFolders?: boolean;
+  /** False when the top global sidebar block already renders the collapsible Pinned section. */
+  showPinnedSection?: boolean;
   /**
    * Where focus shows in another list, as from the compact rail's flyout: Focus buttons focus
    * their item in the sidebar's store, then call this so the sidebar can show it.
@@ -3018,6 +3020,7 @@ export function SidebarWorkspaceList({
   parentGestureRef,
   dragGestureHostActive,
   rootFolders = true,
+  showPinnedSection = true,
   onFocusElsewhere,
 }: SidebarWorkspaceListProps) {
   const pathname = usePathname();
@@ -3075,6 +3078,11 @@ export function SidebarWorkspaceList({
   // reach the display menu to reveal their work again.
   const sidebarFilterEmpty = hasProjectsBeforeFilter && projects.length === 0;
 
+  const groupedPinnedGroups = useMemo<PinnedSidebarGroups>(
+    () => (showPinnedSection ? pinnedGroups : { pinnedChats: [], projects: pinnedGroups.projects }),
+    [pinnedGroups, showPinnedSection],
+  );
+
   // Project mode is the one that keeps its project headers; every other grouping mode is a flat
   // list of grouped rows, so a new mode lands in the grouped branch rather than silently in this
   // one's `else`.
@@ -3083,7 +3091,7 @@ export function SidebarWorkspaceList({
       <SidebarGroupedModeList
         onScrolledChange={onScrolledChange}
         workspaceGroups={workspaceGroups}
-        pinnedGroups={pinnedGroups}
+        pinnedGroups={groupedPinnedGroups}
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
@@ -3126,6 +3134,7 @@ export function SidebarWorkspaceList({
         onToggleWorkspacePin={onToggleWorkspacePin}
         onPinnedWorkspaceReorder={handlePinnedWorkspaceReorder}
         rootFolders={rootFolders}
+        showPinnedSection={showPinnedSection}
         onFocusElsewhere={onFocusElsewhere}
       />
     );
@@ -3411,6 +3420,28 @@ function NestedSidebarProject({
   );
 }
 
+function InlinePinnedSection({
+  visible,
+  count,
+  collapsed,
+  onToggle,
+  children,
+}: {
+  visible: boolean;
+  count: number;
+  collapsed: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  if (!visible || count === 0) return null;
+  return (
+    <View style={styles.pinnedSection} testID="sidebar-pinned-section">
+      <PinnedSectionRow count={count} collapsed={collapsed} onToggle={onToggle} />
+      <SidebarDisclosureBody expanded={!collapsed}>{children}</SidebarDisclosureBody>
+    </View>
+  );
+}
+
 function ProjectModeListContent({
   onContentSizeChange,
   onScrolledChange,
@@ -3438,6 +3469,7 @@ function ProjectModeListContent({
   onToggleWorkspacePin,
   onPinnedWorkspaceReorder,
   rootFolders = true,
+  showPinnedSection,
   onFocusElsewhere,
 }: Omit<
   SidebarWorkspaceListProps,
@@ -4012,17 +4044,14 @@ function ProjectModeListContent({
         focused={focus !== null}
         onBeforeNavigate={onWorkspacePress}
       />
-      {pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length > 0 &&
-      focus === null ? (
-        <View style={styles.pinnedSection} testID="sidebar-pinned-section">
-          <PinnedSectionRow
-            count={pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length}
-            collapsed={pinnedCollapsed}
-            onToggle={togglePinnedCollapsed}
-          />
-          <SidebarDisclosureBody expanded={!pinnedCollapsed}>{pinnedRows}</SidebarDisclosureBody>
-        </View>
-      ) : null}
+      <InlinePinnedSection
+        visible={showPinnedSection !== false && focus === null}
+        count={pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length}
+        collapsed={pinnedCollapsed}
+        onToggle={togglePinnedCollapsed}
+      >
+        {pinnedRows}
+      </InlinePinnedSection>
       {/* The header carries the display menu, which is the only way back out of a filter, so it
         stays for as long as a filter is what emptied the list. It is absent only when the
         sidebar is genuinely empty, where a section heading would sit over nothing.

@@ -13,6 +13,7 @@ import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useVortonTouch } from "@/vorton-touch";
 import { useIsDockedChrome } from "@/appearance/shape";
+import { SIDEBAR_ROW_INSET } from "@/components/sidebar/indent";
 import { hoverStyle } from "@/styles/hover";
 import {
   TASK_CARD_ICON_CENTER,
@@ -571,11 +572,13 @@ const styles = StyleSheet.create((theme) => ({
   // matches the sidebar rows above without growing the space between section rules.
   sidebarRowTrigger: {
     height: 36,
-    paddingLeft: theme.spacing[2],
+    paddingLeft: SIDEBAR_ROW_INSET,
     paddingRight: theme.spacing[2],
   },
   sidebarRowTitle: {
     color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.max(18, Math.round(theme.fontSize.base * 1.4)),
     fontWeight: theme.fontWeight.normal,
   },
   touchTrigger: { paddingLeft: TASK_CARD_TOUCH_ICON_CENTER - 10 },

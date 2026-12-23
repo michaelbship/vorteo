@@ -5,6 +5,7 @@ import { useShallow } from "zustand/shallow";
 import { GlobalOpenQuestionsCard } from "@/open-questions/global-card";
 import { GlobalLivePreviewsCard } from "@/previews/global-live-previews-card";
 import { usePanelStore } from "@/stores/panel-store";
+import { GlobalPinnedCard } from "./global-pinned-card";
 import { useReportSectionsEndRuleShown, useReportSectionsShown } from "./footer-rules";
 import { allocateGlobalCardHeights, computeGlobalCardBudget } from "./global-card-budget";
 import {
@@ -180,6 +181,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   return (
     <GlobalCardLayoutContext.Provider value={layout}>
       <View style={styles.stack} testID="sidebar-global-cards">
+        <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalOpenQuestionsCard onBeforeNavigate={onBeforeNavigate} />
         {endRuleShown ? <SidebarSectionRule testID="sidebar-global-cards-end-rule" /> : null}

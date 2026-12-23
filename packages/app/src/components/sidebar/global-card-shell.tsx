@@ -30,9 +30,15 @@ import { computeGlobalCardBudget, type GlobalCardAllocation } from "./global-car
 export const SidebarHeightContext = createContext<number | null>(null);
 
 /** Cards that span every thread and account, as opposed to the focused tab's right-hand cards. */
-export type GlobalCardKind = "globalSystem" | "globalPreviews" | "globalQuestions" | "globalQuota";
+export type GlobalCardKind =
+  | "globalSystem"
+  | "globalPinned"
+  | "globalPreviews"
+  | "globalQuestions"
+  | "globalQuota";
 export const GLOBAL_CARD_KINDS: readonly GlobalCardKind[] = [
   "globalSystem",
+  "globalPinned",
   "globalPreviews",
   "globalQuestions",
   "globalQuota",
