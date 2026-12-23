@@ -1708,17 +1708,21 @@ function DesktopSidebar({
       </Text>
     </View>
   ) : null;
+  const desktopNavigation = useMemo(
+    () => (
+      <View style={styles.scrollingNavGroup} testID="home-globals-panel">
+        <SidebarNavRows />
+        <SidebarGlobalCards />
+        {/* The Build queue row joins the panel here once its page exists. */}
+      </View>
+    ),
+    [],
+  );
   const sidebarTop = (
     <View style={styles.sidebarDragArea}>
       <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
         {devBadge}
       </DesktopSidebarTopRow>
-      <View style={styles.homePanel} testID="home-globals-panel">
-        <SidebarNavRows />
-        <SidebarGlobalCards />
-        {/* The Build queue row joins the panel here once its page exists. */}
-        {twoPanel ? null : <SidebarSeparator edge="bottom" testID="home-globals-divider" />}
-      </View>
       {hasActiveProjectFilter ? (
         <View style={styles.sidebarModeRow}>
           <Button variant="ghost" size="sm" onPress={showAllProjects}>
@@ -1730,14 +1734,17 @@ function DesktopSidebar({
   );
   const desktopWorkspaceContent =
     isInitialLoad && !hasActiveHostFilter ? (
-      <SidebarAgentListSkeleton />
+      <>
+        {desktopNavigation}
+        <SidebarAgentListSkeleton />
+      </>
     ) : (
       <FolderSidebarSwitch
         structure={sidebarStructure}
         groupMode={groupMode}
         workspaceEntries={workspaceEntriesByKey}
         projects={projects}
-        listTopComponent={undefined}
+        listTopComponent={desktopNavigation}
       >
         <SidebarWorkspaceList
           collapsedProjectKeys={collapsedProjectKeys}
@@ -1756,7 +1763,7 @@ function DesktopSidebar({
           onAddProject={handleOpenProject}
           onImportSession={handleImportSession}
           showPinnedSection={false}
-          listTopComponent={undefined}
+          listTopComponent={desktopNavigation}
           listHeaderComponent={undefined}
         />
       </FolderSidebarSwitch>
@@ -1958,18 +1965,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   homePages: { flexDirection: "row", alignItems: "center" },
   homePagesSpaced: { flexDirection: "row", alignItems: "center", gap: 4 },
-  // The Home panel: header rows of plugins and the global lists, above the list and never
-  // scrolling with it. It may shrink so the list keeps its share of a short sidebar.
-  homePanel: {
-    position: "relative",
-    gap: 2,
-    paddingTop: 4,
-    paddingBottom: 6,
-    flexShrink: 1,
-    minHeight: 0,
-  },
   scrollingNavGroup: {
     gap: 2,
+    paddingTop: 2,
     paddingBottom: theme.spacing[1.5],
   },
   // Guarantees the top workspace switcher always keeps at least 25% of vertical sidebar height.
