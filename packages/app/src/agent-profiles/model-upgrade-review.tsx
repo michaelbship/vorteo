@@ -47,7 +47,9 @@ interface Props {
   serverId: string;
   provider: string;
   initialModel?: string;
+  newModelIds?: readonly string[];
   onApplied?: (appliedModelId: string) => void;
+  onDismissModel?: (modelId: string) => void;
   remainingNoticeCount?: number;
   onClose: () => void;
 }
@@ -455,6 +457,255 @@ function toggle(previous: Set<string>, id: string) {
   return next;
 }
 
+function ReleasePill({
+  model,
+  active,
+  busy,
+  onSelect,
+}: {
+  model: AgentModelDefinition;
+  active: boolean;
+  busy: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const press = useCallback(() => onSelect(model.id), [model.id, onSelect]);
+  return (
+    <Button
+      size="sm"
+      variant={active ? "default" : "outline"}
+      disabled={busy}
+      onPress={press}
+      testID={`new-release-pill-${model.id}`}
+    >
+      {model.label}
+    </Button>
+  );
+}
+
+function NewReleasesStrip({
+  models,
+  activeId,
+  busy,
+  onSelect,
+}: {
+  models: AgentModelDefinition[];
+  activeId: string;
+  busy: boolean;
+  onSelect: (id: string) => void;
+}) {
+  if (models.length <= 1) return null;
+  return (
+    <View style={styles.newReleasesSection} testID="new-releases-strip">
+      <Text style={settingsStyles.rowHint}>New releases ({models.length})</Text>
+      <View style={styles.newReleasesPills}>
+        {models.map((item) => (
+          <ReleasePill
+            key={item.id}
+            model={item}
+            active={item.id === activeId}
+            busy={busy}
+            onSelect={onSelect}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function noActionHint({
+  group,
+  targetModelId,
+  targetLabel,
+  hasSelection,
+}: {
+  group: ReturnType<typeof sharedProviderGroup>;
+  targetModelId: string;
+  targetLabel: string;
+  hasSelection: boolean;
+}): string | null {
+  if (hasSelection) return null;
+  const alreadyOnTarget = group.workflows.some(
+    (profile) => (profile.model ?? group.defaults.model) === targetModelId,
+  );
+  if (alreadyOnTarget) return `Your matching profile is already on ${targetLabel}.`;
+  const hasFamilyUpgrade = group.workflows.some((profile) =>
+    isSuccessor(profile.model ?? group.defaults.model, targetModelId),
+  );
+  if (!hasFamilyUpgrade) return "No saved profiles use this model family yet.";
+  return null;
+}
+
+function ReviewFooter({
+  results,
+  nextUnreviewed,
+  canDismissCurrent,
+  hasSelection,
+  hint,
+  targetSummary,
+  applyLabel,
+  applyDisabled,
+  busy,
+  onApply,
+  onDismissCurrent,
+  onReviewNext,
+  onClose,
+}: {
+  results: UpgradeResult | null;
+  nextUnreviewed: AgentModelDefinition | null;
+  canDismissCurrent: boolean;
+  hasSelection: boolean;
+  hint: string | null;
+  targetSummary: string;
+  applyLabel: string;
+  applyDisabled: boolean;
+  busy: boolean;
+  onApply: () => void;
+  onDismissCurrent: () => void;
+  onReviewNext: () => void;
+  onClose: () => void;
+}) {
+  if (results) {
+    if (nextUnreviewed) {
+      return (
+        <View style={styles.footerButtons}>
+          <Button onPress={onReviewNext} testID="review-next-model-button">
+            Review {nextUnreviewed.label}
+          </Button>
+          <Button variant="ghost" onPress={onClose}>
+            Done
+          </Button>
+        </View>
+      );
+    }
+    return <Button onPress={onClose}>Done</Button>;
+  }
+  const dismissLabel = nextUnreviewed
+    ? `Skip & review ${nextUnreviewed.label}`
+    : "Mark as reviewed";
+  return (
+    <View style={styles.actions}>
+      <Text style={settingsStyles.rowHint}>{hint ?? targetSummary}</Text>
+      {canDismissCurrent && !hasSelection ? (
+        <Button disabled={busy} onPress={onDismissCurrent} testID="dismiss-new-model-button">
+          {dismissLabel}
+        </Button>
+      ) : (
+        <View style={styles.footerButtons}>
+          <Button disabled={applyDisabled} onPress={onApply}>
+            {applyLabel}
+          </Button>
+          {canDismissCurrent ? (
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onPress={onDismissCurrent}
+              testID="dismiss-new-model-button"
+            >
+              {dismissLabel}
+            </Button>
+          ) : null}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function buildModelOptions(models: AgentModelDefinition[], newModelIdSet: ReadonlySet<string>) {
+  return models.map((item) => {
+    let description = item.description;
+    if (newModelIdSet.has(item.id)) {
+      description = item.description ? `New · ${item.description}` : "New release";
+    }
+    return {
+      id: item.id,
+      value: item.id,
+      label: item.label,
+      description,
+    };
+  });
+}
+
+function TargetModelSection({
+  id,
+  options,
+  selectedModel,
+  levels,
+  reasoning,
+  compatibleNames,
+  releaseNotes,
+  provider,
+  standardSpeed,
+  speedOptions,
+  busy,
+  onChangeModel,
+  onChangeReasoning,
+  onToggleSpeed,
+}: {
+  id: string;
+  options: ReturnType<typeof buildModelOptions>;
+  selectedModel: { label: string } | null;
+  levels: { id: string; value: string; label: string }[];
+  reasoning: string;
+  compatibleNames: string;
+  releaseNotes: { label: string; url: string } | null;
+  provider: string;
+  standardSpeed: boolean;
+  speedOptions: { id: string; value: string; label: string }[];
+  busy: boolean;
+  onChangeModel: (value: string) => void;
+  onChangeReasoning: (value: string) => void;
+  onToggleSpeed: (value: string) => void;
+}) {
+  return (
+    <>
+      <SelectField
+        label="Target model"
+        value={id}
+        options={options}
+        selectedDisplay={selectedModel}
+        placeholder="Select a model"
+        emptyText="No available models"
+        disabled={busy}
+        onChange={onChangeModel}
+      />
+      {levels.length ? (
+        <SelectField
+          label="Reasoning"
+          value={reasoning}
+          options={levels}
+          selectedDisplay={levels.find((level) => level.id === reasoning) ?? null}
+          placeholder="Model default"
+          emptyText="No available levels"
+          disabled={busy}
+          onChange={onChangeReasoning}
+        />
+      ) : null}
+      <View style={styles.metaRow}>
+        <Text style={styles.metaText}>{"Available on " + compatibleNames}</Text>
+        {releaseNotes ? (
+          <ExternalLink
+            href={releaseNotes.url}
+            label={releaseNotes.label}
+            testID="model-release-notes-link"
+          />
+        ) : null}
+      </View>
+      {provider === "codex" ? (
+        <SelectField
+          label="Speed"
+          value={standardSpeed ? "standard" : "keep"}
+          options={speedOptions}
+          selectedDisplay={speedOptions[Number(standardSpeed)]}
+          placeholder="Choose speed"
+          emptyText="No speeds"
+          disabled={busy}
+          onChange={onToggleSpeed}
+        />
+      ) : null}
+    </>
+  );
+}
+
 function ReviewForm({
   serverId,
   provider,
@@ -462,7 +713,9 @@ function ReviewForm({
   models,
   accounts,
   initialModel,
+  newModelIds,
   onApplied,
+  onDismissModel,
   remainingNoticeCount,
   onClose,
 }: Props & {
@@ -510,12 +763,21 @@ function ReviewForm({
         m.id === id && (!reasoning || m.thinkingOptions?.some((option) => option.id === reasoning)),
     ),
   );
-  const options = models.map((item) => ({
-    id: item.id,
-    value: item.id,
-    label: item.label,
-    description: item.description,
-  }));
+  const newModelIdSet = useMemo(() => new Set(newModelIds ?? []), [newModelIds]);
+  const unreviewedNewModels = useMemo(
+    () =>
+      (newModelIds ?? [])
+        .map((candidateId) => models.find((item) => item.id === candidateId))
+        .filter((item): item is AgentModelDefinition => Boolean(item)),
+    [newModelIds, models],
+  );
+  const nextUnreviewed = useMemo(
+    () => unreviewedNewModels.find((item) => item.id !== id) ?? null,
+    [unreviewedNewModels, id],
+  );
+  const options = useMemo(() => buildModelOptions(models, newModelIdSet), [models, newModelIdSet]);
+  const compatibleNames =
+    compatible.map((account) => account.name).join(", ") || "no connected account";
   const resetScope = useCallback(() => {
     setScopes([]);
     setWorkspaces(new Set());
@@ -646,10 +908,23 @@ function ReviewForm({
       setReasoning(recommendedReasoning(next));
       setProfiles(defaultSelectedProfileIds(group, value));
       setSpeed(false);
+      setResults(null);
       resetScope();
     },
     [models, group, resetScope],
   );
+  const dismissCurrentModel = useCallback(() => {
+    if (locked.current || !onDismissModel) return;
+    onDismissModel(id);
+    if (nextUnreviewed) {
+      changeModel(nextUnreviewed.id);
+    } else {
+      onClose();
+    }
+  }, [onDismissModel, id, nextUnreviewed, changeModel, onClose]);
+  const reviewNextModel = useCallback(() => {
+    if (nextUnreviewed) changeModel(nextUnreviewed.id);
+  }, [nextUnreviewed, changeModel]);
   const changeReasoning = useCallback(
     (value: string) => {
       setReasoning(value);
@@ -674,24 +949,53 @@ function ReviewForm({
       snapshot.revision !== shared.revision,
     [busy, profiles.size, workspaces.size, compatible.length, snapshot.revision, shared.revision],
   );
+  const hasSelection = profiles.size > 0 || workspaces.size > 0;
+  const canDismissCurrent = Boolean(onDismissModel) && newModelIdSet.has(id);
+  const footerHint = noActionHint({
+    group,
+    targetModelId: id,
+    targetLabel: model?.label ?? id,
+    hasSelection,
+  });
+  const applyLabel = busy
+    ? "Working…"
+    : "Apply to " +
+      selectionLabel(profiles.size, "profile") +
+      " and " +
+      selectionLabel(workspaces.size, "workspace");
   const footer = useMemo(
-    () =>
-      results ? (
-        <Button onPress={close}>Done</Button>
-      ) : (
-        <View style={styles.actions}>
-          <Text style={settingsStyles.rowHint}>{targetSummary}</Text>
-          <Button disabled={disabled} onPress={apply}>
-            {busy
-              ? "Working…"
-              : "Apply to " +
-                selectionLabel(profiles.size, "profile") +
-                " and " +
-                selectionLabel(workspaces.size, "workspace")}
-          </Button>
-        </View>
-      ),
-    [results, close, disabled, apply, busy, profiles.size, workspaces.size, targetSummary],
+    () => (
+      <ReviewFooter
+        results={results}
+        nextUnreviewed={nextUnreviewed}
+        canDismissCurrent={canDismissCurrent}
+        hasSelection={hasSelection}
+        hint={footerHint}
+        targetSummary={targetSummary}
+        applyLabel={applyLabel}
+        applyDisabled={disabled}
+        busy={busy}
+        onApply={apply}
+        onDismissCurrent={dismissCurrentModel}
+        onReviewNext={reviewNextModel}
+        onClose={close}
+      />
+    ),
+    [
+      results,
+      nextUnreviewed,
+      canDismissCurrent,
+      hasSelection,
+      footerHint,
+      targetSummary,
+      applyLabel,
+      disabled,
+      busy,
+      apply,
+      dismissCurrentModel,
+      reviewNextModel,
+      close,
+    ],
   );
   return (
     <AdaptiveModalSheet
@@ -710,53 +1014,28 @@ function ReviewForm({
           />
         ) : (
           <>
-            <SelectField
-              label="Target model"
-              value={id}
-              options={options}
-              selectedDisplay={selectedModel}
-              placeholder="Select a model"
-              emptyText="No available models"
-              disabled={busy}
-              onChange={changeModel}
+            <NewReleasesStrip
+              models={unreviewedNewModels}
+              activeId={id}
+              busy={busy}
+              onSelect={changeModel}
             />
-            {levels.length ? (
-              <SelectField
-                label="Reasoning"
-                value={reasoning}
-                options={levels}
-                selectedDisplay={levels.find((level) => level.id === reasoning) ?? null}
-                placeholder="Model default"
-                emptyText="No available levels"
-                disabled={busy}
-                onChange={changeReasoning}
-              />
-            ) : null}
-            <View style={styles.metaRow}>
-              <Text style={styles.metaText}>
-                {"Available on " +
-                  (compatible.map((account) => account.name).join(", ") || "no connected account")}
-              </Text>
-              {releaseNotes ? (
-                <ExternalLink
-                  href={releaseNotes.url}
-                  label={releaseNotes.label}
-                  testID="model-release-notes-link"
-                />
-              ) : null}
-            </View>
-            {provider === "codex" ? (
-              <SelectField
-                label="Speed"
-                value={standardSpeed ? "standard" : "keep"}
-                options={speedOptions}
-                selectedDisplay={speedOptions[Number(standardSpeed)]}
-                placeholder="Choose speed"
-                emptyText="No speeds"
-                disabled={busy}
-                onChange={toggleSpeed}
-              />
-            ) : null}
+            <TargetModelSection
+              id={id}
+              options={options}
+              selectedModel={selectedModel}
+              levels={levels}
+              reasoning={reasoning}
+              compatibleNames={compatibleNames}
+              releaseNotes={releaseNotes}
+              provider={provider}
+              standardSpeed={standardSpeed}
+              speedOptions={speedOptions}
+              busy={busy}
+              onChangeModel={changeModel}
+              onChangeReasoning={changeReasoning}
+              onToggleSpeed={toggleSpeed}
+            />
             <ProfileUpgradeSection
               group={group}
               targetModelId={id}
@@ -823,7 +1102,10 @@ const styles = StyleSheet.create((theme) => ({
   summary: { maxWidth: "47%", color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   checked: { color: theme.colors.accentBright },
   body: { gap: theme.spacing[3] },
-  actions: { gap: theme.spacing[1], maxWidth: "100%" },
+  actions: { gap: theme.spacing[2], maxWidth: "100%" },
+  footerButtons: { gap: theme.spacing[2], maxWidth: "100%" },
+  newReleasesSection: { gap: theme.spacing[1] },
+  newReleasesPills: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
   completion: { gap: theme.spacing[3] },
   completionHeader: {
     flexDirection: "row",

@@ -14,6 +14,7 @@ import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
 import {
   acknowledgedReleaseModelIds,
+  formatReleaseNoticeTitle,
   newModelIds,
   releaseModels,
   shouldSurfaceHarnessNotice,
@@ -268,15 +269,17 @@ function ReleaseNotice({
     setKnown(ids);
     void storage.setItem(key, JSON.stringify(ids)).catch(() => setKnown(known));
   }, [known, key, additions]);
-  const handleApplied = useCallback(
-    (appliedModelId: string) => {
-      const acknowledged = acknowledgedReleaseModelIds(appliedModelId, additions);
+  const acknowledgeModel = useCallback(
+    (modelId: string) => {
+      const acknowledged = acknowledgedReleaseModelIds(modelId, additions);
       const ids = [...new Set([...(known ?? []), ...acknowledged])];
       setKnown(ids);
       void storage.setItem(key, JSON.stringify(ids)).catch(() => setKnown(known));
     },
     [known, key, additions],
   );
+  const additionIds = useMemo(() => additions.map((model) => model.id), [additions]);
+  const noticeTitle = useMemo(() => formatReleaseNoticeTitle(additions), [additions]);
   if (!additions.length && !review) return null;
   return (
     <View style={styles.notice}>
@@ -284,8 +287,7 @@ function ReleaseNotice({
         <>
           <View>
             <Text style={settingsStyles.rowTitle} numberOfLines={2}>
-              {additions[0]?.label}
-              {additions.length > 1 ? " +" + (additions.length - 1) : ""}
+              {noticeTitle}
             </Text>
             <Text style={settingsStyles.rowHint} numberOfLines={1}>
               Available on {label}
@@ -306,7 +308,9 @@ function ReleaseNotice({
           serverId={serverId}
           provider={provider}
           initialModel={additions[0]?.id}
-          onApplied={handleApplied}
+          newModelIds={additionIds}
+          onApplied={acknowledgeModel}
+          onDismissModel={acknowledgeModel}
           remainingNoticeCount={additions.length}
           onClose={closeReview}
         />

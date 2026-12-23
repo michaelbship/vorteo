@@ -125,6 +125,14 @@ function baseReleaseModelId(id: string): string {
   return id.replace(/\[\d+m\]$/i, "").toLowerCase();
 }
 
+/** Names up to two new models explicitly in the sidebar banner before summarizing with +N. */
+export function formatReleaseNoticeTitle(additions: readonly { label: string }[]): string {
+  if (!additions.length) return "";
+  if (additions.length === 1) return additions[0].label;
+  if (additions.length === 2) return `${additions[0].label} & ${additions[1].label}`;
+  return `${additions[0].label}, ${additions[1].label} +${additions.length - 2}`;
+}
+
 /**
  * Returns the model IDs to mark acknowledged after applying an upgrade: the applied model plus any
  * context-window sibling (such as `claude-opus-5-6[1m]`) sharing the same base release ID.
