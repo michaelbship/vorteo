@@ -54,10 +54,12 @@ import { applyAppearance, applyContributedTheme } from "./apply";
 import type { AppearanceId } from "@/styles/appearance-catalog";
 import { AppearanceSystemBars } from "./system-bars";
 
+export type ThemePreviewTarget = AppearanceId | PluginThemeOption;
+
 interface ContributedThemes {
   options: PluginThemeOption[];
   selected: PluginThemeOption | null;
-  select: (option: PluginThemeOption) => void;
+  select: (option: PluginThemeOption) => Promise<void> | void;
 }
 
 const ThemePreviewActiveContext = createContext(false);
@@ -65,9 +67,9 @@ export function useThemePreviewActive() {
   return useContext(ThemePreviewActiveContext);
 }
 
-const ThemePreviewContext = createContext<Dispatch<SetStateAction<AppearanceId | null>> | null>(
-  null,
-);
+const ThemePreviewContext = createContext<Dispatch<
+  SetStateAction<ThemePreviewTarget | null>
+> | null>(null);
 
 export function useThemePreview() {
   const preview = useContext(ThemePreviewContext);
@@ -105,13 +107,16 @@ interface ResolvedAppearanceInput {
   settings: AppearanceSettingsFields;
   dataSaver: boolean;
   touch: boolean;
-  preview: AppearanceId | null;
+  preview: ThemePreviewTarget | null;
   selected: PluginThemeOption | null;
 }
 
 function applyResolvedAppearance(input: ResolvedAppearanceInput): void {
+  const previewPlugin = input.preview && typeof input.preview === "object" ? input.preview : null;
+  const previewBuiltin = typeof input.preview === "string" ? input.preview : null;
+  const activePlugin = previewPlugin ?? (previewBuiltin ? null : input.selected);
   const appearance = {
-    contributedTheme: input.preview ? undefined : input.selected?.theme,
+    contributedTheme: activePlugin?.theme,
     touch: input.touch,
     ...vortonAppearance(
       {
@@ -129,13 +134,11 @@ function applyResolvedAppearance(input: ResolvedAppearanceInput): void {
       input.touch,
     ),
   };
-  if (!input.preview && input.selected) applyContributedTheme(input.selected.theme, appearance);
-  else applyBuiltInTheme(input.preview ?? input.settings.theme);
+  if (activePlugin) applyContributedTheme(activePlugin.theme, appearance);
+  else applyBuiltInTheme(previewBuiltin ?? input.settings.theme);
   applyAppearance(appearance);
   applyShellAppearance(
-    input.preview
-      ? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]
-      : (input.selected?.theme ?? REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"]),
+    activePlugin ? activePlugin.theme : REGISTERED_THEMES[UnistylesRuntime.themeName ?? "dark"],
     input.preview === null,
   );
 }
@@ -145,7 +148,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { settings, updateSettings, isLoading } = useAppSettings();
   const touch = useVortonTouch();
   useApplyInterfaceZoom();
-  const [preview, setPreview] = useState<AppearanceId | null>(null);
+  const [preview, setPreview] = useState<ThemePreviewTarget | null>(null);
   const [previewApplied, setPreviewApplied] = useState(false);
   const systemScheme = useColorScheme();
   const [initialWebSettings] = useState<AppSettings | null>(() =>
@@ -162,10 +165,21 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [hasAppliedAppearance, setHasAppliedAppearance] = useState(
     () => initialWebSettings !== null,
   );
-  const lastTransitionTheme = useRef<string | null>(initialWebSettings?.theme ?? null);
+  const initialThemeKey =
+    initialWebSettings?.theme === PLUGIN_THEME_PREFERENCE
+      ? (initialWebSettings.pluginThemeId ?? initialWebSettings.theme)
+      : (initialWebSettings?.theme ?? null);
+  const lastTransitionTheme = useRef<string | null>(initialThemeKey);
   useEffect(() => {
     if (isLoading || !isWeb) return;
-    const next = preview ?? settings.theme;
+    let next: string;
+    if (preview !== null) {
+      next = typeof preview === "string" ? preview : preview.id;
+    } else if (settings.theme === PLUGIN_THEME_PREFERENCE) {
+      next = settings.pluginThemeId ?? settings.theme;
+    } else {
+      next = settings.theme;
+    }
     const previous = lastTransitionTheme.current;
     lastTransitionTheme.current = next;
     if (
@@ -183,7 +197,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       { duration: 180, easing: "ease-out" },
     );
     return () => animation?.cancel();
-  }, [isLoading, preview, settings.theme]);
+  }, [isLoading, preview, settings.pluginThemeId, settings.theme]);
 
   const options = usePluginThemeCatalog();
   const snapshotHostStatus = usePluginCatalogStatus(
@@ -326,7 +340,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       rememberPluginThemeHost(option);
       // Save the copy with the selection in one write, so a reload right after picking a theme
       // already has it; the background write-back only refreshes or clears it later.
-      void updateSettings({
+      return updateSettings({
         theme: PLUGIN_THEME_PREFERENCE,
         pluginThemeId: option.id,
         pluginThemeSnapshot: pluginThemeSnapshot(option, hostVersions.get(option.serverId) ?? null),

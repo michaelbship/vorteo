@@ -1,5 +1,3 @@
-import { useContributedThemes } from "@/appearance/provider";
-import type { PluginThemeOption } from "@/plugins/themes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -37,12 +35,7 @@ import {
   type AppSettings,
   type WorkspaceStatusLineMode,
 } from "@/hooks/use-settings";
-import {
-  DEFAULT_MONO_FONT_STACK,
-  DEFAULT_UI_FONT_STACK,
-  ICON_SIZE,
-  type Theme,
-} from "@/styles/theme";
+import { DEFAULT_MONO_FONT_STACK, DEFAULT_UI_FONT_STACK, type Theme } from "@/styles/theme";
 import { isNative, isWeb } from "@/constants/platform";
 import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
@@ -87,74 +80,14 @@ function sizeDraftToOverride(value: string): number | undefined {
 // Theme picker
 // ---------------------------------------------------------------------------
 
-interface ThemeSwatchProps {
-  color: string;
-}
-
-function ThemeSwatch({ color }: ThemeSwatchProps) {
-  const swatchStyle = useMemo(() => [styles.swatch, { backgroundColor: color }], [color]);
-  return <View style={swatchStyle} />;
-}
-
-interface PluginThemeMenuItemProps {
-  option: PluginThemeOption;
-  selected: boolean;
-  onSelect: (option: PluginThemeOption) => void;
-}
-
-function PluginThemeMenuItem({ option, selected, onSelect }: PluginThemeMenuItemProps) {
-  const handleSelect = useCallback(() => {
-    onSelect(option);
-  }, [onSelect, option]);
-  const leading = useMemo(() => <ThemeSwatch color={option.swatch} />, [option.swatch]);
-  return (
-    <DropdownMenuItem selected={selected} onSelect={handleSelect} leading={leading}>
-      {option.name}
-    </DropdownMenuItem>
-  );
-}
-
-interface ThemeRowProps {
-  pluginThemes: PluginThemeOption[];
-  selectedPluginTheme: PluginThemeOption | null;
-  onSelectPluginTheme: (option: PluginThemeOption) => void;
-}
-
 /**
- * The theme bubbles, as in the sidebar menu. The section heading already says "Theme", so the
- * row has no title of its own. Plugin themes have no bubble, so a menu lists them only when
- * one is installed.
+ * The theme bubbles (built-in and plugin themes together), as in the sidebar menu. The section
+ * heading already says "Theme", so the row has no title of its own.
  */
-function ThemeRow({ pluginThemes, selectedPluginTheme, onSelectPluginTheme }: ThemeRowProps) {
-  const { t } = useTranslation();
-  const leading = useMemo(
-    () => (selectedPluginTheme ? <ThemeSwatch color={selectedPluginTheme.swatch} /> : null),
-    [selectedPluginTheme],
-  );
+function ThemeRow() {
   return (
     <View style={[settingsStyles.row, styles.themeRow]}>
       <ThemePreviewGrid />
-      {pluginThemes.length > 0 ? (
-        <DropdownMenu>
-          <DropdownTrigger
-            accessibilityRole="button"
-            accessibilityLabel={t("settings.appearance.theme.pluginThemes")}
-            leading={leading}
-          >
-            {selectedPluginTheme?.name ?? t("settings.appearance.theme.pluginThemes")}
-          </DropdownTrigger>
-          <DropdownMenuContent side="bottom" align="end" width={200} scrollable>
-            {pluginThemes.map((option) => (
-              <PluginThemeMenuItem
-                key={option.id}
-                option={option}
-                selected={selectedPluginTheme?.id === option.id}
-                onSelect={onSelectPluginTheme}
-              />
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
     </View>
   );
 }
@@ -441,11 +374,6 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
 export function AppearanceSection() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
-  const {
-    options: pluginThemes,
-    selected: selectedPluginTheme,
-    select: selectPluginTheme,
-  } = useContributedThemes();
   const showInterfaceFontFamilyRow = !isNative;
   // While the browser asks to save data, the app keeps system fonts whatever these fields say.
   const dataSaver = useDataSaver();
@@ -468,13 +396,6 @@ export function AppearanceSection() {
   useEffect(() => {
     setCodeSizeDraft(String(settings.codeFontSize));
   }, [settings.codeFontSize]);
-
-  const handlePluginThemeChange = useCallback(
-    (option: PluginThemeOption) => {
-      selectPluginTheme(option);
-    },
-    [selectPluginTheme],
-  );
 
   const handleContentMaxWidthChange = useCallback(
     (contentMaxWidth: AppSettings["contentMaxWidth"]) => {
@@ -610,11 +531,7 @@ export function AppearanceSection() {
     <View>
       <SettingsSection title={t("settings.appearance.theme.title")} trailing={themeReset}>
         <View style={settingsStyles.card}>
-          <ThemeRow
-            pluginThemes={pluginThemes}
-            selectedPluginTheme={selectedPluginTheme}
-            onSelectPluginTheme={handlePluginThemeChange}
-          />
+          <ThemeRow />
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
@@ -859,13 +776,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     flexBasis: { xs: "auto", md: 0 },
     minWidth: 0,
-  },
-  swatch: {
-    width: ICON_SIZE.md,
-    height: ICON_SIZE.md,
-    borderRadius: ICON_SIZE.md / 2,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
   },
   fontFamilyInput: {
     flexGrow: 0,

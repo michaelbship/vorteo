@@ -4,8 +4,14 @@ import { Text, View, type LayoutChangeEvent } from "react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
-import { useThemePreview, useThemePreviewActive } from "@/appearance/provider";
+import {
+  useContributedThemes,
+  useThemePreview,
+  useThemePreviewActive,
+  type ThemePreviewTarget,
+} from "@/appearance/provider";
 import { useAppSettings } from "@/hooks/use-settings";
+import type { PluginThemeOption } from "@/plugins/themes";
 import {
   APPEARANCE_DEFINITIONS,
   type AppearanceDefinition,
@@ -39,23 +45,104 @@ function bubbleShadow(selected: boolean, lifted: boolean, ring: string): string 
   return "0 0 0 1px rgba(255,255,255,0.04), 0 0 0 rgba(0,0,0,0)";
 }
 
+function samePreviewTarget(a: ThemePreviewTarget | null, b: ThemePreviewTarget): boolean {
+  if (a === null) return false;
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  return a.id === b.id;
+}
+
+function pluginThemePreviewGradient(option: PluginThemeOption): string {
+  const { colors, depth, chrome } = option.contribution;
+  const edge = depth?.install ?? colors.sidebar ?? colors.raised;
+  const mid = colors.background;
+  const accent = colors.accent ?? option.theme.colors.accent;
+  if (chrome === "docked" || depth) {
+    const glow = colors.accentBright ?? colors.ring ?? accent;
+    return `radial-gradient(circle at 74% 26%, ${glow} 0%, transparent 48%), linear-gradient(135deg, ${edge} 0%, ${mid} 52%, ${accent} 100%)`;
+  }
+  return `linear-gradient(135deg, ${edge} 0%, ${mid} 56%, ${accent} 100%)`;
+}
+
+function pluginThemeDescription(option: PluginThemeOption): string {
+  const { appearance, chrome, affordance } = option.contribution;
+  const surface = appearance === "dark" ? "Dark" : "Light";
+  if (chrome === "docked") {
+    return affordance === "hairline"
+      ? `${surface} docked theme with hairline controls.`
+      : `${surface} docked theme.`;
+  }
+  return affordance === "hairline"
+    ? `${surface} theme with hairline controls.`
+    : `${surface} theme.`;
+}
+
+interface ThemePill {
+  key: string;
+  testIdSuffix: string;
+  name: string;
+  accessibilityLabel: string;
+  tooltipDescription: string;
+  previewTarget: ThemePreviewTarget;
+  backgroundColor: string;
+  previewGradient: string;
+  ringColor: string;
+  artworkAppearance?: AppearanceId;
+}
+
+function builtinThemePill(appearance: AppearanceDefinition): ThemePill {
+  const option = THEME_OPTIONS.find((item) => item.name === appearance.id);
+  if (!option || !("theme" in option)) throw new Error("Missing built-in theme");
+  const palette = option.theme.colors;
+  return {
+    key: appearance.id,
+    testIdSuffix: appearance.id,
+    name: appearance.name,
+    accessibilityLabel: `${appearance.name}. ${appearance.description}`,
+    tooltipDescription: `${appearance.tagline} ${appearance.description}`,
+    previewTarget: appearance.id,
+    backgroundColor: palette.accent,
+    previewGradient: appearance.previewGradient,
+    ringColor: palette.ring,
+    artworkAppearance: appearance.id,
+  };
+}
+
+function pluginThemePill(option: PluginThemeOption): ThemePill {
+  const description = pluginThemeDescription(option);
+  return {
+    key: option.id,
+    testIdSuffix: option.id,
+    name: option.name,
+    accessibilityLabel: `${option.name}. ${description}`,
+    tooltipDescription: description,
+    previewTarget: option,
+    backgroundColor: option.contribution.colors.background,
+    previewGradient: pluginThemePreviewGradient(option),
+    ringColor: option.theme.colors.ring,
+  };
+}
+
+const BUILTIN_THEME_PILLS = APPEARANCE_DEFINITIONS.map(builtinThemePill);
+
 interface ThemePreviewCardProps {
   compact?: boolean;
-  appearance: AppearanceDefinition;
+  multiRow?: boolean;
+  pill: ThemePill;
   selected: boolean;
   /** The one radio Tab reaches: the checked one, or the first when none is checked. */
   tabStop: boolean;
   pending: boolean;
-  onCommit: (id: AppearanceId) => void;
+  onCommit: (target: ThemePreviewTarget) => void;
 }
 
 function ThemePreviewCard({
-  appearance,
+  pill,
   selected,
   tabStop,
   pending,
   onCommit,
   compact: forceCompact,
+  multiRow = false,
 }: ThemePreviewCardProps) {
   const preview = useThemePreview();
   const touch = useVortonTouch();
@@ -85,15 +172,15 @@ function ThemePreviewCard({
   }, [clearTimer]);
   const stopPreview = useCallback(() => {
     clearTimer();
-    preview((current) => (current === appearance.id ? null : current));
-  }, [appearance.id, clearTimer, preview]);
+    preview((current) => (samePreviewTarget(current, pill.previewTarget) ? null : current));
+  }, [clearTimer, pill.previewTarget, preview]);
   const enter = useCallback(() => {
     hovered.current = true;
     if (touch || pending) return;
     setLifted(true);
     clearTimer();
-    timer.current = setTimeout(() => preview(appearance.id), 180);
-  }, [appearance.id, clearTimer, pending, preview, touch]);
+    timer.current = setTimeout(() => preview(pill.previewTarget), 180);
+  }, [clearTimer, pending, pill.previewTarget, preview, touch]);
   // Focus lifts the bubble but does not preview: tabbing or arrowing through the group must not
   // repaint the whole app on every stop. Arrow keys select, which applies the theme for real.
   const focus = useCallback(() => {
@@ -115,11 +202,8 @@ function ThemePreviewCard({
   }, [stopPreview]);
   const commit = useCallback(() => {
     clearTimer();
-    onCommit(appearance.id);
-  }, [appearance.id, clearTimer, onCommit]);
-  const option = THEME_OPTIONS.find((item) => item.name === appearance.id);
-  if (!option || !("theme" in option)) throw new Error("Missing built-in theme");
-  const palette = option.theme.colors;
+    onCommit(pill.previewTarget);
+  }, [clearTimer, onCommit, pill.previewTarget]);
   const compact = forceCompact || width < 640;
   const swatchHeight = bubbleHeight(selected, lifted, compact);
   const accessibilityState = useMemo(
@@ -135,21 +219,21 @@ function ThemePreviewCard({
       styles.swatch,
       {
         height: swatchHeight,
-        borderColor: selected ? palette.ring : "rgba(255,255,255,0.42)",
+        borderColor: selected ? pill.ringColor : "rgba(255,255,255,0.42)",
         opacity: selected || lifted ? 1 : 0.9,
       },
       inlineUnistylesStyle({
-        backgroundColor: palette.accent,
+        backgroundColor: pill.backgroundColor,
         ...(isWeb
           ? {
-              backgroundImage: appearance.previewGradient,
+              backgroundImage: pill.previewGradient,
               transform: [{ scale: lifted ? 1.05 : 1 }],
-              boxShadow: bubbleShadow(selected, lifted, palette.ring),
+              boxShadow: bubbleShadow(selected, lifted, pill.ringColor),
             }
           : {}),
       }),
     ],
-    [appearance.previewGradient, lifted, palette.accent, palette.ring, selected, swatchHeight],
+    [lifted, pill.backgroundColor, pill.previewGradient, pill.ringColor, selected, swatchHeight],
   );
   // Button children are text. Keep graphics outside that wrapper so native text
   // layout cannot squeeze the swatch width.
@@ -158,21 +242,23 @@ function ThemePreviewCard({
       <View
         style={fillStyle}
         onLayout={isWeb ? undefined : measure}
-        testID={`theme-preview-surface-${appearance.id}`}
+        testID={`theme-preview-surface-${pill.testIdSuffix}`}
       >
-        <ThemePreviewArtwork
-          appearance={appearance.id}
-          width={surfaceWidth}
-          height={swatchHeight}
-        />
+        {pill.artworkAppearance ? (
+          <ThemePreviewArtwork
+            appearance={pill.artworkAppearance}
+            width={surfaceWidth}
+            height={swatchHeight}
+          />
+        ) : null}
         <View style={styles.sheen} />
       </View>
     ),
-    [appearance.id, fillStyle, measure, surfaceWidth, swatchHeight],
+    [fillStyle, measure, pill.artworkAppearance, pill.testIdSuffix, surfaceWidth, swatchHeight],
   );
   return (
     <View
-      style={styles.hoverTarget}
+      style={[styles.hoverTarget, multiRow && styles.hoverTargetMultiRow]}
       onPointerEnter={enter}
       onPointerLeave={leave}
       dataSet={previewDataset}
@@ -186,20 +272,17 @@ function ThemePreviewCard({
             onFocus={focus}
             onBlur={blur}
             disabled={pending}
-            accessibilityLabel={`${appearance.name}. ${appearance.description}`}
+            accessibilityLabel={pill.accessibilityLabel}
             accessibilityRole="radio"
             accessibilityState={accessibilityState}
             aria-checked={selected}
             tabIndex={tabStop ? 0 : -1}
-            testID={`theme-preview-${appearance.id}`}
+            testID={`theme-preview-${pill.testIdSuffix}`}
             trailing={swatch}
           />
         </TooltipTrigger>
         <TooltipContent>
-          <TooltipText
-            label={appearance.name}
-            description={`${appearance.tagline} ${appearance.description}`}
-          />
+          <TooltipText label={pill.name} description={pill.tooltipDescription} />
         </TooltipContent>
       </Tooltip>
     </View>
@@ -246,6 +329,11 @@ export function ThemePreviewGrid({
   const { t } = useTranslation();
   const previewing = useThemePreviewActive();
   const { settings, updateSettings } = useAppSettings();
+  const {
+    options: pluginThemes,
+    selected: selectedPluginTheme,
+    select: selectPluginTheme,
+  } = useContributedThemes();
   const preview = useThemePreview();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -264,11 +352,12 @@ export function ThemePreviewGrid({
     };
   }, [preview, previewing]);
   const commit = useCallback(
-    async (id: AppearanceId | "auto") => {
+    async (target: ThemePreviewTarget | "auto") => {
       setSaving(true);
       setError(null);
       try {
-        await updateSettings({ theme: id });
+        if (typeof target === "string") await updateSettings({ theme: target });
+        else await selectPluginTheme(target);
         preview(null);
       } catch {
         preview(null);
@@ -277,15 +366,15 @@ export function ThemePreviewGrid({
         setSaving(false);
       }
     },
-    [preview, updateSettings],
+    [preview, selectPluginTheme, updateSettings],
   );
   const select = useCallback(
-    (id: AppearanceId | "auto") => {
+    (target: ThemePreviewTarget | "auto") => {
       if (selectTheme)
         selectTheme(() => {
-          void commit(id);
+          void commit(target);
         });
-      else void commit(id);
+      else void commit(target);
     },
     [commit, selectTheme],
   );
@@ -300,9 +389,13 @@ export function ThemePreviewGrid({
     group.addEventListener("keydown", onKeyDown);
     return () => group.removeEventListener("keydown", onKeyDown);
   }, []);
+  const pluginPills = useMemo(() => pluginThemes.map(pluginThemePill), [pluginThemes]);
+  const multiRow = BUILTIN_THEME_PILLS.length + pluginPills.length > 6;
   const followsSystem = settings.theme === "auto";
-  const anyBuiltinChecked =
-    followsSystem || APPEARANCE_DEFINITIONS.some((appearance) => appearance.id === settings.theme);
+  const anyChecked =
+    followsSystem ||
+    selectedPluginTheme !== null ||
+    APPEARANCE_DEFINITIONS.some((appearance) => appearance.id === settings.theme);
   const followSystemState = useMemo(
     () => ({ checked: followsSystem, disabled: saving }),
     [followsSystem, saving],
@@ -324,23 +417,42 @@ export function ThemePreviewGrid({
           accessibilityRole="radio"
           accessibilityState={followSystemState}
           aria-checked={followsSystem}
-          tabIndex={followsSystem || !anyBuiltinChecked ? 0 : -1}
+          tabIndex={followsSystem || !anyChecked ? 0 : -1}
           testID="theme-follow-system"
         >
           {t("vorteoSetup.followSystem")}
         </Button>
         <View style={styles.grid}>
-          {APPEARANCE_DEFINITIONS.map((appearance) => (
-            <ThemePreviewCard
-              key={appearance.id}
-              compact={compact}
-              appearance={appearance}
-              selected={settings.theme === appearance.id}
-              tabStop={settings.theme === appearance.id}
-              pending={saving}
-              onCommit={select}
-            />
-          ))}
+          {BUILTIN_THEME_PILLS.map((pill) => {
+            const isSelected = selectedPluginTheme === null && settings.theme === pill.key;
+            return (
+              <ThemePreviewCard
+                key={pill.key}
+                compact={compact}
+                multiRow={multiRow}
+                pill={pill}
+                selected={isSelected}
+                tabStop={isSelected}
+                pending={saving}
+                onCommit={select}
+              />
+            );
+          })}
+          {pluginPills.map((pill) => {
+            const isSelected = selectedPluginTheme?.id === pill.key;
+            return (
+              <ThemePreviewCard
+                key={pill.key}
+                compact={compact}
+                multiRow={multiRow}
+                pill={pill}
+                selected={isSelected}
+                tabStop={isSelected}
+                pending={saving}
+                onCommit={select}
+              />
+            );
+          })}
         </View>
       </View>
       <InterfaceZoomControl />
@@ -367,8 +479,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 4,
   },
   // Columns share the row but never shrink below a 44px target, so at 320px they wrap instead of
-  // overlapping.
+  // overlapping. When plugin themes add a second row, a wider basis balances both rows evenly.
   hoverTarget: { position: "relative", flexGrow: 1, flexBasis: 44, minWidth: 44 },
+  hoverTargetMultiRow: { flexBasis: 56, maxWidth: 72 },
   // A column, so the bubble sits on the card's vertical centerline at every height. As a
   // web button the card is otherwise a row, which pins a shorter bubble to the top.
   card: {
