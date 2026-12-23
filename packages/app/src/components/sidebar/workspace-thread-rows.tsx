@@ -252,6 +252,7 @@ function OutlinedThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }:
           row={row}
           indentLevel={indentLevel}
           lit={lit}
+          rowOwnsSurface
           onBeforeNavigate={onBeforeNavigate}
         />
       )}
@@ -428,8 +429,8 @@ function threadLineStyles(
       styles.line,
       touch && styles.lineTouch,
       threadOutlineLineStyles.line,
-      !lit && styles.lineHoverable,
-      lit && threadOutlineLineStyles.lineLit,
+      !rowOwnsSurface && !lit && styles.lineHoverable,
+      !rowOwnsSurface && lit && threadOutlineLineStyles.lineLit,
     ],
     title: [styles.title, wantsYou && styles.titleLit, lit && threadOutlineLineStyles.titleOpen],
   };

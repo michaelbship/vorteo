@@ -178,21 +178,21 @@ export function FolderThreadLine({
     contextMenu,
   };
   const content = outlined ? (
-    <View style={[styles.rowGroup, styles.outlinedWrapper]}>
-      <ThreadOutlineRow
-        serverId={serverId}
-        workspaceId={workspaceId}
-        agentId={row.agentId}
-        indentLevel={indentLevel}
-        open={openThread}
-        rail={nested}
-        trailing={inlineControls}
-        onBeforeNavigate={onBeforeNavigate}
-      >
-        {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} />}
-      </ThreadOutlineRow>
-      {overlayMenu}
-    </View>
+    <ThreadOutlineRow
+      serverId={serverId}
+      workspaceId={workspaceId}
+      agentId={row.agentId}
+      indentLevel={indentLevel}
+      open={openThread}
+      rail={nested}
+      trailing={inlineControls}
+      overlay={overlayMenu}
+      rowTestID={`folder-thread-row-${row.agentId}`}
+      rowStyle={styles.rowGroup}
+      onBeforeNavigate={onBeforeNavigate}
+    >
+      {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} rowOwnsSurface />}
+    </ThreadOutlineRow>
   ) : (
     <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
       <View style={styles.line}>
@@ -228,7 +228,6 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     userSelect: "none",
   },
-  outlinedWrapper: { position: "relative" },
   rowGroup: hoverGroup(FOLDER_THREAD_ROW_HOVER_GROUP),
   rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   rowSelected: {

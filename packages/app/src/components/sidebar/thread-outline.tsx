@@ -1,5 +1,11 @@
 import { Fragment, useCallback, type ReactNode } from "react";
-import { Text, View, type GestureResponderEvent } from "react-native";
+import {
+  Text,
+  View,
+  type GestureResponderEvent,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -13,7 +19,7 @@ import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSidebarFocus } from "@/sidebar-focus/context";
 import { useSessionStore } from "@/stores/session-store";
-import { hoverStyle } from "@/styles/hover";
+import { hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
@@ -297,6 +303,9 @@ export function ThreadOutlineRow({
   open,
   rail = true,
   trailing,
+  overlay,
+  rowTestID,
+  rowStyle,
   onBeforeNavigate,
   children,
 }: {
@@ -308,6 +317,10 @@ export function ThreadOutlineRow({
   /** False for a thread with nothing above it to hang from: no tree line is drawn. */
   rail?: boolean;
   trailing?: ReactNode;
+  /** Hover-revealed trailing overlay (e.g. gradient scrim + ⋮ menu) anchored to the row's right edge. */
+  overlay?: ReactNode;
+  rowTestID?: string;
+  rowStyle?: StyleProp<ViewStyle>;
   onBeforeNavigate?: () => void;
   children: (line: { lit: boolean }) => ReactNode;
 }) {
@@ -328,9 +341,12 @@ export function ThreadOutlineRow({
   return (
     <View>
       <View
+        testID={rowTestID}
         style={[
           styles.railWrapper,
-          trailing !== undefined && styles.railWrapperFlush,
+          rowStyle,
+          !lit && styles.rowHoverable,
+          lit && styles.rowSelected,
           rail && sidebarIndentStyle(indentLevel),
         ]}
       >
@@ -347,6 +363,7 @@ export function ThreadOutlineRow({
           ) : null}
           {trailing}
         </View>
+        {overlay}
       </View>
       {pill ? (
         <SidebarDisclosureBody expanded={expanded}>
@@ -370,17 +387,14 @@ export function ThreadOutlineRow({
 
 /** Styles the stock thread line takes when it is drawn inside an outline row. */
 export const threadOutlineLineStyles = StyleSheet.create((theme) => ({
-  // A transparent border at rest, so the lit line's border moves nothing.
   line: {
     flex: 1,
     minWidth: 0,
-    borderWidth: theme.borderWidth[1],
-    borderColor: "transparent",
     paddingLeft: SIDEBAR_ROW_INSET,
+    paddingRight: 0,
   },
   lineLit: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
-    borderColor: theme.colors.border,
   },
   titleOpen: {
     color: theme.colors.foreground,
@@ -390,11 +404,19 @@ export const threadOutlineLineStyles = StyleSheet.create((theme) => ({
 
 const styles = StyleSheet.create((theme) => ({
   railWrapper: {
+    position: "relative",
     flexDirection: "row",
     alignItems: "stretch",
     paddingRight: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+    overflow: "hidden",
+    userSelect: "none",
   },
-  railWrapperFlush: { paddingRight: 0 },
+  rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  rowSelected: {
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+    ...rowSurface(theme.colors.surfaceSidebarSelected),
+  },
   railColumn: {
     position: "relative",
     width: 10,
@@ -485,7 +507,6 @@ const styles = StyleSheet.create((theme) => ({
   helperLineHover: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   lineLit: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
-    borderColor: theme.colors.border,
   },
   lineTouch: { minHeight: 44 },
   markSlot: { width: 16, alignItems: "center", justifyContent: "center" },
