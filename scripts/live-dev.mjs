@@ -76,6 +76,7 @@ export function livePaths(checkout) {
     claims: path.join(root, "claims.json"),
     restartRequest: path.join(root, "restart-request"),
     preparedKey: path.join(root, "prepared-key"),
+    preparedNode: path.join(root, "prepared-node"),
     mergeBuildPending: path.join(root, "merge-build-pending"),
     mergeAttributes: path.join(root, "merge-attributes"),
   };
@@ -744,6 +745,33 @@ function installAndBuild(paths, log, { clean = false } = {}) {
   execFileSync("npm", ["run", clean ? "build:app-deps:clean" : "build:app-deps"], options);
   // Recorded only after success, so a failed install is retried next time.
   writeFileSync(paths.preparedKey, `${dependencyKey(paths.checkout, "worktree")}\n`);
+  writeFileSync(paths.preparedNode, `${process.version}\n${process.execPath}\n`);
+}
+
+/**
+ * The dependency key includes the Node version, so a command run under another Node than the one
+ * that prepared the checkout sees "changed dependencies", reinstalls every package and takes the
+ * live dev server down while it copies them. Agents' shells do not all resolve the same `node`.
+ * A command that can reinstall therefore runs again under the Node that prepared the checkout,
+ * or refuses when that Node is gone.
+ */
+const REINSTALLING_COMMANDS = new Set(["commit", "promote", "sync"]);
+function runUnderPreparedNode(paths, command) {
+  if (!REINSTALLING_COMMANDS.has(command) || !existsSync(paths.preparedNode)) return false;
+  const [version, execPath] = readFileSync(paths.preparedNode, "utf8").trim().split("\n");
+  if (!version || version === process.version) return false;
+  if (!execPath || !existsSync(execPath))
+    throw new LiveDevRefusal(
+      `The live checkout was prepared with Node ${version}; this shell runs ${process.version}. ` +
+        `Run this command with Node ${version} so it does not reinstall every package.`,
+    );
+  try {
+    execFileSync(execPath, process.argv.slice(1), { stdio: "inherit" });
+  } catch (error) {
+    // The command already printed its own refusal or failure.
+    process.exit(typeof error.status === "number" ? error.status : 1);
+  }
+  return true;
 }
 
 export function prepare(paths, by, log = console.log) {
@@ -798,6 +826,7 @@ function main() {
     if (!args.by) throw new LiveDevRefusal("Say who you are with --by <thread title>.");
     return args.by;
   };
+  if (runUnderPreparedNode(paths, args.command)) return;
   switch (args.command) {
     case "status":
       console.log(JSON.stringify(status(paths), null, 2));
