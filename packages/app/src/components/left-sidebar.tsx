@@ -94,7 +94,6 @@ import {
   resolveSidebarToolbarBesideWindow,
   SIDEBAR_TOOLBAR_GROUP_GAP,
   SIDEBAR_TOOLBAR_HAIRLINE_GAP,
-  SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS,
   sidebarToolbarButtonSize,
   sidebarToolbarFit,
 } from "./sidebar/sidebar-toolbar-fit";
@@ -445,8 +444,6 @@ function ToolbarOrder({
     );
   return (
     <>
-      {history}
-      {schedules}
       <View style={styles.footerGap} />
       {search}
       {newButton}
@@ -555,23 +552,11 @@ function IconTooltipContent({
 }
 
 /** `fit` is how many optional buttons fit; see `sidebarToolbarFit`. */
-function sidebarNavigationVisibility(fit: number, rail: boolean, allowMultiRow = true) {
-  const showSchedules = !rail && fit >= 1;
-  const showHistory = !rail && fit >= 2;
-  const showNew = !rail && fit >= 3;
-  // Below the width for even one optional button, docked themes fall back to labeled rows;
-  // floating themes keep a single-row toolbar and move hidden items into the overflow menu.
-  const navigationRows = !rail && allowMultiRow && fit === 0;
-  const menuSchedules = !showSchedules && !rail && !navigationRows;
-  const menuHistory = !showHistory && !rail && !navigationRows;
-  return {
-    showHistory,
-    showSchedules,
-    showNew,
-    navigationRows,
-    menuSchedules,
-    menuHistory,
-  };
+function sidebarNavigationVisibility(fit: number, rail: boolean) {
+  // History and Schedules now live as sidebar rows under Dashboard (and on the collapsed rail);
+  // New (+) is the one optional button in the expanded toolbar beside Toggle, Search and More.
+  const showNew = !rail && fit >= 1;
+  return { showNew };
 }
 
 /**
@@ -591,28 +576,6 @@ function useHomeLinkPages() {
   }, [headerItems, homeLinks]);
 }
 
-/**
- * The Home bar always draws its pages, beside the toggle or on a row of their own, so with Home
- * links as a panel they are neither optional toolbar buttons nor menu entries.
- */
-function homeBarNavigationVisibility(
-  visibility: ReturnType<typeof sidebarNavigationVisibility>,
-  homePanel: boolean,
-) {
-  if (!homePanel) return visibility;
-  return {
-    ...visibility,
-    showHistory: false,
-    showSchedules: false,
-    menuSchedules: false,
-    menuHistory: false,
-  };
-}
-
-/**
- * Where the Home bar places its page icons, from the toolbar's measured width. It follows every
- * pixel of a resize; the stock toolbar only needs its button count, so nothing is stored for it.
- */
 function useHomeBarLayout(input: {
   panel: boolean;
   rail: boolean;
@@ -620,7 +583,7 @@ function useHomeBarLayout(input: {
   initialWidth: number;
   windowInset: number;
   controlHeight: number;
-  /** How many optional toolbar buttons fit; Settings is the third. */
+  /** How many optional toolbar buttons fit; New (+) is the first. */
   optionalFit: number;
 }): { layout: HomeBarLayout | null; measure: (width: number) => void } {
   const { panel, initialWidth } = input;
@@ -648,7 +611,7 @@ function useHomeBarLayout(input: {
     windowInset: input.windowInset,
     buttonSize: touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : input.controlHeight,
     buttonGap: spaced ? SIDEBAR_TOOLBAR_HAIRLINE_GAP : 0,
-    showSettings: !input.rail && input.optionalFit >= SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS,
+    showSettings: !input.rail && input.optionalFit >= 1,
     allowMultiRow: docked,
   });
   return { layout, measure };
@@ -745,36 +708,6 @@ function HomePagesBelow({
   return (
     <View style={spaced ? styles.homePagesSpaced : styles.homePages} testID="home-pages-below">
       {homePages}
-    </View>
-  );
-}
-
-/** Labelled rows for a toolbar too narrow for any optional button. */
-function NarrowNavigation({
-  openSchedules,
-  openHistory,
-}: {
-  openSchedules: () => void;
-  openHistory: () => void;
-}) {
-  return (
-    <View style={styles.narrowNavigation}>
-      <Button
-        variant="ghost"
-        leftIcon={CalendarClock}
-        onPress={openSchedules}
-        style={styles.narrowNavigationRow}
-      >
-        Schedules
-      </Button>
-      <Button
-        variant="ghost"
-        leftIcon={History}
-        onPress={openHistory}
-        style={styles.narrowNavigationRow}
-      >
-        History
-      </Button>
     </View>
   );
 }
@@ -884,8 +817,6 @@ function SidebarToolbar({
   const menuIcons = useMemo(
     () => ({
       settings: <Settings size={16} color={theme.colors.foregroundMuted} />,
-      schedules: <CalendarClock size={16} color={theme.colors.foregroundMuted} />,
-      history: <History size={16} color={theme.colors.foregroundMuted} />,
       host: <Link2 size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
       project: <FolderPlus size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
       workspace: <Plus size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
@@ -894,7 +825,6 @@ function SidebarToolbar({
     [theme.iconSize.sm, theme.colors.foregroundMuted],
   );
   const width = useSidebarWidth();
-  const docked = useIsDockedChrome();
   const hairline = useIsHairlineAffordance();
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
@@ -932,11 +862,7 @@ function SidebarToolbar({
       sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
     );
   }, [toolbarButtonSize]);
-  const { showHistory, showSchedules, showNew, navigationRows, menuSchedules, menuHistory } =
-    homeBarNavigationVisibility(
-      sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail, docked),
-      homePanel,
-    );
+  const { showNew } = sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail);
   const moreStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.footerIconButton,
@@ -980,16 +906,6 @@ function SidebarToolbar({
             >
               {labels.settings}
             </DropdownMenuItem>
-            {menuSchedules ? (
-              <DropdownMenuItem onSelect={openSchedules} leading={menuIcons.schedules}>
-                Schedules
-              </DropdownMenuItem>
-            ) : null}
-            {menuHistory ? (
-              <DropdownMenuItem onSelect={openHistory} leading={menuIcons.history}>
-                History
-              </DropdownMenuItem>
-            ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuLabel>Workspace</DropdownMenuLabel>
             <DropdownMenuItem
@@ -1049,10 +965,6 @@ function SidebarToolbar({
       theme,
       handleSettings,
       moreStyle,
-      menuSchedules,
-      openSchedules,
-      menuHistory,
-      openHistory,
       handleOpenProject,
       openAddHost,
       openSetupGuide,
@@ -1215,8 +1127,8 @@ function SidebarToolbar({
           <ToolbarOrder
             rail={rail}
             search={search}
-            history={showHistory || rail ? history : null}
-            schedules={showSchedules || rail ? schedules : null}
+            history={rail ? history : null}
+            schedules={rail ? schedules : null}
             newButton={showNew ? newButton : null}
             homePages={homePages}
           />
@@ -1225,9 +1137,6 @@ function SidebarToolbar({
         {!rail ? <SidebarSeparator edge="bottom" testID="sidebar-toolbar-divider" /> : null}
       </View>
       <HomePagesBelow homePages={homePages} layout={homeBar} />
-      {navigationRows && !homePanel ? (
-        <NarrowNavigation openSchedules={openSchedules} openHistory={openHistory} />
-      ) : null}
     </>
   );
 }

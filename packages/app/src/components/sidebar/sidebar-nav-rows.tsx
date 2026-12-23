@@ -7,13 +7,14 @@ import { memo, useCallback, useMemo, useRef, type ComponentType, type ReactNode 
 import { useTranslation } from "react-i18next";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
 import { sidebarIndentStyle } from "@/components/sidebar/indent";
 import { SidebarDashboardIcon, SidebarLeadingSlot } from "@/components/sidebar/leading-slot";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { hoverStyle, rowSurface } from "@/styles/hover";
+import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
@@ -25,6 +26,11 @@ import {
 import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { buildSchedulesRoute, buildSessionsRoute } from "@/utils/host-routes";
+
+const ThemedHistory = withUnistyles(History);
+const ThemedCalendarClock = withUnistyles(CalendarClock);
+const calmIconColor = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
+const selectedIconColor = (theme: Theme) => ({ color: theme.colors.foreground });
 
 interface SidebarNavRowProps {
   onBeforeNavigate?: () => void;
@@ -38,17 +44,24 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
 }
 
 /**
- * Global dashboard navigation and the user's configured header items.
+ * Global dashboard, history, and schedules navigation plus any configured plugin header items.
  */
 export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
   const { items } = useSidebarNavItems("header");
-  // With Home links as icons, Dashboard is an icon in the Home bar and has no row here.
+  // With Home links as icons, Dashboard, History and Schedules are icons in the Home bar.
   const { dashboardRow } = resolveHomeLinksParts({ homeLinks: useLayoutSetting("homeLinks") });
 
   const visibleItems = useMemo(
     () => items.filter((item) => item.visible && !(item.kind === "builtin")),
     [items],
   );
+  const hiddenBuiltinIds = useMemo(() => {
+    const hidden = new Set<BuiltinSidebarNavId>();
+    for (const item of items) {
+      if (item.kind === "builtin" && !item.visible) hidden.add(item.id);
+    }
+    return hidden;
+  }, [items]);
   const groupRef = useRef<View | null>(null);
 
   const rows = visibleItems.map((item) => {
@@ -68,6 +81,12 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
   });
   if (dashboardRow) {
     rows.push(<DashboardSidebarRow key="dashboard" onBeforeNavigate={onBeforeNavigate} />);
+    if (!hiddenBuiltinIds.has("history")) {
+      rows.push(<HistoryPageRow key="history" onBeforeNavigate={onBeforeNavigate} />);
+    }
+    if (!hiddenBuiltinIds.has("schedules")) {
+      rows.push(<SchedulesPageRow key="schedules" onBeforeNavigate={onBeforeNavigate} />);
+    }
   }
   if (rows.length === 0) return null;
   const [firstRow, ...restRows] = rows;
@@ -88,18 +107,24 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
 }
 
 /**
- * The Dashboard row reads like the Pinned and project rows below it: the folder row's geometry,
- * leading slot, calm title and icon, and hover, pressed and selected fills, so its icon and title
- * sit on the same rails inside a project focus too.
+ * Shared global page row (Dashboard, History, Schedules): matches the folder row's geometry,
+ * leading slot, calm title and icon, and hover, pressed and selected fills.
  */
-function DashboardSidebarRow({ onBeforeNavigate }: SidebarNavRowProps) {
-  const selected = usePathname() === "/dashboard";
+function SidebarPageRow({
+  label,
+  selected,
+  onPress,
+  testID,
+  icon,
+}: {
+  label: string;
+  selected: boolean;
+  onPress: () => void;
+  testID: string;
+  icon: ReactNode;
+}) {
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
-  const navigate = useCallback(() => {
-    onBeforeNavigate?.();
-    router.navigate("/dashboard");
-  }, [onBeforeNavigate]);
   const rowStyle = useMemo(
     () => [
       sidebarContainerRowStyles.row,
@@ -112,14 +137,14 @@ function DashboardSidebarRow({ onBeforeNavigate }: SidebarNavRowProps) {
   return (
     <PressHighlight
       accessibilityRole="button"
-      accessibilityLabel="Dashboard"
+      accessibilityLabel={label}
       accessibilityState={selected ? DASHBOARD_SELECTED : undefined}
-      onPress={navigate}
+      onPress={onPress}
       style={rowStyle}
       highlightStyle={sidebarContainerRowStyles.rowPressed}
-      testID="sidebar-dashboard"
+      testID={testID}
     >
-      <SidebarLeadingSlot chevron={null}>{dashboardIcon}</SidebarLeadingSlot>
+      <SidebarLeadingSlot chevron={null}>{icon}</SidebarLeadingSlot>
       <Text
         style={[
           sidebarContainerRowStyles.title,
@@ -127,14 +152,71 @@ function DashboardSidebarRow({ onBeforeNavigate }: SidebarNavRowProps) {
         ]}
         numberOfLines={1}
       >
-        Dashboard
+        {label}
       </Text>
     </PressHighlight>
   );
 }
 
+function DashboardSidebarRow({ onBeforeNavigate }: SidebarNavRowProps) {
+  const selected = usePathname() === "/dashboard";
+  const navigate = useCallback(() => {
+    onBeforeNavigate?.();
+    router.navigate("/dashboard");
+  }, [onBeforeNavigate]);
+  return (
+    <SidebarPageRow
+      label="Dashboard"
+      selected={selected}
+      onPress={navigate}
+      testID="sidebar-dashboard"
+      icon={dashboardIcon}
+    />
+  );
+}
+
+function HistoryPageRow({ onBeforeNavigate }: SidebarNavRowProps) {
+  const { t } = useTranslation();
+  const selected = usePathname().includes("/sessions");
+  const navigate = useCallback(() => {
+    onBeforeNavigate?.();
+    router.push(buildSessionsRoute());
+  }, [onBeforeNavigate]);
+  return (
+    <SidebarPageRow
+      label={t(builtinSidebarNavLabelKey("history"))}
+      selected={selected}
+      onPress={navigate}
+      testID="sidebar-sessions"
+      icon={selected ? historySelectedIcon : historyCalmIcon}
+    />
+  );
+}
+
+function SchedulesPageRow({ onBeforeNavigate }: SidebarNavRowProps) {
+  const { t } = useTranslation();
+  const selected = usePathname().includes("/schedules");
+  const navigate = useCallback(() => {
+    onBeforeNavigate?.();
+    router.push(buildSchedulesRoute());
+  }, [onBeforeNavigate]);
+  return (
+    <SidebarPageRow
+      label={t(builtinSidebarNavLabelKey("schedules"))}
+      selected={selected}
+      onPress={navigate}
+      testID="sidebar-schedules"
+      icon={selected ? schedulesSelectedIcon : schedulesCalmIcon}
+    />
+  );
+}
+
 const DASHBOARD_SELECTED = { selected: true } as const;
 const dashboardIcon = <SidebarDashboardIcon calm cssHover />;
+const historyCalmIcon = <ThemedHistory size={14} uniProps={calmIconColor} />;
+const historySelectedIcon = <ThemedHistory size={14} uniProps={selectedIconColor} />;
+const schedulesCalmIcon = <ThemedCalendarClock size={14} uniProps={calmIconColor} />;
+const schedulesSelectedIcon = <ThemedCalendarClock size={14} uniProps={selectedIconColor} />;
 
 const SidebarNewWorkspaceRow = memo(function SidebarNewWorkspaceRow({
   onBeforeNavigate,
