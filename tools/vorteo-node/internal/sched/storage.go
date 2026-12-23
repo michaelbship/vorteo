@@ -34,7 +34,7 @@ type tenantUsageEntry struct {
 }
 
 // StorageGuard enforces Tier 1 daemon-level storage guardrails:
-//   - Machine-wide OS free-disk floor (Config.MinFreeDiskBytes)
+//   - Machine-wide OS free-disk floor (Config.MinFreeDiskBytes, Config.MaxDiskPercent)
 //   - Per-tenant soft storage quotas (PeerGrant.MaxStorageBytes)
 type StorageGuard struct {
 	store    *identity.Store
@@ -42,6 +42,7 @@ type StorageGuard struct {
 	diskPath string
 	now      func() time.Time
 	freeFn   func(string) (int64, error)
+	totalFn  func(string) (int64, error)
 
 	mu    sync.Mutex
 	cache map[string]*tenantUsageEntry
@@ -55,8 +56,35 @@ func NewStorageGuard(diskPath string, store *identity.Store, aud *audit.Logger) 
 		diskPath: diskPath,
 		now:      time.Now,
 		freeFn:   sys.FreeDiskBytes,
+		totalFn:  sys.TotalDiskBytes,
 		cache:    make(map[string]*tenantUsageEntry),
 	}
+}
+
+// freeFloorBytes returns the free space jobs must leave on the filesystem hosting
+// path: the larger of the absolute floor (Config.MinFreeDiskBytes) and the space
+// kept clear by the disk fullness cap (Config.MaxDiskPercent). 0 means no floor.
+func (g *StorageGuard) freeFloorBytes(path string) int64 {
+	cfg := g.store.Config()
+	floor := cfg.MinFreeDiskBytes
+	if pct := identity.EffectiveCapPercent(cfg.MaxDiskPercent); pct < 100 && g.totalFn != nil {
+		if total, err := g.totalFn(path); err == nil && total > 0 {
+			floor = max(floor, total/100*int64(100-pct))
+		}
+	}
+	return floor
+}
+
+// DiskCapBytes reports the state directory filesystem's size and the free space
+// the configured floors keep clear, for status estimates.
+func (g *StorageGuard) DiskCapBytes() (totalBytes, floorBytes int64) {
+	if g == nil {
+		return 0, 0
+	}
+	if g.totalFn != nil {
+		totalBytes, _ = g.totalFn(g.diskPath)
+	}
+	return totalBytes, g.freeFloorBytes(g.diskPath)
 }
 
 // CheckAdmission verifies both the machine-wide OS free-disk floor and the
@@ -70,14 +98,13 @@ func (g *StorageGuard) CheckAdmission(access profile.AccessContext, incomingByte
 	}
 
 	// 1. Machine-wide OS free-disk safety floor.
-	minFree := g.store.Config().MinFreeDiskBytes
-	if minFree > 0 {
-		probePath := g.diskPath
-		if access.DefaultRoot != "" {
-			if _, err := os.Stat(access.DefaultRoot); err == nil {
-				probePath = access.DefaultRoot
-			}
+	probePath := g.diskPath
+	if access.DefaultRoot != "" {
+		if _, err := os.Stat(access.DefaultRoot); err == nil {
+			probePath = access.DefaultRoot
 		}
+	}
+	if minFree := g.freeFloorBytes(probePath); minFree > 0 {
 		if freeBytes, err := g.freeFn(probePath); err == nil {
 			if freeBytes-incomingBytes < minFree {
 				reason := fmt.Sprintf("free disk %s minus incoming %s is below OS safety floor %s",
@@ -103,12 +130,12 @@ func (g *StorageGuard) CheckAdmission(access profile.AccessContext, incomingByte
 }
 
 // FreeDiskFloorBreached reports whether the host's current free disk has dropped
-// below Config.MinFreeDiskBytes.
+// below the configured floor (Config.MinFreeDiskBytes or Config.MaxDiskPercent).
 func (g *StorageGuard) FreeDiskFloorBreached() (breached bool, freeBytes int64, floorBytes int64) {
 	if g == nil {
 		return false, 0, 0
 	}
-	floorBytes = g.store.Config().MinFreeDiskBytes
+	floorBytes = g.freeFloorBytes(g.diskPath)
 	if floorBytes <= 0 {
 		return false, 0, 0
 	}

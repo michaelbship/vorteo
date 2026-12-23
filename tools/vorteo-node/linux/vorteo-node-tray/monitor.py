@@ -424,13 +424,16 @@ def stats(snapshot, summary, content):
     grid.attach(tile("Power", battery, detail), 1, 1, 1, 1)
 
 
-def job_row(command, details, elapsed, tint):
+def job_row(command, details, elapsed, tint, name=None):
     line = box(gap=8)
     put(line, label("●", tint))
     body = put(line, box(True, 3), True)
     title = put(body, box())
-    put(title, label(command, "cmd", True), True)
+    # Live jobs lead with their short title; the command moves to its own row.
+    put(title, label(command if name is None else name, "cmd" if name is None else "bold", True), True)
     put(title, label(elapsed, "mono " + tint))
+    if name is not None:
+        put(body, label(command, "cmd", True))
     put(body, label(details, "muted", True))
     return inset(line, 3, 8)
 
@@ -457,7 +460,8 @@ def live_job(job, hosts, now):
         details.append(f"{job['cpuTimeSec']:.1f}s CPU")
     if job.get("hostId"):
         details.append(hosts.get(job["hostId"], job["hostId"]))
-    return job_row(job["command"] or job["jobId"], " · ".join(details), elapsed, tint)
+    return job_row(job["command"] or job["jobId"], " · ".join(details), elapsed, tint,
+                   job.get("title") or "Untitled job")
 
 
 def jobs(s, summary, content, monitor):
@@ -497,8 +501,68 @@ def jobs(s, summary, content, monitor):
     put(meta, label(s["profile"], "muted", True))
 
 
+def cap_estimates(s):
+    caps = s["resourceCaps"]
+    cores, total = s["cpuCores"], caps["diskTotalBytes"]
+    used = max(0, total - s["diskFreeBytes"])
+
+    def ram(pct):
+        cap = min(caps["memoryCapMiB"], s["totalMemoryMiB"] * pct // 100)
+        return f"About {memory(cap)} of {memory(s['totalMemoryMiB'])} · jobs hold {memory(caps['memoryUsedMiB'])} now"
+
+    def cpu(pct):
+        slowed = f" · {caps['cpuThrottledJobs']} slowed" if caps["cpuThrottledJobs"] else ""
+        return f"About {cores * pct / 100:.1f} of {cores} cores · jobs use {caps['cpuUsedCores']:.1f} now" + slowed
+
+    def disk(pct):
+        if not total:
+            return "Disk size unavailable"
+        limit = total // 100 * pct
+        if pct < 100 and used >= limit:
+            return f"Disk is {used / total:.0%} full, past this cap: jobs are refused until space is freed"
+        room = "No cap" if pct >= 100 else "Jobs stop at " + disk_size(limit)
+        return f"{room} of {disk_size(total)} · {used / total:.0%} full now"
+
+    return [("maxMemoryPercent", "Max RAM for jobs", 10, ram),
+            ("maxCpuPercent", "Max CPU for jobs", 10, cpu),
+            ("maxDiskPercent", "Max disk fullness", 50, disk)]
+
+
+def cap_sliders(s, content):
+    for key, text, low, estimate in cap_estimates(s):
+        value = s.get(key) or 100
+        row = put(content, inset(box(True, 2), 2, 2))
+        head = put(row, box())
+        put(head, label(text, "bold"), True)
+        shown = put(head, label("", "bold"))
+        detail = label("", "muted", True)
+        scale = put(row, Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, 100, 5))
+        scale.set_draw_value(False)
+        scale.set_value(value)
+        scale.get_accessible().set_name(text)
+        put(row, detail)
+
+        def show(control, shown=shown, detail=detail, estimate=estimate):
+            pct = int(control.get_value())
+            shown.set_text("No cap" if pct >= 100 else f"{pct}%")
+            detail.set_text(estimate(pct))
+            detail.set_tooltip_text(detail.get_text())
+
+        def commit(control, _event, key=key, value=value):
+            # Send once, when the drag or key press ends.
+            if int(control.get_value()) != value:
+                send(key, Percent=int(control.get_value()))
+
+        show(scale)
+        scale.connect("value-changed", show)
+        scale.connect("button-release-event", commit)
+        scale.connect("key-release-event", commit)
+
+
 def preferences(snapshot, summary, content):
     s = snapshot["Status"] or {}
+    if content is not None and s.get("resourceCaps"):
+        cap_sliders(s, content)
     updating = s.get("updateState") in ("checking", "draining", "applying")
     follow = "Check the Host’s signed version. Install locally on Linux."
     if not s.get("canFollowHostRelease"):
@@ -826,7 +890,8 @@ class Monitor(Gtk.Window):
                 state = (expanded, self.snapshot["SystemdAutoStart"], self.snapshot["TrayAutoStart"],
                          self.snapshot["Awake"], s.get("power"), s.get("updateState"), s.get("pauseOnBattery"),
                          s.get("keepAwakeOnAC"), s.get("canFollowHostRelease"), s.get("followHostRelease"),
-                         s.get("hostReleaseAvailable"))
+                         s.get("hostReleaseAvailable"), s.get("maxMemoryPercent"), s.get("maxCpuPercent"),
+                         s.get("maxDiskPercent"))
                 if self.last_contents.get(name) == state and not self.snapshot["ActionError"]:
                     continue
                 self.last_contents[name] = state

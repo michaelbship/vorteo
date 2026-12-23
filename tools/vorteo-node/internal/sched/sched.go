@@ -48,6 +48,9 @@ type jobEntry struct {
 	lastCPUSec     float64
 	startedAt      time.Time
 	lastSampleTime time.Time
+	cpuCores       float64   // smoothed measured CPU use in cores
+	cpuThrottled   bool      // held in efficiency mode by the CPU cap
+	cpuThrottledAt time.Time // when the CPU cap last throttled this job
 	doneOnce       sync.Once
 	doneCh         chan struct{}
 	updateCh       chan struct{}
@@ -142,6 +145,7 @@ type PressureState struct {
 // LocalJobSummary describes an active or queued job for the local menu bar companion.
 type LocalJobSummary struct {
 	JobID      string                 `json:"jobId"`
+	Title      string                 `json:"title,omitempty"`
 	State      protocol.JobState      `json:"state"`
 	Priority   protocol.PriorityClass `json:"priority"`
 	Command    string                 `json:"command"`
@@ -175,6 +179,8 @@ type Scheduler struct {
 	completedHead   int
 	completedCount  int
 	totalMemMiB     int64
+	machineMemMiB   int64 // physical RAM, the base for Config.MaxMemoryPercent
+	cpuCount        int
 	reservedOSMiB   int64
 	extReservedMiB  int64
 	govPoolMiB      int64
@@ -242,6 +248,8 @@ func New(jobsDir string, store *identity.Store, aud *audit.Logger) (*Scheduler, 
 		idempotency:   make(map[string]string),
 		inFlightIdem:  make(map[string]chan struct{}),
 		totalMemMiB:   totalMem,
+		machineMemMiB: max(tel.TotalMemoryMiB, totalMem),
+		cpuCount:      max(tel.CPUCores, 1),
 		reservedOSMiB: reservedOS,
 		pressureLevel: protocol.PressureGreen,
 		vmPressure:    protocol.PressureGreen,
@@ -617,6 +625,7 @@ func (s *Scheduler) LocalJobs() []LocalJobSummary {
 		}
 		return LocalJobSummary{
 			JobID:      snap.JobID,
+			Title:      snap.Title,
 			State:      snap.State,
 			Priority:   snap.Priority,
 			Command:    cmd,
@@ -710,6 +719,7 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 		return protocol.JobSnapshot{}, err
 	}
 	req.Cwd = cwd
+	req.Title = protocol.SanitizeJobTitle(req.Title)
 	if req.EstimatedSec < 0 {
 		req.EstimatedSec = 0
 	}
@@ -801,6 +811,13 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 		cmdSummary = cmdSummary[:240] + "..."
 	}
 	cmdHash := sha256.Sum256([]byte(cmdSummary))
+	submitMeta := map[string]string{
+		"priority": string(req.Priority),
+		"memMiB":   fmt.Sprintf("%d", req.MemoryMiB),
+	}
+	if req.Title != "" {
+		submitMeta["title"] = req.Title
+	}
 	if _, err := s.auditLog.Append(audit.Event{
 		Action:         "exec.submit",
 		Decision:       "allowed",
@@ -814,10 +831,7 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 		Path:           cwd,
 		ExecutableHash: hex.EncodeToString(cmdHash[:]),
 		CommandSummary: cmdSummary,
-		Metadata: map[string]string{
-			"priority": string(req.Priority),
-			"memMiB":   fmt.Sprintf("%d", req.MemoryMiB),
-		},
+		Metadata:       submitMeta,
 	}); err != nil {
 		return protocol.JobSnapshot{}, fmt.Errorf("audit refused exec submission: %w", err)
 	}
@@ -831,6 +845,7 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 		snap: protocol.JobSnapshot{
 			JobID:          jobID,
 			IdempotencyKey: req.IdempotencyKey,
+			Title:          req.Title,
 			Tenant:         tenant,
 			HostID:         access.Peer.HostID,
 			Cwd:            cwd,
@@ -1227,7 +1242,9 @@ func (s *Scheduler) dispatch() {
 //  2. Priority tier: urgent > normal > background
 //  3. LocalRank (lower value runs earlier), then FIFO CreatedAt
 //  4. Admit only if MemoryMiB fits freeMem; allow smaller eligible jobs to backfill.
+//  5. Under a CPU cap, admit only if the job's cores fit the remaining CPU budget.
 func (s *Scheduler) pickNextQueuedLocked(freeMem int64) (int, bool) {
+	freeCPU, cpuCapped := s.freeCPUCoresLocked()
 	activeUrgent := false
 	for _, r := range s.running {
 		if r.snap.Priority == protocol.PriorityUrgent {
@@ -1244,6 +1261,10 @@ func (s *Scheduler) pickNextQueuedLocked(freeMem int64) (int, bool) {
 	var eligible []candidate
 	for i, q := range s.queue {
 		if q.snap.MemoryMiB > freeMem {
+			continue
+		}
+		// One job always runs, so a small machine with a low cap is never deadlocked.
+		if cpuCapped && len(s.running) > 0 && declaredCores(q.req) > freeCPU {
 			continue
 		}
 		if q.snap.Priority == protocol.PriorityBackground && s.ladderRung >= 2 {
@@ -1309,6 +1330,10 @@ func (s *Scheduler) startProcess(entry *jobEntry) {
 	cmd.Stdout = logWriter
 	cmd.Stderr = logWriter
 	cmd.Env = buildJobEnv(entry.req.Env)
+	if budget, capped := s.CPUBudgetCores(); capped {
+		// Advisory: build tools can size their parallelism to the owner's CPU cap.
+		cmd.Env = append(cmd.Env, fmt.Sprintf("VORTEO_NODE_CPU_LIMIT=%d", max(1, int(budget))))
+	}
 	sys.ConfigureCommand(cmd)
 
 	// Re-check cancellation right before Start().
@@ -1603,6 +1628,10 @@ func (s *Scheduler) sampleAndMaintain() {
 		rssMiB := usage.RSSBytes / (1024 * 1024)
 
 		j.mu.Lock()
+		if dt := now.Sub(j.lastSampleTime).Seconds(); dt > 0 {
+			rate := max(0, usage.CPUTimeSec-prevCPU) / dt
+			j.cpuCores = (j.cpuCores + rate) / 2
+		}
 		j.lastCPUSec = max(prevCPU, usage.CPUTimeSec)
 		j.lastSampleTime = now
 		j.snap.CPUTimeSec = j.lastCPUSec
@@ -1626,7 +1655,106 @@ func (s *Scheduler) sampleAndMaintain() {
 			})
 		}
 	}
+	s.mu.Lock()
+	cpuOps := s.applyCPUCapLocked(now)
+	s.mu.Unlock()
+	applyPriorityOps(cpuOps)
 	s.dispatch()
+}
+
+// Kick re-runs admission after a local preference change.
+func (s *Scheduler) Kick() { s.dispatch() }
+
+// declaredCores is the CPU a job claims at admission: its requested cores, or one.
+func declaredCores(req protocol.ExecStartRequest) float64 {
+	if req.CPUCores > 0 {
+		return float64(req.CPUCores)
+	}
+	return 1
+}
+
+// CPUBudgetCores returns the cores jobs may use under Config.MaxCPUPercent and
+// whether a cap is set.
+func (s *Scheduler) CPUBudgetCores() (float64, bool) {
+	pct := identity.EffectiveCapPercent(s.store.Config().MaxCPUPercent)
+	return float64(s.cpuCount) * float64(pct) / 100, pct < 100
+}
+
+// freeCPUCoresLocked returns the CPU budget left after running jobs, each
+// counted at the larger of its declared cores and its measured use.
+func (s *Scheduler) freeCPUCoresLocked() (float64, bool) {
+	budget, capped := s.CPUBudgetCores()
+	if !capped {
+		return budget, false
+	}
+	for _, r := range s.running {
+		r.mu.Lock()
+		budget -= max(declaredCores(r.req), r.cpuCores)
+		r.mu.Unlock()
+	}
+	return budget, true
+}
+
+const (
+	cpuThrottleHold    = time.Minute // minimum time a job stays throttled
+	cpuReleaseFraction = 0.7         // release once measured use falls below this share of the budget
+)
+
+// applyCPUCapLocked keeps measured job CPU under Config.MaxCPUPercent. Over
+// budget, the newest unthrottled job moves to efficiency mode; once use settles
+// below the release threshold, the oldest throttled job is restored. It never
+// pauses or kills a job.
+func (s *Scheduler) applyCPUCapLocked(now time.Time) []priorityOp {
+	budget, capped := s.CPUBudgetCores()
+	var used float64
+	var newest, oldestThrottled *jobEntry
+	var ops []priorityOp
+	for _, r := range s.running {
+		r.mu.Lock()
+		used += r.cpuCores
+		switch {
+		case !capped && r.cpuThrottled:
+			// Cap removed: restore every throttled job.
+			r.cpuThrottled = false
+			if s.ladderRung == 0 && r.pgid > 0 {
+				ops = append(ops, priorityOp{pgid: r.pgid, nice: restingNice(r), background: false})
+			}
+		case r.cpuThrottled:
+			if oldestThrottled == nil {
+				oldestThrottled = r
+			}
+		case r.pgid > 0:
+			newest = r
+		}
+		r.mu.Unlock()
+	}
+	if !capped {
+		return ops
+	}
+	switch {
+	case used > budget && newest != nil:
+		newest.mu.Lock()
+		newest.cpuThrottled = true
+		newest.cpuThrottledAt = now
+		ops = append(ops, priorityOp{pgid: newest.pgid, nice: 19, background: true})
+		newest.mu.Unlock()
+	case used < budget*cpuReleaseFraction && oldestThrottled != nil && s.ladderRung == 0:
+		oldestThrottled.mu.Lock()
+		if now.Sub(oldestThrottled.cpuThrottledAt) >= cpuThrottleHold {
+			oldestThrottled.cpuThrottled = false
+			ops = append(ops, priorityOp{pgid: oldestThrottled.pgid, nice: restingNice(oldestThrottled), background: false})
+		}
+		oldestThrottled.mu.Unlock()
+	}
+	return ops
+}
+
+// restingNice is a job's rung-0 priority. Callers hold j.mu.
+func restingNice(j *jobEntry) int {
+	if j.snap.Borrowed || j.snap.Priority == protocol.PriorityBackground {
+		return 15
+	}
+	return 5
 }
 
 // applyLadderLocked applies the 4-rung throttling ladder across active jobs and returns
@@ -1670,7 +1798,11 @@ func (s *Scheduler) applyLadderLocked() []priorityOp {
 				j.snap.State = protocol.JobRunning
 			}
 			if pgid > 0 {
-				ops = append(ops, priorityOp{pgid: pgid, nice: baseNice, background: false})
+				if j.cpuThrottled {
+					ops = append(ops, priorityOp{pgid: pgid, nice: 19, background: true})
+				} else {
+					ops = append(ops, priorityOp{pgid: pgid, nice: baseNice, background: false})
+				}
 			}
 		case 1:
 			if j.snap.State == protocol.JobPaused {
@@ -1678,7 +1810,8 @@ func (s *Scheduler) applyLadderLocked() []priorityOp {
 				j.snap.State = protocol.JobRunning
 			}
 			if pgid > 0 {
-				if borrowed || bg {
+				// A job throttled by the CPU cap stays in efficiency mode.
+				if borrowed || bg || j.cpuThrottled {
 					ops = append(ops, priorityOp{pgid: pgid, nice: 19, background: true})
 				} else {
 					ops = append(ops, priorityOp{pgid: pgid, nice: baseNice, background: false})
@@ -1721,18 +1854,53 @@ func (s *Scheduler) applyLadderLocked() []priorityOp {
 }
 
 func (s *Scheduler) buildPoolMemLocked() int64 {
+	var pool int64
 	if s.govPoolMiB > 0 {
-		pool := s.govPoolMiB - s.extReservedMiB
-		if pool < 512 {
-			return 512
-		}
-		return pool
+		pool = s.govPoolMiB - s.extReservedMiB
+	} else {
+		pool = s.totalMemMiB - s.reservedOSMiB - s.extReservedMiB
 	}
-	pool := s.totalMemMiB - s.reservedOSMiB - s.extReservedMiB
+	// The owner's RAM cap is a share of physical memory and only ever shrinks the pool.
+	if pct := identity.EffectiveCapPercent(s.store.Config().MaxMemoryPercent); pct < 100 {
+		pool = min(pool, s.machineMemMiB*int64(pct)/100)
+	}
 	if pool < 512 {
 		return 512
 	}
 	return pool
+}
+
+// ResourceCaps estimates what the configured percentage caps allow on this machine.
+type ResourceCaps struct {
+	MemoryCapMiB     int64   `json:"memoryCapMiB"`     // RAM jobs may reserve
+	MemoryUsedMiB    int64   `json:"memoryUsedMiB"`    // RAM reserved by running jobs
+	CPUCapCores      float64 `json:"cpuCapCores"`      // cores jobs may use
+	CPUUsedCores     float64 `json:"cpuUsedCores"`     // cores running jobs are using
+	CPUThrottledJobs int     `json:"cpuThrottledJobs"` // jobs held in efficiency mode by the CPU cap
+	DiskTotalBytes   int64   `json:"diskTotalBytes"`
+	DiskCapBytes     int64   `json:"diskCapBytes"` // disk use above which jobs are refused
+}
+
+// ResourceCaps reports the current cap estimates and job usage for status displays.
+func (s *Scheduler) ResourceCaps() ResourceCaps {
+	var caps ResourceCaps
+	caps.CPUCapCores, _ = s.CPUBudgetCores()
+	s.mu.Lock()
+	caps.MemoryCapMiB = s.buildPoolMemLocked()
+	for _, r := range s.running {
+		r.mu.Lock()
+		caps.MemoryUsedMiB += r.snap.MemoryMiB
+		caps.CPUUsedCores += r.cpuCores
+		if r.cpuThrottled {
+			caps.CPUThrottledJobs++
+		}
+		r.mu.Unlock()
+	}
+	s.mu.Unlock()
+	total, floor := s.storage.DiskCapBytes()
+	caps.DiskTotalBytes = total
+	caps.DiskCapBytes = max(0, total-floor)
+	return caps
 }
 
 func (s *Scheduler) freeBuildMemLocked() int64 {

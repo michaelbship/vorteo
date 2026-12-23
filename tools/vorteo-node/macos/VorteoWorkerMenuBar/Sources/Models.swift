@@ -16,8 +16,19 @@ struct SystemPowerPolicy: Codable, Equatable {
     let assertionVerified: Bool
 }
 
+struct ResourceCaps: Codable, Equatable {
+    let memoryCapMiB: Int64
+    let memoryUsedMiB: Int64
+    let cpuCapCores: Double
+    let cpuUsedCores: Double
+    let cpuThrottledJobs: Int
+    let diskTotalBytes: Int64
+    let diskCapBytes: Int64
+}
+
 struct LocalJobSummary: Codable, Equatable, Identifiable {
     let jobId: String
+    let title: String?
     let state: String
     let priority: String
     let command: String
@@ -89,6 +100,11 @@ struct LocalStatusResponse: Codable, Equatable {
     let freeMemoryMiB: Int64
     let diskFreeBytes: Int64
     let minFreeDiskBytes: Int64
+    // Absent on Node daemons older than the percentage caps.
+    let maxMemoryPercent: Int?
+    let maxCpuPercent: Int?
+    let maxDiskPercent: Int?
+    let resourceCaps: ResourceCaps?
     let pressure: String
     let ladderRung: Int
     let governor: String

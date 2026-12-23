@@ -84,8 +84,41 @@ func TestPriorityOrderingUrgentAndPressureSocket(t *testing.T) {
 		sc.mu.Unlock()
 		t.Fatalf("expected urgent job (idx 3) to jump ahead, got idx=%d", idx)
 	}
+
+	// Owner percentage caps: RAM shrinks the pool; CPU holds new jobs while running
+	// jobs fill the budget, but never blocks the only job.
+	if err := store.UpdateConfig(func(c *identity.Config) error {
+		c.MaxMemoryPercent = 25
+		c.MaxCPUPercent = 50
+		return nil
+	}); err != nil {
+		sc.mu.Unlock()
+		t.Fatal(err)
+	}
+	sc.machineMemMiB = 4096
+	sc.cpuCount = 4
+	if pool := sc.buildPoolMemLocked(); pool != 1024 {
+		sc.mu.Unlock()
+		t.Fatalf("expected 25%% RAM cap to give a 1024 MiB pool, got %d", pool)
+	}
+	if idx, _ = sc.pickNextQueuedLocked(2048); idx < 0 {
+		sc.mu.Unlock()
+		t.Fatal("expected a job to be admitted under the CPU cap when nothing is running")
+	}
+	sc.running = []*jobEntry{{snap: protocol.JobSnapshot{JobID: "j_busy", MemoryMiB: 512}, cpuCores: 1.8}}
+	if idx, _ = sc.pickNextQueuedLocked(2048); idx != -1 {
+		sc.mu.Unlock()
+		t.Fatalf("expected the 2-core CPU budget to hold queued jobs, got idx=%d", idx)
+	}
+	sc.running = nil
 	sc.queue = nil
 	sc.mu.Unlock()
+	if err := store.UpdateConfig(func(c *identity.Config) error {
+		c.MaxMemoryPercent, c.MaxCPUPercent = 0, 0
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Verify decoupled Unix socket pressure & external GPU charge hook (for oMLX).
 	sockPath := filepath.Join(os.TempDir(), "vorteo-pressure-test-"+store.Config().NodeID+".sock")
