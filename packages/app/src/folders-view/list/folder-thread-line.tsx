@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -7,6 +7,7 @@ import { ThreadOutlineRow, useOpenThread } from "@/components/sidebar/thread-out
 import { WorkspaceThreadLine } from "@/components/sidebar/workspace-thread-rows";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSessionStore } from "@/stores/session-store";
+import { hoverSurface, rowSurface } from "@/styles/hover";
 import type { WorkspaceThreadRow } from "@/utils/workspace-agent-activity";
 import { FolderPlaceIcon } from "./folder-row";
 import { ThreadChecklistMark } from "./thread-checklist-mark";
@@ -42,65 +43,68 @@ export function FolderThreadLine({
   const { t } = useTranslation();
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const outlined = useLayoutSetting("sidebarRows") === "mark";
-  const controls = (
-    <Fragment>
-      <ThreadChecklistMark serverId={serverId} agentId={row.agentId} />
-      {placeKey === null ? null : (
-        <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={12} />
-      )}
-      {renderMenu?.(title) ?? null}
-    </Fragment>
+  const workspaceId =
+    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
+    "";
+  const openThread = useOpenThread({ serverId, workspaceId });
+  const selected = openThread.agentId === row.agentId;
+  const controls = useMemo(
+    () => (
+      <Fragment>
+        <ThreadChecklistMark serverId={serverId} agentId={row.agentId} />
+        {placeKey === null ? null : (
+          <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={12} />
+        )}
+        {renderMenu?.(title) ?? null}
+      </Fragment>
+    ),
+    [placeKey, placeName, renderMenu, row.agentId, serverId, title],
+  );
+  const rowStyle = useMemo(
+    () => [styles.row, !selected && styles.rowHoverable, selected && styles.rowSelected],
+    [selected],
   );
   const line = { serverId, row, indentLevel, onBeforeNavigate };
   if (outlined) {
     return (
-      <OutlinedFolderThread {...line} nested={nested}>
-        {controls}
-      </OutlinedFolderThread>
+      <ThreadOutlineRow
+        serverId={serverId}
+        workspaceId={workspaceId}
+        agentId={row.agentId}
+        indentLevel={indentLevel}
+        open={openThread}
+        rail={nested}
+        trailing={controls}
+        onBeforeNavigate={onBeforeNavigate}
+      >
+        {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} />}
+      </ThreadOutlineRow>
     );
   }
   return (
-    <View style={styles.row}>
+    <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
       <View style={styles.line}>
-        <WorkspaceThreadLine {...line} />
+        <WorkspaceThreadLine {...line} selected={selected} rowOwnsSurface />
       </View>
       {controls}
     </View>
   );
 }
 
-/** The line as an outline row; only this one follows which thread is on screen. */
-function OutlinedFolderThread({
-  nested,
-  children,
-  ...line
-}: Pick<FolderThreadLineProps, "serverId" | "row" | "indentLevel" | "onBeforeNavigate"> & {
-  nested: boolean;
-  /** The controls beside the line. */
-  children: ReactNode;
-}) {
-  const { serverId, row, indentLevel, onBeforeNavigate } = line;
-  const workspaceId =
-    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
-    "";
-  const openThread = useOpenThread({ serverId, workspaceId });
-  return (
-    <ThreadOutlineRow
-      serverId={serverId}
-      workspaceId={workspaceId}
-      agentId={row.agentId}
-      indentLevel={indentLevel}
-      open={openThread}
-      rail={nested}
-      trailing={children}
-      onBeforeNavigate={onBeforeNavigate}
-    >
-      {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} />}
-    </ThreadOutlineRow>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
-  row: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    marginBottom: theme.spacing[0.5],
+    paddingRight: theme.spacing[1],
+    borderRadius: theme.borderRadius.lg,
+    userSelect: "none",
+  },
+  rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  rowSelected: {
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+    ...rowSurface(theme.colors.surfaceSidebarSelected),
+  },
   line: { flex: 1, minWidth: 0 },
 }));

@@ -12,6 +12,7 @@ import {
 } from "@/components/sidebar/leading-slot";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import { StatusHint } from "@/components/sidebar/status-key";
+import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { StatusMark } from "@/components/status-mark";
 import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
@@ -22,8 +23,9 @@ import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarRowFocus } from "@/sidebar-focus/context";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
-import { hoverGroup } from "@/styles/hover";
+import { hoverGroup, hoverSurface } from "@/styles/hover";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { useVortonTouch } from "@/vorton-touch";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 
 const projectIconFallbackText = { fontSize: 9 };
@@ -78,15 +80,16 @@ export function FolderRow({
 }: FolderRowProps) {
   const { t } = useTranslation();
   const density = useSidebarRowDensity();
-  const style = useMemo(
+  const touch = useVortonTouch();
+  const rowStyle = useMemo(
     () => [
       sidebarContainerRowStyles.row,
-      density,
-      styles.main,
       styles.leadingHoverGroup,
+      density,
       sidebarIndentStyle(depth),
+      !touch && styles.rowHoverable,
     ],
-    [density, depth],
+    [density, depth, touch],
   );
   const accessibilityState = useMemo(() => ({ expanded: !node.collapsed }), [node.collapsed]);
   const [isHovered, setIsHovered] = useState(false);
@@ -101,12 +104,12 @@ export function FolderRow({
   const count = rollup?.threadCount ?? 0;
   // The row's controls sit beside its button, never inside it, so pressing one never folds it.
   return (
-    <View style={styles.row} onPointerEnter={hover} onPointerLeave={leave}>
+    <View style={rowStyle} onPointerEnter={hover} onPointerLeave={leave}>
       <PressHighlight
         accessibilityRole="button"
         accessibilityState={accessibilityState}
         testID={`folder-sidebar-folder-${node.folder.id}`}
-        style={style}
+        style={sidebarContainerRowStyles.main}
         onPress={onToggle}
       >
         <SidebarLeadingSlot chevron={node.collapsed ? "expand" : "collapse"} cssHover>
@@ -126,15 +129,19 @@ export function FolderRow({
           <SidebarCountBadge label={String(count)} accessibilityLabel={String(count)} />
         ) : null}
       </PressHighlight>
-      {rowFocus.buttonAction ? (
-        <SidebarFocusButton
-          name={node.folder.name}
-          onPress={rowFocus.buttonAction}
-          testID={`folder-sidebar-focus-${node.folder.id}`}
-        />
-      ) : null}
-      {newButton}
-      {menu}
+      <View
+        style={[sidebarTrailingActionStyles.rail, touch && sidebarTrailingActionStyles.railTouch]}
+      >
+        {rowFocus.buttonAction ? (
+          <SidebarFocusButton
+            name={node.folder.name}
+            onPress={rowFocus.buttonAction}
+            testID={`folder-sidebar-focus-${node.folder.id}`}
+          />
+        ) : null}
+        {newButton}
+        {menu}
+      </View>
     </View>
   );
 }
@@ -159,9 +166,8 @@ function FolderName({ folderId, name }: { folderId: string; name: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
   nameClip: { flexShrink: 1, minWidth: 0 },
-  row: { flexDirection: "row", alignItems: "center" },
-  main: { flex: 1, minWidth: 0 },
   leadingHoverGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
-});
+  rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+}));

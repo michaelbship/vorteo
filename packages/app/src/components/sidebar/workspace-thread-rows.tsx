@@ -50,6 +50,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import type { Theme } from "@/styles/theme";
+import { hoverSurface, rowSurface } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
 import { STATUS_EXPLANATION } from "./explanations";
@@ -217,12 +218,14 @@ interface ThreadLinesProps {
 
 /** The stock lines. They mark no thread as open, so they read nothing about the open thread. */
 function StockThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }: ThreadLinesProps) {
+  const openThread = useOpenThread(workspace);
   return rows.map((row) => (
     <WorkspaceThreadLine
       key={row.agentId}
       serverId={workspace.serverId}
       row={row}
       indentLevel={indentLevel}
+      selected={openThread.agentId === row.agentId}
       onBeforeNavigate={onBeforeNavigate}
     />
   ));
@@ -368,6 +371,11 @@ function PinnedThreadLine({
   indentLevel: number;
   onBeforeNavigate?: () => void;
 }) {
+  const workspaceId =
+    useSessionStore(
+      (state) => state.sessions[thread.serverId]?.agents.get(thread.agentId)?.workspaceId,
+    ) ?? "";
+  const openThread = useOpenThread({ serverId: thread.serverId, workspaceId });
   const row = useMemo<WorkspaceThreadRow>(
     () => ({
       agentId: thread.agentId,
@@ -383,6 +391,7 @@ function PinnedThreadLine({
       serverId={thread.serverId}
       row={row}
       indentLevel={indentLevel}
+      selected={openThread.agentId === thread.agentId}
       onBeforeNavigate={onBeforeNavigate}
       projectName={thread.projectName}
     />
@@ -392,11 +401,24 @@ function PinnedThreadLine({
 const SELECTED_LINE = { selected: true } as const;
 
 /** The stock line's styles, or the outline's when `lit` says the line is part of one. */
-function threadLineStyles(lit: boolean | null, wantsYou: boolean, touch: boolean, indent: number) {
+function threadLineStyles(
+  lit: boolean | null,
+  selected: boolean,
+  rowOwnsSurface: boolean,
+  wantsYou: boolean,
+  touch: boolean,
+  indent: number,
+) {
   if (lit === null) {
     return {
-      line: [styles.line, touch && styles.lineTouch, sidebarIndentStyle(indent)],
-      title: [styles.title, wantsYou && styles.titleLit],
+      line: [
+        styles.line,
+        touch && styles.lineTouch,
+        sidebarIndentStyle(indent),
+        !rowOwnsSurface && !selected && styles.lineHoverable,
+        !rowOwnsSurface && selected && styles.lineSelected,
+      ],
+      title: [styles.title, (wantsYou || selected) && styles.titleLit],
     };
   }
   return {
@@ -404,6 +426,7 @@ function threadLineStyles(lit: boolean | null, wantsYou: boolean, touch: boolean
       styles.line,
       touch && styles.lineTouch,
       threadOutlineLineStyles.line,
+      !lit && styles.lineHoverable,
       lit && threadOutlineLineStyles.lineLit,
     ],
     title: [styles.title, wantsYou && styles.titleLit, lit && threadOutlineLineStyles.titleOpen],
@@ -420,6 +443,8 @@ export function WorkspaceThreadLine({
   row,
   indentLevel,
   lit = null,
+  selected = false,
+  rowOwnsSurface = false,
   onBeforeNavigate,
   projectName,
 }: {
@@ -428,6 +453,10 @@ export function WorkspaceThreadLine({
   indentLevel: number;
   /** null: the stock line. Otherwise the line is part of an outline, lit when its thread is open. */
   lit?: boolean | null;
+  /** Marks the thread as active in stock mode (`lit === null`). */
+  selected?: boolean;
+  /** True when a parent row wrapper paints the hover/selected pill across the line and its trailing controls. */
+  rowOwnsSurface?: boolean;
   onBeforeNavigate?: () => void;
   /** Set where the line is listed away from its project, as under Pinned. */
   projectName?: string;
@@ -450,6 +479,8 @@ export function WorkspaceThreadLine({
         row={row}
         indentLevel={indentLevel}
         lit={lit}
+        selected={selected}
+        rowOwnsSurface={rowOwnsSurface}
         onBeforeNavigate={onBeforeNavigate}
         projectName={projectName}
         showPinMarker={isPinned && !projectName}
@@ -530,6 +561,8 @@ function WorkspaceThreadLineBody({
   row,
   indentLevel,
   lit,
+  selected,
+  rowOwnsSurface,
   onBeforeNavigate,
   projectName,
   showPinMarker,
@@ -538,6 +571,8 @@ function WorkspaceThreadLineBody({
   row: WorkspaceThreadRow;
   indentLevel: number;
   lit: boolean | null;
+  selected: boolean;
+  rowOwnsSurface: boolean;
   onBeforeNavigate?: () => void;
   projectName?: string;
   showPinMarker: boolean;
@@ -550,7 +585,8 @@ function WorkspaceThreadLineBody({
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const wantsYou = threadWantsYou(row.state);
   const outlined = lit !== null;
-  const lineStyles = threadLineStyles(lit, wantsYou, touch, indentLevel);
+  const isSelected = outlined ? lit : selected;
+  const lineStyles = threadLineStyles(lit, selected, rowOwnsSurface, wantsYou, touch, indentLevel);
   const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
   const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
   const { tooltipLabel, a11yLabel, description } = useThreadLineDescription({
@@ -575,7 +611,7 @@ function WorkspaceThreadLineBody({
           <PressHighlight
             accessibilityRole="button"
             accessibilityLabel={a11yLabel}
-            accessibilityState={lit ? SELECTED_LINE : undefined}
+            accessibilityState={isSelected ? SELECTED_LINE : undefined}
             onPress={handlePress}
             onLongPress={handleLongPress}
             style={lineStyles.line}
@@ -585,8 +621,8 @@ function WorkspaceThreadLineBody({
             <View style={styles.markSlot}>
               <StatusMark
                 state={row.state}
-                surface={lit ? "surfaceSidebarSelected" : "surfaceSidebar"}
-                tone={wantsYou || lit ? "lit" : "calm"}
+                surface={isSelected ? "surfaceSidebarSelected" : "surfaceSidebar"}
+                tone={wantsYou || isSelected ? "lit" : "calm"}
                 testID={`sidebar-workspace-thread-mark-${row.state}`}
               />
             </View>
@@ -668,9 +704,14 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: 28,
+    minHeight: 32,
     paddingRight: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
+  },
+  lineHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  lineSelected: {
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+    ...rowSurface(theme.colors.surfaceSidebarSelected),
   },
   lineTouch: {
     minHeight: 44,
