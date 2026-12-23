@@ -226,7 +226,7 @@ describe("20-colour project badge palette", () => {
     });
   });
 
-  it("uses neutral project icons in classic themes and coloured icons when a theme sets artworkFilter to none", () => {
+  it("uses per-project colours only when a theme sets artworkFilter to none", () => {
     const themeNameSpy = vi.spyOn(UnistylesRuntime, "themeName", "get").mockReturnValue("dark");
     const getThemeSpy = vi.spyOn(UnistylesRuntime, "getTheme").mockReturnValue(darkTheme);
     try {

@@ -6,7 +6,7 @@ import {
   type SidebarState,
   type SidebarStatePatch,
 } from "@getpaseo/protocol/sidebar-state";
-import { createFolderSidebarActions, type ThreadRef } from "./actions";
+import { createFolderSidebarActions, setAllFoldersCollapsedPatch, type ThreadRef } from "./actions";
 import {
   buildFolderTree,
   flattenFolderTree,
@@ -329,4 +329,34 @@ test("M3: a rename or a move that arrives late changes one field and never bring
   const removed = applySidebarStatePatch(mover.state(), sent[0]!);
   expect(removed.treeFolders?.[jobs]).toBeUndefined();
   expect(removed.folderForward).toEqual({ [jobs]: bath });
+});
+
+test("setAllFoldersCollapsedPatch atomically collapses and expands all listed folders", () => {
+  const { actions, state } = harness(["t1", "t2"]);
+  const jobs = actions.newFolder({ parentId: null, name: "Jobs" })!;
+  const kitchen = actions.newFolder({ parentId: jobs, name: "Kitchen" })!;
+  const bath = actions.newFolder({ parentId: null, name: "Bath" })!;
+
+  const collapseAll = setAllFoldersCollapsedPatch(
+    readTreeState(state()),
+    [jobs, kitchen, bath, "missing"],
+    true,
+  );
+  expect(collapseAll).toEqual({
+    treeCollapsed: { [jobs]: true, [kitchen]: true, [bath]: true },
+  });
+
+  const afterCollapse = applySidebarStatePatch(state(), collapseAll!);
+  expect(setAllFoldersCollapsedPatch(readTreeState(afterCollapse), [jobs, kitchen], true)).toBe(
+    null,
+  );
+
+  const expandAll = setAllFoldersCollapsedPatch(
+    readTreeState(afterCollapse),
+    [jobs, kitchen, bath],
+    false,
+  );
+  expect(expandAll).toEqual({
+    treeCollapsed: { [jobs]: null, [kitchen]: null, [bath]: null },
+  });
 });

@@ -5,7 +5,10 @@ import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { useProjectMenuTarget } from "@/components/sidebar-workspace-list";
 import { WorkspaceMenuItems } from "@/components/sidebar/sidebar-workspace-menu";
-import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
+import {
+  sidebarTrailingActionStyles,
+  useSidebarRowActionFill,
+} from "@/components/sidebar/trailing-actions";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import {
   DropdownMenu,
@@ -32,6 +35,8 @@ import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu"
 import { folderMenuItems, guardFolderRemoval, type FolderMenuItemId } from "./folder-menu-model";
 import {
   CLEAR_PREFERRED_PLACE_LABEL,
+  COLLAPSE_LABEL,
+  EXPAND_LABEL,
   FOCUS_LABEL,
   NEW_FOLDER_LABEL,
   PIN_LABEL,
@@ -161,6 +166,8 @@ function FolderMenuView({
   const focus = useSidebarFocusAction(focusTarget);
   const labels: Record<FolderMenuItemId, string> = {
     "new-folder": NEW_FOLDER_LABEL,
+    expand: EXPAND_LABEL,
+    collapse: COLLAPSE_LABEL,
     focus: FOCUS_LABEL,
     "project-settings": t("sidebar.project.actions.openSettings"),
     rename: t("sidebar.folders.dialogs.rename"),
@@ -195,6 +202,10 @@ function FolderMenuView({
   const select = useCallback(
     (kind: FolderMenuItemId) => {
       switch (kind) {
+        case "expand":
+        case "collapse":
+          actions.setFolderCollapsed({ folderId: id, collapsed: kind === "collapse" });
+          break;
         case "focus":
           focus?.();
           break;
@@ -222,12 +233,23 @@ function FolderMenuView({
     [actions, focus, id, onFailed, onRequest, removeFolder, settingsTarget],
   );
 
+  const fillRow = useSidebarRowActionFill();
+  const triggerStyle = useMemo(
+    () =>
+      fillRow
+        ? [
+            sidebarTrailingActionStyles.kebabFullHeight,
+            sidebarTrailingActionStyles.kebabFullHeightEdge,
+          ]
+        : [sidebarTrailingActionStyles.kebab, actionSize],
+    [actionSize, fillRow],
+  );
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={setOpen}>
       <Tooltip delayDuration={300} enabledOnDesktop={!open}>
         <TooltipTrigger asChild passive>
           <DropdownMenuTrigger
-            style={[sidebarTrailingActionStyles.kebab, actionSize]}
+            style={triggerStyle}
             accessibilityRole="button"
             accessibilityLabel={menuLabel}
             testID={`folder-sidebar-menu-${id}`}
@@ -249,6 +271,8 @@ function FolderMenuView({
           pinned: node.pinned,
           hasPlace,
           canFocus: focus !== null,
+          hasChildren: node.children.length > 0,
+          collapsed: node.collapsed,
           projectSettings: settingsTarget !== null,
           space: children !== undefined,
         }).map((kind) =>

@@ -13,7 +13,10 @@ import {
 import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import { StatusHint } from "@/components/sidebar/status-key";
-import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
+import {
+  SidebarRowFullHeightActions,
+  sidebarTrailingActionStyles,
+} from "@/components/sidebar/trailing-actions";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { StatusMark } from "@/components/status-mark";
 import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
@@ -119,6 +122,9 @@ export function FolderRow({
   const rowFocus = useSidebarRowFocus({ target: focusTarget, isHovered });
   const state = rollup?.state ?? null;
   const count = rollup?.threadCount ?? 0;
+  const hasChildren = node.children.length > 0;
+  let leadingChevron: "expand" | "collapse" | null = null;
+  if (hasChildren) leadingChevron = node.collapsed ? "expand" : "collapse";
   const menuNode = renderMenu ? renderMenu({ open: menuOpen, onOpenChange: setMenuOpen }) : menu;
   const actionButtons = (
     <>
@@ -151,7 +157,7 @@ export function FolderRow({
       <View style={[styles.actionsOverlay, !menuOpen && styles.actionsReveal]}>
         <TrailingActionScrim backdrop={scrimBackdrop} variant="fade" />
         <View style={[styles.actionsSolid, styles.actionsSolidBackdrop(scrimBackdrop)]}>
-          {actionButtons}
+          <SidebarRowFullHeightActions>{actionButtons}</SidebarRowFullHeightActions>
         </View>
       </View>
     );
@@ -169,7 +175,7 @@ export function FolderRow({
         style={docked ? boxStyle : sidebarContainerRowStyles.main}
         onPress={onToggle}
       >
-        <SidebarLeadingSlot chevron={node.collapsed ? "expand" : "collapse"} cssHover>
+        <SidebarLeadingSlot chevron={leadingChevron} cssHover>
           {placeKey === null ? (
             <SidebarFolderIcon cssHover />
           ) : (
@@ -229,9 +235,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   actionsSolid: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: 2,
-    paddingRight: theme.spacing[1],
+    alignItems: "stretch",
+    gap: 0,
+    paddingRight: 0,
   },
   actionsSolidBackdrop: (backdrop: SidebarSurfaceBackdrop) =>
     followRowSurface(theme.colors[backdrop]),

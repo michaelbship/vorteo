@@ -24,6 +24,7 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { HighlightedText } from "@/components/ui/highlighted-text";
 import { SearchField } from "@/components/ui/search-field";
 import { isWeb } from "@/constants/platform";
+import { SettingsSectionHeaderHost } from "./section-header-host";
 import {
   NativeSettingsRowContext,
   SettingsRevealContext,
@@ -887,6 +888,7 @@ function SectionBlock({
   }, [layoutEpoch, onSectionLayout, section.id]);
   // Hidden sections stay mounted so their state survives a search.
   const style = useMemo(() => [styles.column, styles.section, hidden && styles.hidden], [hidden]);
+  const [headerHost, setHeaderHost] = useState<View | null>(null);
   return (
     <View
       ref={layoutRef}
@@ -898,27 +900,33 @@ function SectionBlock({
       {groupHeading ? (
         <SettingsRuleHeading label={groupHeading} testID={`settings-group-heading-${section.id}`} />
       ) : null}
-      <Text
-        {...sectionHeadingLevel}
-        style={styles.sectionTitle}
-        accessibilityRole="header"
-        numberOfLines={1}
-        nativeID={sectionTitleDomId(section.id)}
-        testID={`settings-section-title-${section.id}`}
-      >
-        {section.label}
-      </Text>
-      {panes.map((pane) => (
-        <PaneBlock
-          key={pane.id}
-          layoutEpoch={layoutEpoch}
-          pane={pane}
-          hidden={!paneVisible(pane)}
-          reveal={revealFor(pane.id)}
-          renderPane={renderPane}
-          onPaneLayout={onPaneLayout}
-        />
-      ))}
+      <View style={styles.sectionHeader}>
+        <Text
+          {...sectionHeadingLevel}
+          style={styles.sectionTitle}
+          accessibilityRole="header"
+          numberOfLines={1}
+          nativeID={sectionTitleDomId(section.id)}
+          testID={`settings-section-title-${section.id}`}
+        >
+          {section.label}
+        </Text>
+        {/* A pane's info tip and page actions join the title here. */}
+        <View ref={setHeaderHost} style={styles.sectionHeaderHost} />
+      </View>
+      <SettingsSectionHeaderHost.Provider value={headerHost}>
+        {panes.map((pane) => (
+          <PaneBlock
+            key={pane.id}
+            layoutEpoch={layoutEpoch}
+            pane={pane}
+            hidden={!paneVisible(pane)}
+            reveal={revealFor(pane.id)}
+            renderPane={renderPane}
+            onPaneLayout={onPaneLayout}
+          />
+        ))}
+      </SettingsSectionHeaderHost.Provider>
     </View>
   );
 }
@@ -1079,10 +1087,25 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     paddingTop: theme.spacing[3],
   },
-  sectionTitle: {
+  sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
     // Line up with the pane titles, which sit inset from their cards.
     marginLeft: theme.spacing[1],
     marginBottom: theme.spacing[3],
+  },
+  sectionHeaderHost: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
+  },
+  sectionTitle: {
+    flexShrink: 0,
     fontSize: theme.fontSize["2xl"],
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,

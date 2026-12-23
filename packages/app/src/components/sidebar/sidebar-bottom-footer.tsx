@@ -48,6 +48,7 @@ function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void
 export function SidebarBottomFooter({
   surface = "sidebar",
   includeGlobalCards = true,
+  includeFolderMaintenance = false,
   topScrollRule,
   onBeforeNavigate,
   onOpenUpdates,
@@ -56,6 +57,8 @@ export function SidebarBottomFooter({
   surface?: "sidebar" | "rail" | "phone-settings";
   /** False while the sidebar lists the global cards in its Home panel instead. */
   includeGlobalCards?: boolean;
+  /** True in the main workspace sidebar where folder tidy dialogs are hosted. */
+  includeFolderMaintenance?: boolean;
   /** Override whether the scroll list directly above overflows (defaults to main sidebar list). */
   topScrollRule?: boolean;
   onBeforeNavigate?: () => void;
@@ -89,6 +92,7 @@ export function SidebarBottomFooter({
           <SidebarStatusRows
             surface={surface}
             includeGlobalCards={includeGlobalCards}
+            includeFolderMaintenance={includeFolderMaintenance}
             onBeforeNavigate={onBeforeNavigate}
           >
             {showSidebarRows ? <DemoControls /> : null}

@@ -23,6 +23,8 @@ export const SidebarFocusTargetSchema = z.discriminatedUnion("kind", [
   }),
   // The root Pinned section: only pinned workspaces, wherever they live.
   z.object({ kind: z.literal("pinned") }),
+  // A thread with threads of its own under it, in the folder sidebar: its tree entry.
+  z.object({ kind: z.literal("thread"), threadKey: z.string() }),
 ]);
 export type SidebarFocusTarget = z.infer<typeof SidebarFocusTargetSchema>;
 
@@ -49,6 +51,15 @@ export interface SidebarFocusWorld {
   hiddenFolderIds: ReadonlySet<string>;
   /** Whether the Pinned section lists anything. */
   hasPinned?: boolean;
+  /** Threads drawn with threads under them, by tree entry; only the folder sidebar lists any. */
+  threads?: ReadonlyMap<string, SidebarFocusThread>;
+}
+
+export interface SidebarFocusThread {
+  /** Empty for a thread without a title. */
+  name: string;
+  /** What the thread is drawn under: its starter, its folder, or null at the top. */
+  parent: SidebarFocusTarget | null;
 }
 
 export interface SidebarFocusProjectInput extends SidebarFocusProject {
@@ -105,10 +116,13 @@ export interface SidebarFocusLabels {
   standing: string;
   factory: string;
   pinned: string;
+  /** A focused thread without a title. */
+  untitledThread?: string;
 }
 
 function parentOf(target: SidebarFocusTarget, world: SidebarFocusWorld): SidebarFocusTarget | null {
   if (target.kind === "pinned") return null;
+  if (target.kind === "thread") return world.threads?.get(target.threadKey)?.parent ?? null;
   if (target.kind === "section") return { kind: "project", projectKey: target.projectKey };
   if (target.kind === "project") {
     const folderId = world.itemFolder[target.projectKey];
@@ -125,6 +139,7 @@ function parentOf(target: SidebarFocusTarget, world: SidebarFocusWorld): Sidebar
 
 function isListed(target: SidebarFocusTarget, world: SidebarFocusWorld): boolean {
   if (target.kind === "pinned") return world.hasPinned === true;
+  if (target.kind === "thread") return world.threads?.has(target.threadKey) === true;
   if (target.kind === "project") return world.projects.has(target.projectKey);
   if (target.kind === "section") {
     return world.projects.get(target.projectKey)?.sections.includes(target.section) === true;
@@ -179,11 +194,13 @@ export function resolveSidebarFocus(
 }
 
 function isKnown(target: SidebarFocusTarget, world: SidebarFocusWorld): boolean {
+  if (target.kind === "thread") return world.threads?.has(target.threadKey) === true;
   return target.kind !== "folder" || world.folders[target.folderId] !== undefined;
 }
 
 export function sidebarFocusKey(target: SidebarFocusTarget): string {
   if (target.kind === "pinned") return "pinned";
+  if (target.kind === "thread") return `thread:${target.threadKey}`;
   if (target.kind === "folder") return `folder:${target.folderId}`;
   if (target.kind === "project") return `project:${target.projectKey}`;
   return `section:${target.section}:${target.projectKey}`;
@@ -205,6 +222,9 @@ function labelOf(
   if (target.kind === "folder") return world.folders[target.folderId]?.name ?? "";
   if (target.kind === "project") return world.projects.get(target.projectKey)?.name ?? "";
   if (target.kind === "pinned") return labels.pinned;
+  if (target.kind === "thread") {
+    return world.threads?.get(target.threadKey)?.name || (labels.untitledThread ?? "");
+  }
   return labels[target.section];
 }
 
@@ -231,7 +251,7 @@ export function sidebarFocusProjectKey(
   target: SidebarFocusTarget,
   world: SidebarFocusWorld,
 ): string | null {
-  if (target.kind === "pinned") return null;
+  if (target.kind === "pinned" || target.kind === "thread") return null;
   if (target.kind !== "folder") return target.projectKey;
   const folder = world.folders[target.folderId];
   return folder?.scope.kind === "project" ? folder.scope.projectKey : null;

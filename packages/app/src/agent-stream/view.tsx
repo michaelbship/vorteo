@@ -148,6 +148,7 @@ import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store"
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
 import { isNative, isWeb } from "@/constants/platform";
+import { CARD_NO_SHADOW } from "@/styles/depth";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
@@ -2557,7 +2558,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     borderColor: theme.colors.statusWarning,
     backgroundColor: theme.colors.surface1,
     overflow: "hidden",
-    ...theme.shadow.sm,
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.sm),
   },
   safetyStickyBarInner: {
     minHeight: 44,

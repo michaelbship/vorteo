@@ -1,4 +1,5 @@
 import { DisclosureCaret } from "@/components/settings/disclosure";
+import { useInstallationAccountEmail } from "@/provider-usage/use-provider-login";
 import { useRetainedUsage } from "@/components/settings/use-retained-usage";
 import { useToast } from "@/contexts/toast-context";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -563,6 +564,12 @@ function useConnectionState(
     name:
       account.name === "Default connection" ? `${providerName(provider)} on Host` : account.name,
     signInEnvironment,
+    // Where an enabled connection's sign-in email is read from; an off connection reads none.
+    emailServerId: signInEnvironment?.serverId ?? null,
+    emailProviderId:
+      account.enabled && signInEnvironment
+        ? provider.bindings[signInEnvironment.serverId]
+        : undefined,
     signInId: signInEnvironment ? provider.bindings[signInEnvironment.serverId] : undefined,
     signInUsage: states.find((state) => state.environment === signInEnvironment)?.usage,
     signInCatchingUp: Boolean(
@@ -714,6 +721,9 @@ function ConnectionRow({
         <ConnectionDisclosure
           accountId={account.id}
           name={name}
+          emailServerId={connection.emailServerId}
+          emailProviderType={baseProviderType}
+          emailProviderId={connection.emailProviderId}
           status={connection.status}
           attention={connection.attention}
           summary={summary}
@@ -782,9 +792,33 @@ function connectionHasDetails(detail: ConnectionDetailContent): boolean {
 }
 
 /** The name and status, which open the row's details when it has any. */
+/** The email a Claude or Codex connection is signed in as; nothing where it is not known. */
+function ConnectionEmail({
+  accountId,
+  serverId,
+  providerType,
+  providerId,
+}: {
+  accountId: string;
+  serverId: string | null;
+  providerType: string;
+  providerId: string | undefined;
+}) {
+  const email = useInstallationAccountEmail(serverId, providerType, providerId);
+  if (!email) return null;
+  return (
+    <Text style={styles.status} numberOfLines={1} testID={`provider-connection-email-${accountId}`}>
+      {email}
+    </Text>
+  );
+}
+
 function ConnectionDisclosure({
   accountId,
   name,
+  emailServerId,
+  emailProviderType,
+  emailProviderId,
   status,
   attention,
   summary,
@@ -795,6 +829,10 @@ function ConnectionDisclosure({
 }: {
   accountId: string;
   name: string;
+  /** Where the account's sign-in email is read from, when the installation knows it. */
+  emailServerId: string | null;
+  emailProviderType: string;
+  emailProviderId: string | undefined;
   status: string;
   attention: boolean;
   summary: string | null;
@@ -829,6 +867,12 @@ function ConnectionDisclosure({
       >
         {status}
       </Text>
+      <ConnectionEmail
+        accountId={accountId}
+        serverId={emailServerId}
+        providerType={emailProviderType}
+        providerId={emailProviderId}
+      />
     </View>
   );
   if (!onToggle) return <View style={styles.disclosure}>{identity}</View>;

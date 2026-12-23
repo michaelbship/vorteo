@@ -202,16 +202,18 @@ function SetupSkillsCardContent({
     router.push(buildSettingsSectionRoute(summary.hasProfile ? "profiles" : "skills"));
   }, [summary.hasProfile]);
 
-  const badgeLabel = skills ? `${skills.active.length}` : summary.profileLabel;
+  // Collapsed, the card shows only its title. Open, the chip counts the skills once they load.
+  const skillCount = expanded && skills ? skills.active.length : null;
   const badge = useMemo(
-    () => (
-      <CountBadge
-        label={badgeLabel}
-        accessibilityLabel={`Setup and skills: ${badgeLabel}`}
-        testID="agent-setup-skills-badge"
-      />
-    ),
-    [badgeLabel],
+    () =>
+      skillCount === null ? null : (
+        <CountBadge
+          label={`${skillCount}`}
+          accessibilityLabel={`${skillCount} skills`}
+          testID="agent-setup-skills-badge"
+        />
+      ),
+    [skillCount],
   );
 
   return (

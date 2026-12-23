@@ -29,7 +29,7 @@ export function projectIconRadius(size: number): number {
 }
 
 /**
- * A project's icon: its chosen image, or a rounded lettered square carrying its neutral badge in
+ * A project's icon: its chosen image, or a rounded lettered square in the theme's accent colour in
  * classic themes and its saved 20-colour project identity in themes that opt into colour icons
  * (Strata).
  *
@@ -56,8 +56,12 @@ export function ProjectIconView({
   const assignedColor = useProjectColorName(projectViewKey);
   const colorScheme = useThemeColorScheme();
   const usesColorIcons = useThemeUsesColorProjectIcons();
-  const paintName = colorNameOverride ?? (usesColorIcons ? assignedColor : "neutral");
-  const appearance = resolveProjectBadgeAppearance(paintName, colorScheme);
+  // Classic themes paint every project in the theme's own accent, so icons match the theme.
+  const paintName = colorNameOverride ?? (usesColorIcons ? assignedColor : null);
+  const appearance = useMemo(
+    () => (paintName ? resolveProjectBadgeAppearance(paintName, colorScheme) : null),
+    [paintName, colorScheme],
+  );
 
   // The uploaded image is sized but never clipped — see projectIconRadius.
   const box = useMemo(() => ({ width: size, height: size }), [size]);
@@ -66,18 +70,24 @@ export function ProjectIconView({
       box,
       { borderRadius: projectIconRadius(size) },
       FALLBACK_LAYOUT,
-      {
-        backgroundColor: appearance.fill,
-        ...(appearance.borderColor
-          ? { borderWidth: 1, borderColor: appearance.borderColor }
-          : null),
-      },
+      appearance
+        ? {
+            backgroundColor: appearance.fill,
+            ...(appearance.borderColor
+              ? { borderWidth: 1, borderColor: appearance.borderColor }
+              : null),
+          }
+        : styles.accentFill,
     ],
-    [appearance.borderColor, appearance.fill, box, size],
+    [appearance, box, size],
   );
   const textStyles = useMemo(
-    () => [textStyle, { color: appearance.letter, fontWeight: "600" as const }],
-    [appearance.letter, textStyle],
+    () => [
+      textStyle,
+      appearance ? { color: appearance.letter } : styles.accentLetter,
+      { fontWeight: "600" as const },
+    ],
+    [appearance, textStyle],
   );
 
   const fallback = useMemo(
@@ -100,4 +110,6 @@ export function ProjectIconView({
 
 const styles = StyleSheet.create((theme) => ({
   artworkFilter: { filter: theme.colors.artworkFilter },
+  accentFill: { backgroundColor: theme.colors.accent },
+  accentLetter: { color: theme.colors.accentForeground ?? theme.colors.surface0 },
 }));

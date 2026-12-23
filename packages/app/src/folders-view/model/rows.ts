@@ -414,3 +414,50 @@ export function flattenFolderTree<T extends FolderViewThread>(
   }
   return rows;
 }
+
+/**
+ * The rows without what a folded thread holds: every row drawn under it, at any depth. A thread
+ * folds like a folder, but its fold is the device's own, so the rows are filtered after the tree
+ * is flattened.
+ */
+export function hideFoldedThreadRows<T extends FolderViewThread>(
+  rows: readonly FolderViewRow<T>[],
+  isFolded: (key: FolderViewThreadKey) => boolean,
+): FolderViewRow<T>[] {
+  const shown: FolderViewRow<T>[] = [];
+  let foldedDepth: number | null = null;
+  for (const row of rows) {
+    if (foldedDepth !== null) {
+      if (row.depth > foldedDepth) continue;
+      foldedDepth = null;
+    }
+    shown.push(row);
+    if (row.kind === "thread" && row.node.helpers.length > 0 && isFolded(row.key)) {
+      foldedDepth = row.depth;
+    }
+  }
+  return shown;
+}
+
+/** Every thread drawn with threads under it, by key, with the thread it is itself drawn under. */
+export function threadsWithHelpers<T extends FolderViewThread>(
+  tree: FolderTree<T>,
+): Map<FolderViewThreadKey, { node: FolderTreeThreadNode<T>; under: FolderViewThreadKey | null }> {
+  const found = new Map<
+    FolderViewThreadKey,
+    { node: FolderTreeThreadNode<T>; under: FolderViewThreadKey | null }
+  >();
+  const pending: { node: FolderTreeNode<T>; under: FolderViewThreadKey | null }[] =
+    tree.children.map((node) => ({ node, under: null }));
+  while (pending.length > 0) {
+    const { node, under } = pending.pop()!;
+    if (node.kind === "folder") {
+      for (const child of node.children) pending.push({ node: child, under: null });
+      continue;
+    }
+    if (node.helpers.length === 0) continue;
+    found.set(node.key, { node, under });
+    for (const helper of node.helpers) pending.push({ node: helper, under: node.key });
+  }
+  return found;
+}

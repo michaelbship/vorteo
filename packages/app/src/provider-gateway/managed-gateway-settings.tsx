@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type { InstallationSettingsUpdate } from "@getpaseo/protocol/installation-settings";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsRow } from "@/components/settings";
+import { SettingsSectionHeaderActions } from "@/screens/settings/section-header-host";
+import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { useFetchQuery } from "@/data/query";
 import { requestProviderSecrets } from "@/execution-installation/provider-secrets";
 import { readExecutionInstallation } from "@/execution-installation/policy";
@@ -71,9 +72,6 @@ export function ManagedGatewaySettings({
   const runtimes = useMemo(() => (host ? [host] : []), [host]);
   const coordinatorSupported = snapshot.gatewayAccountsSupported === true;
   const paused = snapshot.gatewayDefinitionsPaused === true;
-  // On a phone the section title keeps the whole line, and the button takes its own row below it,
-  // as "Add provider" does above: a title beside it would truncate.
-  const compact = useIsCompactFormFactor();
   const hostSupported = host?.connected === true && host.supported && host.test;
   const queryClient = useQueryClient();
   const installationId = readExecutionInstallation()?.installationId;
@@ -193,14 +191,14 @@ export function ManagedGatewaySettings({
   // Saved gateways, the paused notice and Remove need only the coordinator, so they show while
   // the Host is away; adding and updating wait for the Host.
   if (!actions.visible) return null;
+  const hasBody = paused || actions.hostOffline || accounts.length > 0 || removalProblem !== null;
   return (
-    <SettingsSection
-      title="Model gateways"
-      testID="managed-gateways"
-      status={removalProblem}
-      trailing={compact ? undefined : addAction}
-    >
-      {compact ? <View style={styles.compactActions}>{addAction}</View> : null}
+    <View style={hasBody ? styles.body : undefined} testID="managed-gateways">
+      {/* The button joins Add provider on the page's title row; the list needs no heading. */}
+      <SettingsSectionHeaderActions inlineStyle={styles.compactActions}>
+        {addAction}
+      </SettingsSectionHeaderActions>
+      {removalProblem ? <Text style={settingsStyles.rowError}>{removalProblem}</Text> : null}
       {paused ? (
         // Always shown in full, at every width: the disabled button has no hover-only reason.
         <SettingsCard testID="managed-gateways-paused">
@@ -233,7 +231,7 @@ export function ManagedGatewaySettings({
           onClose={close}
         />
       ) : null}
-    </SettingsSection>
+    </View>
   );
 }
 
@@ -272,8 +270,8 @@ function ManagedGatewayRow({
   const host = account.environments.find((environment) => environment.kind === "host");
   const hint =
     host?.state === "ready"
-      ? `${account.address} · ${host.modelCount} ${host.modelCount === 1 ? "model" : "models"}`
-      : account.address;
+      ? `Model gateway · ${account.address} · ${host.modelCount} ${host.modelCount === 1 ? "model" : "models"}`
+      : `Model gateway · ${account.address}`;
   return (
     <SettingsRow label={account.name} hint={hint}>
       <View style={styles.rowActions}>
@@ -303,4 +301,5 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "flex-end",
     marginBottom: theme.spacing[3],
   },
+  body: { gap: theme.spacing[2], marginBottom: theme.spacing[4] },
 }));

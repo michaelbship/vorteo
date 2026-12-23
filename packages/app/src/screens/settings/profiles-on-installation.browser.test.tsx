@@ -84,6 +84,7 @@ vi.mock("@/components/ui/switch", () => ({
 }));
 vi.mock("@/contexts/toast-api-context", () => ({
   useToast: () => ({ show: vi.fn(), error: vi.fn() }),
+  useOptionalToast: () => null,
   ToastApiProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock("@/contexts/toast-context", () => ({

@@ -2,11 +2,14 @@ import type { SidebarFolder } from "@getpaseo/protocol/sidebar-state";
 import type {
   SidebarFocusProject,
   SidebarFocusTarget,
+  SidebarFocusThread,
   SidebarFocusWorld,
 } from "@/sidebar-focus/model";
 import {
   flattenFolderTree,
+  threadsWithHelpers,
   type FolderTree,
+  type FolderTreeThreadNode,
   type FolderViewRow,
   type FolderViewThread,
 } from "./rows";
@@ -46,7 +49,8 @@ export function sidebarProjectFolders<T extends FolderViewThread>(
  * its fallback and its breadcrumb work unchanged. Every drawn folder is a top-level folder of
  * that model with its drawn parent, so it is listed while drawn, its parent is the folder it is
  * drawn in, and a removed folder falls back to the nearest one still drawn. A Project focused
- * from today's rows or the compact rail is its Project's folder.
+ * from today's rows or the compact rail is its Project's folder. A thread with threads under it
+ * is listed too, under its starter or its folder, so it can be focused as a folder can.
  */
 export function folderFocusWorld<T extends FolderViewThread>(
   tree: FolderTree<T>,
@@ -69,7 +73,34 @@ export function folderFocusWorld<T extends FolderViewThread>(
     const parent = tree.parents.get(folderId) ?? null;
     if (parent !== null) itemFolder[key] = parent;
   }
-  return { folders, itemFolder, projects, hiddenFolderIds: new Set() };
+  const threads = new Map<string, SidebarFocusThread>();
+  for (const [key, { node, under }] of threadsWithHelpers(tree)) {
+    let parent: SidebarFocusTarget | null = null;
+    if (under !== null) parent = { kind: "thread", threadKey: under };
+    else if (node.folderId !== null) parent = { kind: "folder", folderId: node.folderId };
+    threads.set(key, { name: node.thread.title?.trim() ?? "", parent });
+  }
+  return { folders, itemFolder, projects, hiddenFolderIds: new Set(), threads };
+}
+
+/** The focused thread's node, while it is drawn with threads under it; null otherwise. */
+export function focusedThreadNode<T extends FolderViewThread>(
+  tree: FolderTree<T>,
+  target: SidebarFocusTarget | null,
+): FolderTreeThreadNode<T> | null {
+  if (target?.kind !== "thread") return null;
+  return threadsWithHelpers(tree).get(target.threadKey)?.node ?? null;
+}
+
+/**
+ * What the list shows while a thread is focused: the thread at the top, where it stays openable,
+ * and the threads under it. The breadcrumb names where it sits.
+ */
+export function focusedThreadRows<T extends FolderViewThread>(
+  tree: FolderTree<T>,
+  node: FolderTreeThreadNode<T>,
+): FolderViewRow<T>[] {
+  return flattenFolderTree({ ...tree, children: [node] });
 }
 
 /** The folder a focus shows: the focused folder, or a focused Project's folder; null for none. */

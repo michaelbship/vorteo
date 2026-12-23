@@ -1,105 +1,135 @@
-import { useCallback, useState, useSyncExternalStore } from "react";
-import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import equal from "fast-deep-equal";
+import { useSyncExternalStore } from "react";
+import { Text } from "react-native";
 import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import { SettingsAdvancedGroup } from "@/components/settings/advanced-group";
-import { ActionFooter } from "@/components/ui/action-footer";
-import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
-import { openAgentProfileForm } from "../internal/profile-form-model";
+import {
+  openAgentProfileForm,
+  type AgentProfileFormModel,
+  type AgentProfileFormState,
+} from "../internal/profile-form-model";
 import { TextField, AvailabilityField } from "../settings/agent-profile-form";
 import { AgentProfileSkillsRow } from "../settings/agent-profile-skills-row";
 import { AgentProfileAppearanceField } from "../settings/agent-profile-appearance-field";
 
-type Details = Pick<
+export type ProfileDetailFields = Pick<
   AgentProfile,
   "nickname" | "icon" | "color" | "notes" | "instructions" | "skillPolicy" | "excludedEnvironments"
 >;
 
-/** Only copy fields edited here. Model settings and legacy sharing rules never pass through this form. */
-export function ProfileDetails({
+const TEXT_FIELDS = ["nickname", "icon", "color", "notes", "instructions"] as const;
+
+/** The detail fields of one saved profile, opened for editing in line with the rest of the page. */
+export interface ProfileDetailsForm {
+  /** Changes whenever the form is reopened, so its text inputs remount with the saved values. */
+  id: number;
+  base: AgentProfile | undefined;
+  model: AgentProfileFormModel;
+  initial: AgentProfileFormState;
+}
+
+let nextFormId = 0;
+
+export function openProfileDetails(
+  base: AgentProfile | undefined,
+  profile: AgentProfile,
+): ProfileDetailsForm {
+  const model = openAgentProfileForm({ mode: "edit", profile });
+  return { id: nextFormId++, base, model, initial: model.getState() };
+}
+
+/**
+ * The draft's fields with the form's detail edits applied. Only fields that differ from the
+ * opened profile are kept, so a value changed and changed back writes nothing. Model settings
+ * and legacy sharing rules never pass through this form.
+ */
+export function withDetailEdits<T extends Partial<ProfileDetailFields>>(
+  fields: T,
+  form: ProfileDetailsForm,
+): T {
+  const state = form.model.getState();
+  const { initial } = form;
+  const next: Partial<ProfileDetailFields> = { ...fields };
+  for (const field of TEXT_FIELDS) {
+    if (state[field] === initial[field]) delete next[field];
+    else next[field] = state[field].trim() || undefined;
+  }
+  if (equal(state.skillPolicy, initial.skillPolicy)) delete next.skillPolicy;
+  else next.skillPolicy = state.skillPolicy;
+  if (equal(state.excludedEnvironments, initial.excludedEnvironments))
+    delete next.excludedEnvironments;
+  else next.excludedEnvironments = state.excludedEnvironments;
+  return next as T;
+}
+
+/** Icon, nickname, guidance and skills as ordinary sections of the profile page. */
+export function ProfileDetailsSections({
   serverId,
-  profile,
-  onDone,
-  onCancel,
+  provider,
+  form,
+  disabled,
 }: {
   serverId: string;
-  profile: AgentProfile;
-  onDone: (fields: Details) => void;
-  onCancel: () => void;
+  /** The first model's account type; skills are listed for it. */
+  provider: string;
+  form: ProfileDetailsForm;
+  disabled: boolean;
 }) {
-  const [model] = useState(() => openAgentProfileForm({ mode: "edit", profile }));
-  const [initial] = useState(model.getState);
+  const { model } = form;
   const state = useSyncExternalStore(model.subscribe, model.getState);
-  const done = useCallback(() => {
-    const edits: Details = {};
-    for (const field of ["nickname", "icon", "color", "notes", "instructions"] as const) {
-      if (state[field] !== initial[field]) edits[field] = state[field].trim() || undefined;
-    }
-    if (state.skillPolicy !== initial.skillPolicy) edits.skillPolicy = state.skillPolicy;
-    if (state.excludedEnvironments !== initial.excludedEnvironments)
-      edits.excludedEnvironments = state.excludedEnvironments;
-    onDone(edits);
-  }, [state, initial, onDone]);
   return (
-    <View style={styles.body}>
-      <Text style={settingsStyles.rowTitle} accessibilityRole="header">
-        Agent profile details
-      </Text>
+    <>
       <AgentProfileAppearanceField
         label="Icon"
         icon={state.icon}
         color={state.color}
         onChange={model.setAppearance}
+        disabled={disabled}
       />
       <TextField
         label="Nickname"
         value={state.nickname}
         onChange={model.setNickname}
-        disabled={false}
+        disabled={disabled}
       />
       <TextField
         label="When to use"
         value={state.notes}
         onChange={model.setNotes}
         multiline
-        disabled={false}
+        disabled={disabled}
       />
       <TextField
         label="Launch instructions"
         value={state.instructions}
         onChange={model.setInstructions}
         multiline
-        disabled={false}
+        disabled={disabled}
       />
-      {profile.provider ? (
+      {provider ? (
         <AgentProfileSkillsRow
           serverId={serverId}
-          provider={profile.provider}
+          provider={provider}
           value={state.skillPolicy}
           onChange={model.setSkillPolicy}
         />
       ) : null}
-      {/* Profiles work in every environment; excluding one is rare, so it waits under Advanced. */}
-      <SettingsAdvancedGroup testID="flow-details-advanced">
-        <Text style={settingsStyles.sectionHeaderTitle} accessibilityRole="header">
-          Availability
-        </Text>
-        <AvailabilityField kind="host" state={state} model={model} />
-        <AvailabilityField kind="container" state={state} model={model} />
-      </SettingsAdvancedGroup>
-      <ActionFooter>
-        <Button style={styles.touch} onPress={onCancel} variant="ghost">
-          Cancel
-        </Button>
-        <Button style={styles.touch} onPress={done} testID="flow-details-done">
-          Done
-        </Button>
-      </ActionFooter>
-    </View>
+    </>
   );
 }
-const styles = StyleSheet.create((theme) => ({
-  body: { gap: theme.spacing[4] },
-  touch: { minHeight: 44 },
-}));
+
+/** Profiles work in every environment; excluding one is rare, so it waits under Advanced. */
+export function ProfileAvailabilitySection({ form }: { form: ProfileDetailsForm }) {
+  const { model } = form;
+  const state = useSyncExternalStore(model.subscribe, model.getState);
+  return (
+    <SettingsAdvancedGroup testID="flow-details-advanced">
+      <Text style={settingsStyles.sectionHeaderTitle} accessibilityRole="header">
+        Availability
+      </Text>
+      <AvailabilityField kind="host" state={state} model={model} />
+      <AvailabilityField kind="container" state={state} model={model} />
+    </SettingsAdvancedGroup>
+  );
+}

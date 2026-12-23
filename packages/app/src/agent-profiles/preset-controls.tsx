@@ -2,7 +2,15 @@ import { EnvironmentPresetMenu } from "./environment-preset-menu";
 import { AccountDisconnectedIcon } from "@/provider-usage/reconnect-control";
 import { RemainingRing, useRingDetail } from "@/provider-usage/remaining-ring";
 import type { RingReading } from "@/provider-usage/ring-reading";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { AgentProfileSeed } from "./internal/profile-form-model";
 import { View } from "react-native";
@@ -14,6 +22,7 @@ import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { Combobox, type ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useProviderIcon } from "@/components/provider-icons";
+import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { AgentProfileGlyph } from "./internal/agent-profile-glyph";
 import { resolveAgentProfileIconKey } from "./internal/profile-appearance";
 import { usePresetData } from "./use-preset-data";
@@ -93,9 +102,38 @@ function PresetStatusIcon({
   providerId?: string;
   serverId: string | null;
 }) {
+  const classic = useIsClassicTheme();
   const profileGlyph = profileIcon ? (
     <AgentProfileGlyph icon={profileIcon} color="none" size={14} />
   ) : null;
+  if (classic) {
+    // The classic themes show one icon: the profile's own, or else its provider's. It sits in the
+    // trigger's own gap, so it is as far from the ring as from the name.
+    let lead: ReactNode = null;
+    if (waiting) lead = <PendingSpinner size="small" style={styles.pendingRing} />;
+    else if (showWarning) lead = <AccountDisconnectedIcon />;
+    else if (showRing) {
+      lead = (
+        <View style={styles.usageRing} testID="composer-usage-capsule">
+          <RemainingRing
+            ring={ring}
+            stale={stale}
+            status={status}
+            detailOpen={detail.open}
+            onDetailOpenChange={detail.setOpen}
+          />
+        </View>
+      );
+    }
+    return (
+      <>
+        {lead}
+        {profileGlyph ?? (
+          <PresetProviderGlyph providerId={providerId} serverId={serverId} size={14} />
+        )}
+      </>
+    );
+  }
   if (waiting) {
     return (
       <>
@@ -528,6 +566,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     flexShrink: 0,
   },
+  usageRing: { flexShrink: 0 },
   pendingRing: { width: 22, height: 22 },
   providerIcon: { color: theme.colors.foregroundMuted },
 }));

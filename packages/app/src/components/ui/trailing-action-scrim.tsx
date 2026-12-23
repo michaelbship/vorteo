@@ -30,16 +30,37 @@ const FADE_ONLY_STOPS = [
   { offset: "100%", opacity: 1 },
 ] as const;
 
+// The same eased fade, reaching the surface four fifths of the way across: an action laid over it
+// stands on the surface, while what was under its near edge shows through the fade.
+const COVER_STOPS = [
+  { offset: "0%", opacity: 0 },
+  { offset: "13.333%", opacity: 0.074 },
+  { offset: "26.667%", opacity: 0.259 },
+  { offset: "40%", opacity: 0.5 },
+  { offset: "53.333%", opacity: 0.741 },
+  { offset: "66.667%", opacity: 0.926 },
+  { offset: "80%", opacity: 1 },
+  { offset: "100%", opacity: 1 },
+] as const;
+
+type ScrimVariant = "default" | "fade" | "cover";
+
+const STOPS_BY_VARIANT = {
+  default: DEFAULT_STOPS,
+  fade: FADE_ONLY_STOPS,
+  cover: COVER_STOPS,
+} as const;
+
 function TrailingActionScrimSvg({
   gradientId,
   color,
-  fadeOnly = false,
+  variant = "default",
 }: {
   gradientId: string;
   color: string;
-  fadeOnly?: boolean;
+  variant?: ScrimVariant;
 }) {
-  const stops = fadeOnly ? FADE_ONLY_STOPS : DEFAULT_STOPS;
+  const stops = STOPS_BY_VARIANT[variant];
   return (
     <Svg width="100%" height="100%" preserveAspectRatio="none">
       <Defs>
@@ -85,25 +106,30 @@ export function TrailingActionScrim({
   testID,
 }: {
   backdrop: SurfaceBackdrop;
-  /** `"fade"` renders a 24px relative 0→100% fade strip to sit beside a variable-width solid rail. */
-  variant?: "default" | "fade";
+  /**
+   * `"fade"` renders a 24px relative 0→100% fade strip to sit beside a variable-width solid rail.
+   * `"cover"` fills its parent and fades across all of it, behind actions laid over the fade.
+   */
+  variant?: ScrimVariant;
   testID?: string;
 }) {
   // React-generated ids contain characters that are invalid inside SVG fragment references.
   const gradientId = `trailing-action-scrim-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const fadeOnly = variant === "fade";
   return (
-    <View style={fadeOnly ? styles.fadeStrip : styles.scrim} pointerEvents="none" testID={testID}>
+    <View style={styles[SCRIM_STYLE[variant]]} pointerEvents="none" testID={testID}>
       <ThemedTrailingActionScrimSvg
         gradientId={gradientId}
-        fadeOnly={fadeOnly}
+        variant={variant}
         uniProps={backdropColorMappings[backdrop]}
       />
     </View>
   );
 }
 
+const SCRIM_STYLE = { default: "scrim", fade: "fadeStrip", cover: "cover" } as const;
+
 const styles = StyleSheet.create({
+  cover: { position: "absolute", top: 0, bottom: 0, left: 0, right: 0 },
   scrim: {
     position: "absolute",
     top: 0,

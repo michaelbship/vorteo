@@ -88,6 +88,36 @@ describe("folderMenuItems", () => {
       );
     },
   );
+
+  it("includes context-aware expand/collapse only when the folder has children", () => {
+    expect(
+      folderMenuItems({
+        pinned: false,
+        hasPlace: false,
+        canFocus: true,
+        hasChildren: true,
+        collapsed: true,
+      }),
+    ).toEqual(["new-folder", "expand", "focus", "rename", "move", "pin", "set-place", "remove"]);
+    expect(
+      folderMenuItems({
+        pinned: false,
+        hasPlace: false,
+        canFocus: true,
+        hasChildren: true,
+        collapsed: false,
+      }),
+    ).toEqual(["new-folder", "collapse", "focus", "rename", "move", "pin", "set-place", "remove"]);
+    expect(
+      folderMenuItems({
+        pinned: false,
+        hasPlace: false,
+        canFocus: true,
+        hasChildren: false,
+        collapsed: false,
+      }),
+    ).toEqual(["new-folder", "focus", "rename", "move", "pin", "set-place", "remove"]);
+  });
 });
 
 describe("removing a folder from its menu", () => {

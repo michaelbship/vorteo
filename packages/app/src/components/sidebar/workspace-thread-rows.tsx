@@ -68,11 +68,13 @@ import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { sidebarIndentStyle } from "./indent";
 import { useQuotaHoldSummary } from "@/usage-limit/use-quota-hold-summary";
+import { SidebarLeadingSlot } from "./leading-slot";
 import {
   ThreadOutlineRow,
   threadOutlineLineStyles,
   threadWantsYou,
   useOpenThread,
+  type ThreadRowDisclosure,
 } from "./thread-outline";
 
 /** A workspace folds its threads out only when it has more than one; one thread is its own row. */
@@ -247,12 +249,13 @@ function OutlinedThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }:
       open={openThread}
       onBeforeNavigate={onBeforeNavigate}
     >
-      {({ lit }) => (
+      {({ lit, disclosure }) => (
         <WorkspaceThreadLine
           serverId={workspace.serverId}
           row={row}
           indentLevel={indentLevel}
           lit={lit}
+          disclosure={disclosure}
           rowOwnsSurface
           onBeforeNavigate={onBeforeNavigate}
         />
@@ -472,6 +475,7 @@ export function WorkspaceThreadLine({
   lit = null,
   selected = false,
   rowOwnsSurface = false,
+  disclosure = null,
   onBeforeNavigate,
   projectName,
   contextMenu,
@@ -485,6 +489,8 @@ export function WorkspaceThreadLine({
   selected?: boolean;
   /** True when a parent row wrapper paints the hover/selected pill across the line and its trailing controls. */
   rowOwnsSurface?: boolean;
+  /** Present when this thread has child subagents: swaps the leading icon for an accordion arrow on hover. */
+  disclosure?: ThreadRowDisclosure | null;
   onBeforeNavigate?: () => void;
   /** Set where the line is listed away from its project, as under Pinned. */
   projectName?: string;
@@ -515,6 +521,7 @@ export function WorkspaceThreadLine({
         lit={lit}
         selected={selected}
         rowOwnsSurface={rowOwnsSurface}
+        disclosure={disclosure}
         onBeforeNavigate={onBeforeNavigate}
         projectName={projectName}
         showPinMarker={isPinned && !projectName}
@@ -604,6 +611,7 @@ function WorkspaceThreadLineBody({
   lit,
   selected,
   rowOwnsSurface,
+  disclosure,
   onBeforeNavigate,
   projectName,
   showPinMarker,
@@ -614,6 +622,7 @@ function WorkspaceThreadLineBody({
   lit: boolean | null;
   selected: boolean;
   rowOwnsSurface: boolean;
+  disclosure: ThreadRowDisclosure | null;
   onBeforeNavigate?: () => void;
   projectName?: string;
   showPinMarker: boolean;
@@ -655,6 +664,25 @@ function WorkspaceThreadLineBody({
   const handleLongPress = useCallback(() => {
     if (!isWeb) menu.setOpen(true);
   }, [menu]);
+  const handleToggleChildren = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation();
+      disclosure?.onToggle();
+    },
+    [disclosure],
+  );
+  const handleToggleChildrenPressIn = useCallback(
+    (event: GestureResponderEvent) => event.stopPropagation(),
+    [],
+  );
+  const statusMark = (
+    <StatusMark
+      state={row.state}
+      surface={isSelected ? "surfaceSidebarSelected" : "surfaceSidebar"}
+      tone={wantsYou || isSelected ? "lit" : "calm"}
+      testID={`sidebar-workspace-thread-mark-${row.state}`}
+    />
+  );
   const button = (
     <PressHighlight
       accessibilityRole="button"
@@ -666,14 +694,24 @@ function WorkspaceThreadLineBody({
       highlightStyle={styles.linePressed}
       testID={`sidebar-workspace-thread-${row.agentId}`}
     >
-      <View style={styles.markSlot}>
-        <StatusMark
-          state={row.state}
-          surface={isSelected ? "surfaceSidebarSelected" : "surfaceSidebar"}
-          tone={wantsYou || isSelected ? "lit" : "calm"}
-          testID={`sidebar-workspace-thread-mark-${row.state}`}
-        />
-      </View>
+      {disclosure ? (
+        // A switch, not a button: the line around it is the button, and buttons do not nest.
+        <PressHighlight
+          accessibilityRole="switch"
+          accessibilityLabel={disclosure.label}
+          aria-checked={disclosure.chevron === "collapse"}
+          onPressIn={handleToggleChildrenPressIn}
+          onPress={handleToggleChildren}
+          style={styles.markSlot}
+          highlightStyle={styles.linePressed}
+        >
+          <SidebarLeadingSlot chevron={disclosure.chevron} cssHover>
+            {statusMark}
+          </SidebarLeadingSlot>
+        </PressHighlight>
+      ) : (
+        <View style={styles.markSlot}>{statusMark}</View>
+      )}
       {outlined ? (
         <FadingSingleLineText
           containerStyle={styles.titleClip}

@@ -33,6 +33,7 @@ import {
 } from "react";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import { CARD_NO_SHADOW } from "@/styles/depth";
 import { hoverStyle } from "@/styles/hover";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ArrowUp, Mic, MicOff, CornerDownLeft, ListPlus, Plus, Square } from "lucide-react-native";
@@ -2816,9 +2817,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     paddingBottom: { xs: theme.spacing[2], md: 8 },
     paddingHorizontal: { xs: theme.spacing[3], md: 12 },
   },
-  // Lifts the composer off the chat it sits under on phones.
+  // Lifts the composer off the chat it sits under on phones (flat in classic themes).
   inputWrapperCompact: {
-    ...theme.shadow.sm,
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.sm),
   },
   // Dotted says "this surface is the same box, but there is nothing to type
   // into it" without swapping the border colour, which reads as an error state.
@@ -2844,7 +2845,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     borderColor: theme.colors.composerBorder,
     borderRadius: 26,
     paddingHorizontal: theme.spacing[2],
-    ...theme.shadow.md,
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.md),
   },
   // The draft owns its tap area between the cards and the action row.
   phoneDockDraft: {

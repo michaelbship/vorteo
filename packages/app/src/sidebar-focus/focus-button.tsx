@@ -7,6 +7,10 @@ import {
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronsRight } from "lucide-react-native";
+import {
+  sidebarTrailingActionStyles,
+  useSidebarRowActionFill,
+} from "@/components/sidebar/trailing-actions";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import { isWeb } from "@/constants/platform";
 import { hoverStyle } from "@/styles/hover";
@@ -41,14 +45,15 @@ export function SidebarFocusButton({
 }) {
   const { t } = useTranslation();
   const actionSize = useSidebarActionSize();
+  const fillRow = useSidebarRowActionFill();
   const style = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
-      styles.button,
-      styles.buttonHoverable,
-      actionSize,
+      fillRow
+        ? sidebarTrailingActionStyles.kebabFullHeight
+        : [styles.button, styles.buttonHoverable, actionSize],
       pressed && styles.buttonHovered,
     ],
-    [actionSize],
+    [actionSize, fillRow],
   );
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {

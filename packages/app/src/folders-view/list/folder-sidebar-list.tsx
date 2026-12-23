@@ -37,10 +37,12 @@ import type {
 import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
 import { SidebarFocusProvider } from "@/sidebar-focus/context";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
+import { useFolderThreadFoldStore } from "../state/thread-fold-store";
 import { useFolderSetupInFlight } from "../state/use-folder-setup";
 import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { presentFolderSidebar, useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRow } from "./folder-row";
+import { FolderRowHoverCard } from "./folder-rail-preview";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
 import { FolderThreadLine, type FolderThreadMenuState } from "./folder-thread-line";
 import { useFolderTreeDrop } from "./folder-tree-drop";
@@ -122,6 +124,8 @@ function FolderSidebarRows({
 }: FolderSidebarRowsProps) {
   const { rows, levelOffset, trail } = focus;
   const focused = focus.folder;
+  const focusedThreadKey = focus.thread?.key ?? null;
+  const foldedThreads = useFolderThreadFoldStore((state) => state.folded);
   const workspaceBySpaceKey = useMemo(() => {
     const map = new Map<string, SidebarWorkspaceEntry>();
     for (const entry of workspaceEntries.values()) {
@@ -129,6 +133,10 @@ function FolderSidebarRows({
     }
     return map;
   }, [workspaceEntries]);
+  const previewData = useMemo(
+    () => ({ rollups, marks, workspaceEntries, placeNames: projectNames }),
+    [marks, projectNames, rollups, workspaceEntries],
+  );
   const renderRow = useCallback(
     (item: SidebarRow): ReactElement => {
       if (item.kind === "folder") {
@@ -137,7 +145,7 @@ function FolderSidebarRows({
         const { id } = node.folder;
         const placeKey = marks.folders.get(id) ?? null;
         const placeName = placeKey === null ? "" : (projectNames.get(placeKey) ?? "");
-        return createElement(FolderRow, {
+        const row = createElement(FolderRow, {
           node,
           depth,
           rollup: rollups.get(id),
@@ -148,6 +156,7 @@ function FolderSidebarRows({
           menu: null,
           renderMenu: renderFolderMenu ? (state) => renderFolderMenu(node, state) : undefined,
         });
+        return createElement(FolderRowHoverCard, { folder: node, previewData }, row);
       }
 
       const { thread } = item.node;
@@ -162,6 +171,14 @@ function FolderSidebarRows({
         placeKey,
         placeName,
         workspace,
+        parent:
+          item.node.helpers.length > 0
+            ? {
+                threadKey: item.key,
+                folded: foldedThreads[item.key] === true,
+                focused: item.key === focusedThreadKey,
+              }
+            : undefined,
         onBeforeNavigate,
         renderMenu: renderThreadMenu
           ? (title: string, state: FolderThreadMenuState) => renderThreadMenu(thread, title, state)
@@ -172,9 +189,12 @@ function FolderSidebarRows({
       });
     },
     [
+      focusedThreadKey,
+      foldedThreads,
       levelOffset,
       marks,
       onBeforeNavigate,
+      previewData,
       projectNames,
       renderFolderMenu,
       renderNewButton,
@@ -294,7 +314,8 @@ export function FolderSidebarList({
       <FolderSidebarRows
         presentation={sidebar}
         focus={focus}
-        treeDrop={treeDrop}
+        // A focused thread's rows are its own threads, which have no place to be dropped into.
+        treeDrop={focus.thread ? undefined : treeDrop}
         projectNames={projectNames}
         workspaceEntries={workspaceEntries}
         listTopComponent={listTopComponent}

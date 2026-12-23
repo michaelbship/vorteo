@@ -18,6 +18,7 @@ import { Check, CheckCircle } from "lucide-react-native";
 import { AdaptiveTextInput } from "@/components/adaptive-modal-sheet";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { hoverStyle } from "@/styles/hover";
 import { MenuDepthProvider, useMenuContext } from "./menu-context";
@@ -308,14 +309,15 @@ export function MenuItem({
   );
 
   const itemPressableStyle = useCallback(
-    // Hover is CSS (`itemHoverable`), so the fill clears when the row moves from a resting cursor.
+    // Hover and keyboard focus (`:focus-visible`) are CSS on web (`itemHoverable`), so pointer
+    // focus never leaves a row stuck highlighted when the cursor moves away.
     ({ pressed, focused = false }: PressableStateCallbackType & { focused?: boolean }) => [
       styles.item,
       active ? styles.itemActive : null,
       isDisabled ? styles.itemDisabled : null,
       muted && !isDisabled ? styles.itemMuted : null,
       isDisabled ? null : styles.itemHoverable,
-      focused && !isDisabled ? styles.itemHovered : null,
+      !isWeb && focused && !isDisabled ? styles.itemHovered : null,
       pressed && !isDisabled ? styles.itemPressed : null,
     ],
     [active, isDisabled, muted],
@@ -475,7 +477,10 @@ const styles = StyleSheet.create((theme) => ({
   itemHovered: {
     backgroundColor: theme.colors.hoverFill,
   },
-  itemHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
+  itemHoverable: hoverStyle(
+    { backgroundColor: theme.colors.hoverFill },
+    { "_focus-visible": { backgroundColor: theme.colors.hoverFill } },
+  ),
   itemPressed: {
     backgroundColor: theme.colors.hoverFill,
   },

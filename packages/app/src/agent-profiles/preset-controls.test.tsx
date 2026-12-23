@@ -137,7 +137,7 @@ afterEach(() => {
 });
 
 describe("PresetControls trigger", () => {
-  it("renders the split-ring capsule with percent inside the ring and provider icon beside it, omitting Host/Dev icon", () => {
+  it("renders the ring with its percent and one provider icon beside it, omitting Host/Dev icon", () => {
     act(() => {
       root.render(
         <PresetControls
@@ -160,10 +160,11 @@ describe("PresetControls trigger", () => {
     const ring = capsule?.querySelector('[data-testid="preset-remaining-ring"]');
     expect(ring).not.toBeNull();
     expect(ring?.textContent).toBe("52%");
-    // Provider icon sits beside the split ring inside the capsule, never inside the ring itself.
+    // A profile without an icon of its own shows its provider's, once, beside the ring.
     expect(ring?.querySelector('[data-testid="preset-provider-icon"]')).toBeNull();
-    const icon = capsule?.querySelector('[data-testid="preset-provider-icon"]');
-    expect(icon?.getAttribute("data-provider")).toBe("antigravity");
+    const icons = trigger?.querySelectorAll('[data-testid="preset-provider-icon"]');
+    expect(icons).toHaveLength(1);
+    expect(icons?.[0]?.getAttribute("data-provider")).toBe("antigravity");
     expect(trigger?.querySelector('[data-testid="execution-environment-icon"]')).toBeNull();
   });
 });

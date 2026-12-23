@@ -1,7 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
-import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
+import {
+  sidebarTrailingActionStyles,
+  useSidebarRowActionFill,
+} from "@/components/sidebar/trailing-actions";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import {
   DropdownMenu,
@@ -58,7 +61,14 @@ export function NewButton({
 }: NewButtonProps): ReactNode {
   const [open, setOpen] = useState(false);
   const actionSize = useSidebarActionSize();
-  const style = useMemo(() => [sidebarTrailingActionStyles.kebab, actionSize], [actionSize]);
+  const fillRow = useSidebarRowActionFill();
+  const style = useMemo(
+    () =>
+      fillRow
+        ? sidebarTrailingActionStyles.kebabFullHeight
+        : [sidebarTrailingActionStyles.kebab, actionSize],
+    [actionSize, fillRow],
+  );
   const handlers = useMemo(() => newButtonHandlers({ parentId, onNew }), [onNew, parentId]);
   if (parentId !== null) {
     return (
