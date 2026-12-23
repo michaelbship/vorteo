@@ -1,5 +1,5 @@
 import { useCallback, useMemo, type ReactNode } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { Archive, FolderInput, MoreVertical, Pin, PinOff } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -90,6 +90,23 @@ export function FolderThreadContextMenuBody(props: FolderThreadContextMenuInput)
   return <FallbackThreadMenuItems {...props} surface="context" />;
 }
 
+function useMoveToProjectTrailing(projectKey: string | null, projectName: string) {
+  return useMemo(
+    () =>
+      projectName ? (
+        <View style={styles.projectTrailing}>
+          {projectKey ? (
+            <FolderPlaceIcon placeKey={projectKey} placeName={projectName} size={16} />
+          ) : null}
+          <Text style={styles.projectValue} numberOfLines={1}>
+            {projectName}
+          </Text>
+        </View>
+      ) : null,
+    [projectKey, projectName],
+  );
+}
+
 function WorkspaceBackedThreadMenu({
   workspace,
   serverId,
@@ -137,22 +154,9 @@ function WorkspaceBackedThreadMenu({
     () => onMoveToFolder({ serverId, threadId }, title),
     [onMoveToFolder, serverId, threadId, title],
   );
-  const effectiveProjectKey = projectKey ?? workspace.projectViewKey;
-  const moveToProjectLeading = useMemo(
-    () =>
-      effectiveProjectKey && projectName ? (
-        <FolderPlaceIcon placeKey={effectiveProjectKey} placeName={projectName} size={16} />
-      ) : null,
-    [effectiveProjectKey, projectName],
-  );
-  const moveToProjectTrailing = useMemo(
-    () =>
-      projectName ? (
-        <Text style={styles.projectValue} numberOfLines={1}>
-          {projectName}
-        </Text>
-      ) : null,
-    [projectName],
+  const moveToProjectTrailing = useMoveToProjectTrailing(
+    projectKey ?? workspace.projectViewKey,
+    projectName,
   );
 
   return (
@@ -178,7 +182,6 @@ function WorkspaceBackedThreadMenu({
           onCopyBranchName={
             workspace.projectKind === "git" ? actions.handleCopyBranchName : undefined
           }
-          moveToProjectLeading={moveToProjectLeading}
           moveToProjectTrailing={moveToProjectTrailing}
           onMoveToFolder={canMoveToFolder ? handleMoveToFolder : undefined}
           onMarkAsRead={actions.hasClearableAttention ? actions.handleMarkAsRead : undefined}
@@ -238,22 +241,9 @@ function WorkspaceBackedThreadContextItems({
     () => onMoveToFolder({ serverId, threadId }, title),
     [onMoveToFolder, serverId, threadId, title],
   );
-  const effectiveProjectKey = projectKey ?? workspace.projectViewKey;
-  const moveToProjectLeading = useMemo(
-    () =>
-      effectiveProjectKey && projectName ? (
-        <FolderPlaceIcon placeKey={effectiveProjectKey} placeName={projectName} size={16} />
-      ) : null,
-    [effectiveProjectKey, projectName],
-  );
-  const moveToProjectTrailing = useMemo(
-    () =>
-      projectName ? (
-        <Text style={styles.projectValue} numberOfLines={1}>
-          {projectName}
-        </Text>
-      ) : null,
-    [projectName],
+  const moveToProjectTrailing = useMoveToProjectTrailing(
+    projectKey ?? workspace.projectViewKey,
+    projectName,
   );
 
   return (
@@ -272,7 +262,6 @@ function WorkspaceBackedThreadContextItems({
         onCopyBranchName={
           workspace.projectKind === "git" ? actions.handleCopyBranchName : undefined
         }
-        moveToProjectLeading={moveToProjectLeading}
         moveToProjectTrailing={moveToProjectTrailing}
         onMoveToFolder={canMoveToFolder ? handleMoveToFolder : undefined}
         onMarkAsRead={actions.hasClearableAttention ? actions.handleMarkAsRead : undefined}
@@ -434,9 +423,16 @@ export function useFolderThreadContextPages(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  projectTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    minWidth: 0,
+  },
   projectValue: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     maxWidth: 110,
+    flexShrink: 1,
   },
 }));
