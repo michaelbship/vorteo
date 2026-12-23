@@ -2,6 +2,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
+import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@/contexts/toast-context";
 import { FolderSidebarList } from "@/folders-view/list/folder-sidebar-list";
@@ -226,4 +227,77 @@ test("hides unhydrated orphaned subagents and shows a skeleton until the connect
   await expect.element(page.getByTestId("sidebar-pending-host-skeleton")).not.toBeInTheDocument();
   await expect.element(page.getByText("Vorteo :: Builds")).toBeVisible();
   await expect.element(page.getByText("Threads Card Sample One")).not.toBeInTheDocument();
+});
+
+test("a thread with threads under it folds them away and can be focused, as a folder can", async () => {
+  await page.viewport(1280, 800);
+  const leadSpace = makeSpace("ws-lead", "Vorteo", "/work/vorteo");
+  const childSpace = makeSpace("ws-child", "Vorteo", "/work/vorteo-child");
+  const leadEntry = createSidebarWorkspaceEntry({ serverId: HOST_SERVER, workspace: leadSpace });
+  const childEntry = createSidebarWorkspaceEntry({ serverId: HOST_SERVER, workspace: childSpace });
+  const workspaceEntries = new Map([
+    [leadEntry.workspaceKey, leadEntry],
+    [childEntry.workspaceKey, childEntry],
+  ]);
+  const lead = makeAgent(HOST_SERVER, leadSpace.id, "lead", "Plan the release");
+  // A thread started from another workspace keeps a row of its own, drawn under its starter.
+  const child = makeAgent(HOST_SERVER, childSpace.id, "child", "Design the relay", "lead");
+  const other = makeAgent(HOST_SERVER, leadSpace.id, "other", "Unrelated work");
+
+  const store = useSessionStore.getState();
+  store.initializeSession(HOST_SERVER, null);
+  store.setWorkspaces(
+    HOST_SERVER,
+    new Map([
+      [leadSpace.id, leadSpace],
+      [childSpace.id, childSpace],
+    ]),
+  );
+  store.setAgents(
+    HOST_SERVER,
+    new Map([
+      [lead.id, lead],
+      [child.id, child],
+      [other.id, other],
+    ]),
+  );
+  store.setHasHydratedWorkspaces(HOST_SERVER, true);
+  store.setHasHydratedAgents(HOST_SERVER, true);
+
+  mount = document.createElement("div");
+  mount.style.cssText = "width:320px;height:640px;display:flex";
+  document.body.appendChild(mount);
+  const componentRoot = createRoot(mount);
+  root = componentRoot;
+  await act(async () =>
+    componentRoot.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PortalProvider>
+          <ToastProvider>
+            <FolderSidebarList
+              workspaceEntries={workspaceEntries}
+              projects={[]}
+              projectNames={new Map()}
+            />
+          </ToastProvider>
+        </PortalProvider>
+      </QueryClientProvider>,
+    ),
+  );
+
+  await expect.element(page.getByText("Design the relay")).toBeVisible();
+
+  await page.getByRole("switch", { name: "Collapse" }).click();
+  await expect.element(page.getByText("Design the relay")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Unrelated work")).toBeVisible();
+
+  await page.getByRole("switch", { name: "Expand" }).click();
+  await expect.element(page.getByText("Design the relay")).toBeVisible();
+
+  // Focused, the list holds only the thread and what is under it.
+  await act(async () => {
+    (page.getByTestId("folder-thread-focus-lead").element() as HTMLElement).click();
+  });
+  await expect.element(page.getByText("Unrelated work")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Design the relay")).toBeVisible();
 });

@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -13,7 +12,7 @@ import { Text, View } from "react-native";
 import { createPortal } from "react-dom";
 import { useBottomSheetModalInternal } from "@gorhom/bottom-sheet";
 import { Portal } from "@gorhom/portal";
-import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { ChevronsRight } from "lucide-react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { getInterfaceScale } from "@/appearance/interface-zoom";
@@ -47,6 +46,7 @@ import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { useVortonTouch } from "@/vorton-touch";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 import { FolderPlaceIcon, FolderRow } from "./folder-row";
+import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { FolderThreadLine } from "./folder-thread-line";
 
 export interface FolderRailPreviewData {
@@ -57,17 +57,7 @@ export interface FolderRailPreviewData {
   placeNames: ReadonlyMap<string, string>;
 }
 
-function subscribeTheme(listener: () => void) {
-  return StyleSheet.addChangeListener(listener);
-}
-
-function readIsClassicTheme(): boolean {
-  return UnistylesRuntime.themeName ? UnistylesRuntime.getTheme().appearance !== null : true;
-}
-
-export function useIsClassicTheme(): boolean {
-  return useSyncExternalStore(subscribeTheme, readIsClassicTheme, () => true);
-}
+export { useIsClassicTheme };
 
 /**
  * Flattens one folder's children for the floating rail preview. The hovered top-level folder is

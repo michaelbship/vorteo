@@ -2363,7 +2363,7 @@ function SidebarFocusActions({
       />
     ) : null;
   }
-  if (focus.kind === "section" || focus.kind === "pinned") return null;
+  if (focus.kind === "section" || focus.kind === "pinned" || focus.kind === "thread") return null;
   const project = projects.find((entry) => entry.viewKey === focus.projectKey);
   return project ? (
     <ProjectFocusActions

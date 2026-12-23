@@ -695,10 +695,11 @@ function WorkspaceThreadLineBody({
       testID={`sidebar-workspace-thread-${row.agentId}`}
     >
       {disclosure ? (
+        // A switch, not a button: the line around it is the button, and buttons do not nest.
         <PressHighlight
-          accessibilityRole="button"
+          accessibilityRole="switch"
           accessibilityLabel={disclosure.label}
-          aria-expanded={disclosure.chevron === "collapse"}
+          aria-checked={disclosure.chevron === "collapse"}
           onPressIn={handleToggleChildrenPressIn}
           onPress={handleToggleChildren}
           style={styles.markSlot}

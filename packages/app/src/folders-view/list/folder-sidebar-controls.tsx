@@ -18,6 +18,7 @@ import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
 import { FOLDER_SAVE_FAILED, MOVE_UNDO_FAILED } from "@/folders-view/dialogs/words";
+import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import { useSidebarSubagentFoldStore } from "@/components/sidebar/thread-outline-model";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import {
@@ -456,6 +457,7 @@ export function useFolderRequestControls({
       );
       if (patch) commitSidebarPatch(patch);
       useSidebarSubagentFoldStore.getState().setAllOverrides(!collapsed);
+      if (!collapsed) useFolderThreadFoldStore.getState().clear();
       if (collapsed) {
         useSidebarThreadFoldStore.getState().clearAllWorkspaceThreads();
       }
