@@ -814,29 +814,32 @@ interface AppearancePalette {
   strong: string;
   accent: string;
   bright: string;
+  accentHover?: string;
   // Accent-coloured text when neither the accent (light) nor bright (dark) reaches 4.5:1 on
   // root through raised.
   accentText?: string;
   // Focus ring when it differs from bright.
   ring?: string;
+  destructive?: string;
 }
 const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
   "starship-light": {
-    root: "#e2e2ee",
-    deep: "#e8e8f1",
-    surface: "#eeeef6",
-    raised: "#f0f0f8",
-    text: "#16163a",
-    secondary: "#4a4a84",
-    muted: "#5f5f9c",
-    border: "rgba(0,0,40,0.1)",
-    strong: "rgba(0,0,40,0.22)",
-    // Darker than the dark theme's #2997ff so accent text reaches 4.5:1 on every light surface
-    // (4.83:1 on root); white text on it is 6.20:1. Was #2997ff at 2.35:1.
-    accent: "#0a5fbd",
-    bright: "#1672c8",
-    // Vorton's ring: 4.83:1 on root, the worst surface (was #1672c8 at 3.82:1).
-    ring: "#0a5fbd",
+    // Matches Michael's Strata Light neutral palette while keeping Starship's soft core chrome.
+    root: "#f6f6f7",
+    deep: "#eeeeef",
+    surface: "#ffffff",
+    raised: "#e7e7ea",
+    text: "#1a1a1e",
+    secondary: "#52525b",
+    muted: "#606066",
+    border: "#d9d9de",
+    strong: "#c8c8cf",
+    accent: "#20744a",
+    bright: "#299f51",
+    accentHover: "#1c6a43",
+    accentText: "#1c6a43",
+    ring: "#20744a",
+    destructive: "#8f3a33",
   },
   "starship-dark": {
     root: "#222222",
@@ -937,12 +940,13 @@ function buildAppearanceTheme(id: AppearanceId) {
     borderAccent: p.strong,
     accent: p.accent,
     accentBright: p.bright,
+    accentHover: p.accentHover,
     accentText: p.accentText ?? (light ? p.accent : p.bright),
     // Starship light's darker accent carries white text, like Scriptorium's.
     accentForeground: id === "scriptorium" || id === "starship-light" ? "#ffffff" : "#000000",
     primary: p.text,
     primaryForeground: p.root,
-    destructive: light ? "#b3261e" : "#ff7168",
+    destructive: p.destructive ?? (light ? "#b3261e" : "#ff7168"),
     terminalBlack: light ? "#353540" : "#777780",
     terminalBrightBlack: light ? "#5f5f69" : "#aeaeb2",
     ring: p.ring ?? p.bright,
@@ -953,8 +957,8 @@ function buildAppearanceTheme(id: AppearanceId) {
   let sidebarHover = p.surface;
   let sidebarSelected = p.raised;
   if (id === "starship-light") {
-    sidebarHover = p.surface;
-    sidebarSelected = p.root;
+    sidebarHover = p.raised;
+    sidebarSelected = p.surface;
   } else if (id === "scriptorium") {
     sidebarHover = p.root;
     sidebarSelected = p.surface;
@@ -1124,7 +1128,7 @@ export const THEME_OPTIONS = [
     group: "primary",
     unistylesName: "light",
     theme: lightTheme,
-    swatch: "#e2e2ee",
+    swatch: "#f6f6f7",
   },
   {
     name: "starship-dark",
