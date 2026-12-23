@@ -123,15 +123,10 @@ for (const [label, width] of [
       await expect(first).not.toBeAttached();
       await expect(page.getByTestId("open-questions-count")).toHaveText("1");
 
-      await page.getByTestId(`open-question-answer-${notes}`).fill("Leave pricing out for now");
-      await page.getByTestId(`open-question-send-${notes}`).click();
-      await expect(page.getByTestId(`open-question-${notes}`)).not.toBeAttached();
-      await expect(card.getByText("No questions are waiting for you.")).toBeVisible();
-      await expect(page.getByTestId("open-questions-count")).not.toBeAttached();
-      await expect(page.locator('[data-testid^="workspace-open-questions-"]')).toHaveCount(0);
+      // Answered questions are read from the card while another question is still waiting.
       await page.getByTestId("open-questions-answered-toggle").click();
-      await expect(page.getByTestId(`answered-question-${notes}`)).toContainText(
-        "Leave pricing out for now",
+      await expect(page.getByTestId(`answered-question-${region}`)).toContainText(
+        "from the Vorteo app",
       );
       await expect(
         page.getByText(
@@ -141,9 +136,13 @@ for (const [label, width] of [
       await card.scrollIntoViewIfNeeded();
       await page.screenshot({ path: info.outputPath(`open-questions-answered-${label}.png`) });
 
-      await expect(page.getByTestId(`answered-question-${notes}`)).toContainText(
-        "from the Vorteo app",
-      );
+      await page.getByTestId(`open-question-answer-${notes}`).fill("Leave pricing out for now");
+      await page.getByTestId(`open-question-send-${notes}`).click();
+      await expect(page.getByTestId(`open-question-${notes}`)).not.toBeAttached();
+      // With nothing waiting the heading stays and there is nothing left to unfold.
+      await expect(page.getByTestId("open-questions-expand")).not.toBeAttached();
+      await expect(page.getByTestId("open-questions-count")).not.toBeAttached();
+      await expect(page.locator('[data-testid^="workspace-open-questions-"]')).toHaveCount(0);
       // Tools and bridges share the daemon credential but cannot answer for the owner.
       await expect(
         client.answerAgentQuestion(agent.agentId, notes, "Leave pricing out for now"),
