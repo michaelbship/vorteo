@@ -3527,7 +3527,7 @@ export const en = {
   contextWindow: {
     noData: "No context data",
     accessibilityNoData: "Context window: No context data",
-    title: "Context window",
+    title: "Context",
     used: "{{percentage}}% used",
     tokens: "{{used}} / {{max}} tokens",
     sessionCost: "Session cost {{cost}}",

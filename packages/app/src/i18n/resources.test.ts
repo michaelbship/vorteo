@@ -698,7 +698,7 @@ describe("translation resources", () => {
     expect(en.renameModal.rename).toBe("Rename");
     expect(en.renameModal.saving).toBe("Saving...");
     expect(en.sidebarCallout.dismiss).toBe("Dismiss");
-    expect(en.contextWindow.title).toBe("Context window");
+    expect(en.contextWindow.title).toBe("Context");
     expect(en.contextWindow.used).toBe("{{percentage}}% used");
   });
 
