@@ -9,7 +9,9 @@ import {
   buildFolderTree,
   flattenFolderTree,
   folderViewThreadKey,
+  hideFoldedThreadRows,
   threadsBelow,
+  threadsWithHelpers,
   type FolderViewThread,
 } from "./rows";
 import {
@@ -342,5 +344,29 @@ describe("the folder sidebar's rows", () => {
       key("plain-helper"),
       key("loading"),
     ]);
+  });
+
+  test("a folded thread hides every thread under it and nothing else", () => {
+    const built = buildFolderTree({
+      tree: treeOf([folder("lead")]),
+      threads: [
+        filed("coordinator", "lead"),
+        filed("helper", "lead", { starterId: "coordinator" }),
+        filed("deeper", "lead", { starterId: "helper" }),
+        filed("neighbour", "lead"),
+      ],
+    });
+    const shown = hideFoldedThreadRows(
+      flattenFolderTree(built),
+      (entry) => entry === key("coordinator"),
+    ).map((row) => row.key);
+
+    expect(shown).toContain(key("coordinator"));
+    expect(shown).toContain(key("neighbour"));
+    expect(shown).not.toContain(key("helper"));
+    expect(shown).not.toContain(key("deeper"));
+    expect([...threadsWithHelpers(built).keys()].toSorted()).toEqual(
+      [key("coordinator"), key("helper")].toSorted(),
+    );
   });
 });

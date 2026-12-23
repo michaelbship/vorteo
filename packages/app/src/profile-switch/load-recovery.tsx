@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { CARD_NO_SHADOW } from "@/styles/depth";
 import { router } from "expo-router";
 import { ChevronDown } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -452,7 +453,7 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "center",
     borderRadius: theme.borderRadius["2xl"],
     backgroundColor: theme.colors.surface1,
-    ...theme.shadow.md,
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.md),
   },
   card: {
     overflow: "hidden",

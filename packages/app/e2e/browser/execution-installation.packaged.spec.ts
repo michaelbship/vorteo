@@ -2363,10 +2363,8 @@ test("profile edits remain shared while environment exclusions change availabili
   await expect(edit).toHaveCount(1);
   const name = page.getByRole("textbox", { name: "Agent profile name", exact: true });
   const toggleContainerAndSave = async () => {
-    await page.getByTestId("flow-details").click();
     await page.getByTestId("flow-details-advanced-toggle").click();
     await page.getByRole("switch", { name: "Legacy container", exact: true }).click();
-    await page.getByTestId("flow-details-done").click();
     const saved = page.waitForResponse(`${origin}/api/installation/owner/profiles/library`);
     await page.getByTestId("profile-library-save").click();
     expect((await saved).ok()).toBe(true);

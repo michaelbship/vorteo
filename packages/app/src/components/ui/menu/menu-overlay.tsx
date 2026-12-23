@@ -305,10 +305,9 @@ export function AnchoredSurface({
   useEffect(() => {
     if (!isWeb || !open || !placed || typeof document === "undefined") return undefined;
     const frame = requestAnimationFrame(() => {
-      document
-        .getElementById(surfaceNativeID)
-        ?.querySelector<HTMLElement>('[data-menu-item="true"]:not([data-menu-disabled="true"])')
-        ?.focus();
+      // Focus the menu surface rather than the first item so opening with a pointer
+      // does not leave the top row highlighted; ArrowDown still steps to the first item.
+      document.getElementById(surfaceNativeID)?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [open, placed, surfaceNativeID]);

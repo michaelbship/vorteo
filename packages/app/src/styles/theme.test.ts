@@ -248,6 +248,19 @@ describe("Theme catalog", () => {
       expect(theme.colors.composerBorder).toBe("transparent");
       expect(theme.colors.popoverBorder).toBe("transparent");
       expect(theme.colors.popover).not.toBe(theme.colors.surfacePanel);
+      expect(theme.colors.zoomControlBackground).not.toBe(theme.colors.surface1);
+      // Classic themes scale typography by 1.1x so 100% zoom matches prior 110% zoom.
+      expect(theme.fontSize).toEqual({
+        sm: 13,
+        base: 15,
+        lg: 18,
+        xl: 20,
+        "2xl": 22,
+        "3xl": 24,
+        "4xl": 29,
+        content: 17,
+        code: 13,
+      });
       expect(theme.colors.controlBorder).toBe("transparent");
       expect(theme.colors.controlBorderAccent).toBe("transparent");
       expect(

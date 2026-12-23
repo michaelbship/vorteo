@@ -272,11 +272,9 @@ test("Edit details on a profile whose first entry inherits: the entry stays inhe
     stored().profiles.find((profile) => profile.id === "shared-profile/claude/inheritor")!,
   );
   expect(profileModels(before)[0]).toEqual({ provider: "claude" });
-  await page.getByTestId("flow-details").click();
   await page
     .getByRole("textbox", { name: "When to use" })
     .fill("Quick questions about this repository");
-  await page.getByTestId("flow-details-done").click();
   expect(fake.saves).toBe(0);
   await page.getByTestId("profile-library-save").click();
   await expect.poll(() => fake.saves).toBe(1);
@@ -294,11 +292,9 @@ test("Edit details changed and changed back writes nothing", async () => {
   fake.saves = 0;
   await mount(1280, 900);
   const before = structuredClone(stored().profiles[0]!);
-  await page.getByTestId("flow-details").click();
   const notes = page.getByRole("textbox", { name: "When to use" });
   await notes.fill("Temporary notes");
   await notes.fill(before.notes ?? "");
-  await page.getByTestId("flow-details-done").click();
   await expect.element(page.getByTestId("profile-library-save")).toBeDisabled();
   expect(fake.saves).toBe(0);
   expect(JSON.stringify(stored().profiles[0])).toBe(JSON.stringify(before));

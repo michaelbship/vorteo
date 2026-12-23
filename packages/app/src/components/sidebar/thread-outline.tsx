@@ -1,4 +1,4 @@
-import { Fragment, useCallback, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, type ReactNode } from "react";
 import {
   Text,
   View,
@@ -19,7 +19,7 @@ import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSidebarFocus } from "@/sidebar-focus/context";
 import { useSessionStore } from "@/stores/session-store";
-import { hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
+import { hoverGroup, hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
 import { useIsDockedChrome } from "@/appearance/shape";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -27,6 +27,7 @@ import { agentStateWord } from "@/utils/sidebar-agent-state";
 import { useVortonTouch } from "@/vorton-touch";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { SIDEBAR_ROW_INSET, sidebarIndentStyle } from "./indent";
+import { SIDEBAR_LEADING_HOVER_GROUP, SidebarLeadingSlot } from "./leading-slot";
 import {
   EMPTY_ROOT_SUBAGENT_SUMMARY,
   buildWorkspaceSubagentTree,
@@ -187,6 +188,12 @@ interface HelperContext {
   onBeforeNavigate?: () => void;
 }
 
+export interface ThreadRowDisclosure {
+  chevron: "expand" | "collapse";
+  onToggle: () => void;
+  label: string;
+}
+
 /** Each helper owns its part of the guide; a helper's own helpers continue it one step in. */
 function HelperOutline({
   nodes,
@@ -196,16 +203,96 @@ function HelperOutline({
   return (
     <View style={[styles.outlineGroup, !parent && styles.outlineRoot]}>
       {nodes.map((node) => (
-        <Fragment key={node.agentId}>
-          <HelperLine {...context} node={node} parent={parent} />
-          {node.children.length > 0 ? (
-            <View testID={`sidebar-guide-continuation-${node.agentId}`} style={styles.outlineGuide}>
-              <HelperOutline {...context} nodes={node.children} parent={node} />
-            </View>
-          ) : null}
-        </Fragment>
+        <HelperBranch key={node.agentId} {...context} node={node} parent={parent} />
       ))}
     </View>
+  );
+}
+
+function HelperBranch({
+  node,
+  parent,
+  ...context
+}: HelperContext & { node: SubagentTreeNode; parent: SubagentTreeNode | null }) {
+  const hasChildren = node.children.length > 0;
+  const override = useSidebarSubagentFoldStore(
+    (state) => state.overridesByParent.get(node.agentId) ?? null,
+  );
+  const setExpanded = useSidebarSubagentFoldStore((state) => state.setParentExpanded);
+  const expanded = override ?? true;
+  const handleToggle = useCallback(
+    () => setExpanded(node.agentId, !expanded),
+    [expanded, node.agentId, setExpanded],
+  );
+  return (
+    <Fragment>
+      <HelperLine
+        {...context}
+        node={node}
+        parent={parent}
+        hasChildren={hasChildren}
+        expanded={expanded}
+        onToggleChildren={handleToggle}
+      />
+      {hasChildren ? (
+        <SidebarDisclosureBody expanded={expanded}>
+          <View testID={`sidebar-guide-continuation-${node.agentId}`} style={styles.outlineGuide}>
+            <HelperOutline {...context} nodes={node.children} parent={node} />
+          </View>
+        </SidebarDisclosureBody>
+      ) : null}
+    </Fragment>
+  );
+}
+
+function HelperLeadingMark({
+  showHoverChevron,
+  expanded,
+  childCount,
+  onToggleChildren,
+  children,
+}: {
+  showHoverChevron: boolean;
+  expanded: boolean;
+  childCount: number;
+  onToggleChildren: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const handleChevronPress = useCallback(
+    (event: GestureResponderEvent) => {
+      event.stopPropagation();
+      onToggleChildren();
+    },
+    [onToggleChildren],
+  );
+  const handleChevronPressIn = useCallback(
+    (event: GestureResponderEvent) => event.stopPropagation(),
+    [],
+  );
+  if (!showHoverChevron) {
+    return <View style={styles.markSlot}>{children}</View>;
+  }
+  const label = t(
+    expanded
+      ? "settings.appearance.layoutSettings.sidebarRows.hideSubagents"
+      : "settings.appearance.layoutSettings.sidebarRows.showSubagents",
+    { count: childCount },
+  );
+  return (
+    <PressHighlight
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      aria-expanded={expanded}
+      onPressIn={handleChevronPressIn}
+      onPress={handleChevronPress}
+      style={styles.markSlot}
+      highlightStyle={styles.pressed}
+    >
+      <SidebarLeadingSlot chevron={expanded ? "collapse" : "expand"} cssHover>
+        {children}
+      </SidebarLeadingSlot>
+    </PressHighlight>
   );
 }
 
@@ -216,9 +303,19 @@ function HelperLine({
   onBeforeNavigate,
   node,
   parent,
-}: HelperContext & { node: SubagentTreeNode; parent: SubagentTreeNode | null }) {
+  hasChildren,
+  expanded,
+  onToggleChildren,
+}: HelperContext & {
+  node: SubagentTreeNode;
+  parent: SubagentTreeNode | null;
+  hasChildren: boolean;
+  expanded: boolean;
+  onToggleChildren: () => void;
+}) {
   const { t } = useTranslation();
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const lit = openAgentId === node.agentId;
   const wantsYou = threadWantsYou(node.state);
   const word = agentStateWord(node.state, t);
@@ -235,6 +332,7 @@ function HelperLine({
     onBeforeNavigate?.();
     navigateToAgent({ serverId, agentId: node.agentId });
   }, [node.agentId, onBeforeNavigate, serverId]);
+  const showHoverChevron = !docked && hasChildren;
   return (
     <View
       testID={lit ? `sidebar-selected-guide-${node.agentId}` : `sidebar-guide-${node.agentId}`}
@@ -249,6 +347,7 @@ function HelperLine({
             onPress={handlePress}
             style={[
               styles.helperLine,
+              showHoverChevron && styles.leadingHoverGroup,
               !lit && styles.helperLineHover,
               lit && styles.lineLit,
               touch && styles.lineTouch,
@@ -256,14 +355,19 @@ function HelperLine({
             highlightStyle={styles.pressed}
             testID={`sidebar-subagent-row-${node.agentId}`}
           >
-            <View style={styles.markSlot}>
+            <HelperLeadingMark
+              showHoverChevron={showHoverChevron}
+              expanded={expanded}
+              childCount={node.children.length}
+              onToggleChildren={onToggleChildren}
+            >
               <StatusMark
                 state={node.state}
                 surface={lit ? "surfaceSidebarSelected" : "surfaceSidebar"}
                 tone={lit || wantsYou ? "lit" : "calm"}
                 testID={`sidebar-subagent-mark-${node.state}`}
               />
-            </View>
+            </HelperLeadingMark>
             <FadingSingleLineText
               containerStyle={styles.titleClip}
               style={[styles.helperTitle, wantsYou && styles.titleLit, lit && styles.titleOpen]}
@@ -329,8 +433,9 @@ export function ThreadOutlineRow({
   rowTestID?: string;
   rowStyle?: StyleProp<ViewStyle>;
   onBeforeNavigate?: () => void;
-  children: (line: { lit: boolean }) => ReactNode;
+  children: (line: { lit: boolean; disclosure: ThreadRowDisclosure | null }) => ReactNode;
 }) {
+  const { t } = useTranslation();
   // Helper outlines open only while the sidebar is focused on one project, as the room for them.
   const outlines = Boolean(useSidebarFocus()?.focus);
   const docked = useIsDockedChrome();
@@ -346,6 +451,19 @@ export function ThreadOutlineRow({
     unfolded,
     helperCount: helpers.totalCount,
   });
+  const disclosure = useMemo<ThreadRowDisclosure | null>(() => {
+    if (!pill || docked) return null;
+    return {
+      chevron: expanded ? "collapse" : "expand",
+      onToggle: () => setExpanded(agentId, !expanded),
+      label: t(
+        expanded
+          ? "settings.appearance.layoutSettings.sidebarRows.hideSubagents"
+          : "settings.appearance.layoutSettings.sidebarRows.showSubagents",
+        { count: helpers.totalCount },
+      ),
+    };
+  }, [agentId, docked, expanded, helpers.totalCount, pill, setExpanded, t]);
   return (
     <View>
       <View
@@ -353,13 +471,14 @@ export function ThreadOutlineRow({
         style={[
           styles.railWrapper,
           rowStyle,
+          disclosure !== null && styles.leadingHoverGroup,
           ...outlineRowSurface({ docked, lit, trailing: trailing !== undefined }),
           rail && sidebarIndentStyle(indentLevel),
         ]}
       >
         {rail ? <ThreadRail agentId={agentId} lit={lit} /> : null}
         <View style={styles.lineWithPill}>
-          {children({ lit })}
+          {children({ lit, disclosure })}
           {pill ? (
             <HelperCountPill
               agentId={agentId}
@@ -392,9 +511,15 @@ export function ThreadOutlineRow({
   );
 }
 
-/** A docked frame draws its tree lines as quiet borders; elsewhere they match the neutral icons. */
+/** Classic themes hide hard hierarchy lines and rely on indentation; Strata keeps its lines. */
 function treeLineColor(theme: Theme) {
+  if (theme.appearance) return "transparent";
   return theme.docked ? theme.colors.border : theme.colors.foregroundExtraMuted;
+}
+
+function outlineGuideColor(theme: Theme) {
+  if (theme.appearance) return "transparent";
+  return theme.docked ? theme.colors.borderAccent : theme.colors.foregroundExtraMuted;
 }
 
 /** Styles the stock thread line takes when it is drawn inside an outline row. */
@@ -462,7 +587,8 @@ const styles = StyleSheet.create((theme) => ({
     height: 1,
     backgroundColor: treeLineColor(theme),
   },
-  railLit: { backgroundColor: theme.colors.foreground },
+  railLit: { backgroundColor: theme.appearance ? "transparent" : theme.colors.foreground },
+  leadingHoverGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
   lineWithPill: {
     flex: 1,
     minWidth: 0,
@@ -506,10 +632,12 @@ const styles = StyleSheet.create((theme) => ({
   outlineRoot: { marginLeft: theme.spacing[4], marginVertical: theme.spacing[1] },
   outlineGuide: {
     borderLeftWidth: theme.borderWidth[1],
-    borderLeftColor: theme.docked ? theme.colors.borderAccent : theme.colors.foregroundExtraMuted,
+    borderLeftColor: outlineGuideColor(theme),
     paddingLeft: theme.spacing[2] - theme.borderWidth[1],
   },
-  outlineGuideLit: { borderLeftColor: theme.colors.foreground },
+  outlineGuideLit: {
+    borderLeftColor: theme.appearance ? "transparent" : theme.colors.foreground,
+  },
   helperRow: { flexDirection: "row" },
   helperLine: {
     position: "relative",

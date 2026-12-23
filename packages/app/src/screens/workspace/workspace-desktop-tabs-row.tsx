@@ -12,6 +12,7 @@ import {
   WorkspaceToolbarToggleContext,
   WorkspaceOverflowItemsContext,
 } from "./workspace-header-menu";
+import { CARD_NO_SHADOW } from "@/styles/depth";
 import { floatingControlSurface } from "@/styles/floating-control";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
@@ -1805,6 +1806,7 @@ const styles = StyleSheet.create((theme) => ({
   ),
   tabActive: {
     ...floatingControlSurface(theme),
+    ...(theme.appearance ? CARD_NO_SHADOW : null),
     backgroundColor: theme.colors.surfaceSelectedTab,
     borderRadius: theme.shape.tabRadius,
   },

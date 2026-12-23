@@ -1,7 +1,12 @@
 import { router } from "expo-router";
-import { createElement, useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import {
+  createElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
 import { useToast } from "@/contexts/toast-context";
@@ -11,10 +16,15 @@ import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { FolderMenu, ProjectFolderMenu } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import { NewButton } from "@/folders-view/dialogs/new-button";
-import { TidyNotice } from "@/folders-view/dialogs/tidy-notice";
 import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
 import { FOLDER_SAVE_FAILED, MOVE_UNDO_FAILED } from "@/folders-view/dialogs/words";
-import type { FolderSidebarActions } from "@/folders-view/model/actions";
+import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
+import { useSidebarSubagentFoldStore } from "@/components/sidebar/thread-outline-model";
+import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
+import {
+  setAllFoldersCollapsedPatch,
+  type FolderSidebarActions,
+} from "@/folders-view/model/actions";
 import type { FolderTree, FolderTreeFolderNode } from "@/folders-view/model/rows";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
@@ -60,13 +70,14 @@ import {
   PausedEditsLine,
   showMoveUndo,
   TidyDoneToast,
-  TidyWaitsLine,
   tidyReportLines,
   useTidyKept,
 } from "./folder-dialog-host";
 import {
   folderRequestHandlers,
+  useFolderCollapseAllState,
   useFolderSidebarRequest,
+  useFolderTidyNoticeState,
   useTidyNoticeDismissal,
 } from "./folder-requests";
 import { FolderThreadContextMenuBody, FolderThreadMenu } from "./folder-thread-menu";
@@ -434,7 +445,6 @@ export function useFolderRequestControls({
   const tidyBlocked = useTidyBlock(setupInFlight);
   const tidyReady = tidyBlocked === null;
   const dismissed = useTidyNoticeDismissal((state) => state.dismissed);
-  const dismissTidy = useTidyNoticeDismissal((state) => state.dismiss);
   const tidyCount = useMemo(
     () =>
       tidyReady && !dismissed
@@ -448,6 +458,55 @@ export function useFolderRequestControls({
     if (findTidyCandidates(tree, treeState, { complete: true }).length === 0) return null;
     return tidyBlocked.serverIds.map(hostLabel);
   }, [dismissed, tidyBlocked, tree, treeState]);
+  const publishTidyNotice = useFolderTidyNoticeState((state) => state.publish);
+  const clearTidyNotice = useFolderTidyNoticeState((state) => state.clear);
+  useEffect(() => {
+    publishTidyNotice({ count: tidyCount, waitsFor: tidyWaitsFor });
+  }, [publishTidyNotice, tidyCount, tidyWaitsFor]);
+  useEffect(() => () => clearTidyNotice(), [clearTidyNotice]);
+  const collapseAllSummary = useMemo(() => {
+    const collapsibleIds: string[] = [];
+    let anyExpanded = false;
+    for (const node of tree.folders.values()) {
+      if (node.children.length > 0) {
+        collapsibleIds.push(node.folder.id);
+        if (!node.collapsed) anyExpanded = true;
+      }
+    }
+    return { collapsibleIds, anyExpanded };
+  }, [tree.folders]);
+  const setAllFoldersCollapsed = useCallback(
+    (collapsed: boolean) => {
+      if (isFolderSetupInFlight()) return;
+      const patch = setAllFoldersCollapsedPatch(
+        readTreeState(useSidebarFolderStore.getState()),
+        collapseAllSummary.collapsibleIds,
+        collapsed,
+      );
+      if (patch) commitSidebarPatch(patch);
+      useSidebarSubagentFoldStore.getState().setAllOverrides(!collapsed);
+      if (!collapsed) useFolderThreadFoldStore.getState().clear();
+      if (collapsed) {
+        useSidebarThreadFoldStore.getState().clearAllWorkspaceThreads();
+      }
+    },
+    [collapseAllSummary.collapsibleIds],
+  );
+  const publishCollapseAll = useFolderCollapseAllState((state) => state.publish);
+  const clearCollapseAll = useFolderCollapseAllState((state) => state.clear);
+  useEffect(() => {
+    publishCollapseAll({
+      collapsibleFolderIds: collapseAllSummary.collapsibleIds,
+      anyExpanded: collapseAllSummary.anyExpanded,
+      setAllCollapsed: setAllFoldersCollapsed,
+    });
+  }, [
+    collapseAllSummary.anyExpanded,
+    collapseAllSummary.collapsibleIds,
+    publishCollapseAll,
+    setAllFoldersCollapsed,
+  ]);
+  useEffect(() => () => clearCollapseAll(), [clearCollapseAll]);
   const onFailed = useEditFailedToast();
   const menuActions = useMemo<FolderSidebarActions>(
     () => ({
@@ -573,20 +632,7 @@ export function useFolderRequestControls({
     },
     [handlers, projectNames, threadFoldersSupported, threadSorter, workspaceBySpaceKey],
   );
-  const notices = useMemo(
-    () => (
-      <>
-        {tidyCount > 0 ? (
-          <View style={styles.notice}>
-            <TidyNotice count={tidyCount} onTidy={handlers.onTidy} onDismiss={dismissTidy} />
-          </View>
-        ) : null}
-        {tidyWaitsFor === null ? null : <TidyWaitsLine names={tidyWaitsFor} />}
-        {setupInFlight ? <PausedEditsLine /> : null}
-      </>
-    ),
-    [dismissTidy, handlers, setupInFlight, tidyCount, tidyWaitsFor],
-  );
+  const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
   return {
     renderFolderMenu,
     renderNewButton,
@@ -660,11 +706,3 @@ export function useFolderDialogHost({
     />
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  // The same inset as the paused-edits line, so the header's lines start together.
-  notice: {
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[1],
-  },
-}));

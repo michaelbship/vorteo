@@ -1,6 +1,11 @@
 import { useEffect, useRef } from "react";
 import { usePathname } from "expo-router";
-import { threadsBelow, type FolderTree, type FolderViewThread } from "@/folders-view/model/rows";
+import {
+  threadsBelow,
+  threadsWithHelpers,
+  type FolderTree,
+  type FolderViewThread,
+} from "@/folders-view/model/rows";
 import { treeThreadEntry, type TreeState } from "@/folders-view/model/tree-wire";
 import { getFocusedAgentId } from "@/plugins/command-center/context";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
@@ -10,6 +15,23 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { parseHostAgentRouteFromPathname } from "@/utils/host-routes";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { revealOnOpen, useRevealedThreads } from "./reveal-on-open";
+import { useFolderThreadFoldStore } from "./thread-fold-store";
+
+/** The threads the open thread is drawn under, which must be unfolded for it to show. */
+function startersAbove<T extends FolderViewThread>(tree: FolderTree<T>, openKey: string): string[] {
+  const parents = threadsWithHelpers(tree);
+  for (const [key, { node }] of parents) {
+    if (!node.helpers.some((helper) => helper.key === openKey)) continue;
+    const above = [key];
+    let under = parents.get(key)?.under ?? null;
+    while (under !== null && !above.includes(under)) {
+      above.push(under);
+      under = parents.get(under)?.under ?? null;
+    }
+    return above;
+  }
+  return [];
+}
 
 /**
  * The thread open now: the one in the open workspace's focused tab, or, on a thread's own page
@@ -54,6 +76,9 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
     if (serverId === null || threadId === null || !holdsOpen) return;
     const { tree, treeState } = latest.current;
     const { revealed, remember } = useRevealedThreads.getState();
+    if (openKey !== null && !revealed.has(openKey)) {
+      useFolderThreadFoldStore.getState().unfold(startersAbove(tree, openKey));
+    }
     const outcome = revealOnOpen({
       open: { serverId, threadId },
       threads: threadsBelow(tree),
@@ -66,5 +91,5 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
     if (outcome.remember === null) return;
     remember(outcome.remember);
     if (outcome.patch) commitSidebarPatch(outcome.patch);
-  }, [serverId, threadId, holdsOpen, supported, input.setupInFlight]);
+  }, [serverId, threadId, openKey, holdsOpen, supported, input.setupInFlight]);
 }

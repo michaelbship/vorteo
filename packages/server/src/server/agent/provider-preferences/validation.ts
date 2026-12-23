@@ -75,8 +75,10 @@ export function validateProviderPreferences(input: {
   for (const profile of [
     ...materializeLegacyProfiles(preferences, providers),
     ...input.legacyProfiles,
-    ...sharedProfiles,
+    // List entries first, so a workflow's resolved definition replaces its list entry: the entry
+    // leaves an inherited model unset, and only the definition carries the provider's default.
     ...(input.libraryProfiles ?? []),
+    ...sharedProfiles,
   ]) {
     byId.set(profile.id, profile);
   }
@@ -95,7 +97,9 @@ function validateWorkerReferences(
     for (const reference of references) {
       const workerId = canonicalProfileId(reference, preferences, providers);
       const worker = profiles.find((candidate) => candidate.id === workerId);
-      if (!worker?.model || worker.workerProfileId || worker.workerProfileIds?.length) {
+      // A worker kept only in the list inherits its provider's default model the same way.
+      const model = worker?.model || preferences.providers[worker?.provider ?? ""]?.defaults.model;
+      if (!worker || !model || worker.workerProfileId || worker.workerProfileIds?.length) {
         throw new ProviderPreferencesValidationError(
           reference,
           "Choose an existing worker with an explicit model and no worker team.",

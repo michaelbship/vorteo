@@ -1,4 +1,5 @@
 import { StyleSheet } from "react-native-unistyles";
+import { CARD_NO_SHADOW } from "./depth";
 
 export const FLOATING_PANEL_INSET = 8;
 export const FLOATING_PANEL_CONTROL_HEIGHT = 44;
@@ -31,6 +32,6 @@ export const floatingPanelStyles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.floatingPanelBorder,
     borderRadius: theme.shape.panelRadius,
     backgroundColor: theme.colors.surfaceSidebar,
-    ...theme.shadow.md,
+    ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.md),
   },
 }));

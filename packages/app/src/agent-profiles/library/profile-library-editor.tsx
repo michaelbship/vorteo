@@ -14,6 +14,7 @@ import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useOptionalToast } from "@/contexts/toast-api-context";
 import { ActionFooter } from "@/components/ui/action-footer";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -42,7 +43,12 @@ import {
   replaceProfile,
   type ProfileWideFields,
 } from "./library-edits";
-import { ProfileDetails } from "./profiles-flow-details";
+import {
+  openProfileDetails,
+  ProfileAvailabilitySection,
+  ProfileDetailsSections,
+  withDetailEdits,
+} from "./profiles-flow-details";
 import { FlowList, type FlowRow } from "./profiles-flow-list";
 import {
   deletionDetails,
@@ -53,7 +59,7 @@ import {
   modelDisplay,
   providerDisplay,
 } from "./profiles-flow-model";
-import { DetailRow, ModelTask } from "./profiles-flow-pickers";
+import { ModelTask } from "./profiles-flow-pickers";
 import {
   buildUnifiedProviderCatalogs,
   createUnifiedProfile,
@@ -98,7 +104,7 @@ interface Draft {
   models: ProfileModelEntry[];
   workflow: string;
 }
-type Step = "details" | number | null;
+type Step = number | null;
 
 function edit(profile?: AgentProfile): Draft {
   return {
@@ -153,38 +159,95 @@ function profileForDraft(draft: Draft, current?: AgentProfile): AgentProfile {
   };
 }
 
+/** Only a narrow layout or a new profile needs a bar: the way back, or what is being made. */
 function EditorBar({
   base,
   wide,
   disabled,
-  stale,
   onBack,
-  isDefault,
-  onDefault,
 }: {
   base?: AgentProfile;
   wide: boolean;
   disabled: boolean;
-  stale: boolean;
   onBack: () => void;
-  isDefault: boolean;
-  onDefault: () => void;
 }) {
+  if (wide && base) return null;
   return (
     <View style={styles.bar}>
-      {!wide || !base ? (
+      <Button
+        style={styles.touch}
+        variant="ghost"
+        onPress={onBack}
+        disabled={disabled}
+        testID="profile-library-back"
+      >
+        {base ? "All agent profiles" : "Cancel"}
+      </Button>
+      {!base ? <Text style={styles.heading}>New agent profile</Text> : null}
+    </View>
+  );
+}
+
+/**
+ * The detail fields are edited in line. Their form reopens when the saved profile is replaced
+ * (a save or Load latest), never while typing: edits live in the draft, not in `base`.
+ */
+function useDetailsForm(draft: Draft, onEdit: (next: Draft) => void) {
+  const { base } = draft;
+  const open = () =>
+    openProfileDetails(base, {
+      ...profileForDraft(draft),
+      provider: draft.models[0]?.provider ?? "",
+    });
+  const [details, setDetails] = useState(open);
+  if (details.base !== base) setDetails(open());
+  useEffect(
+    () =>
+      details.model.subscribe(() => {
+        const fields = withDetailEdits(draft.fields, details);
+        if (!equal(fields, draft.fields)) onEdit({ ...draft, fields });
+      }),
+    [details, draft, onEdit],
+  );
+  return details;
+}
+
+/** Make default sits beside Save changes, so every action on the profile is in one place. */
+function EditorActions({
+  dock,
+  stale,
+  existing,
+  isDefault,
+  disabled,
+  canSave,
+  onReload,
+  onDefault,
+  onSave,
+}: {
+  dock: boolean;
+  stale: boolean;
+  existing: boolean;
+  isDefault: boolean;
+  disabled: boolean;
+  canSave: boolean;
+  onReload: () => void;
+  onDefault: () => void;
+  onSave: () => void;
+}) {
+  return (
+    <ActionFooter style={dock ? styles.footer : undefined}>
+      {stale ? (
         <Button
+          variant="outline"
           style={styles.touch}
-          variant="ghost"
-          onPress={onBack}
-          disabled={disabled}
-          testID="profile-library-back"
+          onPress={onReload}
+          testID="profile-library-load-latest"
         >
-          {base ? "All agent profiles" : "Cancel"}
+          Load latest
         </Button>
       ) : null}
-      {base && isDefault ? <Text style={styles.badge}>Default</Text> : null}
-      {base && !isDefault ? (
+      {existing && isDefault ? <Text style={styles.badge}>Default</Text> : null}
+      {existing && !isDefault ? (
         <Button
           style={styles.touch}
           onPress={onDefault}
@@ -195,8 +258,15 @@ function EditorBar({
           Make default
         </Button>
       ) : null}
-      {!base ? <Text style={styles.heading}>New agent profile</Text> : null}
-    </View>
+      <Button
+        style={styles.touch}
+        testID="profile-library-save"
+        onPress={onSave}
+        disabled={!canSave}
+      >
+        Save changes
+      </Button>
+    </ActionFooter>
   );
 }
 
@@ -241,10 +311,7 @@ function AgentProfileEditor({
 }) {
   const { base, models } = draft;
   const profile = profileForDraft(draft);
-  const detailsProfile = useMemo(
-    () => ({ ...profileForDraft(draft), provider: models[0]?.provider ?? "" }),
-    [draft, models],
-  );
+  const details = useDetailsForm(draft, onEdit);
   const list = useRef<ScrollView>(null);
   const revealLast = useRef(false);
   const viewportHeight = useRef(0);
@@ -314,14 +381,6 @@ function AgentProfileEditor({
       }),
     [draft, models, typeOf, catalogFor, onEdit],
   );
-  const doneDetails = useCallback(
-    (fields: Partial<ProfileWideFields>) => {
-      patch(fields);
-      onStep(null);
-    },
-    [patch, onStep],
-  );
-  const details = useCallback(() => onStep("details"), [onStep]);
   const cancel = useCallback(() => onStep(null), [onStep]);
   const add = useCallback(() => onStep(models.length), [onStep, models.length]);
   const done = useCallback(
@@ -370,26 +429,17 @@ function AgentProfileEditor({
   const problem = profileProblem(profile.name, blocked?.title, models, Boolean(base));
   const dirty = hasEdits(draft);
   const actions = (
-    <ActionFooter style={dock ? styles.footer : undefined}>
-      {stale ? (
-        <Button
-          variant="outline"
-          style={styles.touch}
-          onPress={onReload}
-          testID="profile-library-load-latest"
-        >
-          Load latest
-        </Button>
-      ) : null}
-      <Button
-        style={styles.touch}
-        testID="profile-library-save"
-        onPress={onSave}
-        disabled={!dirty || disabled || !!problem || permissions.unknownLevel || stale}
-      >
-        Save changes
-      </Button>
-    </ActionFooter>
+    <EditorActions
+      dock={dock}
+      stale={stale}
+      existing={Boolean(base)}
+      isDefault={isDefault}
+      disabled={disabled}
+      canSave={dirty && !disabled && !problem && !permissions.unknownLevel && !stale}
+      onReload={onReload}
+      onDefault={onDefault}
+      onSave={onSave}
+    />
   );
   return (
     <View style={styles.pane} testID="profile-library-editor">
@@ -401,14 +451,6 @@ function AgentProfileEditor({
         automaticallyAdjustKeyboardInsets
         contentContainerStyle={dock ? styles.body : styles.inline}
       >
-        {step === "details" ? (
-          <ProfileDetails
-            serverId={serverId}
-            profile={detailsProfile}
-            onDone={doneDetails}
-            onCancel={cancel}
-          />
-        ) : null}
         {typeof step === "number" ? (
           <ModelTask
             serverId={serverId}
@@ -423,15 +465,7 @@ function AgentProfileEditor({
         ) : null}
         {step === null ? (
           <>
-            <EditorBar
-              base={base}
-              wide={wide}
-              disabled={disabled}
-              stale={stale}
-              onBack={onBack}
-              isDefault={isDefault}
-              onDefault={onDefault}
-            />
+            <EditorBar base={base} wide={wide} disabled={disabled} onBack={onBack} />
             <Field label="Name">
               <FormTextInput
                 initialValue={profile.name}
@@ -441,9 +475,8 @@ function AgentProfileEditor({
                 testID="flow-name"
               />
             </Field>
-            <ProfilePermissionsRow state={permissions} onChange={setLevel} disabled={disabled} />
             <View style={styles.group} onLayout={reveal}>
-              <Text style={styles.heading} accessibilityRole="header">
+              <Text style={styles.label} accessibilityRole="header">
                 Models
               </Text>
               <FlowList
@@ -458,16 +491,10 @@ function AgentProfileEditor({
                 onRemove={remove}
               />
             </View>
-            <DetailRow
-              testID="flow-details"
-              title="Agent profile details"
-              hint="Icon, nickname, instructions, skills and availability"
-              disabled={disabled}
-              onOpen={details}
-            />
+            <ProfilePermissionsRow state={permissions} onChange={setLevel} disabled={disabled} />
             <View style={styles.group}>
-              <Text style={styles.heading} accessibilityRole="header">
-                Node access
+              <Text style={styles.label} accessibilityRole="header">
+                Nodes
               </Text>
               <ProfileNodeAccessField
                 serverId={serverId}
@@ -476,6 +503,14 @@ function AgentProfileEditor({
                 disabled={disabled}
               />
             </View>
+            <ProfileDetailsSections
+              key={details.id}
+              serverId={serverId}
+              provider={models[0]?.provider ?? ""}
+              form={details}
+              disabled={disabled}
+            />
+            <ProfileAvailabilitySection form={details} />
             {problem ? <Text style={settingsStyles.rowHint}>{problem}</Text> : null}
             {stale ? (
               <Text accessibilityRole="alert" style={settingsStyles.rowError}>
@@ -543,6 +578,7 @@ export function ProfileLibraryEditor({
   const [step, setStep] = useState<Step>(null);
   const [message, setMessage] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const toast = useOptionalToast();
   const pending = useRef(false);
   const { status } = useOwnerAccess();
   const locked = status === "locked" || status === "checking";
@@ -603,18 +639,20 @@ export function ProfileLibraryEditor({
       try {
         return await operation();
       } catch (error) {
-        setMessage(
+        const text =
           error instanceof ProfileLibraryChanged
             ? "Agent profiles changed elsewhere. Review the current list and try again."
-            : toErrorMessage(error),
-        );
+            : toErrorMessage(error);
+        // A failed save is reported in a toast; the page keeps it only where no toast can show.
+        if (toast) toast.error(text);
+        else setMessage(text);
         return false;
       } finally {
         pending.current = false;
         setSaving(false);
       }
     },
-    [locked],
+    [locked, toast],
   );
   const saveDraft = useCallback(
     () =>
@@ -810,6 +848,12 @@ const styles = StyleSheet.create((theme) => {
       color: theme.colors.foreground,
       fontSize: theme.fontSize.lg,
       fontWeight: theme.fontWeight.medium,
+    },
+    // Matches a form field's label, so Models and Nodes read like Name and Permissions.
+    label: {
+      color: theme.colors.foregroundMuted,
+      fontSize: theme.fontSize.base,
+      fontWeight: theme.fontWeight.normal,
     },
     bar: {
       flexDirection: "row",

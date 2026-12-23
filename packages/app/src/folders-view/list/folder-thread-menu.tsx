@@ -1,10 +1,31 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { Text, View } from "react-native";
-import { Archive, ArrowDownUp, FolderInput, MoreVertical, Pin, PinOff } from "lucide-react-native";
+import {
+  Archive,
+  ArrowDownUp,
+  ChevronDown,
+  ChevronRight,
+  FolderInput,
+  MoreVertical,
+  Pin,
+  PinOff,
+} from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useStoreWithEqualityFn } from "zustand/traditional";
 import { WorkspaceMenuItems } from "@/components/sidebar/sidebar-workspace-menu";
-import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
+import {
+  buildWorkspaceSubagentTree,
+  EMPTY_ROOT_SUBAGENT_SUMMARY,
+  resolveThreadLineOutline,
+  sameRootSubagentSummary,
+  useSidebarSubagentFoldStore,
+} from "@/components/sidebar/thread-outline-model";
+import { useOpenThread } from "@/components/sidebar/thread-outline";
+import {
+  sidebarTrailingActionStyles,
+  useSidebarRowActionFill,
+} from "@/components/sidebar/trailing-actions";
 import { useSidebarActionSize } from "@/components/sidebar/use-sidebar-action-size";
 import { useSidebarArchiveThreadAction } from "@/components/sidebar/workspace-thread-rows";
 import { ContextMenuItem } from "@/components/ui/context-menu";
@@ -17,10 +38,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
+import { COLLAPSE_LABEL, EXPAND_LABEL } from "@/folders-view/dialogs/words";
 import type { ThreadRef } from "@/folders-view/model/tree-wire";
+import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useSidebarThreadPinController, useThreadPinState } from "@/hooks/use-sidebar-thread-pins";
+import { useSidebarFocus } from "@/sidebar-focus/context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { useWorkspaceLabelMenuPages } from "@/workspace-labels/picker";
 import { useWorkspaceMenuActions } from "@/workspace/use-workspace-menu-actions";
@@ -34,6 +59,8 @@ const kebabIconMapping = isWeb ? () => ({ color: "currentColor" }) : mutedColorM
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 const ThemedFolderInput = withUnistyles(FolderInput);
 const ThemedArrowDownUp = withUnistyles(ArrowDownUp);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedArchive = withUnistyles(Archive);
@@ -41,6 +68,8 @@ const ThemedArchive = withUnistyles(Archive);
 const kebabIcon = <ThemedMoreVertical size={14} uniProps={kebabIconMapping} />;
 const moveLeadingIcon = <ThemedFolderInput size={14} uniProps={mutedColorMapping} />;
 const sortLeadingIcon = <ThemedArrowDownUp size={14} uniProps={mutedColorMapping} />;
+const expandLeadingIcon = <ThemedChevronRight size={14} uniProps={mutedColorMapping} />;
+const collapseLeadingIcon = <ThemedChevronDown size={14} uniProps={mutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={mutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={mutedColorMapping} />;
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={mutedColorMapping} />;
@@ -127,6 +156,74 @@ function useSortThreadItem(surface: MenuSurface, threadId: string, onSelect?: ()
   );
 }
 
+function useThreadChildrenMenuToggle({
+  serverId,
+  threadId,
+  workspaceId,
+}: {
+  serverId: string;
+  threadId: string;
+  workspaceId: string;
+}): { expanded: boolean; toggle: () => void } | null {
+  const outlines = Boolean(useSidebarFocus()?.focus);
+  const pending = usePendingArchiveAgentIds(serverId);
+  const helpers = useStoreWithEqualityFn(
+    useSessionStore,
+    (state) => {
+      if (!outlines || !workspaceId) return EMPTY_ROOT_SUBAGENT_SUMMARY;
+      const agents = state.sessions[serverId]?.agents;
+      return agents
+        ? buildWorkspaceSubagentTree(agents, workspaceId, threadId, pending)
+        : EMPTY_ROOT_SUBAGENT_SUMMARY;
+    },
+    sameRootSubagentSummary,
+  );
+  const openThread = useOpenThread({ serverId, workspaceId });
+  const unfolded = useSidebarSubagentFoldStore(
+    (state) => state.overridesByParent.get(threadId) ?? null,
+  );
+  const setParentExpanded = useSidebarSubagentFoldStore((state) => state.setParentExpanded);
+  const { pill, expanded } = resolveThreadLineOutline({
+    agentId: threadId,
+    open: openThread,
+    outlines,
+    unfolded,
+    helperCount: helpers.totalCount,
+  });
+  const toggle = useCallback(
+    () => setParentExpanded(threadId, !expanded),
+    [expanded, setParentExpanded, threadId],
+  );
+  return useMemo(() => (pill ? { expanded, toggle } : null), [expanded, pill, toggle]);
+}
+
+function ThreadChildrenToggleItem({
+  serverId,
+  threadId,
+  workspaceId,
+  surface,
+  testIDPrefix,
+}: {
+  serverId: string;
+  threadId: string;
+  workspaceId: string;
+  surface: MenuSurface;
+  testIDPrefix: string;
+}) {
+  const toggleState = useThreadChildrenMenuToggle({ serverId, threadId, workspaceId });
+  if (!toggleState) return null;
+  const Item = surface === "context" ? ContextMenuItem : DropdownMenuItem;
+  return (
+    <Item
+      leading={toggleState.expanded ? collapseLeadingIcon : expandLeadingIcon}
+      onSelect={toggleState.toggle}
+      testID={`${testIDPrefix}-${toggleState.expanded ? "collapse" : "expand"}`}
+    >
+      {toggleState.expanded ? COLLAPSE_LABEL : EXPAND_LABEL}
+    </Item>
+  );
+}
+
 function useMoveToProjectTrailing(projectKey: string | null, projectName: string) {
   return useMemo(
     () =>
@@ -208,6 +305,13 @@ function WorkspaceBackedThreadMenu({
         pages={pages}
         width={260}
       >
+        <ThreadChildrenToggleItem
+          serverId={serverId}
+          threadId={threadId}
+          workspaceId={workspace.workspaceId}
+          surface="dropdown"
+          testIDPrefix={`folder-sidebar-thread-menu-${threadId}`}
+        />
         <WorkspaceMenuItems
           surface="dropdown"
           testIDPrefix={`folder-sidebar-thread-menu-${threadId}`}
@@ -291,6 +395,13 @@ function WorkspaceBackedThreadContextItems({
   return (
     <>
       {session.sheet}
+      <ThreadChildrenToggleItem
+        serverId={serverId}
+        threadId={threadId}
+        workspaceId={workspace.workspaceId}
+        surface="context"
+        testIDPrefix={`sidebar-thread-context-${threadId}`}
+      />
       <WorkspaceMenuItems
         surface="context"
         testIDPrefix={`sidebar-thread-context-${threadId}`}
@@ -366,8 +477,17 @@ function FallbackThreadMenuItems({
     () => onMoveToFolder({ serverId, threadId }, title),
     [onMoveToFolder, serverId, threadId, title],
   );
+  const workspaceId =
+    useSessionStore((state) => state.sessions[serverId]?.agents.get(threadId)?.workspaceId) ?? "";
   return (
     <>
+      <ThreadChildrenToggleItem
+        serverId={serverId}
+        threadId={threadId}
+        workspaceId={workspaceId}
+        surface={surface}
+        testIDPrefix={`folder-sidebar-thread-menu-${threadId}`}
+      />
       {canMoveToFolder ? (
         <Item
           leading={moveLeadingIcon}
@@ -416,7 +536,17 @@ function ThreadMenuShell({
 }) {
   const { t } = useTranslation();
   const actionSize = useSidebarActionSize();
-  const triggerStyle = useMemo(() => [sidebarTrailingActionStyles.kebab, actionSize], [actionSize]);
+  const fillRow = useSidebarRowActionFill();
+  const triggerStyle = useMemo(
+    () =>
+      fillRow
+        ? [
+            sidebarTrailingActionStyles.kebabFullHeight,
+            sidebarTrailingActionStyles.kebabFullHeightEdge,
+          ]
+        : [sidebarTrailingActionStyles.kebab, actionSize],
+    [actionSize, fillRow],
+  );
   const menuLabel = t("sidebar.workspace.actions.menu");
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>

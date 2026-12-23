@@ -69,6 +69,7 @@ import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { ProvidersSection } from "./providers-section";
 import { PaidUsageSettings } from "./paid-usage-settings";
+import { SettingsSectionHeaderActions } from "./section-header-host";
 import { ProviderSettingsRows } from "./plugin-settings-entries";
 import { ProviderDetail } from "./provider-detail-page";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
@@ -1013,20 +1014,22 @@ function ProviderCatalog({
   );
   return (
     <View testID="shared-providers">
-      {/* The pane header already names this page, so the list carries no second Providers
-          heading. Its explanation, save status and page actions share one toolbar row. */}
-      <View style={styles.toolbar}>
-        <SettingsInfoTip
-          title="Providers"
-          info="Providers and their connections live on this Host. Expand a provider to manage its connections, profiles and model defaults. Drag installed providers, or use Move up and Move down inside a provider, to set their order in the picker."
-          testID="shared-providers-info"
-        />
+      {/* The section title already names this page. Its explanation, save status and page
+          actions join that title's row. */}
+      <SettingsSectionHeaderActions inlineStyle={styles.toolbar}>
+        <View style={styles.infoTip}>
+          <SettingsInfoTip
+            title="Accounts"
+            info="Providers and their connections live on this Host. Expand a provider to manage its connections, profiles and model defaults. Drag installed providers, or use Move up and Move down inside a provider, to set their order in the picker."
+            testID="shared-providers-info"
+          />
+        </View>
         <CardHeaderStatus text={change.isPending ? "Saving provider settings..." : null} />
         <ReconnectAllControl connections={expired} />
         <Button variant="outline" onPress={openAdd} testID="shared-providers-add">
           {t("settings.providers.addProvider")}
         </Button>
-      </View>
+      </SettingsSectionHeaderActions>
       <ManagedGatewaySettings snapshot={data} environments={environments} save={save} />
       <PrimaryConnectionRow definitions={definitions} environments={environments} />
       <AccountOrderMovesCard
@@ -1246,6 +1249,8 @@ function ReconnectAllControl({ connections }: { connections: readonly PendingSig
 
 const styles = StyleSheet.create((theme) => ({
   item: { marginBottom: theme.spacing[2] },
+  // The info tip stays beside the title; everything after it sits at the row's end.
+  infoTip: { marginRight: "auto" },
   toolbar: {
     flexDirection: "row",
     flexWrap: "wrap",

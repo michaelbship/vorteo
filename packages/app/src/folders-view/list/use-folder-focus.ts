@@ -3,16 +3,21 @@ import { useTranslation } from "react-i18next";
 import {
   focusedFolderId,
   focusedFolderRows,
+  focusedThreadNode,
+  focusedThreadRows,
   folderFocusWorld,
   sidebarProjectFolders,
   type SidebarSpaceKey,
 } from "@/folders-view/model/focus-world";
-import type {
-  FolderTree,
-  FolderTreeFolderNode,
-  FolderViewRow,
-  FolderViewThread,
+import {
+  hideFoldedThreadRows,
+  type FolderTree,
+  type FolderTreeFolderNode,
+  type FolderTreeThreadNode,
+  type FolderViewRow,
+  type FolderViewThread,
 } from "@/folders-view/model/rows";
+import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import { useSidebarFocusController, type SidebarFocusController } from "@/sidebar-focus/context";
 import {
   SIDEBAR_FOCUS_CONTENT_LEVEL,
@@ -25,7 +30,9 @@ export interface FolderFocus<T extends FolderViewThread> {
   controller: SidebarFocusController;
   /** The focused folder, whose own row the breadcrumb replaces; null with nothing focused. */
   folder: FolderTreeFolderNode<T> | null;
-  /** The rows to draw: the focused folder's subtree, or every row. */
+  /** The focused thread, which stays as the list's first row; null unless a thread is focused. */
+  thread: FolderTreeThreadNode<T> | null;
+  /** The rows to draw: the focused folder's or thread's subtree, or every row. */
   rows: FolderViewRow<T>[];
   /** The breadcrumb's crumbs, or null with nothing focused. */
   trail: SidebarFocusCrumb[] | null;
@@ -59,7 +66,15 @@ export function useFolderFocus<T extends FolderViewThread>(input: {
   const controller = useSidebarFocusController({ world, enabled: true });
   const { focus } = controller;
   const folderId = focusedFolderId(focus, projectFolders);
-  const shown = useMemo(() => focusedFolderRows(tree, folderId) ?? rows, [tree, folderId, rows]);
+  const thread = useMemo(() => focusedThreadNode(tree, focus), [tree, focus]);
+  const folded = useFolderThreadFoldStore((state) => state.folded);
+  const shown = useMemo(() => {
+    const drawn = thread
+      ? focusedThreadRows(tree, thread)
+      : (focusedFolderRows(tree, folderId) ?? rows);
+    // The focused thread is the list's top, so it stays open, as a focused folder does.
+    return hideFoldedThreadRows(drawn, (key) => folded[key] === true && key !== thread?.key);
+  }, [tree, thread, folderId, rows, folded]);
   const trail = useMemo(
     () =>
       focus
@@ -71,6 +86,7 @@ export function useFolderFocus<T extends FolderViewThread>(input: {
               standing: "Standing",
               factory: t("projectFactory.folder"),
               pinned: t("sidebar.pinned.title"),
+              untitledThread: t("sidebar.threads.untitled"),
             },
           })
         : null,
@@ -80,6 +96,7 @@ export function useFolderFocus<T extends FolderViewThread>(input: {
   return {
     controller,
     folder,
+    thread,
     rows: shown,
     trail,
     levelOffset: folder === null ? 0 : SIDEBAR_FOCUS_CONTENT_LEVEL,

@@ -154,16 +154,16 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontVariant: ["tabular-nums"],
   },
-  // Freed's inset group: one bordered capsule holds both step buttons and the track.
+  // Freed's inset group: classic themes drop the border and use a softer solid fill.
   group: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     height: 44,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderWidth: theme.appearance ? 0 : 1,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.lg,
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.zoomControlBackground,
     overflow: "hidden",
   },
   step: {

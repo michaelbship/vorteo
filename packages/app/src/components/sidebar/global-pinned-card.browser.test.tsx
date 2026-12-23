@@ -182,3 +182,24 @@ test("renders Pinned as a collapsible top section matching History, Schedules, a
     )
     .toBeGreaterThan(20);
 });
+
+test("right click on a pinned folder offers Unpin, which takes it out of Pinned", async () => {
+  await renderSidebarTop();
+
+  const row = page.getByTestId("global-pinned-folder-folder-1");
+  await expect.element(row).toBeVisible();
+  const event = new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+    clientX: 40,
+    clientY: 40,
+  });
+  await act(async () => {
+    row.element().dispatchEvent(event);
+  });
+  // Our menu replaces the browser's own.
+  expect(event.defaultPrevented).toBe(true);
+
+  await page.getByTestId("global-pinned-folder-context-folder-1-unpin").click();
+  await expect.poll(() => useSidebarFolderStore.getState().treePinned?.["folder-1"]).not.toBe(true);
+});

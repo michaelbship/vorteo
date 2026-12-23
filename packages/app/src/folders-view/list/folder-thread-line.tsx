@@ -4,10 +4,18 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { useIsDockedChrome } from "@/appearance/shape";
-import { ThreadOutlineRow, useOpenThread } from "@/components/sidebar/thread-outline";
-import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
+import { SIDEBAR_LEADING_HOVER_GROUP } from "@/components/sidebar/leading-slot";
+import {
+  ThreadOutlineRow,
+  useOpenThread,
+  type ThreadRowDisclosure,
+} from "@/components/sidebar/thread-outline";
+import {
+  SidebarRowFullHeightActions,
+  sidebarTrailingActionStyles,
+} from "@/components/sidebar/trailing-actions";
 import { WorkspaceThreadLine } from "@/components/sidebar/workspace-thread-rows";
-import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
+import { SCRIM_FADE_WIDTH, TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
 import {
   WorkspaceHoverCard,
   type WorkspaceHoverThreadInfo,
@@ -16,7 +24,12 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useThreadPinState } from "@/hooks/use-sidebar-thread-pins";
+import { COLLAPSE_LABEL, EXPAND_LABEL } from "@/folders-view/dialogs/words";
+import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
+import { useSidebarFocusAction } from "@/sidebar-focus/context";
+import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
+import type { SidebarFocusTarget } from "@/sidebar-focus/model";
 import { useSessionStore } from "@/stores/session-store";
 import {
   followRowSurface,
@@ -27,6 +40,7 @@ import {
 } from "@/styles/hover";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { WorkspaceThreadRow } from "@/utils/workspace-agent-activity";
+import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { useVortonTouch } from "@/vorton-touch";
 import { FolderPlaceIcon } from "./folder-row";
 import { useFolderThreadContextPages } from "./folder-thread-menu";
@@ -34,6 +48,49 @@ import { ThreadChecklistMark } from "./thread-checklist-mark";
 
 /** Row hover group: the thread's ⋮ actions menu reveals while the row is hovered or focused. */
 const FOLDER_THREAD_ROW_HOVER_GROUP = "folder-thread-row";
+
+/** Set on a thread drawn with threads under it: it folds and focuses as a folder does. */
+export interface FolderThreadParent {
+  /** The thread's tree entry, which its fold and its focus are kept by. */
+  threadKey: string;
+  folded: boolean;
+  /** The thread is the focused top of the list: it stays open and offers no Focus button. */
+  focused: boolean;
+}
+
+/** The fold arrow a parent thread's leading mark swaps to on hover; null for any other thread. */
+function useThreadFold(parent: FolderThreadParent | undefined): ThreadRowDisclosure | null {
+  const setFolded = useFolderThreadFoldStore((state) => state.setFolded);
+  const threadKey = parent?.threadKey ?? null;
+  const folded = parent?.folded === true;
+  const focused = parent?.focused === true;
+  return useMemo(() => {
+    if (threadKey === null || focused) return null;
+    return {
+      chevron: folded ? "expand" : "collapse",
+      onToggle: () => setFolded(threadKey, !folded),
+      label: folded ? EXPAND_LABEL : COLLAPSE_LABEL,
+    };
+  }, [focused, folded, setFolded, threadKey]);
+}
+
+/** Focus for a parent thread, beside its ⋮ menu as a folder's is. */
+function ThreadFocusButton({
+  threadKey,
+  agentId,
+  name,
+}: {
+  threadKey: string;
+  agentId: string;
+  name: string;
+}) {
+  const target = useMemo<SidebarFocusTarget>(() => ({ kind: "thread", threadKey }), [threadKey]);
+  const action = useSidebarFocusAction(target);
+  if (!action) return null;
+  return (
+    <SidebarFocusButton name={name} onPress={action} testID={`folder-thread-focus-${agentId}`} />
+  );
+}
 
 export interface FolderThreadMenuState {
   open: boolean;
@@ -51,6 +108,8 @@ interface FolderThreadLineProps {
   onBeforeNavigate?: () => void;
   /** False where no folder or directory is above the line, which then has no tree line. */
   nested?: boolean;
+  /** Present when threads are drawn under this one. */
+  parent?: FolderThreadParent;
   /** The line's hover-revealed ⋮ actions menu, given the title and lifted open state. */
   renderMenu?: (title: string, state: FolderThreadMenuState) => ReactNode;
   /** Optional shared right-click context menu matching the hover ⋮ menu. */
@@ -99,6 +158,7 @@ function DockedFolderThreadLine({
   placeName,
   workspace,
   nested = true,
+  parent,
   onBeforeNavigate,
   renderMenu,
   renderContextMenu,
@@ -107,27 +167,31 @@ function DockedFolderThreadLine({
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const outlined = useLayoutSetting("sidebarRows") === "mark";
   const contextMenu = useThreadContextMenu({ title, workspace, renderContextMenu });
+  const fold = useThreadFold(parent);
   const controls = (
     <Fragment>
       <ThreadChecklistMark serverId={serverId} agentId={row.agentId} />
       {placeKey === null ? null : (
         <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={12} />
       )}
+      {parent ? (
+        <ThreadFocusButton threadKey={parent.threadKey} agentId={row.agentId} name={title} />
+      ) : null}
       {renderMenu?.(title, CLOSED_MENU) ?? null}
     </Fragment>
   );
   const line = { serverId, row, indentLevel, onBeforeNavigate, contextMenu };
   if (outlined) {
     return (
-      <DockedOutlinedThread {...line} nested={nested}>
+      <DockedOutlinedThread {...line} nested={nested} fold={fold}>
         {controls}
       </DockedOutlinedThread>
     );
   }
   return (
-    <View style={styles.dockedRow}>
+    <View style={[styles.dockedRow, styles.leadingGroup]}>
       <View style={styles.line}>
-        <WorkspaceThreadLine {...line} />
+        <WorkspaceThreadLine {...line} disclosure={fold} />
       </View>
       {controls}
     </View>
@@ -137,11 +201,13 @@ function DockedFolderThreadLine({
 /** The docked line as an outline row; only this one follows which thread is on screen. */
 function DockedOutlinedThread({
   nested,
+  fold,
   children,
   ...line
 }: Pick<FolderThreadLineProps, "serverId" | "row" | "indentLevel" | "onBeforeNavigate"> & {
   contextMenu: ReturnType<typeof useThreadContextMenu>;
   nested: boolean;
+  fold: ThreadRowDisclosure | null;
   /** The controls beside the line. */
   children: ReactNode;
 }) {
@@ -159,9 +225,12 @@ function DockedOutlinedThread({
       open={openThread}
       rail={nested}
       trailing={children}
+      rowStyle={styles.leadingGroup}
       onBeforeNavigate={onBeforeNavigate}
     >
-      {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} />}
+      {({ lit, disclosure }) => (
+        <WorkspaceThreadLine {...line} lit={lit} disclosure={fold ?? disclosure} />
+      )}
     </ThreadOutlineRow>
   );
 }
@@ -179,12 +248,15 @@ function FloatingFolderThreadLine({
   placeName,
   workspace,
   nested = true,
+  parent,
   onBeforeNavigate,
   renderMenu,
   renderContextMenu,
 }: FolderThreadLineProps) {
   const { t } = useTranslation();
   const touch = useVortonTouch();
+  const fold = useThreadFold(parent);
+  const parentKey = parent?.threadKey ?? null;
   const compact = useIsCompactFormFactor();
   const [menuOpen, setMenuOpen] = useState(false);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
@@ -202,10 +274,18 @@ function FloatingFolderThreadLine({
   } else if (menuOpen) {
     scrimBackdrop = "surfaceSidebar";
   }
-  const menuNode = useMemo(
-    () => (renderMenu ? renderMenu(title, { open: menuOpen, onOpenChange: setMenuOpen }) : null),
-    [menuOpen, renderMenu, title],
-  );
+  const menuNode = useMemo(() => {
+    const menu = renderMenu
+      ? renderMenu(title, { open: menuOpen, onOpenChange: setMenuOpen })
+      : null;
+    if (parentKey === null) return menu;
+    return (
+      <>
+        <ThreadFocusButton threadKey={parentKey} agentId={row.agentId} name={title} />
+        {menu}
+      </>
+    );
+  }, [menuOpen, parentKey, renderMenu, row.agentId, title]);
   const contextMenu = useThreadContextMenu({ title, workspace, renderContextMenu });
   const inlineControls = useMemo(
     () => (
@@ -222,21 +302,32 @@ function FloatingFolderThreadLine({
     ),
     [inlineMenu, menuNode, row.agentId, serverId, touch],
   );
-  const overlayMenu = useMemo(
-    () =>
-      !inlineMenu && menuNode ? (
+  const classic = useIsClassicTheme();
+  const overlayMenu = useMemo(() => {
+    if (inlineMenu || !menuNode) return null;
+    // The classic themes lay the menu over one fade, so the mark it hovers above shows through
+    // the fade's edge. Strata keeps a fade strip beside a solid rail.
+    return (
+      <View
+        testID={`folder-thread-menu-reveal-${row.agentId}`}
+        style={[styles.menuOverlay, !menuOpen && styles.kebabReveal]}
+      >
+        <TrailingActionScrim
+          backdrop={scrimBackdrop}
+          variant={classic ? "cover" : "fade"}
+          testID="sidebar-menu-fade"
+        />
         <View
-          testID={`folder-thread-menu-reveal-${row.agentId}`}
-          style={[styles.menuOverlay, !menuOpen && styles.kebabReveal]}
+          style={[
+            styles.menuOverlayAction,
+            classic ? styles.menuOverlayOverFade : styles.menuOverlaySolid(scrimBackdrop),
+          ]}
         >
-          <TrailingActionScrim backdrop={scrimBackdrop} variant="fade" testID="sidebar-menu-fade" />
-          <View style={[styles.menuOverlayAction, styles.menuOverlaySolid(scrimBackdrop)]}>
-            {menuNode}
-          </View>
+          <SidebarRowFullHeightActions>{menuNode}</SidebarRowFullHeightActions>
         </View>
-      ) : null,
-    [inlineMenu, menuNode, menuOpen, row.agentId, scrimBackdrop],
-  );
+      </View>
+    );
+  }, [classic, inlineMenu, menuNode, menuOpen, row.agentId, scrimBackdrop]);
   const rowStyle = useMemo(
     () => [
       styles.row,
@@ -290,12 +381,14 @@ function FloatingFolderThreadLine({
       rowStyle={styles.rowGroup}
       onBeforeNavigate={onBeforeNavigate}
     >
-      {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} rowOwnsSurface />}
+      {({ lit, disclosure }) => (
+        <WorkspaceThreadLine {...line} lit={lit} disclosure={fold ?? disclosure} rowOwnsSurface />
+      )}
     </ThreadOutlineRow>
   ) : (
     <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
       <View style={styles.line}>
-        <WorkspaceThreadLine {...line} selected={selected} rowOwnsSurface />
+        <WorkspaceThreadLine {...line} selected={selected} disclosure={fold} rowOwnsSurface />
       </View>
       {inlineControls}
       {overlayMenu}
@@ -327,7 +420,9 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     userSelect: "none",
   },
-  rowGroup: hoverGroup(FOLDER_THREAD_ROW_HOVER_GROUP),
+  // The leading group lets a parent thread's mark swap to its fold arrow while the row is hovered.
+  rowGroup: hoverGroup([FOLDER_THREAD_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
+  leadingGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
   rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   rowSelected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
@@ -351,10 +446,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   menuOverlayAction: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "stretch",
     justifyContent: "center",
-    paddingRight: theme.spacing[1],
+    paddingRight: 0,
   },
+  // Room for the fade to start before the first action.
+  menuOverlayOverFade: { paddingLeft: SCRIM_FADE_WIDTH },
   menuOverlaySolid: (backdrop: SidebarSurfaceBackdrop) => followRowSurface(theme.colors[backdrop]),
   kebabReveal: revealOnGroupHover(FOLDER_THREAD_ROW_HOVER_GROUP),
   dockedRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },

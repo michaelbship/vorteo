@@ -359,6 +359,16 @@ function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: Folde
       },
     [canExpand, onExpand, setFolderCollapsed, viewMode],
   );
+  const previewData = useMemo(
+    () => ({
+      folders: sidebar.tree.folders,
+      rollups: sidebar.rollups,
+      marks: sidebar.marks,
+      workspaceEntries,
+      placeNames,
+    }),
+    [placeNames, sidebar.marks, sidebar.rollups, sidebar.tree.folders, workspaceEntries],
+  );
   return (
     <FolderRail
       header={header}
@@ -366,6 +376,7 @@ function MountedFolderRail({ header, footer, workspaceEntries, onExpand }: Folde
       entries={entries}
       placeNames={placeNames}
       onSelectFolder={onSelectFolder}
+      previewData={previewData}
     />
   );
 }

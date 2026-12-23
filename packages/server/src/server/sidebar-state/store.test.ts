@@ -233,13 +233,16 @@ test("onChanged fires on renameProjectKey and alias migration, skips no-op patch
   expect(migratedEvents).toEqual([4]);
 });
 
-test("reconcileWithRegistries migrates legacy tuple keys, prunes deleted projects and archived/unpinned workspaces, strips false flags, and preserves remote hosts", async () => {
+test("reconcileWithRegistries migrates legacy tuple keys, prunes deleted projects and archived/unpinned workspaces, strips false flags, preserves remote hosts, and drops retired connections", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-hygiene-"));
   directories.push(directory);
   const file = path.join(directory, "sidebar.json");
   const serverId = "srv_local";
   const remoteServerId = "srv_remote";
+  // A paired host that is merely offline keeps its state; a retired connection loses it.
+  const retiredServerId = "srv_retired";
   const activeProjectKey = `host:${serverId}:/work/active`;
+  const retiredProjectKey = `host:${retiredServerId}:/work/dev`;
   const deletedProjectKey = `host:${serverId}:/work/deleted`;
   const remoteProjectKey = `host:${remoteServerId}:/work/remote`;
   const legacyActiveTuple = JSON.stringify([serverId, "prj_active"]);
@@ -256,12 +259,14 @@ test("reconcileWithRegistries migrates legacy tuple keys, prunes deleted project
         deletedProjectKey,
         remoteProjectKey,
         remoteTuple,
+        retiredProjectKey,
       ],
       pinnedWorkspaceOrder: [
         `${serverId}:wks_pinned`,
         `${serverId}:wks_unpinned`,
         `${serverId}:wks_archived`,
         `${remoteServerId}:wks_remote_pinned`,
+        `${retiredServerId}:wks_dev_pinned`,
       ],
       workspaceOrderByProject: {
         [legacyActiveTuple]: [`${serverId}:wks_pinned`, `${serverId}:wks_archived`],
@@ -269,29 +274,39 @@ test("reconcileWithRegistries migrates legacy tuple keys, prunes deleted project
         [legacyDeletedTuple]: [`${serverId}:wks_archived`],
         [deletedProjectKey]: [`${serverId}:wks_archived`],
         [remoteProjectKey]: [`${remoteServerId}:wks_remote_pinned`],
+        [retiredProjectKey]: [`${retiredServerId}:wks_dev_pinned`],
       },
       collapsedProjects: {
         [activeProjectKey]: false,
         [deletedProjectKey]: false,
         [legacyDeletedTuple]: true,
         [remoteProjectKey]: true,
+        [retiredProjectKey]: true,
         [`system:${serverId}`]: false,
       },
       collapsedWorkspaceGroups: {
         [`standing:${activeProjectKey}`]: true,
         [`factory:${activeProjectKey}`]: false,
         [`standing:${deletedProjectKey}`]: true,
+        [`standing:${retiredProjectKey}`]: true,
       },
       collapsedPinned: false,
       groupMode: "project" as const,
       hostFilters: [serverId],
-      projectFilters: [legacyActiveTuple, deletedProjectKey, remoteProjectKey],
+      projectFilters: [legacyActiveTuple, deletedProjectKey, remoteProjectKey, retiredProjectKey],
       labelFilters: [],
       childOrder: {
-        root: [legacyActiveTuple, activeProjectKey, deletedProjectKey, remoteProjectKey],
+        root: [
+          legacyActiveTuple,
+          activeProjectKey,
+          deletedProjectKey,
+          remoteProjectKey,
+          retiredProjectKey,
+        ],
         [`project:${legacyActiveTuple}`]: [`${serverId}:wks_pinned`, `${serverId}:wks_archived`],
         [`project:${activeProjectKey}`]: [`${serverId}:wks_unpinned`, `${serverId}:wks_archived`],
         [`project:${deletedProjectKey}`]: [`${serverId}:wks_archived`],
+        [`project:${retiredProjectKey}`]: [`${retiredServerId}:wks_dev_pinned`],
       },
     },
   };
@@ -348,7 +363,12 @@ test("reconcileWithRegistries migrates legacy tuple keys, prunes deleted project
     },
   ];
 
-  const cleaned = await store.reconcileWithRegistries({ serverId, projects, workspaces });
+  const cleaned = await store.reconcileWithRegistries({
+    serverId,
+    projects,
+    workspaces,
+    retiredServerIds: [retiredServerId],
+  });
 
   expect(cleaned.revision).toBe(13);
   expect(cleaned.state).toMatchObject({
@@ -366,6 +386,11 @@ test("reconcileWithRegistries migrates legacy tuple keys, prunes deleted project
       [`project:${activeProjectKey}`]: [`${serverId}:wks_unpinned`, `${serverId}:wks_pinned`],
     },
   });
+
+  // The retired connection keeps nothing, while the offline paired host keeps everything.
+  const retiredTraces = JSON.stringify(cleaned.state).includes(retiredServerId);
+  expect(retiredTraces).toBe(false);
+  expect(cleaned.state.pinnedWorkspaceOrder).toContain(`${remoteServerId}:wks_remote_pinned`);
 
   const backups = (await readdir(directory)).filter((name) => name.includes("before-hygiene"));
   expect(backups).toHaveLength(1);

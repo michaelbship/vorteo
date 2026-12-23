@@ -18,6 +18,7 @@ import {
 interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
   toggleProjectCollapsed: (projectKey: string) => void;
   setProjectCollapsed: (projectKey: string, collapsed: boolean) => void;
+  setAllProjectsCollapsed: (projectKeys: readonly string[], collapsed: boolean) => void;
   toggleWorkspaceGroupCollapsed: (workspaceGroupKey: string) => void;
   togglePinnedCollapsed: () => void;
 }
@@ -40,6 +41,22 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
         set((state) => {
           recordSidebarChange({ collapsedProjects: { [projectKey]: collapsed } });
           return setProjectCollapsed(state, projectKey, collapsed);
+        }),
+      setAllProjectsCollapsed: (projectKeys, collapsed) =>
+        set((state) => {
+          const next = new Set(state.collapsedProjectKeys);
+          const changes: Record<string, boolean> = {};
+          let changed = false;
+          for (const key of projectKeys) {
+            if (next.has(key) === collapsed) continue;
+            if (collapsed) next.add(key);
+            else next.delete(key);
+            changes[key] = collapsed;
+            changed = true;
+          }
+          if (!changed) return state;
+          recordSidebarChange({ collapsedProjects: changes });
+          return { ...state, collapsedProjectKeys: next };
         }),
       toggleWorkspaceGroupCollapsed: (workspaceGroupKey) =>
         set((state) => {
