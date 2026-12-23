@@ -444,7 +444,7 @@ function TaskCardView({
 }
 
 const BoundedTaskCard = withUnistyles(TaskCardView, (theme) => ({
-  insets: theme.borderWidth[1] * 2,
+  insets: theme.appearance !== null ? 0 : theme.borderWidth[1] * 2,
 }));
 
 type TaskCardProps = ComponentProps<typeof BoundedTaskCard> & {
@@ -540,13 +540,23 @@ export function TaskCardHeader({
     (child) => isValidElement(child) && child.type === TaskCardTitle,
   );
   const fullWidthHover = !staticHeading && !hoverless;
+  const flushRightAction =
+    !docked && !staticHeading && parts.length > 1 && !(tile.compact && tile.width < 320);
+  const headerInsetStyle =
+    headerInset > 0
+      ? inlineUnistylesStyle(
+          flushRightAction
+            ? { paddingLeft: headerInset, paddingRight: 0 }
+            : { paddingHorizontal: headerInset },
+        )
+      : null;
   return (
     <TaskCardHeaderHoverContext.Provider value={fullWidthHover}>
       <View
         testID={testID}
         style={[
           taskCardStyles.header,
-          headerInset > 0 && inlineUnistylesStyle({ paddingHorizontal: headerInset }),
+          headerInsetStyle,
           docked && !touch && !stacked && taskCardStyles.dockedHeader,
           fullWidthHover && taskCardStyles.headerInteractive,
           fullWidthHover && taskCardStyles.headerHoverable,

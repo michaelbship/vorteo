@@ -30,7 +30,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
   const surface = {
     backgroundColor: theme.colors.surfacePanel,
     borderColor: theme.colors.cardBorder,
-    borderWidth: theme.borderWidth[1],
+    borderWidth: theme.appearance !== null ? 0 : theme.borderWidth[1],
     borderRadius: theme.shape.panelRadius,
   };
   return {
