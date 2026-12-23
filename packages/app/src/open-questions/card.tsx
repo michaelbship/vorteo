@@ -85,6 +85,8 @@ import { collapseThreadOpenQuestions } from "./single-slot";
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
 const EMPTY_TASKS: TodoEntry[] = [];
 const HEADING_ICON = <TaskCardIcon kind="question" />;
+/** Shown once every question on the thread has its answer. */
+const ANSWERED_ICON = <TaskCardIcon kind="questionsAnswered" />;
 const ThemedClockIcon = withUnistyles(Clock);
 const mutedTriageIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const TRIAGE_CLOCK_LEADING = <ThemedClockIcon size={13} uniProps={mutedTriageIcon} />;
@@ -346,8 +348,8 @@ function OpenQuestionsContent({
         <TaskCard flushBody testID="open-questions-card" bodyVisible={expanded}>
           <TaskCardHeader>
             <CardDisclosure
-              icon={HEADING_ICON}
-              title="Open questions"
+              icon={summary.pills.length === 0 ? ANSWERED_ICON : HEADING_ICON}
+              title="Questions"
               expanded={expanded}
               onPress={toggle}
               count={triage}

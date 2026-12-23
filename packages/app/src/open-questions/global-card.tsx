@@ -495,7 +495,7 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
         <>
           <GlobalCard
             kind="globalQuestions"
-            title="Open questions"
+            title="Questions"
             icon={HEADING_ICON}
             count={count}
             countLabel={

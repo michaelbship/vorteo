@@ -125,9 +125,7 @@ it("keeps a running install accessible with no questions, shows a spinner withou
   const unregister = registerSettingsJump(jump);
   try {
     act(() => root.render(<SidebarStatusRows />));
-    await expect
-      .element(page.getByRole("button", { name: "Open questions" }))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Questions" })).not.toBeInTheDocument();
     expect(node.querySelector('[data-testid="global-installation-update-rule"]')).toBeNull();
     expect(
       node.querySelector('[data-testid="global-installation-update-progress"]'),
