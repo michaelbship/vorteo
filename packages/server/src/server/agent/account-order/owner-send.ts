@@ -13,11 +13,11 @@ import {
   type ProfileSwitchDependencies,
 } from "../profile-switch/command.js";
 import { normalizeClaudeManifestModelId } from "../providers/claude/model-manifest.js";
-import { claudeSignInMode } from "../providers/claude/sign-in-mode.js";
 import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "../usage-limit/account-quota-gate.js";
 import { hasManagedWorkers } from "../worker-limit.js";
 import type { AccountOrderReading, AccountOrderSource } from "./shared-order.js";
 import { isGatewayAccount } from "./paid-usage.js";
+import { isDirectClaudeBinding, keepsRunningModel } from "./running-model.js";
 import { capacityOf, decideMove, type MoveDecision, type RowFacts } from "./walk.js";
 
 /** Told about each ordinary thread that waits because every account in the order is out. */
@@ -686,6 +686,8 @@ interface OwnerSendRowsInput {
   references: readonly string[];
   /** The thread being moved, or null when describing the order without one. */
   thread: ThreadView | null;
+  /** Without a thread: an account that runs `model` now (see keepsRunningModel). */
+  runningOn?: string;
   /** The provider family judged: a thread moves only inside its own. Absent: Claude. */
   providerType?: string;
   model: string;
@@ -713,6 +715,8 @@ export async function readOrderRows(
   const providerType = input.providerType ?? "claude";
   const rules = familyRules(providerType);
   const overrides = settings.providers ?? {};
+  const runningOn = thread?.provider ?? input.runningOn;
+  const running = providers.find((entry) => entry.provider === runningOn);
   return Promise.all(
     references.map(async (ref): Promise<RowFacts | ExcludedRow> => {
       const providerId = localInstallationProvider(ref, overrides);
@@ -745,12 +749,15 @@ export async function readOrderRows(
               model,
               ready && route === "subscription",
             );
+      const offered =
+        offersModel(provider, model) ||
+        keepsRunningModel({ model, source: running, target: provider, providers: overrides });
       return {
         ref,
         providerId,
         providerType,
         ready,
-        exactModel: offersModel(provider, model) ? model : null,
+        exactModel: offered ? model : null,
         route,
         routeCause,
         usage: modelUsage(measurement, providerType, model),
@@ -808,26 +815,6 @@ function modelUsage(
     fetchedAt: reading.fetchedAt,
     windows: usageForLaunchModel(reading, providerType, model).windows,
   };
-}
-
-/**
- * A Claude web sign-in with its own config folder on Anthropic's own address. Accounts connected
- * through Settings carry no `installationAccountId`; their identity is the shared definition, so
- * the binding's own sign-in is what counts.
- */
-export function isDirectClaudeBinding(
-  override: ProviderOverride | undefined,
-): override is ProviderOverride {
-  const env = override?.env;
-  return Boolean(
-    override &&
-    !override.removed &&
-    override.enabled !== false &&
-    !override.command &&
-    env?.CLAUDE_CONFIG_DIR &&
-    claudeSignInMode(env) === "full" &&
-    (!env.ANTHROPIC_BASE_URL || env.ANTHROPIC_BASE_URL === "https://api.anthropic.com"),
-  );
 }
 
 /**

@@ -291,7 +291,7 @@ export function createRefusedLaunchRecovery(
     const models = profileModelsForRoute(current);
     if (!models) return true;
     const facts = await readFacts({
-      choices: models.models,
+      choices: [{ provider: family, model: sourceModel, runningOn: agent.provider }],
       cwd: agent.cwd,
       explicitAccount: null,
       excludedAccounts: launched.exclusions?.accounts ?? [],

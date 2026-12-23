@@ -71,6 +71,8 @@ export interface ProfileModelChoice {
   readonly model: string;
   /** A provider type or local account id that must serve this entry; absent allows any. */
   readonly provider?: string;
+  /** The account a thread runs this model on now, when the choice is that thread's own model. */
+  readonly runningOn?: string;
 }
 
 /**

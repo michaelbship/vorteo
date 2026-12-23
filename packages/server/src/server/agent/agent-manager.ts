@@ -1,5 +1,6 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
+import { keepsRunningModel } from "./account-order/running-model.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
 import {
@@ -7637,6 +7638,7 @@ export class AgentManager {
           sourcePersistenceProvider:
             input.crossProviderRescue?.sourcePersistenceProvider ??
             input.storedSource?.record.persistence?.provider,
+          sourceModel: expectedSource.config.model ?? expectedSource.runtimeInfo?.model,
           explicitTargetSelected: input.crossProviderRescue?.explicitTargetSelected,
           sharedProviders: input.crossProviderRescue?.sharedProviders,
         },
@@ -7968,13 +7970,14 @@ export class AgentManager {
     }
   }
 
+  /** Resolves to true when the thread keeps a model the target does not list. */
   async validateProfileSwitchSettings(
     sourceProvider: AgentProvider,
     preserved: NonNullable<AgentProfileSwitchInput["preservedSettings"]>,
     target: AgentSessionConfig,
     client?: AgentClient,
     rescueContext?: CrossProviderRescueContext,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const sourceFamily = this.resolveStoredProviderFamily(sourceProvider, rescueContext);
     const targetFamily = this.resolveStoredProviderFamily(target.provider, {
       sharedProviders: rescueContext?.sharedProviders,
@@ -7987,7 +7990,7 @@ export class AgentManager {
         client,
         rescueContext,
       );
-      return;
+      return false;
     }
     const resolved = {
       modeId: target.modeId,
@@ -8029,11 +8032,20 @@ export class AgentManager {
             candidate.id === target.model || candidate.aliases?.includes(target.model!),
         )
       : catalog.models.find((candidate) => candidate.isDefault);
-    if (target.model && !model)
+    if (target.model && !model) {
+      const kept =
+        !preserved.fromNamedProfile &&
+        (await this.keepsUnlistedModel(sourceProvider, target, catalog.models, rescueContext));
+      // Its level goes along too: no list says which levels it has, and it runs at this one.
+      if (kept) {
+        await this.validateProfileSwitchFeatures(target, client, { keptModel: true });
+        return true;
+      }
       throw new ProfileSwitchError(
         "Incompatible target: the model is not advertised.",
         "incompatible-target",
       );
+    }
     if (
       target.thinkingOptionId &&
       !model?.thinkingOptions?.some((option) => option.id === target.thinkingOptionId)
@@ -8043,13 +8055,31 @@ export class AgentManager {
         "incompatible-target",
       );
     }
-    await this.validateProfileSwitchFeatures(target, client, preserved.fromNamedProfile === true);
+    await this.validateProfileSwitchFeatures(target, client, preserved);
+    return false;
+  }
+
+  private async keepsUnlistedModel(
+    sourceProvider: AgentProvider,
+    target: AgentSessionConfig,
+    targetModels: AgentModelDefinition[],
+    context: CrossProviderRescueContext | undefined,
+  ): Promise<boolean> {
+    const client = this.clients.get(sourceProvider);
+    if (!client || !target.model || target.model !== context?.sourceModel) return false;
+    const models = await this.readWorkspaceModelCatalog(client, target.cwd);
+    return keepsRunningModel({
+      model: target.model,
+      source: { provider: sourceProvider, models },
+      target: { provider: target.provider, models: targetModels },
+      providers: context.sharedProviders ?? this.getSharedProviderConfig?.()?.providers,
+    });
   }
 
   private async validateProfileSwitchFeatures(
     target: AgentSessionConfig,
     client: AgentClient,
-    fromNamedProfile: boolean,
+    { fromNamedProfile, keptModel }: { fromNamedProfile?: true; keptModel?: true },
   ): Promise<void> {
     const entries = Object.entries(target.featureValues ?? {});
     const features = (await client.listFeatures?.(target)) ?? [];
@@ -8066,6 +8096,8 @@ export class AgentManager {
     }
     for (const [id, value] of entries) {
       const feature = features.find((candidate) => candidate.id === id);
+      // Without a catalog entry the provider cannot say what a kept model offers; off stays off.
+      if (keptModel && !feature && value === false) continue;
       const supported =
         feature?.type === "toggle"
           ? typeof value === "boolean"

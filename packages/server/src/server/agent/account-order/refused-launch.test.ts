@@ -73,6 +73,10 @@ function world(input: {
   nextModel?: boolean;
   gateways?: "never" | "profile";
   gateway?: "named" | "unnamed";
+  /** Both accounts are Claude web sign-ins. */
+  claude?: boolean;
+  /** A model no account lists any more, though the thread or the profile names it. */
+  unlisted?: string;
   /** Profiles live with the installation coordinator, as on a Host + Dev installation. */
   installation?: boolean;
   /** When the stopped accounts reset, in minutes from now; null when the stop names no reset. */
@@ -81,7 +85,7 @@ function world(input: {
   const stopped = new Set(input.stopped);
   const destination = input.gateway ? "gateway-account-studio" : "claude-work";
   const profile = withProfileModels(planner, [
-    { provider: "antigravity", model: GEMINI },
+    { provider: input.claude ? "claude" : "antigravity", model: GEMINI },
     { provider: input.gateway === "named" ? destination : "claude", model: OPUS },
   ]);
   const installation = { installationId: "installation-1", environment: "host", revision: 3 };
@@ -117,7 +121,15 @@ function world(input: {
     },
     getSettings: () => {
       const { profileLibrary: _, ...local } = settings;
-      const providers = { ...settings.providers, [destination]: { extends: "claude" } };
+      const signIn = (name: string) => ({
+        extends: "claude",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: `/tmp/fixture/${name}` },
+      });
+      const providers = {
+        ...settings.providers,
+        ...(input.claude ? { [ONE]: signIn("home"), [TWO]: signIn("studio") } : {}),
+        [destination]: { extends: "claude" },
+      };
       // An installation daemon's own settings never hold the list; its coordinator does.
       return input.installation
         ? { ...local, usageRollover, providers, sharedProviderPreferences: { installation } }
@@ -138,13 +150,16 @@ function world(input: {
               windows: [{ ...claudeWithRoom.windows[0], remainingPct: 1, usedPct: 99 }],
             },
           ]
-        : [claudeWithRoom],
+        : [claudeWithRoom, ...(input.claude ? [{ ...claudeWithRoom, providerId: TWO }] : [])],
     }),
-    readProviders: async () => [
-      catalog(ONE, GEMINI),
-      catalog(TWO, GEMINI),
-      catalog(destination, OPUS),
-    ],
+    readProviders: async () => {
+      const listed = (model: string) => (model === input.unlisted ? "another-model" : model);
+      return [
+        catalog(ONE, listed(GEMINI)),
+        catalog(TWO, listed(GEMINI)),
+        catalog(destination, listed(OPUS)),
+      ];
+    },
     now: () => now,
     switchDependencies: {
       logger: { info() {}, warn() {} },
@@ -262,6 +277,7 @@ describe("a held thread that has no account move", () => {
     { moves: true, nextModel: false },
     { moves: true, gateway: "named" },
     { moves: true, gateway: "unnamed", gateways: "profile" },
+    { moves: true, unlisted: OPUS },
   ] as const)("waits under %o", async (input) => {
     const { recovery } = world({ stopped: [ONE, TWO], ...input });
     await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
@@ -299,6 +315,11 @@ describe("a ready subscription with the same model beats the next model", () => 
       gateway: "named",
       gateways: "profile",
     });
+    await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
+  });
+
+  it("holds for a model no account lists any more, which the thread keeps", async () => {
+    const { recovery } = world({ stopped: [ONE], moves: true, claude: true, unlisted: GEMINI });
     await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
   });
 
