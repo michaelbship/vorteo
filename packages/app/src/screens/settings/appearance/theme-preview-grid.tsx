@@ -126,7 +126,6 @@ const BUILTIN_THEME_PILLS = APPEARANCE_DEFINITIONS.map(builtinThemePill);
 
 interface ThemePreviewCardProps {
   compact?: boolean;
-  multiRow?: boolean;
   pill: ThemePill;
   selected: boolean;
   /** The one radio Tab reaches: the checked one, or the first when none is checked. */
@@ -142,7 +141,6 @@ function ThemePreviewCard({
   pending,
   onCommit,
   compact: forceCompact,
-  multiRow = false,
 }: ThemePreviewCardProps) {
   const preview = useThemePreview();
   const touch = useVortonTouch();
@@ -258,7 +256,7 @@ function ThemePreviewCard({
   );
   return (
     <View
-      style={[styles.hoverTarget, multiRow && styles.hoverTargetMultiRow]}
+      style={styles.hoverTarget}
       onPointerEnter={enter}
       onPointerLeave={leave}
       dataSet={previewDataset}
@@ -390,7 +388,10 @@ export function ThemePreviewGrid({
     return () => group.removeEventListener("keydown", onKeyDown);
   }, []);
   const pluginPills = useMemo(() => pluginThemes.map(pluginThemePill), [pluginThemes]);
-  const multiRow = BUILTIN_THEME_PILLS.length + pluginPills.length > 6;
+  const pluginRowSpacers =
+    pluginPills.length > 0 && pluginPills.length < BUILTIN_THEME_PILLS.length
+      ? BUILTIN_THEME_PILLS.length - pluginPills.length
+      : 0;
   const followsSystem = settings.theme === "auto";
   const anyChecked =
     followsSystem ||
@@ -402,7 +403,7 @@ export function ThemePreviewGrid({
   );
   return (
     <View style={styles.controls}>
-      {/* One choice: Follow system first, then each theme, as radios with arrow-key movement. */}
+      {/* One choice: Follow system first, then core themes on row 1 and contributed themes on row 2. */}
       <View
         ref={groupRef}
         accessibilityRole="radiogroup"
@@ -422,37 +423,50 @@ export function ThemePreviewGrid({
         >
           {t("vorteoSetup.followSystem")}
         </Button>
-        <View style={styles.grid}>
-          {BUILTIN_THEME_PILLS.map((pill) => {
-            const isSelected = selectedPluginTheme === null && settings.theme === pill.key;
-            return (
-              <ThemePreviewCard
-                key={pill.key}
-                compact={compact}
-                multiRow={multiRow}
-                pill={pill}
-                selected={isSelected}
-                tabStop={isSelected}
-                pending={saving}
-                onCommit={select}
-              />
-            );
-          })}
-          {pluginPills.map((pill) => {
-            const isSelected = selectedPluginTheme?.id === pill.key;
-            return (
-              <ThemePreviewCard
-                key={pill.key}
-                compact={compact}
-                multiRow={multiRow}
-                pill={pill}
-                selected={isSelected}
-                tabStop={isSelected}
-                pending={saving}
-                onCommit={select}
-              />
-            );
-          })}
+        <View style={styles.rows}>
+          <View style={styles.grid} testID="theme-row-core">
+            {BUILTIN_THEME_PILLS.map((pill) => {
+              const isSelected = selectedPluginTheme === null && settings.theme === pill.key;
+              return (
+                <ThemePreviewCard
+                  key={pill.key}
+                  compact={compact}
+                  pill={pill}
+                  selected={isSelected}
+                  tabStop={isSelected}
+                  pending={saving}
+                  onCommit={select}
+                />
+              );
+            })}
+          </View>
+          {pluginPills.length > 0 ? (
+            <View style={styles.grid} testID="theme-row-plugins">
+              {pluginPills.map((pill) => {
+                const isSelected = selectedPluginTheme?.id === pill.key;
+                return (
+                  <ThemePreviewCard
+                    key={pill.key}
+                    compact={compact}
+                    pill={pill}
+                    selected={isSelected}
+                    tabStop={isSelected}
+                    pending={saving}
+                    onCommit={select}
+                  />
+                );
+              })}
+              {Array.from({ length: pluginRowSpacers }, (_, index) => (
+                <View
+                  key={`spacer-${index}`}
+                  style={styles.pillSpacer}
+                  pointerEvents="none"
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                />
+              ))}
+            </View>
+          ) : null}
         </View>
       </View>
       <InterfaceZoomControl />
@@ -468,8 +482,8 @@ export function ThemePreviewGrid({
 const styles = StyleSheet.create((theme) => ({
   controls: { width: "100%", maxWidth: 376, flexShrink: 1, gap: 12 },
   choices: { gap: 12 },
-  // One row of equal columns, as in Freed's view menu. Bubbles shrink with the container and
-  // only wrap when the 44px touch minimum no longer fits, such as at 320px wide.
+  rows: { gap: 8 },
+  // Equal-width columns on each row: core themes on line 1, contributed themes on line 2.
   grid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -478,10 +492,8 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 44,
     paddingHorizontal: 4,
   },
-  // Columns share the row but never shrink below a 44px target, so at 320px they wrap instead of
-  // overlapping. When plugin themes add a second row, a wider basis balances both rows evenly.
-  hoverTarget: { position: "relative", flexGrow: 1, flexBasis: 44, minWidth: 44 },
-  hoverTargetMultiRow: { flexBasis: 56, maxWidth: 72 },
+  hoverTarget: { position: "relative", flexGrow: 1, flexBasis: 44, minWidth: 44, maxWidth: 96 },
+  pillSpacer: { flexGrow: 1, flexBasis: 44, minWidth: 44, maxWidth: 96 },
   // A column, so the bubble sits on the card's vertical centerline at every height. As a
   // web button the card is otherwise a row, which pins a shorter bubble to the top.
   card: {

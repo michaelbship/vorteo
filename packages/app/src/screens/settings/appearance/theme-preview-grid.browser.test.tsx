@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type { PluginThemeOption } from "@/plugins/themes";
-import { darkTheme } from "@/styles/theme";
+import { darkTheme, lightTheme } from "@/styles/theme";
 import { ThemePreviewGrid } from "./theme-preview-grid";
 
 const mocks = vi.hoisted(() => ({
@@ -64,6 +64,33 @@ const STRATA_DARK: PluginThemeOption = {
   },
 };
 
+const STRATA_LIGHT: PluginThemeOption = {
+  id: "strata/theme/light",
+  serverId: "host",
+  name: "Strata Light",
+  swatch: "#f6f6f7",
+  theme: lightTheme,
+  contribution: {
+    id: "light",
+    name: "Strata Light",
+    appearance: "light",
+    colors: {
+      background: "#f6f6f7",
+      foreground: "#1a1a1e",
+      raised: "#eeeeef",
+      control: "#ffffff",
+      border: "#d9d9de",
+      accent: "#20744a",
+      mutedForeground: "#52525b",
+      ring: "#20744a",
+      sidebar: "#eeeeef",
+      accentBright: "#299f51",
+    },
+    chrome: "docked",
+    affordance: "hairline",
+  },
+};
+
 describe("ThemePreviewGrid plugin theme pills", () => {
   let root: Root;
   let container: HTMLDivElement;
@@ -71,7 +98,7 @@ describe("ThemePreviewGrid plugin theme pills", () => {
   beforeEach(() => {
     vi.stubGlobal("React", React);
     mocks.settings = { theme: "starship-dark" };
-    mocks.pluginThemes = [STRATA_DARK];
+    mocks.pluginThemes = [STRATA_DARK, STRATA_LIGHT];
     mocks.selectedPluginTheme = null;
     mocks.updateSettings.mockClear();
     mocks.preview.mockClear();
@@ -87,8 +114,29 @@ describe("ThemePreviewGrid plugin theme pills", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders contributed plugin themes as pills and selects them on click", async () => {
+  it("renders Starship, Dark Star, and Ember on row 1 and Strata Dark and Strata Light on row 2", async () => {
     flushSync(() => root.render(<ThemePreviewGrid />));
+    const coreRow = container.querySelector<HTMLElement>('[data-testid="theme-row-core"]');
+    const pluginRow = container.querySelector<HTMLElement>('[data-testid="theme-row-plugins"]');
+    expect(coreRow).not.toBeNull();
+    expect(pluginRow).not.toBeNull();
+
+    const coreIds = Array.from(coreRow!.querySelectorAll<HTMLElement>('[role="radio"]')).map((el) =>
+      el.getAttribute("data-testid"),
+    );
+    const pluginIds = Array.from(pluginRow!.querySelectorAll<HTMLElement>('[role="radio"]')).map(
+      (el) => el.getAttribute("data-testid"),
+    );
+    expect(coreIds).toEqual([
+      "theme-preview-starship-light",
+      "theme-preview-starship-dark",
+      "theme-preview-ember",
+    ]);
+    expect(pluginIds).toEqual([
+      "theme-preview-strata/theme/dark",
+      "theme-preview-strata/theme/light",
+    ]);
+
     const pill = container.querySelector<HTMLElement>(
       '[data-testid="theme-preview-strata/theme/dark"]',
     );

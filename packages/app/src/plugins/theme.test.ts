@@ -768,4 +768,30 @@ describe("resolveSelectedPluginTheme", () => {
     );
     expect(collectPluginThemes(plugins, both, newerB, fallback)[0]?.serverId).toBe("host-b");
   });
+
+  it("omits retired classic plugin themes and discards a remembered classic selection", () => {
+    const classicPlugin = {
+      ...installed("host-a", [
+        { ...MOCHA, id: "dark", name: "Classic Dark" },
+        { ...MOCHA, id: "light", name: "Classic Light", appearance: "light" as const },
+      ]),
+      id: "classic",
+    };
+    const strataPlugin = {
+      ...installed("host-a", [{ ...MOCHA, id: "dark", name: "Strata Dark" }]),
+      id: "strata",
+    };
+
+    const collected = collectPluginThemes([classicPlugin, strataPlugin], new Set(["host-a"]));
+    expect(collected.map((option) => option.id)).toEqual(["strata/theme/dark"]);
+
+    const resolved = resolveSelectedPluginTheme({
+      pluginThemeId: "classic/theme/dark",
+      snapshot: { ...snapshot, id: "classic/theme/dark", name: "Classic Dark" },
+      options: collected,
+      snapshotHostStatus: "loading",
+      configuredHosts: new Set(["host-a"]),
+    });
+    expect(resolved).toEqual({ option: null, discardSnapshot: true });
+  });
 });

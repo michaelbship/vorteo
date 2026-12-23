@@ -26,7 +26,7 @@ function asCssVariables(value: unknown, path: string): unknown {
 
 describe("Theme catalog", () => {
   it("selects bundled body fonts and native display fonts in authored order", () => {
-    const theme = APPEARANCE_DEFINITIONS.find((appearance) => appearance.id === "scriptorium")!;
+    const theme = APPEARANCE_DEFINITIONS.find((appearance) => appearance.id === "ember")!;
     expect(
       resolveAppearanceFont({
         stack: theme.previewBodyFont,
@@ -171,17 +171,14 @@ describe("Theme catalog", () => {
       }
     }
   });
-  it("offers all six reference themes and system selection without retired choices", () => {
+  it("offers the three core themes and system selection without retired choices", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "starship-light",
       "starship-dark",
-      "scriptorium",
-      "midas",
       "ember",
-      "neon",
       "auto",
     ]);
-    expect(getNextThemePreference("neon")).toBe("auto");
+    expect(getNextThemePreference("ember")).toBe("auto");
     expect(getNextThemePreference("auto")).toBe("starship-light");
   });
 

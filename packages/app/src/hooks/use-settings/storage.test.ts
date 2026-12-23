@@ -53,22 +53,30 @@ function makeDeps(
 }
 
 describe("loadAppSettingsFromStorage", () => {
-  it.each(["light", "dark", "zinc", "midnight", "claude", "ghostty", "pureBlack"])(
-    "migrates and persists retired theme %s without losing font overrides",
-    async (legacy) => {
-      const deps = makeDeps({
-        storage: createInMemoryKeyValueStorage({
-          [APP_SETTINGS_KEY]: JSON.stringify({ theme: legacy, uiFontFamily: "Georgia" }),
-        }),
-      });
-      const expected = legacy === "light" ? "starship-light" : "starship-dark";
-      const result = await loadAppSettingsFromStorage(deps);
-      expect(result.theme).toBe(expected);
-      expect(result.uiFontFamily).toBe("Georgia");
-      expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "{}").theme).toBe(expected);
-      expect((await loadAppSettingsFromStorage(deps)).theme).toBe(expected);
-    },
-  );
+  it.each([
+    "light",
+    "dark",
+    "zinc",
+    "midnight",
+    "claude",
+    "ghostty",
+    "pureBlack",
+    "scriptorium",
+    "midas",
+    "neon",
+  ])("migrates and persists retired theme %s without losing font overrides", async (legacy) => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ theme: legacy, uiFontFamily: "Georgia" }),
+      }),
+    });
+    const expected = legacy === "light" ? "starship-light" : "starship-dark";
+    const result = await loadAppSettingsFromStorage(deps);
+    expect(result.theme).toBe(expected);
+    expect(result.uiFontFamily).toBe("Georgia");
+    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "{}").theme).toBe(expected);
+    expect((await loadAppSettingsFromStorage(deps)).theme).toBe(expected);
+  });
   it("preserves workspace defaults and distinct profiles for each account", async () => {
     const workspaceDefaults = {
       environment: "host",
@@ -599,7 +607,7 @@ describe("saveAppSettings", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS);
 
-    await expect(saveAppSettings({ queryClient, updates: { theme: "midas" }, deps })).rejects.toBe(
+    await expect(saveAppSettings({ queryClient, updates: { theme: "ember" }, deps })).rejects.toBe(
       failure,
     );
     expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
@@ -610,9 +618,9 @@ describe("saveAppSettings", () => {
     });
 
     failWrite = false;
-    await saveAppSettings({ queryClient, updates: { theme: "midas" }, deps });
-    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({ theme: "midas" });
-    expect((await loadAppSettingsFromStorage(deps)).theme).toBe("midas");
+    await saveAppSettings({ queryClient, updates: { theme: "ember" }, deps });
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({ theme: "ember" });
+    expect((await loadAppSettingsFromStorage(deps)).theme).toBe("ember");
   });
 
   it("does not undo a newer saved theme when an earlier write fails late", async () => {
@@ -626,7 +634,7 @@ describe("saveAppSettings", () => {
       storage: {
         ...storage,
         async setItem(key, value) {
-          if (JSON.parse(value).theme === "midas") {
+          if (JSON.parse(value).theme === "ember") {
             entered.resolve();
             await firstWrite.promise;
           }
@@ -637,17 +645,23 @@ describe("saveAppSettings", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS);
     const failure = new Error("Storage full");
-    const firstSave = saveAppSettings({ queryClient, updates: { theme: "midas" }, deps });
+    const firstSave = saveAppSettings({ queryClient, updates: { theme: "ember" }, deps });
     const rejected = expect(firstSave).rejects.toBe(failure);
     await entered.promise;
     // Settings writes run one after another, so the newer save writes once the earlier one fails.
-    const secondSave = saveAppSettings({ queryClient, updates: { theme: "neon" }, deps });
+    const secondSave = saveAppSettings({
+      queryClient,
+      updates: { theme: "starship-light" },
+      deps,
+    });
     firstWrite.reject(failure);
     await rejected;
     await secondSave;
 
-    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({ theme: "neon" });
-    expect((await loadAppSettingsFromStorage(deps)).theme).toBe("neon");
+    expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({
+      theme: "starship-light",
+    });
+    expect((await loadAppSettingsFromStorage(deps)).theme).toBe("starship-light");
   });
 
   it("applies consecutive functional updates to the latest cached settings", async () => {

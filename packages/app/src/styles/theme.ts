@@ -854,37 +854,6 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     accent: "#2997ff",
     bright: "#64d2ff",
   },
-  scriptorium: {
-    root: "#f4ead7",
-    deep: "#ece0ca",
-    surface: "#f8efdf",
-    raised: "#faf2e4",
-    text: "#2a1f17",
-    secondary: "#5d4634",
-    // Extra-muted text clears 4.5:1 on every surface (was #85684b, 3.94:1 on deep).
-    muted: "#795e44",
-    border: "rgba(136,106,74,0.18)",
-    strong: "rgba(132,100,68,0.28)",
-    accent: "#86684a",
-    bright: "#86684a",
-    // The accent is 3.93:1 on deep, so accent text uses Vorton's darker heading-gradient start
-    // (6.01, 5.49, 6.28, 6.45:1 on root, deep, surface, raised).
-    accentText: "#6e5239",
-  },
-  midas: {
-    root: "#2b231d",
-    deep: "#352b23",
-    surface: "#3e3229",
-    raised: "#493c30",
-    text: "#f3e9da",
-    secondary: "#d0b89c",
-    // Extra-muted text clears 4.5:1 on every surface (was #a8967f, 3.72:1 on raised).
-    muted: "#b8a68f",
-    border: "rgba(188,157,108,0.28)",
-    strong: "rgba(176,138,72,0.34)",
-    accent: "#b08a48",
-    bright: "#d0b89c",
-  },
   ember: {
     root: "#180f0d",
     deep: "#221411",
@@ -898,22 +867,6 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     strong: "rgba(193,90,46,0.32)",
     accent: "#c15a2e",
     bright: "#e99468",
-  },
-  neon: {
-    root: "#0a0a0a",
-    deep: "#0f0f15",
-    surface: "#14141b",
-    raised: "#20202d",
-    text: "#f7f7fb",
-    secondary: "#c2c3d5",
-    muted: "#8b8da8",
-    border: "rgba(255,255,255,0.08)",
-    strong: "rgba(139,92,246,0.24)",
-    // Vorton's violet (owner decision 2026-11-14, was blue #3b82f6). Black text on it is 4.96:1.
-    // As small text it reaches 4.5:1 only on root and deep (4.33 on surface, 3.80 on raised), so
-    // accent text uses the #a78bfa variant, also the focus ring, at 5.9:1 or more on every surface.
-    accent: "#8b5cf6",
-    bright: "#a78bfa",
   },
 };
 
@@ -942,8 +895,8 @@ function buildAppearanceTheme(id: AppearanceId) {
     accentBright: p.bright,
     accentHover: p.accentHover,
     accentText: p.accentText ?? (light ? p.accent : p.bright),
-    // Starship light's darker accent carries white text, like Scriptorium's.
-    accentForeground: id === "scriptorium" || id === "starship-light" ? "#ffffff" : "#000000",
+    // Starship light's darker accent carries white text.
+    accentForeground: id === "starship-light" ? "#ffffff" : "#000000",
     primary: p.text,
     primaryForeground: p.root,
     destructive: p.destructive ?? (light ? "#b3261e" : "#ff7168"),
@@ -958,9 +911,6 @@ function buildAppearanceTheme(id: AppearanceId) {
   let sidebarSelected = p.raised;
   if (id === "starship-light") {
     sidebarHover = p.raised;
-    sidebarSelected = p.surface;
-  } else if (id === "scriptorium") {
-    sidebarHover = p.root;
     sidebarSelected = p.surface;
   }
   return {
@@ -1138,32 +1088,11 @@ export const THEME_OPTIONS = [
     swatch: "#222222",
   },
   {
-    name: "scriptorium",
-    group: "variant",
-    unistylesName: "scriptorium",
-    theme: buildRegisteredTheme("scriptorium"),
-    swatch: "#d8c4a1",
-  },
-  {
-    name: "midas",
-    group: "variant",
-    unistylesName: "midas",
-    theme: buildRegisteredTheme("midas"),
-    swatch: "#b08a48",
-  },
-  {
     name: "ember",
     group: "variant",
     unistylesName: "ember",
     theme: buildRegisteredTheme("ember"),
     swatch: "#c15a2e",
-  },
-  {
-    name: "neon",
-    group: "variant",
-    unistylesName: "neon",
-    theme: buildRegisteredTheme("neon"),
-    swatch: "#8b5cf6",
   },
   { name: "auto", group: "primary" },
 ] as const;
