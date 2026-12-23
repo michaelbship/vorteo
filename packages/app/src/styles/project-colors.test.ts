@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { UnistylesRuntime } from "react-native-unistyles";
 import { createProjectViewKey } from "@/projects/workspace-structure";
 import { normalizeProjectDescriptor, normalizeWorkspaceDescriptor } from "@/stores/session-store";
+import { darkTheme } from "@/styles/theme";
 import {
   PRIMARY_PROJECT_COLOR_COUNT,
   PROJECT_COLOR_NAMES,
@@ -9,6 +11,7 @@ import {
   deriveProjectColorName,
   mergePersistedProjectColor,
   parseProjectColorSnapshot,
+  readThemeUsesColorProjectIcons,
   type ProjectColorSessionInput,
 } from "./project-colors";
 
@@ -221,5 +224,21 @@ describe("20-colour project badge palette", () => {
       colorName: "yellow",
       chosen: false,
     });
+  });
+
+  it("uses neutral project icons in classic themes and coloured icons when a theme sets artworkFilter to none", () => {
+    const themeNameSpy = vi.spyOn(UnistylesRuntime, "themeName", "get").mockReturnValue("dark");
+    const getThemeSpy = vi.spyOn(UnistylesRuntime, "getTheme").mockReturnValue(darkTheme);
+    try {
+      expect(readThemeUsesColorProjectIcons()).toBe(false);
+      getThemeSpy.mockReturnValue({
+        ...darkTheme,
+        colors: { ...darkTheme.colors, artworkFilter: "none" },
+      });
+      expect(readThemeUsesColorProjectIcons()).toBe(true);
+    } finally {
+      getThemeSpy.mockRestore();
+      themeNameSpy.mockRestore();
+    }
   });
 });
