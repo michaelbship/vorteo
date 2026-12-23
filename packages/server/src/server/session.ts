@@ -485,10 +485,13 @@ import {
 import {
   archiveByScope,
   assertNoUnarchivedThreads,
+  inspectWorkspaceArchive,
   WorkspaceEmptyCheckUnavailableError,
   WorkspaceNotEmptyError,
+  WorktreeLossError,
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
+import { NAMES_SHOWN } from "./worktree-loss.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { readWorkspacePreviewOrigin } from "./workspace-preview-origin.js";
 import {
@@ -4630,6 +4633,8 @@ export class Session {
         return this.handleWorkspaceLabelDelete(msg);
       case "workspace.label.delete.inspect.request":
         return this.handleWorkspaceLabelDeleteInspection(msg);
+      case "workspace.archive.inspect.request":
+        return this.handleWorkspaceArchiveInspection(msg);
       default:
         return undefined;
     }
@@ -12779,6 +12784,36 @@ export class Session {
     );
   }
 
+  // A failure answers with rpc_error; the client treats that as "could not be checked".
+  private async handleWorkspaceArchiveInspection(
+    request: Extract<SessionInboundMessage, { type: "workspace.archive.inspect.request" }>,
+  ): Promise<void> {
+    const loss = await inspectWorkspaceArchive(
+      {
+        paseoHome: this.paseoHome,
+        paseoWorktreesBaseRoot: this.worktreesRoot,
+        getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
+        listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
+        sessionLogger: this.sessionLogger,
+      },
+      request.workspaceId,
+    );
+    this.emit({
+      type: "workspace.archive.inspect.response",
+      payload: {
+        requestId: request.requestId,
+        loss: loss && {
+          changedFiles: loss.changedFiles.slice(0, NAMES_SHOWN),
+          changedFileCount: loss.changedFiles.length,
+          ignoredFiles: loss.ignoredFiles.slice(0, NAMES_SHOWN),
+          ignoredFileCount: loss.ignoredFiles.length,
+          detachedCommitCount: loss.detachedCommits,
+          incomplete: loss.incomplete,
+        },
+      },
+    });
+  }
+
   private async handleArchiveWorkspaceRequest(
     request: Extract<SessionInboundMessage, { type: "archive_workspace_request" }>,
   ): Promise<void> {
@@ -12826,6 +12861,7 @@ export class Session {
         {
           scope: { kind: "workspace", workspaceId: existing.workspaceId },
           requestId: request.requestId,
+          worktreeFiles: request.worktreeFiles,
           ...(requireEmpty
             ? {
                 assertNoThreads: (workspaceId: string) =>
@@ -12850,7 +12886,8 @@ export class Session {
       const message = error instanceof Error ? error.message : "Failed to archive workspace";
       if (
         error instanceof WorkspaceNotEmptyError ||
-        error instanceof WorkspaceEmptyCheckUnavailableError
+        error instanceof WorkspaceEmptyCheckUnavailableError ||
+        error instanceof WorktreeLossError
       ) {
         // An expected refusal, not a failure.
         this.sessionLogger.info(
