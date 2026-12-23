@@ -246,14 +246,21 @@ describe("Theme catalog", () => {
       expect(theme.colors.floatingPanelBorder).toBe("transparent");
       expect(theme.colors.cardBorder).toBe("transparent");
       expect(theme.colors.composerBorder).toBe("transparent");
+      expect(theme.colors.popoverBorder).toBe("transparent");
+      expect(theme.colors.popover).not.toBe(theme.colors.surfacePanel);
       expect(theme.colors.controlBorder).toBe("transparent");
       expect(theme.colors.controlBorderAccent).toBe("transparent");
       expect(
         contrast(theme.colors.foregroundExtraMuted, theme.colors.statusBadgeBackground),
         option.name + " badge muted text",
       ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast(theme.colors.foregroundExtraMuted, theme.colors.popover),
+        option.name + " popover muted text",
+      ).toBeGreaterThanOrEqual(4.5);
     }
     expect(lightTheme.colors.composerBackground).toBe("#ffffff");
+    expect(lightTheme.colors.popover).toBe("#ffffff");
   });
 
   it("keeps working surfaces opaque and sidebar selection distinct", () => {

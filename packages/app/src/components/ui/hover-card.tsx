@@ -449,7 +449,7 @@ const styles = StyleSheet.create((theme) => ({
   surface: {
     backgroundColor: theme.colors.popover,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.popoverBorder,
     borderRadius: theme.borderRadius.xl,
     ...theme.shadow.md,
     zIndex: 1000,

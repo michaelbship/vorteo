@@ -821,6 +821,8 @@ interface AppearancePalette {
   subtleBadge: string;
   /** Messaging field surface, kept distinct from the quieter chrome around it. */
   composerSurface: string;
+  /** Elevated contrasting surface for borderless menus, tooltips, hover cards, and popovers. */
+  popoverSurface: string;
   text: string;
   secondary: string;
   muted: string;
@@ -848,6 +850,7 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     subtleSelected: "#e1e1e5",
     subtleBadge: "#e5e5e9",
     composerSurface: "#ffffff",
+    popoverSurface: "#ffffff",
     text: "#1a1a1e",
     secondary: "#52525b",
     muted: "#606066",
@@ -870,6 +873,7 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     subtleSelected: "#363639",
     subtleBadge: "#323235",
     composerSurface: "#29292b",
+    popoverSurface: "#36363a",
     text: "#f5f5f7",
     secondary: "#c7c7cc",
     muted: "#aeaeb2",
@@ -888,6 +892,7 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     subtleSelected: "#301d19",
     subtleBadge: "#2b1a16",
     composerSurface: "#221411",
+    popoverSurface: "#34201b",
     text: "#f7ede9",
     secondary: "#d5b4a6",
     // Extra-muted text clears 4.5:1 on every surface (was #ab8474, 4.45:1 on raised).
@@ -947,6 +952,7 @@ function buildAppearanceTheme(id: AppearanceId) {
       surfaceSelectedTab: p.subtleSurface,
       userMessageBackground: p.subtleSurface,
       composerBackground: p.composerSurface,
+      popover: p.popoverSurface,
       ...appearanceStatusColors(light),
       successForeground: light ? "#ffffff" : "#000000",
       destructiveForeground: light ? "#ffffff" : "#000000",
@@ -1016,6 +1022,7 @@ function affordanceColors(base: BaseTheme) {
       cardBorder: softSurfaces ? "transparent" : colors.border,
       cardHeaderHover: classic ? classic.subtleHover : colors.surfaceSidebarHover,
       composerBorder: softSurfaces ? "transparent" : colors.borderAccent,
+      popoverBorder: softSurfaces ? "transparent" : colors.borderAccent,
       controlBorder: softSurfaces ? "transparent" : colors.border,
       controlBorderAccent: softSurfaces ? "transparent" : colors.borderAccent,
     };
@@ -1036,6 +1043,7 @@ function affordanceColors(base: BaseTheme) {
     cardBorder: colors.border,
     cardHeaderHover: colors.surfaceSidebarHover,
     composerBorder: colors.borderAccent,
+    popoverBorder: colors.borderAccent,
     controlBorder: colors.border,
     controlBorderAccent: colors.borderAccent,
   };

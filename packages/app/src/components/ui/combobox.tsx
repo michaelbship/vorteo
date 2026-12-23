@@ -1898,10 +1898,10 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
   },
   desktopContainer: {
-    backgroundColor: theme.colors.surface0,
+    backgroundColor: theme.colors.popover,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.popoverBorder,
     ...theme.shadow.md,
     maxHeight: 400,
     overflow: "hidden",

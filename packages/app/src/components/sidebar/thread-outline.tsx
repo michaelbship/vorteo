@@ -431,7 +431,7 @@ const styles = StyleSheet.create((theme) => ({
     top: 0,
     bottom: 0,
     width: 1.5,
-    backgroundColor: theme.colors.border,
+    backgroundColor: theme.colors.foregroundExtraMuted,
   },
   railTick: {
     position: "absolute",
@@ -439,7 +439,7 @@ const styles = StyleSheet.create((theme) => ({
     top: "100%",
     width: 7,
     height: 1,
-    backgroundColor: theme.colors.border,
+    backgroundColor: theme.colors.foregroundExtraMuted,
   },
   railLit: { backgroundColor: theme.colors.foreground },
   lineWithPill: {
@@ -485,7 +485,7 @@ const styles = StyleSheet.create((theme) => ({
   outlineRoot: { marginLeft: theme.spacing[4], marginVertical: theme.spacing[1] },
   outlineGuide: {
     borderLeftWidth: theme.borderWidth[1],
-    borderLeftColor: theme.colors.borderAccent,
+    borderLeftColor: theme.colors.foregroundExtraMuted,
     paddingLeft: theme.spacing[2] - theme.borderWidth[1],
   },
   outlineGuideLit: { borderLeftColor: theme.colors.foreground },

@@ -774,7 +774,7 @@ const styles = StyleSheet.create((theme) => ({
     width: 10,
     height: 10,
     backgroundColor: theme.colors.popover,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.popoverBorder,
     transform: [{ rotate: "45deg" }],
   },
   arrowPlacement: (side: Side) => ({
@@ -823,7 +823,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 14,
     backgroundColor: theme.colors.popover,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.popoverBorder,
     ...theme.shadow.md,
     zIndex: 1000,
     _web: { overflowWrap: "anywhere" },
