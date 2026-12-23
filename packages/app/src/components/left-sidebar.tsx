@@ -1889,8 +1889,6 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
     right: 0,
     backgroundColor: theme.colors.surfaceWorkspace,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.divider,
   },
   sidebarContent: {
     flex: 1,

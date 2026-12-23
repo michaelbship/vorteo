@@ -55,8 +55,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: 4,
   },
   footer: {
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.divider,
     paddingBottom: 4,
   },
 }));

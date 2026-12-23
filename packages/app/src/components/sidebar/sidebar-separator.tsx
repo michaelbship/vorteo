@@ -6,67 +6,41 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 export const SidebarInsetContext = createContext(0);
 
 /**
- * Extend through the sidebar's shared inset without moving padded content.
- * Overlay edges preserve header and footer geometry while spacing animates.
+ * Horizontal divider lines are omitted in the sidebar; scroll edge fade gradients denote
+ * overflowing content between sections.
  */
-export function SidebarSeparator({
-  testID,
-  edge,
-}: { testID?: string; edge?: "top" | "bottom" } = {}) {
-  const inset = useContext(SidebarInsetContext);
-  return (
-    <View
-      pointerEvents="none"
-      style={[
-        styles.line,
-        inlineUnistylesStyle(
-          edge
-            ? { position: "absolute" as const, left: -inset, right: -inset, [edge]: 0 }
-            : { marginHorizontal: -inset },
-        ),
-      ]}
-      testID={testID}
-    />
-  );
+export function SidebarSeparator(_props: { testID?: string; edge?: "top" | "bottom" } = {}): null {
+  return null;
 }
 
-const styles = StyleSheet.create((theme) => ({
-  line: {
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.divider,
-  },
-}));
-
 /**
- * The full-width rule between sections of the sidebar footer block. It reaches the card's edges
- * through the sidebar inset, and the line sits on the row's top edge so a scrolling section above
- * is clipped exactly at the line. A resizable section passes its height handle as `children`,
- * which overlays the line so the rule itself is the grip.
+ * Section boundary slot for sidebar global cards. Draws no visible horizontal rule—scroll fade
+ * gradients indicate scrolling boundaries—while still hosting an invisible drag-resize grip when
+ * `children` is supplied.
  */
 export function SidebarSectionRule({
   testID,
-  lineHidden = false,
+  lineHidden: _lineHidden = true,
   children,
 }: {
   testID?: string;
-  /** Keeps the row and any grip but draws no line, as where nothing sits above it. */
+  /** Retained for caller compatibility; horizontal rules are never drawn in the sidebar. */
   lineHidden?: boolean;
   children?: ReactNode;
 }) {
   const inset = useContext(SidebarInsetContext);
+  if (!children) return null;
   return (
     <View
       style={[ruleStyles.row, inlineUnistylesStyle({ marginHorizontal: -inset })]}
       testID={testID}
     >
-      {lineHidden ? null : <View pointerEvents="none" style={ruleStyles.line} />}
       {children}
     </View>
   );
 }
 
 const ruleStyles = StyleSheet.create((theme) => ({
-  // Only the line takes space; a resize grip overlays it without pushing the section down.
+  // Hosts an invisible resize grip overlay without drawing a horizontal line or shifting layout.
   row: { height: theme.borderWidth[1], flexShrink: 0, zIndex: 1 },
-  line: { height: theme.borderWidth[1], backgroundColor: theme.colors.divider },
 }));
