@@ -12,7 +12,7 @@ import {
   ScrollDividerContext,
   useScrollDivider,
 } from "@/components/use-scroll-divider";
-import { panelHeaderInset, usePanelSpacing } from "@/styles/use-panel-spacing";
+import { usePanelSpacing } from "@/styles/use-panel-spacing";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { useVortonTouch } from "@/vorton-touch";
 import { isWeb } from "@/constants/platform";
@@ -59,6 +59,9 @@ import {
 } from "./task-card-styles";
 import type { SurfaceDepthLevel } from "@/styles/depth";
 import { useIsDepthDeclared, useIsDockedChrome, useIsHairlineAffordance } from "@/appearance/shape";
+
+/** Horizontal inset passed from TaskCard into TaskCardHeader so the header hover fills edge-to-edge. */
+const TaskCardHeaderInsetContext = createContext(0);
 
 function CardSurfaceContext({
   report,
@@ -198,6 +201,11 @@ function showHeaderDivider(
   docked: boolean,
 ): boolean {
   return bodyVisible && (docked || (panelHeight === undefined && scrolled));
+}
+
+function TaskCardNotice({ notice, inset }: { notice: ReactNode; inset: number }) {
+  if (!notice) return null;
+  return <View style={inlineUnistylesStyle({ paddingHorizontal: inset })}>{notice}</View>;
 }
 
 /** Fit sidebar cards to their shared height budget; embedded cards cap at half the viewport. */
@@ -359,17 +367,13 @@ function TaskCardView({
           <View style={taskCardStyles.scrollContent}>
             <View
               testID={testID ? `${testID}-header` : undefined}
-              style={[
-                taskCardStyles.fixedHeader,
-                inlineUnistylesStyle({
-                  paddingHorizontal: spacingInset,
-                  paddingVertical: panelHeaderInset(spacingInset),
-                }),
-              ]}
+              style={taskCardStyles.fixedHeader}
               onLayout={onHeaderLayout}
             >
-              {header}
-              {notice}
+              <TaskCardHeaderInsetContext.Provider value={spacingInset}>
+                {header}
+              </TaskCardHeaderInsetContext.Provider>
+              <TaskCardNotice notice={notice} inset={spacingInset} />
               <View
                 pointerEvents="none"
                 testID={testID ? `${testID}-scroll-divider` : undefined}
@@ -483,17 +487,10 @@ function ContentTaskCard({
         onLayout={onLayout}
         style={[taskCardStyles.surface, taskCardDepthSurfaceStyle(depth, depthDeclared), style]}
       >
-        <View
-          testID={testID ? `${testID}-header` : undefined}
-          style={[
-            taskCardStyles.fixedHeader,
-            inlineUnistylesStyle({
-              paddingHorizontal: flushFrame ? 0 : inset,
-              paddingVertical: flushFrame ? 0 : panelHeaderInset(inset),
-            }),
-          ]}
-        >
-          {parts.filter(isHeader)}
+        <View testID={testID ? `${testID}-header` : undefined} style={taskCardStyles.fixedHeader}>
+          <TaskCardHeaderInsetContext.Provider value={flushFrame ? 0 : inset}>
+            {parts.filter(isHeader)}
+          </TaskCardHeaderInsetContext.Provider>
           {docked && bodyVisible && !flushFrame && parts.some(isHeader) ? (
             <View pointerEvents="none" style={taskCardStyles.headerDivider} />
           ) : null}
@@ -536,6 +533,7 @@ export function TaskCardHeader({
   const touch = useVortonTouch();
   const docked = useIsDockedChrome();
   const tile = useContext(CardTileContext);
+  const headerInset = useContext(TaskCardHeaderInsetContext);
   const stacked = tile.compact && tile.width < 100;
   const parts = Children.toArray(children);
   const staticHeading = parts.some(
@@ -548,6 +546,7 @@ export function TaskCardHeader({
         testID={testID}
         style={[
           taskCardStyles.header,
+          headerInset > 0 && inlineUnistylesStyle({ paddingHorizontal: headerInset }),
           docked && !touch && !stacked && taskCardStyles.dockedHeader,
           fullWidthHover && taskCardStyles.headerInteractive,
           fullWidthHover && taskCardStyles.headerHoverable,
