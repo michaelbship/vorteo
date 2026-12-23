@@ -408,8 +408,8 @@ export function LeftSidebar({ active }: { active: boolean }) {
 }
 
 /**
- * Toolbar icons in order. Full width: navigation after the toggle, a gap, then search and
- * settings before the menu. The rail keeps search first, then schedules and history.
+ * Toolbar icons in order. Full width: toggle, search, and scroll-to-top sit on the left, a gap,
+ * then New and More on the right. The rail keeps search first, then schedules and history.
  */
 function ToolbarOrder({
   rail,
@@ -447,7 +447,6 @@ function ToolbarOrder({
   return (
     <>
       <View style={styles.footerGap} />
-      {search}
       {newButton}
     </>
   );
@@ -677,27 +676,29 @@ function HomePageIcons({
   );
 }
 
-/** The toggle, with the scroll-to-top button and Home bar's page icons beside it while they fit. */
+/** The toggle, search, scroll-to-top button, and Home bar's page icons while they fit. */
 function ToolbarLeading({
   toggle,
+  search,
   scrollToTopButton,
   homePages,
   layout,
 }: {
   toggle: ReactNode;
+  search: ReactNode;
   scrollToTopButton: ReactNode;
   homePages: ReactNode;
   layout: HomeBarLayout | null;
 }) {
   const spaced = useHomePagesSpaced();
   const inlinePages = layout?.placement === "inline" && Boolean(homePages);
-  if (!scrollToTopButton && !inlinePages) return toggle;
   return (
     <View
       style={spaced ? styles.homePagesSpaced : styles.homePages}
       testID={inlinePages ? "home-pages-inline" : undefined}
     >
       {toggle}
+      {search}
       {scrollToTopButton}
       {inlinePages ? homePages : null}
     </View>
@@ -1148,6 +1149,7 @@ function SidebarToolbar({
           ) : (
             <ToolbarLeading
               toggle={toggle}
+              search={search}
               scrollToTopButton={scrollToTopButton}
               homePages={homePages}
               layout={homeBar}
