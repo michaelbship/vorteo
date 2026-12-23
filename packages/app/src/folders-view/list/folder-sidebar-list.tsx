@@ -10,10 +10,12 @@ import type { ListRenderItem } from "react-native";
 import type { DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
+import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import {
   useSidebarListReachReporter,
   useSidebarScrollTopController,
 } from "@/components/sidebar/list-reach";
+import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { useThreadOrder } from "@/components/sidebar/thread-order";
 import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-list";
 import { FlatList } from "@/components/ui/scroll-view";
@@ -83,6 +85,8 @@ interface FolderSidebarRowsProps extends FolderSidebarRenderers {
   projectNames: ReadonlyMap<string, string>;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
   listTopComponent?: ReactNode;
+  /** True while one or more registered hosts are still connecting or hydrating their directory. */
+  pendingHostLoad?: boolean;
   onBeforeNavigate?: () => void;
   setFolderCollapsed: (input: FolderCollapseInput) => void;
 }
@@ -100,6 +104,7 @@ function FolderSidebarRows({
   projectNames,
   workspaceEntries,
   listTopComponent,
+  pendingHostLoad = false,
   renderFolderMenu,
   renderNewButton,
   renderThreadMenu,
@@ -193,12 +198,22 @@ function FolderSidebarRows({
         persistentActions={focused ? renderNewButton?.(focused.folder.id) : undefined}
       />
     );
+  const loadingSkeleton = pendingHostLoad ? (
+    <SidebarAgentListSkeleton
+      sections={rows.length === 0 ? 3 : 1}
+      testID={rows.length === 0 ? "sidebar-agent-list-skeleton" : "sidebar-pending-host-skeleton"}
+    />
+  ) : null;
   const header =
-    listTopComponent == null && headerNotices == null && breadcrumb === null ? null : (
+    listTopComponent == null &&
+    headerNotices == null &&
+    breadcrumb === null &&
+    loadingSkeleton === null ? null : (
       <>
         {listTopComponent}
         {headerNotices}
         {breadcrumb}
+        {loadingSkeleton}
       </>
     );
   if (isWeb && treeDrop) {
@@ -237,6 +252,8 @@ export function FolderSidebarList({
   onBeforeNavigate,
 }: FolderSidebarListProps) {
   const setupInFlight = useFolderSetupInFlight();
+  const { hasPendingHostLoad } = useSidebarModel();
+  const pendingHostLoad = hasPendingHostLoad === true;
   const sidebar = useFolderSidebar({ workspaceEntries });
   useRevealOnOpen({ tree: sidebar.tree, treeState: sidebar.treeState, setupInFlight });
   const focus = useFolderFocus({
@@ -272,6 +289,7 @@ export function FolderSidebarList({
         projectNames={projectNames}
         workspaceEntries={workspaceEntries}
         listTopComponent={listTopComponent}
+        pendingHostLoad={pendingHostLoad}
         onBeforeNavigate={onBeforeNavigate}
         renderFolderMenu={controls.renderFolderMenu}
         renderNewButton={controls.renderNewButton}

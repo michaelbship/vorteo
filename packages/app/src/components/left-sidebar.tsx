@@ -252,6 +252,8 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
     resolvedProjectFilters,
     workspaceEntriesByKey,
     isInitialLoad,
+    hasPendingHostLoad,
+    hasAnyHydratedHost,
     isRevalidating,
     refreshAll,
     workspaceGroups,
@@ -330,6 +332,9 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
     [t],
   );
 
+  const showInitialSkeleton =
+    isInitialLoad || (hasPendingHostLoad === true && hasAnyHydratedHost === false);
+
   const sharedProps = {
     theme,
     statusWidth,
@@ -340,7 +345,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
     hasProjectsBeforeFilter,
     hasActiveProjectFilter: resolvedProjectFilters.length > 0,
     workspaceEntriesByKey,
-    isInitialLoad,
+    isInitialLoad: showInitialSkeleton,
     isRevalidating,
     isManualRefresh,
     groupMode,
