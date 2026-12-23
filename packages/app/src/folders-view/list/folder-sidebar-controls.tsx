@@ -27,6 +27,11 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
+import {
+  readThreadPinnedAtLabel,
+  resolveEffectiveThreadPinnedAt,
+  usePinnedThreadOptimisticStore,
+} from "@/hooks/use-sidebar-thread-pins";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import {
   readExecutionInstallation,
@@ -236,6 +241,18 @@ function currentTitle(thread: ThreadRef): string | null {
   return agent?.title ?? null;
 }
 
+function takesPlace({ serverId, threadId }: ThreadRef): boolean {
+  const agent = useSessionStore.getState().sessions[serverId]?.agents.get(threadId);
+  if (!agent || agent.archivedAt) return false;
+  const pinnedAt = resolveEffectiveThreadPinnedAt({
+    serverId,
+    agentId: threadId,
+    serverPinnedAt: readThreadPinnedAtLabel(agent.labels),
+    overrides: usePinnedThreadOptimisticStore.getState().overrides,
+  });
+  return pinnedAt === null;
+}
+
 function isStoredFolder(folderId: string): boolean {
   return useSidebarFolderStore.getState().treeFolders?.[folderId] !== undefined;
 }
@@ -254,6 +271,7 @@ const liveUndoPorts: UndoLastTidyPorts = {
   waitForAnswer: waitForSidebarSynced,
   isStored: isStoredFolder,
   currentTitle,
+  takesPlace,
   readState: () => readTreeState(useSidebarFolderStore.getState()),
   newEditId,
   whenSetupSettled: whenFolderSetupSettled,
@@ -264,14 +282,22 @@ const liveUndoPorts: UndoLastTidyPorts = {
   readKept: readLastTidyUndo,
 };
 
-function tidyRunPorts(toast: ToastApi): TidyRunPorts {
+function tidyRunPorts(toast: ToastApi, actions: FolderSidebarActions): TidyRunPorts {
   // Every message waits behind a thread archive's Undo, in the order it was asked for.
   const messages = archiveAwareToasts(toast);
   return {
-    effects: liveUndoPorts.effects,
+    effects: {
+      ...liveTidyEffects,
+      commit(patch) {
+        // The removal goes the way of every folder edit, so no thread around it changes places.
+        if (patch.removeExpecting === undefined) liveTidyEffects.commit(patch);
+        else if (!actions.removeFolders(patch)) throw new Error("The folder edits are on hold");
+      },
+    },
     waitForAnswer: liveUndoPorts.waitForAnswer,
     isStored: liveUndoPorts.isStored,
     currentTitle: liveUndoPorts.currentTitle,
+    takesPlace: liveUndoPorts.takesPlace,
     readState: liveUndoPorts.readState,
     newEditId: liveUndoPorts.newEditId,
     whenSetupSettled: liveUndoPorts.whenSetupSettled,
@@ -581,7 +607,10 @@ export function useFolderDialogHost({
     (result: { undo: () => Promise<boolean> }) => showMoveUndo(toast, result),
     [toast],
   );
-  const tidyRunner = useMemo(() => createTidyRunner(tidyRunPorts(toast)), [toast]);
+  const tidyRunner = useMemo(
+    () => createTidyRunner(tidyRunPorts(toast, actions)),
+    [actions, toast],
+  );
   const onTidyApply = useCallback(
     (plan: TidyPlan): "started" | "busy" => {
       // Asked before the run, so the dialog answers at once instead of when the tidy settles.

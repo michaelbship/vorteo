@@ -780,9 +780,12 @@ folder and the next, pinned threads aside.
 - When `below` is no longer the folder above the entry, the saved order says where it stands. An
   edit that did not know the spot, such as an older client's, came between.
 - A folder made, moved or removed changes which folder some placed threads stand below. The client
-  that makes the edit also saves their spots, as drawn after it. A thread that a short list draws
-  above its number stays as many places short of it. A structural patch cannot carry spots, so
-  they follow in a patch of their own.
+  first saves the drawn order of every list the edit touches, then sends the edit, then the spots it
+  changes: a structural patch cannot carry them. A thread keeps the place it had among its
+  neighbours, also in the list it moves up to when its folder is removed. One that a short list
+  draws above its number stays as many places short of it, unless a thread that sorts follows it.
+- A spot sent for a list that does not name the thread changes nothing, and the thread keeps the
+  spot it had. That is what follows a removal the Host refused.
 - A client that knows no spots can drag a placed thread within its folder. It sees that move, while
   a client that knows spots keeps showing the old spot.
 
