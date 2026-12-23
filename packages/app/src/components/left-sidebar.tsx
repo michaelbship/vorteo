@@ -1211,19 +1211,15 @@ function MobileSidebar({
     [insetsTop, spacingInset, touch, theme.spacing, theme.shape.sidebarControlHeight],
   );
 
-  const homePanel = useLayoutSetting("homeLinks") === "icons";
   const navigation = useMemo(
-    () =>
-      homePanel ? (
-        <View style={styles.scrollingNavGroup} testID="home-globals-panel">
-          <SidebarNavRows onBeforeNavigate={closeSidebar} />
-          <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
-          {/* The Build queue row joins the panel here once its page exists. */}
-        </View>
-      ) : (
-        <SidebarNavRows style={styles.scrollingNavGroup} onBeforeNavigate={closeSidebar} />
-      ),
-    [closeSidebar, homePanel],
+    () => (
+      <View style={styles.scrollingNavGroup} testID="home-globals-panel">
+        <SidebarNavRows onBeforeNavigate={closeSidebar} />
+        <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
+        {/* The Build queue row joins the panel here once its page exists. */}
+      </View>
+    ),
+    [closeSidebar],
   );
   const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
   const { width: mobileWindowWidth } = useWindowDimensions();
@@ -1316,7 +1312,7 @@ function MobileSidebar({
             )}
           </View>
 
-          <SidebarBottomFooter includeGlobalCards={!homePanel} onBeforeNavigate={closeSidebar} />
+          <SidebarBottomFooter includeGlobalCards={false} onBeforeNavigate={closeSidebar} />
         </SidebarPresentation>
       </View>
     </MobilePanelOverlay>
@@ -1507,8 +1503,7 @@ function DesktopSidebar({
     hasTopLeftWindowControls: ownsTopLeft,
   });
   // The footer moves into the docked lower box; the parts and their order stay the same.
-  const homePanel = useLayoutSetting("homeLinks") === "icons";
-  const twoPanel = resolveDesktopSidebarPanels({ docked, compact, homePanel }).length === 2;
+  const twoPanel = resolveDesktopSidebarPanels({ docked, compact, homePanel: true }).length === 2;
 
   const startWidthRef = useRef(visibleSidebarWidth);
   const resizeWidth = useSharedValue(visibleSidebarWidth);
@@ -1628,12 +1623,6 @@ function DesktopSidebar({
     [docked, insetsTop, compact, spacingInset],
   );
 
-  // Stock: Dashboard and plugin rows scroll at the top of the list. As a panel they sit above the
-  // list with the global lists, in the upper box of a docked frame.
-  const navigation = useMemo(
-    () => (homePanel ? undefined : <SidebarNavRows style={styles.scrollingNavGroup} />),
-    [homePanel],
-  );
   const toolbar = useMemo(
     () => (
       <SidebarToolbar
@@ -1687,14 +1676,12 @@ function DesktopSidebar({
       <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
         {devBadge}
       </DesktopSidebarTopRow>
-      {homePanel ? (
-        <View style={styles.homePanel} testID="home-globals-panel">
-          <SidebarNavRows />
-          <SidebarGlobalCards />
-          {/* The Build queue row joins the panel here once its page exists. */}
-          {twoPanel ? null : <SidebarSeparator edge="bottom" testID="home-globals-divider" />}
-        </View>
-      ) : null}
+      <View style={styles.homePanel} testID="home-globals-panel">
+        <SidebarNavRows />
+        <SidebarGlobalCards />
+        {/* The Build queue row joins the panel here once its page exists. */}
+        {twoPanel ? null : <SidebarSeparator edge="bottom" testID="home-globals-divider" />}
+      </View>
       {hasActiveProjectFilter ? (
         <View style={styles.sidebarModeRow}>
           <Button variant="ghost" size="sm" onPress={showAllProjects}>
@@ -1706,17 +1693,14 @@ function DesktopSidebar({
   );
   const desktopWorkspaceContent =
     isInitialLoad && !hasActiveHostFilter ? (
-      <>
-        {navigation}
-        <SidebarAgentListSkeleton />
-      </>
+      <SidebarAgentListSkeleton />
     ) : (
       <FolderSidebarSwitch
         structure={sidebarStructure}
         groupMode={groupMode}
         workspaceEntries={workspaceEntriesByKey}
         projects={projects}
-        listTopComponent={navigation}
+        listTopComponent={undefined}
       >
         <SidebarWorkspaceList
           collapsedProjectKeys={collapsedProjectKeys}
@@ -1734,7 +1718,7 @@ function DesktopSidebar({
           onRefresh={handleRefresh}
           onAddProject={handleOpenProject}
           onImportSession={handleImportSession}
-          listTopComponent={navigation}
+          listTopComponent={undefined}
           listHeaderComponent={undefined}
         />
       </FolderSidebarSwitch>
@@ -1792,7 +1776,7 @@ function DesktopSidebar({
               <DesktopSidebarSections twoPanel={twoPanel}>
                 {sidebarTop}
                 <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
-                <SidebarBottomFooter surface="sidebar" includeGlobalCards={!homePanel} />
+                <SidebarBottomFooter surface="sidebar" includeGlobalCards={false} />
               </DesktopSidebarSections>
             )}
 
@@ -1882,6 +1866,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   sidebarDragArea: {
     position: "relative",
+    flexShrink: 1,
+    minHeight: 0,
   },
   widthProbe: {
     height: 0,
