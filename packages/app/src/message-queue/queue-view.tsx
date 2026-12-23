@@ -12,7 +12,11 @@ import { CardHeaderStatus } from "@/components/ui/card-header-status";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TaskCard, TaskCardHeader, TaskCardAction } from "@/agent-stream/task-card";
 import { QueueMessageIndicator } from "./queue-indicator";
-import { taskCardStyles } from "@/agent-stream/task-card-styles";
+import {
+  TASK_CARD_BODY_INSET,
+  TASK_CARD_ICON_CENTER,
+  taskCardStyles,
+} from "@/agent-stream/task-card-styles";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import { ListDragHandle } from "@/components/list-drag-handle";
 import { QueueDragScrollContext } from "./drag-scroll";
@@ -636,19 +640,20 @@ function PendingRecovery({
   const retry = useCallback(() => {
     void control.retry(record).catch(reportError);
   }, [record, control, reportError]);
+  const noteInset = useQueueRowNoteInset();
   if (isSupersededEdit(record)) return <SupersededEditRecovery record={record} control={control} />;
   return (
     <View>
       {record.error && !record.dismissed ? (
-        <Text style={[styles.secondary, taskCardStyles.proseInset]}>Could not synchronize</Text>
+        <Text style={[styles.secondary, noteInset]}>Could not synchronize</Text>
       ) : null}
       {record.dismissed ? (
-        <Text style={[styles.secondary, taskCardStyles.proseInset]}>
+        <Text style={[styles.secondary, noteInset]}>
           Kept locally. This change will not be sent.
         </Text>
       ) : null}
       {record.error && !record.dismissed ? (
-        <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
+        <Text style={[styles.error, noteInset]} accessibilityRole="alert">
           {toErrorMessage(record.error.message)}
         </Text>
       ) : null}
@@ -711,9 +716,10 @@ function SupersededEditRecovery({
     void control.removeLocalCopy(record).catch(reportError);
   }, [control, record, reportError]);
   const code = record.error?.code;
+  const noteInset = useQueueRowNoteInset();
   return (
     <View>
-      <Text style={[styles.secondary, taskCardStyles.proseInset]} accessibilityRole="alert">
+      <Text style={[styles.secondary, noteInset]} accessibilityRole="alert">
         {describeSupersededEdit(code, current, deliveredAt)}
       </Text>
       {code === "revision_conflict" && current?.delivery.status === "queued" ? (
@@ -874,6 +880,7 @@ function QueueRow({
   }, [edits, item, reportError, editHold, toast]);
   const [details, setDetails] = useState(false);
   const toggleDetails = useCallback(() => setDetails((value) => !value), []);
+  const noteInset = useQueueRowNoteInset();
   return (
     <View
       style={[taskCardStyles.item, dragInfo.isActive && styles.dragActive]}
@@ -922,7 +929,7 @@ function QueueRow({
       )}
       {record ? <PendingRecovery record={record} control={control} /> : null}
       {item && !editing && isBeingEdited(item) ? (
-        <Text style={[styles.secondary, taskCardStyles.proseInset]}>Being edited</Text>
+        <Text style={[styles.secondary, noteInset]}>Being edited</Text>
       ) : null}
       {item && details && !editing ? (
         <SharedQueueAttachments
@@ -938,14 +945,15 @@ function QueueRow({
 }
 
 function QueueDeliveryNotice({ item }: { item: QueueItem }) {
+  const noteInset = useQueueRowNoteInset();
   if (!("reason" in item.delivery)) return null;
   return (
     <>
-      <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
+      <Text style={[styles.error, noteInset]} accessibilityRole="alert">
         {toErrorMessage(item.delivery.reason)}
       </Text>
       {item.delivery.status === "uncertain" ? (
-        <Text style={[styles.secondary, taskCardStyles.proseInset]}>
+        <Text style={[styles.secondary, noteInset]}>
           The host could not confirm delivery. Retrying may send this message again.
         </Text>
       ) : null}
@@ -991,6 +999,7 @@ function QueueRowEditor({ row, text }: { row: QueueDisplayItem; text: string }) 
       active = false;
     };
   }, [editor, failed]);
+  const touch = useVortonTouch();
 
   if (editor && row.editing.length) {
     return row.editing.map((draft) => (
@@ -999,6 +1008,8 @@ function QueueRowEditor({ row, text }: { row: QueueDisplayItem; text: string }) 
   }
   return (
     <TaskCardRow>
+      {/* Keeps the text where it sat before the edit, beside the handle's empty column. */}
+      <View style={[taskCardStyles.rowHandle, touch && taskCardStyles.touchRowHandle]} />
       <TruncatedText style={[taskCardStyles.rowText, styles.summaryText]} numberOfLines={2}>
         {text}
       </TruncatedText>
@@ -1179,6 +1190,18 @@ const mutedIconMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
 
+/**
+ * Where a row's text starts: past the grab handle's column and the gap after it. Notes under a
+ * row take the same indent, so nothing sits beneath the handle.
+ */
+const ROW_HANDLE_END = TASK_CARD_ICON_CENTER + 12;
+const TOUCH_ROW_HANDLE_END = TASK_CARD_ICON_CENTER + 16;
+const ROW_TEXT_GAP = 4;
+
+function useQueueRowNoteInset() {
+  return useVortonTouch() ? styles.touchRowNote : styles.rowNote;
+}
+
 /** Extends a compact inline action to a 44px touch target without adding line height. */
 const COMPACT_ACTION_HIT_SLOP = { top: 8, bottom: 8, left: 4, right: 4 };
 
@@ -1192,6 +1215,11 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   summaryText: { flex: 1, minWidth: 0 },
+  rowNote: { paddingLeft: ROW_HANDLE_END + ROW_TEXT_GAP, paddingRight: TASK_CARD_BODY_INSET },
+  touchRowNote: {
+    paddingLeft: TOUCH_ROW_HANDLE_END + ROW_TEXT_GAP,
+    paddingRight: TASK_CARD_BODY_INSET,
+  },
   switchCard: {
     flexDirection: "row",
     flexWrap: "wrap",
