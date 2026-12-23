@@ -508,6 +508,7 @@ export const SETTINGS_SECTION_SLUGS = [
   "chat",
   "connection",
   "system",
+  "development",
   "host-updates",
   "health",
   "workers",

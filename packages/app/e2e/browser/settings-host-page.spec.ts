@@ -76,12 +76,11 @@ test.describe("Settings host page", () => {
       await expect(page.getByTestId("host-page-remove-host-button")).toBeVisible();
       await expect(page.getByTestId("host-page-restart-card")).toHaveCount(0);
     });
-    await test.step("System exposes restart controls in the Host overflow menu", async () => {
+    await test.step("System exposes restart controls from the Host row", async () => {
       await selectSettingsHost(page, serverId);
       await revealSettingsLocation(page, "system.overview");
       const pane = page.getByTestId("system-pane").filter({ visible: true });
-      await pane.getByRole("button", { name: "Host actions", exact: true }).click();
-      await page.getByRole("menuitem", { name: "Restart…", exact: true }).click();
+      await pane.getByRole("button", { name: "Restart Host", exact: true }).click();
       const restart = page.getByTestId("system-restart-host");
       await expect(restart.getByTestId("host-page-restart-card")).toBeVisible();
       await expect(restart.getByTestId("host-page-restart-button")).toBeEnabled();

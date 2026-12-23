@@ -31,8 +31,9 @@ export const SETTINGS_SECTION_IDS = [
   "appearance",
   "chat",
   "connection",
-  "system",
   "about",
+  "system",
+  "development",
 ] as const;
 
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number];
@@ -54,6 +55,8 @@ export interface SettingsAvailability {
   requiresHost?: boolean;
   /** Needs a configured execution installation. */
   requiresInstallation?: boolean;
+  /** Lab installations only: the tools for developing Vorteo itself. */
+  labOnly?: boolean;
   /** Replaced by an installation-wide page when an installation exists. */
   withoutInstallation?: boolean;
 }
@@ -236,6 +239,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     ],
   },
   {
+    id: "about",
+    group: "System",
+    label: "About & Help",
+    subtitle: "Version · What's new · Shortcuts · Diagnostics",
+    keywords: [
+      "about",
+      "help",
+      "version",
+      "what's new",
+      "support",
+      "shortcuts",
+      "feedback",
+      "diagnostics",
+    ],
+  },
+  {
     id: "system",
     group: "System",
     label: "Host & Updates",
@@ -250,17 +269,16 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
       "name",
       "time zone",
       "maintenance",
-      "upstream",
-      "diagnostics",
       "advanced",
     ],
   },
   {
-    id: "about",
+    // Shown only on a Lab installation, whose owner develops Vorteo on it.
+    id: "development",
     group: "System",
-    label: "About & Help",
-    subtitle: "Version · What's new · Shortcuts · Support",
-    keywords: ["about", "help", "version", "what's new", "support", "shortcuts", "feedback"],
+    label: "Development",
+    subtitle: "Live development · Upstream merges · System project",
+    keywords: ["development", "lab", "live development", "upstream", "merge", "system project"],
   },
 ];
 
@@ -559,11 +577,28 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   {
     id: "maintenance.installation",
     section: "system",
-    label: "Domain, development and diagnostics",
-    // Automation, domain, live development, upstream merges, the system project and diagnostics,
-    // drawn in line at the end of Host & Updates.
-    legacySlugs: ["maintenance.installation", "maintenance", "diagnostics"],
-    keywords: ["installation controls", "diagnostics", "audio", "owner", "advanced"],
+    label: "Automation and domain",
+    // Automation and the custom domain, drawn in line at the end of Host & Updates.
+    legacySlugs: ["maintenance.installation", "maintenance"],
+    requiresInstallation: true,
+    keywords: ["installation controls", "owner", "advanced"],
+  },
+  {
+    // This device's troubleshooting tools, beside Help, which links to them.
+    id: "about.diagnostics",
+    section: "about",
+    label: "Diagnostics",
+    legacySlugs: ["diagnostics"],
+    keywords: ["diagnostics", "audio", "logs", "script access", "troubleshoot"],
+  },
+  {
+    // Live development, upstream merges and the system project: only for developing Vorteo.
+    id: "development.development",
+    section: "development",
+    label: "Development",
+    requiresInstallation: true,
+    labOnly: true,
+    keywords: ["live development", "lab", "upstream", "merge", "system project"],
   },
 ];
 
@@ -742,7 +777,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "general.hosts.app",
-    pane: "maintenance.installation",
+    pane: "about.diagnostics",
     label: "App diagnostic",
     labelKey: "settings.diagnostics.app.rowTitle",
     keywords: ["logs", "debug", "troubleshoot", "support"],
@@ -750,7 +785,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "general.hosts.audio",
-    pane: "maintenance.installation",
+    pane: "about.diagnostics",
     label: "Test audio",
     labelKey: "settings.diagnostics.testAudio",
     keywords: ["sound", "speaker", "voice"],
@@ -1519,7 +1554,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "maintenance.installation.deliveryMode",
-    pane: "system.overview",
+    pane: "development.development",
     label: "Live development",
     keywords: ["live dev", "delivery mode", "fast refresh", "hot reload", "lab", "live checkout"],
     requiresInstallation: true,
@@ -1551,7 +1586,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "maintenance.upstream.merge",
-    pane: "system.overview",
+    pane: "development.development",
     label: "Paseo upstream updates",
     labelKey: "settings.about.upstreamUpdates.title",
     keywords: ["upstream merge", "host merge task", "copy host prompt"],
@@ -1595,6 +1630,8 @@ export interface SettingsAvailabilityContext {
   isNative: boolean;
   hasHosts: boolean;
   hasInstallation: boolean;
+  /** Absent means not a Lab. */
+  isLab?: boolean;
 }
 
 export function isAvailable(
@@ -1608,6 +1645,7 @@ export function isAvailable(
   if (item.nativeOnly && !context.isNative) return false;
   if (item.requiresHost && !context.hasHosts) return false;
   if (item.requiresInstallation && !context.hasInstallation) return false;
+  if (item.labOnly && !context.isLab) return false;
   if (item.withoutInstallation && context.hasInstallation) return false;
   return true;
 }
