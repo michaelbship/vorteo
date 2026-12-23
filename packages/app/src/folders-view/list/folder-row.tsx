@@ -17,16 +17,22 @@ import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-densi
 import { StatusMark } from "@/components/status-mark";
 import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { TrailingActionScrim } from "@/components/ui/trailing-action-scrim";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { isNative } from "@/constants/platform";
 import type { FolderRollup } from "@/folders-view/model/rollup";
 import type { FolderTreeFolderNode } from "@/folders-view/model/rows";
 import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarRowFocus } from "@/sidebar-focus/context";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
-import { hoverGroup, hoverSurface } from "@/styles/hover";
+import { followRowSurface, hoverGroup, hoverSurface, revealOnGroupHover } from "@/styles/hover";
+import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { useVortonTouch } from "@/vorton-touch";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
+
+const FOLDER_VIEW_ROW_HOVER_GROUP = "folder-view-row";
 
 const projectIconFallbackText = { fontSize: 9 };
 const projectNameSegmenter =
@@ -66,6 +72,7 @@ interface FolderRowProps {
   onToggle: () => void;
   newButton: ReactNode;
   menu: ReactNode;
+  renderMenu?: (state: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode;
 }
 
 export function FolderRow({
@@ -77,13 +84,19 @@ export function FolderRow({
   onToggle,
   newButton,
   menu,
+  renderMenu,
 }: FolderRowProps) {
   const { t } = useTranslation();
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
+  const compact = useIsCompactFormFactor();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const inlineActions = touch || compact || isNative;
+  const scrimBackdrop: SidebarSurfaceBackdrop = menuOpen ? "surfaceSidebar" : "surfaceSidebarHover";
   const rowStyle = useMemo(
     () => [
       sidebarContainerRowStyles.row,
+      styles.rowFrame,
       styles.leadingHoverGroup,
       density,
       sidebarIndentStyle(depth),
@@ -102,7 +115,23 @@ export function FolderRow({
   const rowFocus = useSidebarRowFocus({ target: focusTarget, isHovered });
   const state = rollup?.state ?? null;
   const count = rollup?.threadCount ?? 0;
+  const menuNode = renderMenu ? renderMenu({ open: menuOpen, onOpenChange: setMenuOpen }) : menu;
+  const actionButtons = (
+    <>
+      {rowFocus.buttonAction ? (
+        <SidebarFocusButton
+          name={node.folder.name}
+          onPress={rowFocus.buttonAction}
+          testID={`folder-sidebar-focus-${node.folder.id}`}
+        />
+      ) : null}
+      {newButton}
+      {menuNode}
+    </>
+  );
   // The row's controls sit beside its button, never inside it, so pressing one never folds it.
+  // On desktop pointer layouts they overlay the right edge with a gradient scrim on hover so
+  // resting folder rows keep zero right-edge gap.
   return (
     <View style={rowStyle} onPointerEnter={hover} onPointerLeave={leave}>
       <PressHighlight
@@ -129,19 +158,20 @@ export function FolderRow({
           <SidebarCountBadge label={String(count)} accessibilityLabel={String(count)} />
         ) : null}
       </PressHighlight>
-      <View
-        style={[sidebarTrailingActionStyles.rail, touch && sidebarTrailingActionStyles.railTouch]}
-      >
-        {rowFocus.buttonAction ? (
-          <SidebarFocusButton
-            name={node.folder.name}
-            onPress={rowFocus.buttonAction}
-            testID={`folder-sidebar-focus-${node.folder.id}`}
-          />
-        ) : null}
-        {newButton}
-        {menu}
-      </View>
+      {inlineActions ? (
+        <View
+          style={[sidebarTrailingActionStyles.rail, touch && sidebarTrailingActionStyles.railTouch]}
+        >
+          {actionButtons}
+        </View>
+      ) : (
+        <View style={[styles.actionsOverlay, !menuOpen && styles.actionsReveal]}>
+          <TrailingActionScrim backdrop={scrimBackdrop} variant="fade" />
+          <View style={[styles.actionsSolid, styles.actionsSolidBackdrop(scrimBackdrop)]}>
+            {actionButtons}
+          </View>
+        </View>
+      )}
     </View>
   );
 }
@@ -168,6 +198,25 @@ function FolderName({ folderId, name }: { folderId: string; name: string }) {
 
 const styles = StyleSheet.create((theme) => ({
   nameClip: { flexShrink: 1, minWidth: 0 },
-  leadingHoverGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
+  rowFrame: { overflow: "hidden" },
+  leadingHoverGroup: hoverGroup([FOLDER_VIEW_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
   rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  actionsOverlay: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    right: 0,
+    flexDirection: "row",
+    alignItems: "stretch",
+    zIndex: 1,
+  },
+  actionsSolid: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingRight: theme.spacing[1],
+  },
+  actionsSolidBackdrop: (backdrop: SidebarSurfaceBackdrop) =>
+    followRowSurface(theme.colors[backdrop]),
+  actionsReveal: revealOnGroupHover(FOLDER_VIEW_ROW_HOVER_GROUP),
 }));

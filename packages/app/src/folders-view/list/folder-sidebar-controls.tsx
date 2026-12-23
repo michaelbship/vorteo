@@ -356,7 +356,10 @@ interface FolderRequestControlsInput {
 }
 
 export interface FolderRequestControls {
-  renderFolderMenu: (node: FolderTreeFolderNode<FolderSidebarThread>) => ReactNode;
+  renderFolderMenu: (
+    node: FolderTreeFolderNode<FolderSidebarThread>,
+    state?: { open: boolean; onOpenChange: (open: boolean) => void },
+  ) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
   renderThreadMenu: (
     thread: FolderSidebarThread,
@@ -443,7 +446,10 @@ export function useFolderRequestControls({
     return map;
   }, [allWorkspaceEntriesByKey]);
   const renderFolderMenu = useCallback(
-    (node: FolderTreeFolderNode<FolderSidebarThread>) => {
+    (
+      node: FolderTreeFolderNode<FolderSidebarThread>,
+      state?: { open: boolean; onOpenChange: (open: boolean) => void },
+    ) => {
       const menu = {
         node,
         hasPlace: treeState.folderPlaces[node.folder.id] !== undefined,
@@ -451,6 +457,8 @@ export function useFolderRequestControls({
         onRequest: handlers.onMenuRequest,
         onFailed,
         space: spaceFolders.get(node.folder.id),
+        open: state?.open,
+        onOpenChange: state?.onOpenChange,
       };
       const project = projectOfFolder.get(node.folder.id);
       return project ? <ProjectFolderMenu {...menu} project={project} /> : <FolderMenu {...menu} />;

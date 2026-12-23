@@ -29,6 +29,7 @@ import {
 } from "@/hooks/use-sidebar-thread-pins";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { useQueryClient } from "@tanstack/react-query";
 import { useOptionalToast } from "@/contexts/toast-context";
@@ -596,6 +597,7 @@ function WorkspaceThreadLineBody({
   const menu = useContextMenu();
   const { t } = useTranslation();
   const touch = useVortonTouch();
+  const insideHoverCard = useInsideWorkspaceHoverCard();
   const word = agentStateWord(row.state, t);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const wantsYou = threadWantsYou(row.state);
@@ -619,77 +621,82 @@ function WorkspaceThreadLineBody({
   const handleLongPress = useCallback(() => {
     if (!isWeb) menu.setOpen(true);
   }, [menu]);
+  const button = (
+    <PressHighlight
+      accessibilityRole="button"
+      accessibilityLabel={a11yLabel}
+      accessibilityState={isSelected ? SELECTED_LINE : undefined}
+      onPress={handlePress}
+      onLongPress={handleLongPress}
+      style={lineStyles.line}
+      highlightStyle={styles.linePressed}
+      testID={`sidebar-workspace-thread-${row.agentId}`}
+    >
+      <View style={styles.markSlot}>
+        <StatusMark
+          state={row.state}
+          surface={isSelected ? "surfaceSidebarSelected" : "surfaceSidebar"}
+          tone={wantsYou || isSelected ? "lit" : "calm"}
+          testID={`sidebar-workspace-thread-mark-${row.state}`}
+        />
+      </View>
+      {outlined ? (
+        <FadingSingleLineText
+          containerStyle={styles.titleClip}
+          style={lineStyles.title}
+          testID={`sidebar-workspace-thread-title-${row.agentId}`}
+        >
+          {title}
+        </FadingSingleLineText>
+      ) : (
+        <Text style={lineStyles.title} numberOfLines={1}>
+          {title}
+        </Text>
+      )}
+      {row.migratedFromDev ? (
+        <View
+          style={styles.migratedBadge}
+          testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
+        >
+          <Text style={styles.migratedText}>{migratedBadge}</Text>
+        </View>
+      ) : null}
+      {row.openQuestions > 0 ? (
+        <View style={styles.questionBadge}>
+          <ThemedQuestion size={12} uniProps={warningColor} />
+          <Text style={styles.questionText}>{row.openQuestions}</Text>
+        </View>
+      ) : null}
+      {showPinMarker ? (
+        <ThemedPin
+          size={12}
+          uniProps={mutedColor}
+          testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
+        />
+      ) : null}
+      {outlined ? null : (
+        <Text style={styles.word} numberOfLines={1}>
+          {word}
+        </Text>
+      )}
+    </PressHighlight>
+  );
   return (
     <ContextMenuTrigger contextOnly style={outlined ? styles.outlinedTrigger : undefined}>
-      <Tooltip enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <PressHighlight
-            accessibilityRole="button"
-            accessibilityLabel={a11yLabel}
-            accessibilityState={isSelected ? SELECTED_LINE : undefined}
-            onPress={handlePress}
-            onLongPress={handleLongPress}
-            style={lineStyles.line}
-            highlightStyle={styles.linePressed}
-            testID={`sidebar-workspace-thread-${row.agentId}`}
-          >
-            <View style={styles.markSlot}>
-              <StatusMark
-                state={row.state}
-                surface={isSelected ? "surfaceSidebarSelected" : "surfaceSidebar"}
-                tone={wantsYou || isSelected ? "lit" : "calm"}
-                testID={`sidebar-workspace-thread-mark-${row.state}`}
-              />
+      {insideHoverCard ? (
+        button
+      ) : (
+        <Tooltip enabledOnMobile={false}>
+          <TooltipTrigger asChild>{button}</TooltipTrigger>
+          {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
+          <TooltipContent>
+            <View style={styles.tip}>
+              <StatusMark state={row.state} surface="popover" />
+              <TooltipText label={tooltipLabel} description={description} />
             </View>
-            {outlined ? (
-              <FadingSingleLineText
-                containerStyle={styles.titleClip}
-                style={lineStyles.title}
-                testID={`sidebar-workspace-thread-title-${row.agentId}`}
-              >
-                {title}
-              </FadingSingleLineText>
-            ) : (
-              <Text style={lineStyles.title} numberOfLines={1}>
-                {title}
-              </Text>
-            )}
-            {row.migratedFromDev ? (
-              <View
-                style={styles.migratedBadge}
-                testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
-              >
-                <Text style={styles.migratedText}>{migratedBadge}</Text>
-              </View>
-            ) : null}
-            {row.openQuestions > 0 ? (
-              <View style={styles.questionBadge}>
-                <ThemedQuestion size={12} uniProps={warningColor} />
-                <Text style={styles.questionText}>{row.openQuestions}</Text>
-              </View>
-            ) : null}
-            {showPinMarker ? (
-              <ThemedPin
-                size={12}
-                uniProps={mutedColor}
-                testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
-              />
-            ) : null}
-            {outlined ? null : (
-              <Text style={styles.word} numberOfLines={1}>
-                {word}
-              </Text>
-            )}
-          </PressHighlight>
-        </TooltipTrigger>
-        {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
-        <TooltipContent>
-          <View style={styles.tip}>
-            <StatusMark state={row.state} surface="popover" />
-            <TooltipText label={tooltipLabel} description={description} />
-          </View>
-        </TooltipContent>
-      </Tooltip>
+          </TooltipContent>
+        </Tooltip>
+      )}
     </ContextMenuTrigger>
   );
 }

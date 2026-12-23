@@ -57,6 +57,9 @@ interface FolderMenuProps {
   settingsTarget?: { serverId: string; projectId: string } | null;
   /** The Space this folder stands for, while the sidebar lists it: its own actions join the menu. */
   space?: SidebarWorkspaceEntry;
+  /** Controlled open state so a hover-overlaid row can keep the trigger visible while open. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 /** A Project's own folder: its menu also opens the project settings, as today's project row does. */
@@ -144,9 +147,13 @@ function FolderMenuView({
   settingsTarget = null,
   children,
   pages,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
 }: FolderMenuViewProps) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = controlledOnOpenChange ?? setInternalOpen;
   const actionSize = useSidebarActionSize();
   const { id, name } = node.folder;
   const menuLabel = t("sidebar.folders.actions.menu");
