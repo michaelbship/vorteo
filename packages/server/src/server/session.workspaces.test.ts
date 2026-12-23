@@ -649,6 +649,7 @@ function createSessionForWorkspaceTests(
       listProviderSubagentActivity: () => [],
       listProviderSubagents: () => [],
       getAgent: () => null,
+      hasCompleteRetainedTimeline: () => false,
       getLastAssistantMessage: async () => null,
       assertWorkspaceArchiveAllowed: async () => {},
       archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
@@ -3454,6 +3455,112 @@ test("timeline reads of a thread closed in this process keep its live epoch", as
   await manager.closeAgent(partial.id);
   expect((await read(partial.id))?.epoch).not.toBe(resumedEpoch);
   expect(readHistory).toHaveBeenCalledTimes(2);
+});
+
+test("timeline reads of an idle-closed non-passive thread serve its retained timeline without resuming", async () => {
+  const provider = "pi-work";
+  const hydrated = makeStoredAgent({
+    id: "00000000-0000-4000-8000-000000000121",
+    cwd: process.cwd(),
+    updatedAt: "2026-11-23T00:00:00.000Z",
+  });
+  hydrated.provider = provider;
+  hydrated.persistence = { provider, sessionId: "retained-non-passive" };
+  const partial = makeStoredAgent({
+    id: "00000000-0000-4000-8000-000000000122",
+    cwd: process.cwd(),
+    updatedAt: "2026-11-23T00:00:00.000Z",
+  });
+  partial.provider = provider;
+  partial.persistence = { provider, sessionId: "partial-non-passive" };
+
+  const records = new Map([hydrated, partial].map((record) => [record.id, record]));
+  const client = new CreateAgentTestClient();
+  const resume = vi.spyOn(client, "resumeSession");
+  const timelineStore = new InMemoryAgentTimelineStore();
+  const manager = new AgentManager({
+    clients: { [provider]: client },
+    timelineStore,
+    logger: createTestLogger(),
+  });
+  const providers = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: { [provider]: { extends: "pi", label: "Work pi" } },
+  });
+  const readHistory = vi.spyOn(providers, "readSessionHistory");
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    providerSnapshotManager: providers,
+    agentStorage: { get: async (id: string) => records.get(id) ?? null },
+    onMessage: (message) => emitted.push(message),
+  });
+  try {
+    await manager.resumeAgentFromPersistence(
+      hydrated.persistence,
+      { cwd: hydrated.cwd },
+      hydrated.id,
+    );
+    await manager.hydrateTimelineFromProvider(hydrated.id);
+    timelineStore.append(hydrated.id, { type: "user_message", text: "Retained question" });
+    timelineStore.append(hydrated.id, { type: "assistant_message", text: "Retained answer" });
+    const liveEpoch = manager.fetchTimeline(hydrated.id).epoch;
+    await manager.closeAgent(hydrated.id);
+    expect(manager.hasCompleteRetainedTimeline(hydrated.id)).toBe(true);
+    expect(resume).toHaveBeenCalledTimes(1);
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "retained-non-passive-fetch",
+      agentId: hydrated.id,
+    });
+    expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+      error: null,
+      epoch: liveEpoch,
+      agent: { id: hydrated.id, status: "closed" },
+      entries: [
+        { item: { type: "user_message", text: "Retained question" } },
+        { item: { type: "assistant_message", text: "Retained answer" } },
+      ],
+    });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "agent.timeline.list_prompts.request",
+      requestId: "retained-non-passive-prompts",
+      agentId: hydrated.id,
+    });
+    expect(findByType(emitted, "agent.timeline.list_prompts.response")?.payload).toMatchObject({
+      error: null,
+      epoch: liveEpoch,
+      prompts: [expect.objectContaining({ preview: "Retained question" })],
+    });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(readHistory).not.toHaveBeenCalled();
+
+    // A non-passive thread closed before hydration still loads through its provider.
+    await manager.resumeAgentFromPersistence(partial.persistence, { cwd: partial.cwd }, partial.id);
+    await manager.closeAgent(partial.id);
+    expect(manager.hasCompleteRetainedTimeline(partial.id)).toBe(false);
+    expect(resume).toHaveBeenCalledTimes(2);
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "partial-non-passive-fetch",
+      agentId: partial.id,
+    });
+    expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+      error: null,
+      agent: { id: partial.id },
+    });
+    expect(resume).toHaveBeenCalledTimes(3);
+  } finally {
+    await manager.closeAgent(hydrated.id).catch(() => {});
+    await manager.closeAgent(partial.id).catch(() => {});
+    await providers.shutdown();
+  }
 });
 
 // Only Claude and Codex transcripts replay in full without resuming. OpenCode refuses passive
