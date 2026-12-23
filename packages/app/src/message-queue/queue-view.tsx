@@ -956,6 +956,8 @@ function QueueDeliveryNotice({ item }: { item: QueueItem }) {
 // Start loading alongside the host edit hold. Only the edited row waits, even
 // for a restored draft or a failed chunk request. Retrying never reopens a hold.
 type EditorModule = typeof import("./edit-editor");
+const EDITOR_LOAD_ATTEMPTS = 3;
+const EDITOR_RETRY_DELAY_MS = 600;
 let loadedEditor: EditorModule | undefined;
 
 function QueueRowEditor({ row, text }: { row: QueueDisplayItem; text: string }) {
@@ -966,12 +968,23 @@ function QueueRowEditor({ row, text }: { row: QueueDisplayItem; text: string }) 
     if (editor || failed) return;
     let active = true;
     async function load() {
-      try {
-        loadedEditor = await import("./edit-editor");
-        if (active) setEditor(loadedEditor);
-      } catch {
-        if (active) setFailed(true);
+      // A download can fail for a moment, as while the interface is being rebuilt or the
+      // connection drops, so try again before asking the owner to.
+      for (let attempt = 0; attempt < EDITOR_LOAD_ATTEMPTS; attempt++) {
+        if (!active) return;
+        try {
+          loadedEditor = await import("./edit-editor");
+          if (active) setEditor(loadedEditor);
+          return;
+        } catch (error) {
+          // Recorded so a failure that persists can be diagnosed instead of guessed at.
+          console.error("[queue] Could not load the message editor", error);
+          await new Promise((resolve) =>
+            setTimeout(resolve, EDITOR_RETRY_DELAY_MS * (attempt + 1)),
+          );
+        }
       }
+      if (active) setFailed(true);
     }
     void load();
     return () => {
