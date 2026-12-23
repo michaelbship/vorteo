@@ -554,12 +554,13 @@ function IconTooltipContent({
 }
 
 /** `fit` is how many optional buttons fit; see `sidebarToolbarFit`. */
-function sidebarNavigationVisibility(fit: number, rail: boolean) {
+function sidebarNavigationVisibility(fit: number, rail: boolean, allowMultiRow = true) {
   const showSchedules = !rail && fit >= 1;
   const showHistory = !rail && fit >= 2;
   const showSettings = !rail && fit >= 3;
-  // Below the width for even one optional button, navigation moves to labeled rows.
-  const navigationRows = !rail && fit === 0;
+  // Below the width for even one optional button, docked themes fall back to labeled rows;
+  // floating themes keep a single-row toolbar and move hidden items into the overflow menu.
+  const navigationRows = !rail && allowMultiRow && fit === 0;
   const settingsOutside = showSettings || navigationRows;
   const menuSchedules = !showSchedules && !rail && !navigationRows;
   const menuHistory = !showHistory && !rail && !navigationRows;
@@ -627,6 +628,7 @@ function useHomeBarLayout(input: {
 }): { layout: HomeBarLayout | null; measure: (width: number) => void } {
   const { panel, initialWidth } = input;
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const spaced = useHomePagesSpaced();
   const latest = useRef(initialWidth);
   const [width, setWidth] = useState(() => Math.round(initialWidth));
@@ -650,6 +652,7 @@ function useHomeBarLayout(input: {
     buttonSize: touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : input.controlHeight,
     buttonGap: spaced ? SIDEBAR_TOOLBAR_HAIRLINE_GAP : 0,
     showSettings: !input.rail && input.optionalFit >= SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS,
+    allowMultiRow: docked,
   });
   return { layout, measure };
 }
@@ -911,6 +914,7 @@ function SidebarToolbar({
     [theme.iconSize.sm, theme.colors.foregroundMuted],
   );
   const width = useSidebarWidth();
+  const docked = useIsDockedChrome();
   const hairline = useIsHairlineAffordance();
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
@@ -958,7 +962,7 @@ function SidebarToolbar({
     menuHistory,
     hasMenuNavigation,
   } = homeBarNavigationVisibility(
-    sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail),
+    sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail, docked),
     homePanel,
   );
   const moreStyle = useCallback(

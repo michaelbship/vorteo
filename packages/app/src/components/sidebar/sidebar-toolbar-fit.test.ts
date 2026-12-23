@@ -78,6 +78,15 @@ describe("Home links", () => {
       placement: "rail",
       centerMark: false,
     });
+    // Floating themes stay on one row and never drop icons below or draw the centred mark.
+    expect(resolveHomeBarLayout({ ...pointer, allowMultiRow: false })).toEqual({
+      placement: "inline",
+      centerMark: false,
+    });
+    expect(resolveHomeBarLayout({ ...pointer, width: 180, allowMultiRow: false })).toEqual({
+      placement: "inline",
+      centerMark: false,
+    });
   });
 });
 
