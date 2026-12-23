@@ -265,7 +265,10 @@ import {
   useSidebarDragSession,
 } from "@/sidebar-drop/session";
 import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
-import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import {
+  useSidebarListReachReporter,
+  useSidebarScrollTopController,
+} from "@/components/sidebar/list-reach";
 import {
   SidebarFocusProvider,
   useSidebarFocusAction,
@@ -3456,7 +3459,8 @@ function ProjectModeListContent({
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
 }) {
   const depthLimit = useWorkspaceRowDepthLimit();
-  const onScroll = useScrollReporter(onScrolledChange);
+  const reportedOnScroll = useScrollReporter(onScrolledChange);
+  const scrollTop = useSidebarScrollTopController(reportedOnScroll);
   const pinnedExternalDrop = useWorkspaceProjectDrop();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
@@ -4047,11 +4051,12 @@ function ProjectModeListContent({
       <View style={styles.container}>
         {platformIsNative ? (
           <NestableScrollContainer
+            ref={scrollTop.setScrollRef}
             {...nativeScrollGestureProps}
             style={styles.list}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
-            onScroll={onScroll}
+            onScroll={scrollTop.onScroll}
             scrollEventThrottle={16}
             onLayout={listReach.onLayout}
             onContentSizeChange={listReach.onContentSizeChange}
@@ -4062,10 +4067,11 @@ function ProjectModeListContent({
           </NestableScrollContainer>
         ) : (
           <ScrollView
+            ref={scrollTop.setScrollRef}
             style={styles.list}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
-            onScroll={onScroll}
+            onScroll={scrollTop.onScroll}
             scrollEventThrottle={16}
             onLayout={listReach.onLayout}
             onContentSizeChange={listReach.onContentSizeChange}

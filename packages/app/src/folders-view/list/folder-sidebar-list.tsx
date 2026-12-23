@@ -10,7 +10,10 @@ import type { ListRenderItem } from "react-native";
 import type { DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
-import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import {
+  useSidebarListReachReporter,
+  useSidebarScrollTopController,
+} from "@/components/sidebar/list-reach";
 import { useThreadOrder } from "@/components/sidebar/thread-order";
 import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-list";
 import { FlatList } from "@/components/ui/scroll-view";
@@ -180,6 +183,7 @@ function FolderSidebarRows({
     [renderRow],
   );
   const reach = useSidebarListReachReporter();
+  const scrollTop = useSidebarScrollTopController(undefined, !(isWeb && Boolean(treeDrop)));
   // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
   const breadcrumb =
     trail === null ? null : (
@@ -212,10 +216,13 @@ function FolderSidebarRows({
   }
   return (
     <FlatList
+      ref={scrollTop.setScrollRef}
       data={rows}
       renderItem={renderItem}
       keyExtractor={rowKey}
       ListHeaderComponent={header}
+      onScroll={scrollTop.onScroll}
+      scrollEventThrottle={16}
       onLayout={reach.onLayout}
       onContentSizeChange={reach.onContentSizeChange}
     />

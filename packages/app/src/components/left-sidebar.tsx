@@ -38,6 +38,7 @@ import { router, usePathname } from "expo-router";
 import { useVortonCompatibilityCallout } from "./vorton-compatibility-callout";
 import {
   Search,
+  ChevronsUp,
   FolderPlus,
   Link2,
   Folder,
@@ -115,6 +116,7 @@ import {
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
+import { useSidebarScrollTop } from "@/components/sidebar/list-reach";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
@@ -675,22 +677,29 @@ function HomePageIcons({
   );
 }
 
-/** The toggle, with the Home bar's page icons beside it while they fit there. */
+/** The toggle, with the scroll-to-top button and Home bar's page icons beside it while they fit. */
 function ToolbarLeading({
   toggle,
+  scrollToTopButton,
   homePages,
   layout,
 }: {
   toggle: ReactNode;
+  scrollToTopButton: ReactNode;
   homePages: ReactNode;
   layout: HomeBarLayout | null;
 }) {
   const spaced = useHomePagesSpaced();
-  if (layout?.placement !== "inline") return toggle;
+  const inlinePages = layout?.placement === "inline" && Boolean(homePages);
+  if (!scrollToTopButton && !inlinePages) return toggle;
   return (
-    <View style={spaced ? styles.homePagesSpaced : styles.homePages} testID="home-pages-inline">
+    <View
+      style={spaced ? styles.homePagesSpaced : styles.homePages}
+      testID={inlinePages ? "home-pages-inline" : undefined}
+    >
       {toggle}
-      {homePages}
+      {scrollToTopButton}
+      {inlinePages ? homePages : null}
     </View>
   );
 }
@@ -1099,6 +1108,21 @@ function SidebarToolbar({
     () => <SidebarMenuToggle insideSidebar testID="sidebar-collapse" style={toggleStyle} />,
     [toggleStyle],
   );
+  const sidebarScrolled = useSidebarScrollTop((state) => state.scrolled);
+  const scrollSidebarToTop = useSidebarScrollTop((state) => state.scrollToTop);
+  const scrollToTopButton = useMemo(
+    () =>
+      !rail && sidebarScrolled && scrollSidebarToTop ? (
+        <FooterIconButton
+          icon={ChevronsUp}
+          onPress={scrollSidebarToTop}
+          label="Scroll sidebar to top"
+          testID="sidebar-scroll-to-top"
+          theme={theme}
+        />
+      ) : null,
+    [rail, scrollSidebarToTop, sidebarScrolled, theme],
+  );
   if (railFooter) return more;
   return (
     <>
@@ -1122,7 +1146,12 @@ function SidebarToolbar({
           {rail && onExpand ? (
             <RailExpandButton onExpand={onExpand} theme={theme} />
           ) : (
-            <ToolbarLeading toggle={toggle} homePages={homePages} layout={homeBar} />
+            <ToolbarLeading
+              toggle={toggle}
+              scrollToTopButton={scrollToTopButton}
+              homePages={homePages}
+              layout={homeBar}
+            />
           )}
           <ToolbarOrder
             rail={rail}
