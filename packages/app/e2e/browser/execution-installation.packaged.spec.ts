@@ -158,6 +158,8 @@ let config: InstallationConfig;
 let historicalRestartId: string;
 const stopReconciliation: (() => void)[] = [];
 const sharedWorkflowId = "installation-browser-profile";
+/** The sidebar's System button: plain while decisions wait, "needs attention" for a fault. */
+const SYSTEM_WAITING = /^System(?: needs attention)? \(\d+\)$/;
 const daemons: IsolatedHostDaemon[] = [];
 const ownerPassword = "installation-browser-owner-password";
 const guestToken = "installation-browser-guest-request-token";
@@ -778,7 +780,7 @@ test("welcome signs in with the owner password and restores both environments", 
     .getByTestId("settings-sidebar")
     .filter({ visible: true })
     .getByTestId("installation-restart-banner");
-  await expect(notice).toHaveText(/^System needs attention \(\d+\)$/);
+  await expect(notice).toHaveAccessibleName(SYSTEM_WAITING);
 });
 
 test("unavailable coordinator maintenance shows its diagnosis without approval controls", async ({
@@ -1215,7 +1217,7 @@ test("one System notice links pending requests to reviews and queued work stays 
           .filter({ visible: true })
           .getByTestId("installation-restart-banner");
         await expect(notice).toHaveCount(1);
-        await expect(notice).toHaveText(/^System needs attention \(\d+\)$/);
+        await expect(notice).toHaveAccessibleName(SYSTEM_WAITING);
         await expect(page.getByTestId("installation-update-toasts")).not.toContainText(job.reason);
         await notice.click();
         await expect(page).toHaveURL(/\/settings\/system$/);
@@ -1330,7 +1332,7 @@ test("delegated requests read as handled by the delegate, with Cancel instead of
     const sidebar = page.getByTestId("settings-sidebar").filter({ visible: true });
     const notice = sidebar.getByTestId("installation-restart-banner");
     await expect(notice).toHaveCount(1);
-    await expect(notice).toHaveText(/^System needs attention \(\d+\)$/);
+    await expect(notice).toHaveAccessibleName(SYSTEM_WAITING);
     await expect(page.getByTestId("installation-update-toasts")).not.toContainText(job.reason);
     const details = await openSystemDetails(page, "Host");
     const card = details.getByTestId(`restart-request-${job.id}`);
@@ -1451,7 +1453,7 @@ test("force restart requires an approved queue and operator escalation", async (
     const banner = page.getByTestId("installation-restart-banner").filter({ visible: true });
     // Compact navigation hides the sidebar until opened.
     if (await banner.count()) {
-      await expect(banner).toHaveText(/^System needs attention \(\d+\)$/);
+      await expect(banner).toHaveAccessibleName(SYSTEM_WAITING);
       await expect(
         banner.getByRole("button", { name: "Force restart now", exact: true }),
       ).toHaveCount(0);
@@ -2354,10 +2356,21 @@ test("profile edits remain shared while environment exclusions change availabili
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
-  await page.goto(`${origin}/settings/accounts/codex`);
+  // An installation's profiles are edited in Settings > Profiles since #1122.
+  await page.goto(`${origin}/settings/profiles`);
   await expect(page.getByTestId("settings-host-picker")).toHaveCount(0);
-  const edit = page.getByTestId(`agent-profile-edit-${sharedWorkflowId}`);
+  const edit = page.getByTestId(`profile-library-row-shared-profile/codex/${sharedWorkflowId}`);
   await expect(edit).toHaveCount(1);
+  const name = page.getByRole("textbox", { name: "Agent profile name", exact: true });
+  const toggleContainerAndSave = async () => {
+    await page.getByTestId("flow-details").click();
+    await page.getByTestId("flow-details-advanced-toggle").click();
+    await page.getByRole("switch", { name: "Legacy container", exact: true }).click();
+    await page.getByTestId("flow-details-done").click();
+    const saved = page.waitForResponse(`${origin}/api/installation/owner/profiles/library`);
+    await page.getByTestId("profile-library-save").click();
+    expect((await saved).ok()).toBe(true);
+  };
   const readProfiles = async () => {
     const response = await page.request.post(`${origin}/api/installation/owner/profiles/read`, {
       headers: { Origin: origin },
@@ -2367,12 +2380,8 @@ test("profile edits remain shared while environment exclusions change availabili
   };
   const before = await readProfiles();
   await edit.click();
-  await page
-    .getByRole("textbox", { name: "Name", exact: true })
-    .fill("Shared everywhere with one exception");
-  await page.getByRole("switch", { name: "Dev", exact: true }).click();
-  await page.getByTestId("agent-profile-save-button").click();
-  await expect(page.getByTestId("agent-profile-page")).not.toBeVisible();
+  await name.fill("Shared everywhere with one exception");
+  await toggleContainerAndSave();
   const saved = await readProfiles();
   expect(saved.providers.codex.workflows).toContainEqual(
     expect.objectContaining({
@@ -2402,12 +2411,8 @@ test("profile edits remain shared while environment exclusions change availabili
   }
   await page.reload();
   await edit.click();
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
-    "Shared everywhere with one exception",
-  );
-  await page.getByRole("switch", { name: "Dev", exact: true }).click();
-  await page.getByTestId("agent-profile-save-button").click();
-  await expect(page.getByTestId("agent-profile-page")).not.toBeVisible();
+  await expect(name).toHaveValue("Shared everywhere with one exception");
+  await toggleContainerAndSave();
   const restored = await readProfiles();
   expect(
     restored.providers.codex.workflows.find(
@@ -2497,7 +2502,7 @@ test("shared skill selection reviews both environments and preserves the draft w
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
-  await page.goto(`${origin}/settings/agents`);
+  await page.goto(`${origin}/settings/skills`);
   await page.getByRole("button", { name: "Choose skills", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Choose skills", exact: true });
   await expect(sheet).toBeVisible();
@@ -2509,7 +2514,7 @@ test("shared skill selection reviews both environments and preserves the draft w
     const message = dialog.message();
     await dialog.dismiss();
     expect(message).toContain(`Host: ${name}`);
-    expect(message).toContain(`Dev container: ${name}`);
+    expect(message).toContain(`Legacy container: ${name}`);
     return message;
   });
   await Promise.all([sheet.getByTestId("skill-selection-save").click(), cancelled]);
@@ -4254,11 +4259,11 @@ for (const width of [1280, 390]) {
         await expect(family).toHaveCount(1);
         await expect(page.locator('[data-testid^="shared-provider-environment-"]')).toHaveCount(0);
         await expect(page.getByTestId("host-page-add-provider-card")).toHaveCount(0);
-        const enabled = family.getByRole("switch", { name: "Enable Mock everywhere", exact: true });
+        const enabled = family.getByRole("switch", { name: "Enable Mock", exact: true });
         await expect(enabled).toBeChecked();
         const codexFamily = page.getByTestId("provider-family-codex").filter({ visible: true });
         await expect(
-          codexFamily.getByRole("switch", { name: "Enable Codex everywhere", exact: true }),
+          codexFamily.getByRole("switch", { name: "Enable Codex", exact: true }),
         ).toBeChecked();
         if (width === 1280) {
           const handle = family.getByTestId("provider-family-drag-mock");
@@ -5398,7 +5403,7 @@ test("disabled restart explains the correction on hover, focus and touch without
   await expect(card).toContainText("Source repair needed");
   await expect(
     page.getByTestId("settings-sidebar").getByTestId("installation-restart-banner"),
-  ).toHaveText(/^System needs attention \(\d+\)$/);
+  ).toHaveAccessibleName(SYSTEM_WAITING);
   await expect(card).toContainText("Prepare Dev repair captures the installed Host source");
   await expect(card).toContainText("your running version is unchanged");
   await expect(card.getByRole("button", { name: "Cancel update", exact: true })).toBeVisible();
@@ -5437,7 +5442,7 @@ test("disabled restart explains the correction on hover, focus and touch without
   job.revision = randomUUID();
   await expect(
     page.getByTestId("settings-sidebar").getByTestId("installation-restart-banner"),
-  ).toHaveText(/^System needs attention \(\d+\)$/);
+  ).toHaveAccessibleName(SYSTEM_WAITING);
   expect(decisions).toEqual([]);
 });
 
