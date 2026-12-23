@@ -840,22 +840,23 @@ interface AppearancePalette {
 }
 const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
   "starship-light": {
-    // Matches Michael's Strata Light neutral palette while keeping Starship's soft classic chrome.
-    root: "#f6f6f7",
-    deep: "#eeeeef",
+    // Strata Light's neutral hues a step darker: the owner found its page too bright here. The
+    // sidebar, cards and tabs sit below the page, and fields and menus stay white above it.
+    root: "#f0f0f2",
+    deep: "#e6e6ea",
     surface: "#ffffff",
-    raised: "#e7e7ea",
-    subtleSurface: "#f0f0f2",
-    subtleHover: "#e7e7ea",
-    subtleSelected: "#e1e1e5",
-    subtleBadge: "#e5e5e9",
+    raised: "#dedee3",
+    subtleSurface: "#e6e6ea",
+    subtleHover: "#dddde2",
+    subtleSelected: "#d6d6dc",
+    subtleBadge: "#dadadf",
     composerSurface: "#ffffff",
     popoverSurface: "#ffffff",
     text: "#1a1a1e",
     secondary: "#52525b",
-    muted: "#606066",
-    border: "#d9d9de",
-    strong: "#c8c8cf",
+    muted: "#56565c",
+    border: "#cfcfd5",
+    strong: "#bebec6",
     accent: "#20744a",
     bright: "#299f51",
     accentHover: "#1c6a43",
@@ -1125,7 +1126,7 @@ export const THEME_OPTIONS = [
     group: "primary",
     unistylesName: "light",
     theme: lightTheme,
-    swatch: "#f6f6f7",
+    swatch: "#f0f0f2",
   },
   {
     name: "starship-dark",

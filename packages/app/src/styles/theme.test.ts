@@ -201,7 +201,7 @@ describe("Theme catalog", () => {
     expect(lightTheme.appearance.id).toBe("starship-light");
     expect(darkTheme.appearance.id).toBe("starship-dark");
     expect(darkTheme.colors.surface0).toBe("#222222");
-    expect(lightTheme.colors.surface0).toBe("#f6f6f7");
+    expect(lightTheme.colors.surface0).toBe("#f0f0f2");
   });
 
   // Translucent colours are derived from the final palette, so a web stylesheet never has to
@@ -353,16 +353,16 @@ describe("Vorton theme reference", () => {
   ];
 
   // Differences the owner decided to keep.
-  const STARSHIP_STRATA_REASON = "Owner matched Starship light colors to Strata Light";
+  const STARSHIP_STRATA_REASON = "Owner chose Strata Light's neutral hues, a step darker";
   const DECIDED: readonly DriftException[] = [
-    ["starship-light", "surface0", "#f6f6f7", "#e2e2ee", STARSHIP_STRATA_REASON],
-    ["starship-light", "surface1", "#eeeeef", "#e8e8f1", STARSHIP_STRATA_REASON],
+    ["starship-light", "surface0", "#f0f0f2", "#e2e2ee", STARSHIP_STRATA_REASON],
+    ["starship-light", "surface1", "#e6e6ea", "#e8e8f1", STARSHIP_STRATA_REASON],
     ["starship-light", "surface2", "#ffffff", "#eeeef6", STARSHIP_STRATA_REASON],
-    ["starship-light", "surface3", "#e7e7ea", "rgb(240 240 248)", STARSHIP_STRATA_REASON],
+    ["starship-light", "surface3", "#dedee3", "rgb(240 240 248)", STARSHIP_STRATA_REASON],
     ["starship-light", "foreground", "#1a1a1e", "#16163a", STARSHIP_STRATA_REASON],
     ["starship-light", "foregroundMuted", "#52525b", "#4a4a84", STARSHIP_STRATA_REASON],
-    ["starship-light", "foregroundExtraMuted", "#606066", "#5f5f9c", STARSHIP_STRATA_REASON],
-    ["starship-light", "border", "#d9d9de", "rgb(0 0 40 / 0.1)", STARSHIP_STRATA_REASON],
+    ["starship-light", "foregroundExtraMuted", "#56565c", "#5f5f9c", STARSHIP_STRATA_REASON],
+    ["starship-light", "border", "#cfcfd5", "rgb(0 0 40 / 0.1)", STARSHIP_STRATA_REASON],
     ["starship-light", "accent", "#20744a", "#0a5fbd", STARSHIP_STRATA_REASON],
     ["starship-light", "destructive", "#8f3a33", "#b3261e", STARSHIP_STRATA_REASON],
     ["starship-light", "ring", "#20744a", "#0a5fbd", STARSHIP_STRATA_REASON],
