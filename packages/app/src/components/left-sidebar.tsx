@@ -72,6 +72,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -95,6 +96,7 @@ import {
   resolveSidebarToolbarBesideWindow,
   SIDEBAR_TOOLBAR_GROUP_GAP,
   SIDEBAR_TOOLBAR_HAIRLINE_GAP,
+  SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS,
   sidebarToolbarButtonSize,
   sidebarToolbarFit,
 } from "./sidebar/sidebar-toolbar-fit";
@@ -414,7 +416,8 @@ export function LeftSidebar({ active }: { active: boolean }) {
 
 /**
  * Toolbar icons in order. Full width: toggle, search, and scroll-to-top sit on the left, a gap,
- * then New and More on the right. The rail keeps search first, then schedules and history.
+ * then New and More on the right. A docked frame keeps navigation after the toggle, then search
+ * and settings before More. The rail keeps search first, then schedules and history.
  */
 function ToolbarOrder({
   rail,
@@ -422,13 +425,16 @@ function ToolbarOrder({
   history,
   schedules,
   newButton,
+  settings,
   homePages,
 }: {
   rail: boolean;
+  /** Null where search sits beside the toggle instead. */
   search: ReactNode;
   history: ReactNode;
   schedules: ReactNode;
   newButton: ReactNode;
+  settings: ReactNode;
   /** The Home bar's page icons, when Home links are icons; the rail stacks them after search. */
   homePages?: ReactNode;
 }) {
@@ -451,8 +457,12 @@ function ToolbarOrder({
     );
   return (
     <>
+      {history}
+      {schedules}
       <View style={styles.footerGap} />
+      {search}
       {newButton}
+      {settings}
     </>
   );
 }
@@ -558,11 +568,104 @@ function IconTooltipContent({
 }
 
 /** `fit` is how many optional buttons fit; see `sidebarToolbarFit`. */
-function sidebarNavigationVisibility(fit: number, rail: boolean) {
-  // History and Schedules now live as sidebar rows under Dashboard (and on the collapsed rail);
+interface MenuNavigationVisibility {
+  schedules: boolean;
+  history: boolean;
+}
+
+const NO_MENU_PAGES: MenuNavigationVisibility = { schedules: false, history: false };
+
+/**
+ * Settings, always first so the rows below keep their place in every theme, then the pages the
+ * toolbar has no room for. An open menu keeps the rows it opened with: hovering a theme below them previews it, and a row coming or going would slide that theme
+ * out from under the pointer and end the preview.
+ */
+function MenuNavigation({
+  visible,
+  icons,
+  settingsLabel,
+  openSettings,
+  openSchedules,
+  openHistory,
+}: {
+  visible: MenuNavigationVisibility;
+  icons: { settings: ReactElement; schedules: ReactElement; history: ReactElement };
+  settingsLabel: string;
+  openSettings: () => void;
+  openSchedules: () => void;
+  openHistory: () => void;
+}) {
+  const [shown] = useState(visible);
+  return (
+    <>
+      <DropdownMenuItem testID="sidebar-settings" onSelect={openSettings} leading={icons.settings}>
+        {settingsLabel}
+      </DropdownMenuItem>
+      {shown.schedules ? (
+        <DropdownMenuItem onSelect={openSchedules} leading={icons.schedules}>
+          Schedules
+        </DropdownMenuItem>
+      ) : null}
+      {shown.history ? (
+        <DropdownMenuItem onSelect={openHistory} leading={icons.history}>
+          History
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuSeparator />
+    </>
+  );
+}
+
+function sidebarNavigationVisibility(input: {
+  fit: number;
+  rail: boolean;
+  docked: boolean;
+  homePanel: boolean;
+}) {
+  if (input.docked) return { showNew: false, ...dockedNavigationVisibility(input) };
+  // History and Schedules live as sidebar rows under Dashboard (and on the collapsed rail);
   // New (+) is the one optional button in the expanded toolbar beside Toggle, Search and More.
-  const showNew = !rail && fit >= 1;
-  return { showNew };
+  return {
+    showNew: !input.rail && input.fit >= 1,
+    searchLeads: !input.rail,
+    showHistory: input.rail,
+    showSchedules: input.rail,
+    showSettings: false,
+    navigationRows: false,
+    menuNavigation: NO_MENU_PAGES,
+  };
+}
+
+/**
+ * A docked frame keeps navigation in its toolbar: Schedules, History and Settings show as they
+ * fit and the rest move to the menu, or to labelled rows once none fit. The Home bar always draws
+ * its own pages, so with it they are neither toolbar buttons nor menu entries.
+ */
+function dockedNavigationVisibility({
+  fit,
+  rail,
+  homePanel,
+}: {
+  fit: number;
+  rail: boolean;
+  homePanel: boolean;
+}) {
+  const navigationRows = !rail && fit === 0;
+  const showSettings = !rail && fit >= SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS;
+  const pages = !rail && !homePanel;
+  const showSchedules = pages && fit >= 1;
+  const showHistory = pages && fit >= 2;
+  return {
+    searchLeads: false,
+    showHistory: rail || showHistory,
+    showSchedules: rail || showSchedules,
+    showSettings,
+    navigationRows,
+    menuNavigation: {
+      schedules: pages && !showSchedules && !navigationRows,
+      history: pages && !showHistory && !navigationRows,
+    },
+  };
 }
 
 /**
@@ -589,7 +692,7 @@ function useHomeBarLayout(input: {
   initialWidth: number;
   windowInset: number;
   controlHeight: number;
-  /** How many optional toolbar buttons fit; New (+) is the first. */
+  /** How many optional toolbar buttons fit: New (+) is the first, Settings the third when docked. */
   optionalFit: number;
 }): { layout: HomeBarLayout | null; measure: (width: number) => void } {
   const { panel, initialWidth } = input;
@@ -617,10 +720,27 @@ function useHomeBarLayout(input: {
     windowInset: input.windowInset,
     buttonSize: touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : input.controlHeight,
     buttonGap: spaced ? SIDEBAR_TOOLBAR_HAIRLINE_GAP : 0,
-    showSettings: !input.rail && input.optionalFit >= 1,
+    showSettings:
+      !input.rail && input.optionalFit >= (docked ? SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS : 1),
     allowMultiRow: docked,
   });
   return { layout, measure };
+}
+
+/**
+ * Where the lists that span every project sit. A floating frame scrolls them, pins included, with
+ * the list. A docked frame holds them in a fixed panel of its upper box, or in the footer while
+ * Home links are rows, and keeps pins in the list; its phone sheet has one box, so there the panel
+ * scrolls too.
+ */
+function useSidebarGlobalsPlacement() {
+  const docked = useIsDockedChrome();
+  const homePanel = useLayoutSetting("homeLinks") === "icons";
+  return {
+    fixedPanel: docked && homePanel,
+    footerGlobals: docked && !homePanel,
+    pinnedInList: docked,
+  };
 }
 
 /** Framed hairline buttons are spaced apart on pointer layouts; touch targets need no gap. */
@@ -727,6 +847,53 @@ function HomePagesBelow({
   );
 }
 
+/** Labelled rows for a docked toolbar too narrow for any optional button. */
+function NarrowNavigation({
+  pages,
+  openSchedules,
+  openHistory,
+  handleSettings,
+}: {
+  /** False while the Home bar draws the pages itself. */
+  pages: boolean;
+  openSchedules: () => void;
+  openHistory: () => void;
+  handleSettings: () => void;
+}) {
+  return (
+    <View style={styles.narrowNavigation}>
+      {pages ? (
+        <Button
+          variant="ghost"
+          leftIcon={CalendarClock}
+          onPress={openSchedules}
+          style={styles.narrowNavigationRow}
+        >
+          Schedules
+        </Button>
+      ) : null}
+      {pages ? (
+        <Button
+          variant="ghost"
+          leftIcon={History}
+          onPress={openHistory}
+          style={styles.narrowNavigationRow}
+        >
+          History
+        </Button>
+      ) : null}
+      <Button
+        variant="ghost"
+        leftIcon={Settings}
+        onPress={handleSettings}
+        style={styles.narrowNavigationRow}
+      >
+        Settings
+      </Button>
+    </View>
+  );
+}
+
 /** The quiet mark at the centre of the Home bar; it takes no pointer events and no reading order. */
 function HomeBarCenterMark({ layout, color }: { layout: HomeBarLayout | null; color: string }) {
   if (!layout?.centerMark) return null;
@@ -760,6 +927,25 @@ function RailExpandButton({ onExpand, theme }: { onExpand: () => void; theme: Si
       testID="sidebar-expand"
       theme={theme}
     />
+  );
+}
+
+/** Returns a scrolled sidebar to its top; null while it is there or where `offered` is false. */
+function useScrollToTopButton(offered: boolean, theme: SidebarTheme) {
+  const scrolled = useSidebarScrollTop((state) => state.scrolled);
+  const scrollToTop = useSidebarScrollTop((state) => state.scrollToTop);
+  return useMemo(
+    () =>
+      offered && scrolled && scrollToTop ? (
+        <FooterIconButton
+          icon={ChevronsUp}
+          onPress={scrollToTop}
+          label="Scroll sidebar to top"
+          testID="sidebar-scroll-to-top"
+          theme={theme}
+        />
+      ) : null,
+    [offered, scrollToTop, scrolled, theme],
   );
 }
 
@@ -804,6 +990,7 @@ function SidebarToolbar({
     setCommandCenterOpen(true);
   }, [setCommandCenterOpen]);
 
+  const settingsKeys = useShortcutKeys("toggle-settings");
   const searchKeys = useShortcutKeys("toggle-command-center");
   const alternateSearchKeys = useShortcutKeys("toggle-command-center-alternate");
   const [newMenuOpen, setNewMenuOpen] = useState(false);
@@ -832,6 +1019,8 @@ function SidebarToolbar({
   const menuIcons = useMemo(
     () => ({
       settings: <Settings size={16} color={theme.colors.foregroundMuted} />,
+      schedules: <CalendarClock size={16} color={theme.colors.foregroundMuted} />,
+      history: <History size={16} color={theme.colors.foregroundMuted} />,
       host: <Link2 size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
       project: <FolderPlus size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
       workspace: <Plus size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
@@ -841,6 +1030,7 @@ function SidebarToolbar({
   );
   const width = useSidebarWidth();
   const hairline = useIsHairlineAffordance();
+  const docked = useIsDockedChrome();
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
   const toolbarButtonSize = sidebarToolbarButtonSize({
@@ -877,7 +1067,19 @@ function SidebarToolbar({
       sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
     );
   }, [toolbarButtonSize]);
-  const { showNew } = sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail);
+  const visibleFit = Math.min(fit, besideWindow.fit);
+  const {
+    showNew,
+    searchLeads,
+    showHistory,
+    showSchedules,
+    showSettings,
+    navigationRows,
+    menuNavigation,
+  } = useMemo(
+    () => sidebarNavigationVisibility({ fit: visibleFit, rail, docked, homePanel }),
+    [docked, homePanel, rail, visibleFit],
+  );
   const moreStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.footerIconButton,
@@ -914,14 +1116,14 @@ function SidebarToolbar({
             width={360}
             pages={display.pages}
           >
-            <DropdownMenuItem
-              testID="sidebar-settings"
-              onSelect={handleSettings}
-              leading={menuIcons.settings}
-            >
-              {labels.settings}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
+            <MenuNavigation
+              visible={menuNavigation}
+              icons={menuIcons}
+              settingsLabel={labels.settings}
+              openSettings={handleSettings}
+              openSchedules={openSchedules}
+              openHistory={openHistory}
+            />
             <DropdownMenuLabel>Workspace</DropdownMenuLabel>
             <DropdownMenuItem
               testID="sidebar-add-project"
@@ -980,6 +1182,9 @@ function SidebarToolbar({
       theme,
       handleSettings,
       moreStyle,
+      menuNavigation,
+      openSchedules,
+      openHistory,
       handleOpenProject,
       openAddHost,
       openSetupGuide,
@@ -1026,6 +1231,19 @@ function SidebarToolbar({
     [alternateSearchKeys, handleSearch, searchKeys, t, theme],
   );
 
+  const settingsButton = useMemo(
+    () => (
+      <FooterIconButton
+        onPress={handleSettings}
+        testID="sidebar-settings"
+        label={labels.settings}
+        icon={Settings}
+        shortcutKeys={settingsKeys}
+        theme={theme}
+      />
+    ),
+    [handleSettings, labels.settings, settingsKeys, theme],
+  );
   const newButton = useMemo(() => {
     if (!handleNewFolder) {
       return (
@@ -1114,21 +1332,7 @@ function SidebarToolbar({
     () => <SidebarMenuToggle insideSidebar testID="sidebar-collapse" style={toggleStyle} />,
     [toggleStyle],
   );
-  const sidebarScrolled = useSidebarScrollTop((state) => state.scrolled);
-  const scrollSidebarToTop = useSidebarScrollTop((state) => state.scrollToTop);
-  const scrollToTopButton = useMemo(
-    () =>
-      !rail && sidebarScrolled && scrollSidebarToTop ? (
-        <FooterIconButton
-          icon={ChevronsUp}
-          onPress={scrollSidebarToTop}
-          label="Scroll sidebar to top"
-          testID="sidebar-scroll-to-top"
-          theme={theme}
-        />
-      ) : null,
-    [rail, scrollSidebarToTop, sidebarScrolled, theme],
-  );
+  const scrollToTopButton = useScrollToTopButton(!rail && !docked, theme);
   if (railFooter) return more;
   return (
     <>
@@ -1154,7 +1358,7 @@ function SidebarToolbar({
           ) : (
             <ToolbarLeading
               toggle={toggle}
-              search={search}
+              search={searchLeads ? search : null}
               scrollToTopButton={scrollToTopButton}
               homePages={homePages}
               layout={homeBar}
@@ -1162,10 +1366,11 @@ function SidebarToolbar({
           )}
           <ToolbarOrder
             rail={rail}
-            search={search}
-            history={rail ? history : null}
-            schedules={rail ? schedules : null}
+            search={searchLeads ? null : search}
+            history={showHistory ? history : null}
+            schedules={showSchedules ? schedules : null}
             newButton={showNew ? newButton : null}
+            settings={showSettings ? settingsButton : null}
             homePages={homePages}
           />
           {!rail ? more : null}
@@ -1173,6 +1378,14 @@ function SidebarToolbar({
         {!rail ? <SidebarSeparator edge="bottom" testID="sidebar-toolbar-divider" /> : null}
       </View>
       <HomePagesBelow homePages={homePages} layout={homeBar} />
+      {navigationRows ? (
+        <NarrowNavigation
+          pages={!homePanel}
+          openSchedules={openSchedules}
+          openHistory={openHistory}
+          handleSettings={handleSettings}
+        />
+      ) : null}
     </>
   );
 }
@@ -1247,15 +1460,19 @@ function MobileSidebar({
     [insetsTop, spacingInset, touch, theme.spacing, theme.shape.sidebarControlHeight],
   );
 
+  const placement = useSidebarGlobalsPlacement();
   const navigation = useMemo(
-    () => (
-      <View style={styles.scrollingNavGroup} testID="home-globals-panel">
-        <SidebarNavRows onBeforeNavigate={closeSidebar} />
-        <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
-        {/* The Build queue row joins the panel here once its page exists. */}
-      </View>
-    ),
-    [closeSidebar],
+    () =>
+      placement.footerGlobals ? (
+        <SidebarNavRows style={styles.scrollingNavGroup} onBeforeNavigate={closeSidebar} />
+      ) : (
+        <View style={styles.scrollingNavGroup} testID="home-globals-panel">
+          <SidebarNavRows onBeforeNavigate={closeSidebar} />
+          <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
+          {/* The Build queue row joins the panel here once its page exists. */}
+        </View>
+      ),
+    [closeSidebar, placement.footerGlobals],
   );
   const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
   const { width: mobileWindowWidth } = useWindowDimensions();
@@ -1341,7 +1558,7 @@ function MobileSidebar({
                   onImportSession={handleImportSession}
                   parentGestureRef={closeGestureRef}
                   dragGestureHostActive={active}
-                  showPinnedSection={false}
+                  showPinnedSection={placement.pinnedInList}
                   listTopComponent={navigation}
                   listHeaderComponent={undefined}
                 />
@@ -1349,7 +1566,10 @@ function MobileSidebar({
             )}
           </View>
 
-          <SidebarBottomFooter includeGlobalCards={false} onBeforeNavigate={closeSidebar} />
+          <SidebarBottomFooter
+            includeGlobalCards={placement.footerGlobals}
+            onBeforeNavigate={closeSidebar}
+          />
         </SidebarPresentation>
       </View>
     </MobilePanelOverlay>
@@ -1540,6 +1760,7 @@ function DesktopSidebar({
     hasTopLeftWindowControls: ownsTopLeft,
   });
   // The footer moves into the docked lower box; the parts and their order stay the same.
+  const placement = useSidebarGlobalsPlacement();
   const twoPanel = resolveDesktopSidebarPanels({ docked, compact, homePanel: true }).length === 2;
 
   const startWidthRef = useRef(visibleSidebarWidth);
@@ -1708,21 +1929,30 @@ function DesktopSidebar({
       </Text>
     </View>
   ) : null;
-  const desktopNavigation = useMemo(
-    () => (
+  const desktopNavigation = useMemo(() => {
+    if (placement.fixedPanel) return undefined;
+    if (placement.footerGlobals) return <SidebarNavRows style={styles.scrollingNavGroup} />;
+    return (
       <View style={styles.scrollingNavGroup} testID="home-globals-panel">
         <SidebarNavRows />
         <SidebarGlobalCards />
         {/* The Build queue row joins the panel here once its page exists. */}
       </View>
-    ),
-    [],
-  );
+    );
+  }, [placement.fixedPanel, placement.footerGlobals]);
   const sidebarTop = (
     <View style={styles.sidebarDragArea}>
       <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
         {devBadge}
       </DesktopSidebarTopRow>
+      {placement.fixedPanel ? (
+        <View style={styles.homePanel} testID="home-globals-panel">
+          <SidebarNavRows />
+          <SidebarGlobalCards />
+          {/* The Build queue row joins the panel here once its page exists. */}
+          {twoPanel ? null : <SidebarSeparator edge="bottom" testID="home-globals-divider" />}
+        </View>
+      ) : null}
       {hasActiveProjectFilter ? (
         <View style={styles.sidebarModeRow}>
           <Button variant="ghost" size="sm" onPress={showAllProjects}>
@@ -1762,7 +1992,7 @@ function DesktopSidebar({
           onRefresh={handleRefresh}
           onAddProject={handleOpenProject}
           onImportSession={handleImportSession}
-          showPinnedSection={false}
+          showPinnedSection={placement.pinnedInList}
           listTopComponent={desktopNavigation}
           listHeaderComponent={undefined}
         />
@@ -1821,7 +2051,10 @@ function DesktopSidebar({
               <DesktopSidebarSections twoPanel={twoPanel}>
                 {sidebarTop}
                 <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
-                <SidebarBottomFooter surface="sidebar" includeGlobalCards={false} />
+                <SidebarBottomFooter
+                  surface="sidebar"
+                  includeGlobalCards={placement.footerGlobals}
+                />
               </DesktopSidebarSections>
             )}
 
@@ -1896,6 +2129,8 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
     right: 0,
     backgroundColor: theme.colors.surfaceWorkspace,
+    borderBottomWidth: theme.docked ? 1 : 0,
+    borderBottomColor: theme.colors.divider,
   },
   sidebarContent: {
     flex: 1,
@@ -1965,9 +2200,19 @@ const styles = StyleSheet.create((theme) => ({
   },
   homePages: { flexDirection: "row", alignItems: "center" },
   homePagesSpaced: { flexDirection: "row", alignItems: "center", gap: 4 },
+  // The docked Home panel: header rows of plugins and the global lists, above the list and never
+  // scrolling with it. It may shrink so the list keeps its share of a short sidebar.
+  homePanel: {
+    position: "relative",
+    gap: 2,
+    paddingTop: 4,
+    paddingBottom: 6,
+    flexShrink: 1,
+    minHeight: 0,
+  },
   scrollingNavGroup: {
     gap: 2,
-    paddingTop: 2,
+    paddingTop: theme.docked ? 0 : 2,
     paddingBottom: theme.spacing[1.5],
   },
   // Guarantees the top workspace switcher always keeps at least 25% of vertical sidebar height.

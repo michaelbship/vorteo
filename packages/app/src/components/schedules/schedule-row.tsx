@@ -389,7 +389,7 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     gap: theme.spacing[3],
   },
-  rowHovered: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  rowHovered: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   rowPressed: {
     backgroundColor: theme.colors.surface3,
   },
@@ -424,7 +424,7 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[1],
     borderRadius: theme.borderRadius.base,
     ...hoverStyle(
-      { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
+      { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
       { color: theme.colors.foregroundMuted },
     ),
   },

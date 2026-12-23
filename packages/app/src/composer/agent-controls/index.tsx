@@ -2598,7 +2598,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: "transparent",
     borderRadius: theme.borderRadius.full,
   },
-  modeBadgeHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  modeBadgeHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   modeBadgePressed: {
     backgroundColor: theme.colors.surface0,
   },

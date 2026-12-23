@@ -693,7 +693,7 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.foregroundMuted,
   },
   // Hover fills are browser-owned CSS; a disabled (responding) control keeps its rest look.
-  surfaceHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  surfaceHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   questionNavText: {
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
@@ -705,7 +705,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     borderRadius: theme.borderRadius.md,
   },
-  optionItemHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  optionItemHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   optionItemSelected: {
     backgroundColor: theme.colors.surface2,
   },

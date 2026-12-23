@@ -114,29 +114,18 @@ describe("ThemePreviewGrid plugin theme pills", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders Starship, Dark Star, and Ember on row 1 and Strata Dark and Strata Light on row 2", async () => {
-    flushSync(() => root.render(<ThemePreviewGrid />));
-    expect(container.querySelector('[data-testid="theme-follow-system"]')).toBeNull();
-    const coreRow = container.querySelector<HTMLElement>('[data-testid="theme-row-core"]');
-    const pluginRow = container.querySelector<HTMLElement>('[data-testid="theme-row-plugins"]');
-    expect(coreRow).not.toBeNull();
-    expect(pluginRow).not.toBeNull();
-
-    const coreIds = Array.from(coreRow!.querySelectorAll<HTMLElement>('[role="radio"]')).map((el) =>
-      el.getAttribute("data-testid"),
-    );
-    const pluginIds = Array.from(pluginRow!.querySelectorAll<HTMLElement>('[role="radio"]')).map(
-      (el) => el.getAttribute("data-testid"),
-    );
-    expect(coreIds).toEqual([
-      "theme-preview-starship-light",
-      "theme-preview-starship-dark",
-      "theme-preview-ember",
+  it("offers the built-in and Strata themes in one row, each named by its title alone", async () => {
+    container.style.width = "328px";
+    flushSync(() => root.render(<ThemePreviewGrid compact />));
+    const radios = Array.from(container.querySelectorAll<HTMLElement>('[role="radio"]'));
+    expect(radios.map((radio) => radio.getAttribute("aria-label"))).toEqual([
+      "Starship",
+      "Dark Star",
+      "Ember",
+      "Strata Dark",
+      "Strata Light",
     ]);
-    expect(pluginIds).toEqual([
-      "theme-preview-strata/theme/dark",
-      "theme-preview-strata/theme/light",
-    ]);
+    expect(new Set(radios.map((radio) => radio.getBoundingClientRect().top)).size).toBe(1);
 
     const pill = container.querySelector<HTMLElement>(
       '[data-testid="theme-preview-strata/theme/dark"]',

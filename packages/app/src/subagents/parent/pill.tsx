@@ -62,7 +62,7 @@ const styles = StyleSheet.create((theme) => ({
     ...hoverGroup(
       "parent-pill",
       hoverStyle(
-        { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
+        { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
         { color: theme.colors.foregroundMuted },
       )._web,
     ),

@@ -1233,7 +1233,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     alignItems: "center",
     justifyContent: "center",
-    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   iconButtonDesktop: { width: 32, height: 32 },
   iconButtonTouch: { width: 44, height: 44 },
@@ -1283,7 +1283,7 @@ const styles = StyleSheet.create((theme) => ({
     zIndex: 2,
     opacity: 0.9,
     ...hoverStyle({
-      backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+      backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,
       opacity: 1,
     }),
   },

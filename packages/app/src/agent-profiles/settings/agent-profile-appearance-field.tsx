@@ -362,7 +362,7 @@ const styles = StyleSheet.create((theme) => {
       borderRadius: theme.borderRadius.md,
       borderWidth: theme.borderWidth[1],
       borderColor: "transparent",
-      ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+      ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
     },
     cellPressed: {
       opacity: 0.7,

@@ -52,6 +52,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import type { Theme } from "@/styles/theme";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverSurface, rowSurface } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
@@ -403,6 +404,27 @@ function PinnedThreadLine({
 
 const SELECTED_LINE = { selected: true } as const;
 
+/** A docked frame keeps quiet stock lines, and frames the open thread's line in an outline. */
+function dockedThreadLineStyles(
+  lit: boolean | null,
+  wantsYou: boolean,
+  touch: boolean,
+  indent: number,
+) {
+  return {
+    line: [
+      styles.line,
+      touch && styles.lineTouch,
+      lit === null
+        ? sidebarIndentStyle(indent)
+        : [threadOutlineLineStyles.line, threadOutlineLineStyles.lineDocked],
+      lit && threadOutlineLineStyles.lineLit,
+      lit && threadOutlineLineStyles.lineLitDocked,
+    ],
+    title: [styles.title, wantsYou && styles.titleLit, lit && threadOutlineLineStyles.titleOpen],
+  };
+}
+
 /** The stock line's styles, or the outline's when `lit` says the line is part of one. */
 function threadLineStyles(
   lit: boolean | null,
@@ -411,7 +433,9 @@ function threadLineStyles(
   wantsYou: boolean,
   touch: boolean,
   indent: number,
+  docked: boolean,
 ) {
+  if (docked) return dockedThreadLineStyles(lit, wantsYou, touch, indent);
   if (lit === null) {
     return {
       line: [
@@ -603,8 +627,17 @@ function WorkspaceThreadLineBody({
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const wantsYou = threadWantsYou(row.state);
   const outlined = lit !== null;
-  const isSelected = outlined ? lit : selected;
-  const lineStyles = threadLineStyles(lit, selected, rowOwnsSurface, wantsYou, touch, indentLevel);
+  const docked = useIsDockedChrome();
+  const isSelected = outlined ? lit : selected && !docked;
+  const lineStyles = threadLineStyles(
+    lit,
+    selected,
+    rowOwnsSurface,
+    wantsYou,
+    touch,
+    indentLevel,
+    docked,
+  );
   const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
   const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
   const { tooltipLabel, a11yLabel, description } = useThreadLineDescription({
@@ -727,7 +760,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: 32,
+    minHeight: theme.docked ? 28 : 32,
     paddingRight: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
   },

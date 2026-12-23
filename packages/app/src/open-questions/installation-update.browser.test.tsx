@@ -35,6 +35,9 @@ vi.mock("./approval-item", () => ({ ApprovalItem: () => null }));
 vi.mock("expo-router", () => ({
   router: { push: mocks.push },
   useRouter: () => ({ push: mocks.push }),
+  useLocalSearchParams: () => ({}),
+  useGlobalSearchParams: () => ({}),
+  usePathname: () => "/",
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => undefined,
@@ -56,6 +59,7 @@ vi.mock("@/runtime/host-runtime", () => ({
 }));
 vi.mock("@/stores/session-store", () => ({ useSessionStore: () => [] }));
 vi.mock("@/hooks/use-archive-agent", () => ({
+  ARCHIVE_AGENT_PENDING_QUERY_KEY: ["archive-agent-pending"],
   selectPendingArchiveAgentIds: () => [],
   usePendingArchiveState: () => ({}),
 }));

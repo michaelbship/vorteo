@@ -10,6 +10,7 @@ import type { ListRenderItem } from "react-native";
 import type { DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListTreeDrop } from "@/components/draggable-list.types";
 import type { SidebarDropPlacement } from "@/sidebar-drop/resolve";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import {
   useSidebarListReachReporter,
@@ -97,6 +98,11 @@ function rowKey(row: SidebarRow): string {
 
 // The folder tree moves rows by position only; the native list's reorder is not used.
 function ignoreReorder(): void {}
+
+/** The New button above the list in a docked frame; floating frames offer New in the toolbar. */
+function useListNewButton(renderNewButton: FolderSidebarRowsProps["renderNewButton"]) {
+  return useIsDockedChrome() ? (renderNewButton?.(null) ?? null) : null;
+}
 
 function FolderSidebarRows({
   presentation: { marks, rollups },
@@ -189,6 +195,7 @@ function FolderSidebarRows({
   );
   const reach = useSidebarListReachReporter();
   const scrollTop = useSidebarScrollTopController(undefined, !(isWeb && Boolean(treeDrop)));
+  const newButton = useListNewButton(renderNewButton);
   // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
   const breadcrumb =
     trail === null ? null : (
@@ -206,11 +213,13 @@ function FolderSidebarRows({
   ) : null;
   const header =
     listTopComponent == null &&
+    newButton === null &&
     headerNotices == null &&
     breadcrumb === null &&
     loadingSkeleton === null ? null : (
       <>
         {listTopComponent}
+        {newButton}
         {headerNotices}
         {breadcrumb}
         {loadingSkeleton}

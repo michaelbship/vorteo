@@ -35,8 +35,9 @@ html[data-vorton-touch="true"] :is(button, [role="button"], [role="tab"], [role=
   min-width: 44px !important;
   touch-action: manipulation;
 }
-/* Composer profile selector stays slightly shorter on touch to match the bottom row's visual rhythm. */
-html[data-vorton-touch="true"] [data-testid="agent-preset-selector"] {
+/* Composer profile selector stays slightly shorter on touch to match the bottom row's visual
+   rhythm. Plugin themes keep the full 44px pill. */
+html[data-vorton-touch="true"]:not([data-vorteo-appearance="plugin"]) [data-testid="agent-preset-selector"] {
   min-height: 36px !important;
 }
 /* Workspace label swatches keep their 20px size; a centered ::after supplies the 44px target,

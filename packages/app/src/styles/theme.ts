@@ -1025,6 +1025,7 @@ function affordanceColors(base: BaseTheme) {
       popoverBorder: softSurfaces ? "transparent" : colors.borderAccent,
       controlBorder: softSurfaces ? "transparent" : colors.border,
       controlBorderAccent: softSurfaces ? "transparent" : colors.borderAccent,
+      ...pointerColors(base),
     };
   }
   const foreground = opaqueHexColor(colors.foreground);
@@ -1046,6 +1047,19 @@ function affordanceColors(base: BaseTheme) {
     popoverBorder: colors.borderAccent,
     controlBorder: colors.border,
     controlBorderAccent: colors.borderAccent,
+    ...pointerColors(base),
+  };
+}
+
+/**
+ * Hover fills and menu surfaces. The built-in appearances lift a control with a translucent
+ * overlay and float menus on their popover shade; plugin themes step through their own surfaces.
+ */
+function pointerColors({ appearance, colors }: BaseTheme) {
+  return {
+    hoverFill: appearance ? colors.interactionHighlight : colors.surface2,
+    hoverFillSubtle: appearance ? colors.interactionHighlight : colors.surface1,
+    menuBackground: appearance ? colors.popover : colors.surface1,
   };
 }
 
@@ -1069,6 +1083,9 @@ export function finishTheme<T extends BaseTheme>(base: T, declaredDepth?: Declar
   });
   return {
     ...base,
+    // Web stylesheets receive CSS variables in place of strings, so one cannot compare `chrome`;
+    // booleans reach it unchanged.
+    docked: base.chrome === "docked",
     depth,
     colors: {
       ...colors,

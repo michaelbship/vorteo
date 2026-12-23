@@ -2869,6 +2869,8 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
+    borderWidth: theme.appearance ? 0 : 1,
+    borderColor: theme.colors.controlBorderAccent,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2940,6 +2942,8 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
+    borderWidth: theme.appearance ? 0 : 1,
+    borderColor: theme.colors.controlBorderAccent,
   },
   buttonRow: {
     flexShrink: 0,
@@ -3016,7 +3020,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   // `color` tints the icon, which inherits it on web through `iconInheritedColorMapping`.
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
   iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },

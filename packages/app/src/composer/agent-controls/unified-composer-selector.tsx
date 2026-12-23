@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useIsDockedChrome } from "@/appearance/shape";
 import {
   ArrowRight,
   Check,
@@ -100,7 +101,7 @@ const MutedChevronUp = withUnistyles(ChevronUp, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const SuccessCheck = withUnistyles(Check, (theme) => ({
-  color: theme.colors.accentText,
+  color: theme.appearance ? theme.colors.accentText : theme.colors.statusDotSuccess,
 }));
 const MutedArrowRight = withUnistyles(ArrowRight, (theme) => ({
   color: theme.colors.foregroundMuted,
@@ -2289,14 +2290,16 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
     () => ({ expanded: popover.open, busy: isApplying }),
     [isApplying, popover.open],
   );
+  // A docked frame keeps a tinted, framed pill; elsewhere it is quiet until hovered.
+  const docked = useIsDockedChrome();
   const triggerStyle = useMemo(
     () => [
       styles.triggerPill,
       hasUsageCapsule && styles.triggerPillWithCapsule,
       summary.isProfileMode ? styles.pillProfile : styles.pillManual,
-      !selectionDisabled && styles.triggerPillHoverable,
+      !selectionDisabled && !docked && styles.triggerPillHoverable,
     ],
-    [hasUsageCapsule, selectionDisabled, summary.isProfileMode],
+    [docked, hasUsageCapsule, selectionDisabled, summary.isProfileMode],
   );
   const accessibilityLabel = useMemo(() => {
     let label = buildSelectorAccessibilityLabel({
@@ -2360,7 +2363,7 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
       <View ref={anchorRef} collapsable={false} style={styles.triggerWrap}>
         <ComboboxTrigger
           style={triggerStyle}
-          touchMinHeight={36}
+          touchMinHeight={docked ? undefined : 36}
           accessibilityRole="button"
           accessibilityState={triggerAccessibilityState}
           accessibilityLabel={accessibilityLabel}
@@ -2489,12 +2492,12 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   pillProfile: {
-    backgroundColor: "transparent",
-    borderColor: "transparent",
+    backgroundColor: theme.docked ? theme.colors.statusSuccessTint : "transparent",
+    borderColor: theme.docked ? theme.colors.statusSuccess : "transparent",
   },
   pillManual: {
-    backgroundColor: "transparent",
-    borderColor: "transparent",
+    backgroundColor: theme.docked ? theme.colors.accentSubtle : "transparent",
+    borderColor: theme.docked ? theme.colors.accentBorder : "transparent",
   },
   triggerPillHoverable: hoverStyle({
     backgroundColor: theme.colors.interactionHighlight,
@@ -2748,8 +2751,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   toggleTrackActive: {
-    backgroundColor: theme.colors.accent,
-    borderColor: theme.colors.accent,
+    backgroundColor: theme.appearance ? theme.colors.accent : theme.colors.statusDotSuccess,
+    borderColor: theme.appearance ? theme.colors.accent : theme.colors.statusDotSuccess,
   },
   toggleThumb: {
     width: 14,

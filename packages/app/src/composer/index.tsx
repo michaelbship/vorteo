@@ -3091,7 +3091,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   // `color` tints the icon, which inherits it on web through `iconInheritedColorMapping`.
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
   cancelButtonHoverable: hoverStyle({ opacity: 0.85 }),

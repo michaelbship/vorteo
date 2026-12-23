@@ -314,7 +314,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     justifyContent: "center",
     position: "relative",
-    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   menuOnlyTrigger: {
     width: {
@@ -330,7 +330,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     gap: theme.spacing[1],
     borderRadius: theme.shape.controlRadius,
-    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   splitButtonPrimaryDisabled: {
     opacity: 0.6,
@@ -358,7 +358,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: theme.shape.controlRadius,
-    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   iconButton: {
     width: {

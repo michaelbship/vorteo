@@ -459,7 +459,7 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.interactionHighlight,
+    backgroundColor: theme.colors.hoverFill,
   },
   fieldFocused: {
     borderColor: theme.colors.controlBorderAccent,
@@ -473,15 +473,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 0,
   },
   itemHovered: {
-    backgroundColor: theme.colors.interactionHighlight,
+    backgroundColor: theme.colors.hoverFill,
   },
-  itemHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  itemHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   itemPressed: {
-    backgroundColor: theme.colors.interactionHighlight,
+    backgroundColor: theme.colors.hoverFill,
   },
   // The row you are inside, not the value you chose. A chosen value is marked by its check.
   itemActive: {
-    backgroundColor: theme.colors.interactionHighlight,
+    backgroundColor: theme.colors.hoverFill,
   },
   itemDisabled: {
     opacity: 0.5,

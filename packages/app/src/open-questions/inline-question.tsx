@@ -497,7 +497,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.accentSubtle,
   },
   anchorRowHoverable: hoverStyle({
-    backgroundColor: theme.colors.interactionHighlight,
+    backgroundColor: theme.colors.hoverFill,
   }),
   anchorBody: {
     flex: 1,

@@ -113,7 +113,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // The row is the external link label's hover group, so its summary and arrow follow the row.
   group: hoverGroup(EXTERNAL_LINK_HOVER_GROUP),
-  hoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  hoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   pressed: {
     backgroundColor: theme.colors.surface3,
   },

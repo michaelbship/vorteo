@@ -63,25 +63,10 @@ function pluginThemePreviewGradient(option: PluginThemeOption): string {
   return `linear-gradient(135deg, ${edge} 0%, ${mid} 56%, ${accent} 100%)`;
 }
 
-function pluginThemeDescription(option: PluginThemeOption): string {
-  const { appearance, chrome, affordance } = option.contribution;
-  const surface = appearance === "dark" ? "Dark" : "Light";
-  if (chrome === "docked") {
-    return affordance === "hairline"
-      ? `${surface} docked theme with hairline controls.`
-      : `${surface} docked theme.`;
-  }
-  return affordance === "hairline"
-    ? `${surface} theme with hairline controls.`
-    : `${surface} theme.`;
-}
-
 interface ThemePill {
   key: string;
   testIdSuffix: string;
   name: string;
-  accessibilityLabel: string;
-  tooltipDescription: string;
   previewTarget: ThemePreviewTarget;
   backgroundColor: string;
   previewGradient: string;
@@ -97,8 +82,6 @@ function builtinThemePill(appearance: AppearanceDefinition): ThemePill {
     key: appearance.id,
     testIdSuffix: appearance.id,
     name: appearance.name,
-    accessibilityLabel: `${appearance.name}. ${appearance.description}`,
-    tooltipDescription: `${appearance.tagline} ${appearance.description}`,
     previewTarget: appearance.id,
     backgroundColor: palette.accent,
     previewGradient: appearance.previewGradient,
@@ -108,13 +91,10 @@ function builtinThemePill(appearance: AppearanceDefinition): ThemePill {
 }
 
 function pluginThemePill(option: PluginThemeOption): ThemePill {
-  const description = pluginThemeDescription(option);
   return {
     key: option.id,
     testIdSuffix: option.id,
     name: option.name,
-    accessibilityLabel: `${option.name}. ${description}`,
-    tooltipDescription: description,
     previewTarget: option,
     backgroundColor: option.contribution.colors.background,
     previewGradient: pluginThemePreviewGradient(option),
@@ -270,7 +250,7 @@ function ThemePreviewCard({
             onFocus={focus}
             onBlur={blur}
             disabled={pending}
-            accessibilityLabel={pill.accessibilityLabel}
+            accessibilityLabel={pill.name}
             accessibilityRole="radio"
             accessibilityState={accessibilityState}
             aria-checked={selected}
@@ -280,7 +260,7 @@ function ThemePreviewCard({
           />
         </TooltipTrigger>
         <TooltipContent>
-          <TooltipText label={pill.name} description={pill.tooltipDescription} />
+          <TooltipText label={pill.name} />
         </TooltipContent>
       </Tooltip>
     </View>
@@ -386,69 +366,34 @@ export function ThemePreviewGrid({
     group.addEventListener("keydown", onKeyDown);
     return () => group.removeEventListener("keydown", onKeyDown);
   }, []);
-  const pluginPills = useMemo(() => pluginThemes.map(pluginThemePill), [pluginThemes]);
-  const pluginRowSpacers =
-    pluginPills.length > 0 && pluginPills.length < BUILTIN_THEME_PILLS.length
-      ? BUILTIN_THEME_PILLS.length - pluginPills.length
-      : 0;
-  const anyChecked =
-    selectedPluginTheme !== null ||
-    APPEARANCE_DEFINITIONS.some((appearance) => appearance.id === settings.theme);
+  const pills = useMemo(
+    () => [...BUILTIN_THEME_PILLS, ...pluginThemes.map(pluginThemePill)],
+    [pluginThemes],
+  );
+  const selectedKey = selectedPluginTheme?.id ?? settings.theme;
+  // Tab reaches the checked radio, or the first when none is checked.
+  const tabStopKey = pills.some((pill) => pill.key === selectedKey) ? selectedKey : pills[0].key;
   return (
     <View style={styles.controls}>
-      {/* Core themes on row 1 and contributed themes on row 2, as radios with arrow-key movement. */}
+      {/* Built-in and contributed themes in one row, as radios with arrow-key movement. */}
       <View
         ref={groupRef}
         accessibilityRole="radiogroup"
         accessibilityLabel={t("settings.appearance.theme.title")}
-        style={styles.choices}
+        style={styles.grid}
         testID="theme-radio-group"
       >
-        <View style={styles.rows}>
-          <View style={styles.grid} testID="theme-row-core">
-            {BUILTIN_THEME_PILLS.map((pill, index) => {
-              const isSelected = selectedPluginTheme === null && settings.theme === pill.key;
-              return (
-                <ThemePreviewCard
-                  key={pill.key}
-                  compact={compact}
-                  pill={pill}
-                  selected={isSelected}
-                  tabStop={isSelected || (!anyChecked && index === 0)}
-                  pending={saving}
-                  onCommit={select}
-                />
-              );
-            })}
-          </View>
-          {pluginPills.length > 0 ? (
-            <View style={styles.grid} testID="theme-row-plugins">
-              {pluginPills.map((pill) => {
-                const isSelected = selectedPluginTheme?.id === pill.key;
-                return (
-                  <ThemePreviewCard
-                    key={pill.key}
-                    compact={compact}
-                    pill={pill}
-                    selected={isSelected}
-                    tabStop={isSelected}
-                    pending={saving}
-                    onCommit={select}
-                  />
-                );
-              })}
-              {Array.from({ length: pluginRowSpacers }, (_, index) => (
-                <View
-                  key={`spacer-${index}`}
-                  style={styles.pillSpacer}
-                  pointerEvents="none"
-                  accessibilityElementsHidden
-                  importantForAccessibility="no-hide-descendants"
-                />
-              ))}
-            </View>
-          ) : null}
-        </View>
+        {pills.map((pill) => (
+          <ThemePreviewCard
+            key={pill.key}
+            compact={compact}
+            pill={pill}
+            selected={pill.key === selectedKey}
+            tabStop={pill.key === tabStopKey}
+            pending={saving}
+            onCommit={select}
+          />
+        ))}
       </View>
       <InterfaceZoomControl />
       {error ? (
@@ -462,9 +407,7 @@ export function ThemePreviewGrid({
 
 const styles = StyleSheet.create((theme) => ({
   controls: { width: "100%", maxWidth: 376, flexShrink: 1, gap: 12 },
-  choices: { gap: 12 },
-  rows: { gap: 8 },
-  // Equal-width columns on each row: core themes on line 1, contributed themes on line 2.
+  // Equal-width columns. The five shipped themes share one line; only further plugin themes wrap.
   grid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -474,7 +417,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 4,
   },
   hoverTarget: { position: "relative", flexGrow: 1, flexBasis: 44, minWidth: 44, maxWidth: 96 },
-  pillSpacer: { flexGrow: 1, flexBasis: 44, minWidth: 44, maxWidth: 96 },
   // A column, so the bubble sits on the card's vertical centerline at every height. As a
   // web button the card is otherwise a row, which pins a shorter bubble to the top.
   card: {

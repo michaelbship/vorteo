@@ -72,7 +72,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     paddingVertical: 6,
     minHeight: 28,
-    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   text: {
     flex: 1,

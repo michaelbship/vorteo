@@ -13,6 +13,7 @@ import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
 import { sidebarIndentStyle } from "@/components/sidebar/indent";
 import { SidebarDashboardIcon, SidebarLeadingSlot } from "@/components/sidebar/leading-slot";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverStyle, rowSurface } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
@@ -48,6 +49,8 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
  */
 export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
   const { items } = useSidebarNavItems("header");
+  // A docked frame keeps History and Schedules in its toolbar.
+  const docked = useIsDockedChrome();
   // With Home links as icons, Dashboard, History and Schedules are icons in the Home bar.
   const { dashboardRow } = resolveHomeLinksParts({ homeLinks: useLayoutSetting("homeLinks") });
 
@@ -81,10 +84,10 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
   });
   if (dashboardRow) {
     rows.push(<DashboardSidebarRow key="dashboard" onBeforeNavigate={onBeforeNavigate} />);
-    if (!hiddenBuiltinIds.has("history")) {
+    if (!docked && !hiddenBuiltinIds.has("history")) {
       rows.push(<HistoryPageRow key="history" onBeforeNavigate={onBeforeNavigate} />);
     }
-    if (!hiddenBuiltinIds.has("schedules")) {
+    if (!docked && !hiddenBuiltinIds.has("schedules")) {
       rows.push(<SchedulesPageRow key="schedules" onBeforeNavigate={onBeforeNavigate} />);
     }
   }

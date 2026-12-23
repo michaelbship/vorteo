@@ -165,6 +165,26 @@ const COMPACT_TILE_CHAR_WIDTH = 7.2;
 /** Extra width required in a compact tile to show a trailing count chip beside the title. */
 const COMPACT_TILE_CHIP_RESERVE = 40;
 
+/** A docked frame hides a compact tile's title and arrow together, and keeps its count chip. */
+function dockedDisclosureLayout(
+  tile: React.ContextType<typeof CardTileContext>,
+  width: number,
+  metadataWidth: number,
+) {
+  const compact = tile.compact
+    ? tile.width < 190
+    : width < DISCLOSURE_TITLE_AND_CHROME_RESERVE + metadataWidth;
+  return {
+    hideTitle: compact,
+    hideArrow: compact,
+    showTileTitle: false,
+    tight: !tile.compact && width < TIGHT_HEADER_WIDTH,
+    stacked: tile.compact && tile.width < 100,
+    hideMetadata: !tile.compact && width < MIN_METADATA_DISCLOSURE_WIDTH,
+    compactTile: tile.compact && compact,
+  };
+}
+
 function disclosureLayout(
   tile: React.ContextType<typeof CardTileContext>,
   width: number,
@@ -369,11 +389,12 @@ export function CardDisclosure({
   const measure = useCallback((event: LayoutChangeEvent) => {
     if (event.nativeEvent.layout.width > 0) setWidth(event.nativeEvent.layout.width);
   }, []);
-  const displayTitle = !expanded && collapsedTitle ? collapsedTitle : title;
+  const displayTitle = !docked && !expanded && collapsedTitle ? collapsedTitle : title;
   const hasCompactIndicator = Boolean(compactIndicator && !triage);
   // Reserve the icon, insets and gaps before admitting text or trailing chips.
-  const { hideTitle, hideArrow, showTileTitle, tight, stacked, hideMetadata, compactTile } =
-    disclosureLayout(tile, width, metadataWidth, displayTitle, hasCompactIndicator);
+  const { hideTitle, hideArrow, showTileTitle, tight, stacked, hideMetadata, compactTile } = docked
+    ? dockedDisclosureLayout(tile, width, metadataWidth)
+    : disclosureLayout(tile, width, metadataWidth, displayTitle, hasCompactIndicator);
   const measureMetadata = useCallback(
     (event: LayoutChangeEvent) => {
       if (hideMetadata) return;
@@ -572,13 +593,16 @@ const styles = StyleSheet.create((theme) => ({
   // matches the sidebar rows above without growing the space between section rules.
   sidebarRowTrigger: {
     height: 36,
-    paddingLeft: SIDEBAR_ROW_INSET,
+    paddingLeft: theme.docked ? theme.spacing[2] : SIDEBAR_ROW_INSET,
     paddingRight: theme.spacing[2],
   },
+  // A docked frame keeps the card heading's own size.
   sidebarRowTitle: {
     color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.base,
-    lineHeight: Math.max(18, Math.round(theme.fontSize.base * 1.4)),
+    fontSize: theme.docked ? theme.fontSize.sm : theme.fontSize.base,
+    lineHeight: theme.docked
+      ? Math.max(16, Math.round(theme.fontSize.sm * 1.4))
+      : Math.max(18, Math.round(theme.fontSize.base * 1.4)),
     fontWeight: theme.fontWeight.normal,
   },
   touchTrigger: { paddingLeft: TASK_CARD_TOUCH_ICON_CENTER - 10 },
@@ -596,7 +620,11 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     overflow: "hidden",
   },
-  compactTrigger: { justifyContent: "center", paddingHorizontal: theme.spacing[2], gap: 6 },
+  compactTrigger: {
+    justifyContent: "center",
+    paddingHorizontal: theme.docked ? 2 : theme.spacing[2],
+    gap: theme.docked ? 4 : 6,
+  },
   stackedTrigger: {
     flexDirection: "column",
     height: "auto",

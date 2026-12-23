@@ -10,6 +10,7 @@ import {
   SidebarLeadingSlot,
   SIDEBAR_LEADING_HOVER_GROUP,
 } from "@/components/sidebar/leading-slot";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import { StatusHint } from "@/components/sidebar/status-key";
 import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
@@ -93,16 +94,19 @@ export function FolderRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const inlineActions = touch || compact || isNative;
   const scrimBackdrop: SidebarSurfaceBackdrop = menuOpen ? "surfaceSidebar" : "surfaceSidebarHover";
-  const rowStyle = useMemo(
+  // Floating, the whole row is one surface and its button fills it. Docked, the button is the row's
+  // own box and the controls stand beside it.
+  const docked = useIsDockedChrome();
+  const boxStyle = useMemo(
     () => [
       sidebarContainerRowStyles.row,
-      styles.rowFrame,
+      docked ? styles.dockedMain : styles.rowFrame,
       styles.leadingHoverGroup,
       density,
       sidebarIndentStyle(depth),
-      !touch && styles.rowHoverable,
+      !docked && !touch && styles.rowHoverable,
     ],
-    [density, depth, touch],
+    [density, depth, docked, touch],
   );
   const accessibilityState = useMemo(() => ({ expanded: !node.collapsed }), [node.collapsed]);
   const [isHovered, setIsHovered] = useState(false);
@@ -130,15 +134,39 @@ export function FolderRow({
     </>
   );
   // The row's controls sit beside its button, never inside it, so pressing one never folds it.
-  // On desktop pointer layouts they overlay the right edge with a gradient scrim on hover so
-  // resting folder rows keep zero right-edge gap.
+  // A docked frame always shows them. On floating desktop pointer layouts they overlay the right
+  // edge with a gradient scrim on hover so resting folder rows keep zero right-edge gap.
+  const renderActions = () => {
+    if (docked) return actionButtons;
+    if (inlineActions) {
+      return (
+        <View
+          style={[sidebarTrailingActionStyles.rail, touch && sidebarTrailingActionStyles.railTouch]}
+        >
+          {actionButtons}
+        </View>
+      );
+    }
+    return (
+      <View style={[styles.actionsOverlay, !menuOpen && styles.actionsReveal]}>
+        <TrailingActionScrim backdrop={scrimBackdrop} variant="fade" />
+        <View style={[styles.actionsSolid, styles.actionsSolidBackdrop(scrimBackdrop)]}>
+          {actionButtons}
+        </View>
+      </View>
+    );
+  };
   return (
-    <View style={rowStyle} onPointerEnter={hover} onPointerLeave={leave}>
+    <View
+      style={docked ? styles.dockedRow : boxStyle}
+      onPointerEnter={hover}
+      onPointerLeave={leave}
+    >
       <PressHighlight
         accessibilityRole="button"
         accessibilityState={accessibilityState}
         testID={`folder-sidebar-folder-${node.folder.id}`}
-        style={sidebarContainerRowStyles.main}
+        style={docked ? boxStyle : sidebarContainerRowStyles.main}
         onPress={onToggle}
       >
         <SidebarLeadingSlot chevron={node.collapsed ? "expand" : "collapse"} cssHover>
@@ -158,20 +186,7 @@ export function FolderRow({
           <SidebarCountBadge label={String(count)} accessibilityLabel={String(count)} />
         ) : null}
       </PressHighlight>
-      {inlineActions ? (
-        <View
-          style={[sidebarTrailingActionStyles.rail, touch && sidebarTrailingActionStyles.railTouch]}
-        >
-          {actionButtons}
-        </View>
-      ) : (
-        <View style={[styles.actionsOverlay, !menuOpen && styles.actionsReveal]}>
-          <TrailingActionScrim backdrop={scrimBackdrop} variant="fade" />
-          <View style={[styles.actionsSolid, styles.actionsSolidBackdrop(scrimBackdrop)]}>
-            {actionButtons}
-          </View>
-        </View>
-      )}
+      {renderActions()}
     </View>
   );
 }
@@ -198,6 +213,8 @@ function FolderName({ folderId, name }: { folderId: string; name: string }) {
 
 const styles = StyleSheet.create((theme) => ({
   nameClip: { flexShrink: 1, minWidth: 0 },
+  dockedRow: { flexDirection: "row", alignItems: "center" },
+  dockedMain: { flex: 1, minWidth: 0 },
   rowFrame: { overflow: "hidden" },
   leadingHoverGroup: hoverGroup([FOLDER_VIEW_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
   rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),

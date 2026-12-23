@@ -23,6 +23,7 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
 import { CardTriageStrip, type CardHeaderSummary } from "@/agent-stream/card-triage-strip";
 import { BrushCleaning, History } from "lucide-react-native";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useVortonTouch } from "@/vorton-touch";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -227,6 +228,7 @@ function JournalViewAction({
 }
 
 function JournalCount({ count, unread, ready }: { count: number; unread: number; ready: boolean }) {
+  const docked = useIsDockedChrome();
   const summary = useMemo<CardHeaderSummary>(() => {
     if (count === 0) return { pills: [], accessibilityLabel: "0 journal entries" };
     if (ready && unread > 0) {
@@ -237,7 +239,7 @@ function JournalCount({ count, unread, ready }: { count: number; unread: number;
             mark: null,
             leadingIcon: <JournalHeaderSpark />,
             label: `${unread} unread`,
-            narrowLabel: String(unread),
+            narrowLabel: docked ? `${unread} unread` : String(unread),
             accessibilityLabel: `${unread} unread of ${count} journal entries`,
             testID: "journal-unread-count",
           },
@@ -256,7 +258,7 @@ function JournalCount({ count, unread, ready }: { count: number; unread: number;
       ],
       accessibilityLabel: `${count} journal entries`,
     };
-  }, [count, ready, unread]);
+  }, [count, docked, ready, unread]);
   return <CardTriageStrip summary={summary} />;
 }
 

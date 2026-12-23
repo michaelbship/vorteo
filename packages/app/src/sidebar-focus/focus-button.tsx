@@ -90,7 +90,7 @@ const styles = StyleSheet.create((theme) => ({
     _web: { color: theme.colors.foregroundMuted },
   },
   buttonHoverable: hoverStyle({
-    backgroundColor: theme.colors.interactionHighlight,
+    backgroundColor: theme.colors.hoverFill,
     color: theme.colors.foreground,
   }),
   buttonHovered: {

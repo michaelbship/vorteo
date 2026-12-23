@@ -287,7 +287,7 @@ const styles = StyleSheet.create((theme) => {
     justifyContent: "center" as const,
     paddingVertical: theme.spacing[2],
   };
-  const hover = hoverStyle({ backgroundColor: theme.colors.interactionHighlight });
+  const hover = hoverStyle({ backgroundColor: theme.colors.hoverFill });
   return {
     list: { borderRadius: theme.borderRadius.md, borderWidth: 1, borderColor: theme.colors.border },
     item: { borderBottomColor: theme.colors.border, borderBottomWidth: 1 },
@@ -314,7 +314,7 @@ const styles = StyleSheet.create((theme) => {
     handle: {
       ...slot,
       touchAction: "none",
-      ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }, { cursor: "grab" }),
+      ...hoverStyle({ backgroundColor: theme.colors.hoverFill }, { cursor: "grab" }),
     },
     trash: { ...slot, ...hover },
     disabledHandle: { ...slot, opacity: 0.45 },

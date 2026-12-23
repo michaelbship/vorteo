@@ -307,7 +307,7 @@ const styles = StyleSheet.create((theme) => ({
     outlineColor: "transparent",
     backgroundColor: theme.colors.surface1,
     ...hoverStyle({
-      backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+      backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,
     }),
   },
   rowHovered: { backgroundColor: theme.colors.surface2 },
@@ -341,7 +341,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     outlineWidth: 0,
     outlineColor: "transparent",
-    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   // Opacity sits on the whole glyph, not per path — the pencil's two strokes
   // overlap and would render unevenly if each faded on its own.

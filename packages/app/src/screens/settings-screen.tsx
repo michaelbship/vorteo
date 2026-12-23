@@ -121,7 +121,8 @@ import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
 import { hoverStyle } from "@/styles/hover";
-import { floatingPanelStyles } from "@/styles/floating-panel";
+import { floatingPanelStyles, FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { useHeldDuringThemePreview } from "@/appearance/provider";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { thinkingToneSource } from "@/audio/thinking-tone";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -818,7 +819,10 @@ interface SettingsSidebarProps {
   layout: "desktop" | "mobile";
 }
 
-function useSynchronizedSettingsSidebarWidth(enabled: boolean) {
+/** A docked frame keeps Settings at this narrow width instead of the workspace sidebar's. */
+const DOCKED_SETTINGS_SIDEBAR_WIDTH = SETTINGS_DESKTOP_SIDEBAR_WIDTH - FLOATING_PANEL_INSET * 2;
+
+function useSynchronizedSettingsSidebarWidth(enabled: boolean, fixedWidth: number | null) {
   const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
   const { width: windowWidth } = useWindowDimensions();
@@ -902,9 +906,10 @@ function useSynchronizedSettingsSidebarWidth(enabled: boolean) {
     ],
   );
 
-  const animatedWidthStyle = useAnimatedStyle(() => ({
-    width: resizeWidth.value,
-  }));
+  const animatedWidthStyle = useAnimatedStyle(
+    () => ({ width: fixedWidth ?? resizeWidth.value }),
+    [fixedWidth],
+  );
 
   return {
     animatedWidthStyle,
@@ -990,7 +995,7 @@ function SettingsDesktopSidebarFrame({
               {children}
             </ScrollView>
             <SidebarBottomFooter
-              includeGlobalCards={false}
+              includeGlobalCards={docked}
               topScrollRule={sidebarScrollOverflow.overflows}
               onOpenUpdates={openUpdates}
               versionTestID="settings-sidebar-version"
@@ -998,14 +1003,16 @@ function SettingsDesktopSidebarFrame({
           </View>
         </SidebarHeightContext.Provider>
       </View>
-      <SidebarResizeHandle
-        edge="right"
-        floating={!docked}
-        onPointerDown={resize.handlePointerResize}
-        gesture={resize.resizeGesture}
-        pressed={resize.resizePressed}
-        testID="settings-sidebar-resize-handle"
-      />
+      {docked ? null : (
+        <SidebarResizeHandle
+          edge="right"
+          floating
+          onPointerDown={resize.handlePointerResize}
+          gesture={resize.resizeGesture}
+          pressed={resize.resizePressed}
+          testID="settings-sidebar-resize-handle"
+        />
+      )}
     </Animated.View>
   );
 }
@@ -1040,8 +1047,13 @@ function SettingsSidebar({
   const insets = useSafeAreaInsets();
   const isDesktop = layout === "desktop";
   const docked = useIsDockedChrome();
-  const resize = useSynchronizedSettingsSidebarWidth(isDesktop);
-  // Settings matches and stays synchronized with the main workspace sidebar's width.
+  const dockedWidth = useHeldDuringThemePreview(docked);
+  // Settings matches and stays synchronized with the main workspace sidebar's width, except in a
+  // docked frame, where it keeps its own.
+  const resize = useSynchronizedSettingsSidebarWidth(
+    isDesktop && !dockedWidth,
+    dockedWidth ? DOCKED_SETTINGS_SIDEBAR_WIDTH : null,
+  );
   const desktopFrameStyle = useMemo(
     () => [
       staticSidebarStyles.desktopSidebar,
@@ -1712,6 +1724,7 @@ export default function SettingsScreen({
   restartRequestId = null,
   settingId = null,
 }: SettingsScreenProps) {
+  const docked = useIsDockedChrome();
   const router = useRouter();
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
@@ -2068,7 +2081,7 @@ export default function SettingsScreen({
           )}
           <SidebarBottomFooter
             surface="phone-settings"
-            includeGlobalCards={false}
+            includeGlobalCards={docked}
             topScrollRule={false}
           />
         </View>
@@ -2257,6 +2270,8 @@ const sidebarStyles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: theme.spacing[2],
+    borderBottomWidth: theme.docked ? 1 : 0,
+    borderBottomColor: theme.colors.border,
   },
   backButton: {
     flexShrink: 0,

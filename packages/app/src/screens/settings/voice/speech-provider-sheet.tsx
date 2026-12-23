@@ -554,7 +554,7 @@ const styles = StyleSheet.create((theme) => ({
   footerButton: {
     flex: 1,
   },
-  rowHovered: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  rowHovered: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   rowPressed: {
     backgroundColor: theme.colors.surface3,
   },

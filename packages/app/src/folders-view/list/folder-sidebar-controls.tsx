@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
 import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { FolderMenu, ProjectFolderMenu } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
@@ -63,6 +64,7 @@ import {
 } from "./folder-requests";
 import { FolderThreadContextMenuBody, FolderThreadMenu } from "./folder-thread-menu";
 import type { FolderThreadMenuState } from "./folder-thread-line";
+import { MoveThreadButton } from "./move-thread-button";
 import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
 import { undoLastTidy as runUndoLastTidy, type UndoLastTidyPorts } from "./undo-last-tidy";
 import { placeDirectories, tidyBlock, type TidyBlock } from "./controls-model";
@@ -469,9 +471,20 @@ export function useFolderRequestControls({
     (parentId: string | null) => <NewButton parentId={parentId} onNew={handlers.onNew} />,
     [handlers],
   );
+  const docked = useIsDockedChrome();
   const renderThreadMenu = useCallback(
     (thread: FolderSidebarThread, title: string, state: FolderThreadMenuState) => {
       if (thread.archived) return null;
+      if (docked) {
+        return threadFoldersSupported ? (
+          <MoveThreadButton
+            serverId={thread.serverId}
+            threadId={thread.id}
+            title={title}
+            onMove={handlers.onMoveThread}
+          />
+        ) : null;
+      }
       const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
       const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
       const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
@@ -490,7 +503,7 @@ export function useFolderRequestControls({
         />
       );
     },
-    [handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
+    [docked, handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
   );
   const renderThreadContextMenu = useCallback(
     (thread: FolderSidebarThread, title: string) => {

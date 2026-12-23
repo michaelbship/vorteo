@@ -1,8 +1,9 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { ThreadOutlineRow, useOpenThread } from "@/components/sidebar/thread-outline";
 import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
 import { WorkspaceThreadLine } from "@/components/sidebar/workspace-thread-rows";
@@ -27,6 +28,7 @@ import {
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { WorkspaceThreadRow } from "@/utils/workspace-agent-activity";
 import { useVortonTouch } from "@/vorton-touch";
+import { FolderPlaceIcon } from "./folder-row";
 import { useFolderThreadContextPages } from "./folder-thread-menu";
 import { ThreadChecklistMark } from "./thread-checklist-mark";
 
@@ -59,13 +61,118 @@ interface FolderThreadLineProps {
   };
 }
 
+/** The right-click menu a thread line shares with its ⋮ menu. */
+function useThreadContextMenu({
+  title,
+  workspace,
+  renderContextMenu,
+}: Pick<FolderThreadLineProps, "workspace" | "renderContextMenu"> & { title: string }) {
+  const contextMenu = useMemo(
+    () => (renderContextMenu ? renderContextMenu(title) : undefined),
+    [renderContextMenu, title],
+  );
+  const pages = useFolderThreadContextPages(contextMenu?.workspace ?? workspace);
+  return useMemo(() => (contextMenu ? { ...contextMenu, pages } : undefined), [contextMenu, pages]);
+}
+
+/** A thread in the folder sidebar, drawn for the active theme's frame. */
+export function FolderThreadLine(props: FolderThreadLineProps) {
+  return useIsDockedChrome() ? (
+    <DockedFolderThreadLine {...props} />
+  ) : (
+    <FloatingFolderThreadLine {...props} />
+  );
+}
+
+const CLOSED_MENU: FolderThreadMenuState = { open: false, onOpenChange: () => {} };
+
 /**
- * A thread in the folder sidebar: the existing sidebar's thread line, with its checklist progress
+ * The docked frame's thread line: its checklist progress, project icon and Move to folder control
+ * always show beside it. They sit outside the line's button, so pressing one never opens the
+ * thread. With thread rows as marks it is drawn as an outline row, as under a workspace.
+ */
+function DockedFolderThreadLine({
+  serverId,
+  row,
+  indentLevel,
+  placeKey,
+  placeName,
+  workspace,
+  nested = true,
+  onBeforeNavigate,
+  renderMenu,
+  renderContextMenu,
+}: FolderThreadLineProps) {
+  const { t } = useTranslation();
+  const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
+  const outlined = useLayoutSetting("sidebarRows") === "mark";
+  const contextMenu = useThreadContextMenu({ title, workspace, renderContextMenu });
+  const controls = (
+    <Fragment>
+      <ThreadChecklistMark serverId={serverId} agentId={row.agentId} />
+      {placeKey === null ? null : (
+        <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={12} />
+      )}
+      {renderMenu?.(title, CLOSED_MENU) ?? null}
+    </Fragment>
+  );
+  const line = { serverId, row, indentLevel, onBeforeNavigate, contextMenu };
+  if (outlined) {
+    return (
+      <DockedOutlinedThread {...line} nested={nested}>
+        {controls}
+      </DockedOutlinedThread>
+    );
+  }
+  return (
+    <View style={styles.dockedRow}>
+      <View style={styles.line}>
+        <WorkspaceThreadLine {...line} />
+      </View>
+      {controls}
+    </View>
+  );
+}
+
+/** The docked line as an outline row; only this one follows which thread is on screen. */
+function DockedOutlinedThread({
+  nested,
+  children,
+  ...line
+}: Pick<FolderThreadLineProps, "serverId" | "row" | "indentLevel" | "onBeforeNavigate"> & {
+  contextMenu: ReturnType<typeof useThreadContextMenu>;
+  nested: boolean;
+  /** The controls beside the line. */
+  children: ReactNode;
+}) {
+  const { serverId, row, indentLevel, onBeforeNavigate } = line;
+  const workspaceId =
+    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
+    "";
+  const openThread = useOpenThread({ serverId, workspaceId });
+  return (
+    <ThreadOutlineRow
+      serverId={serverId}
+      workspaceId={workspaceId}
+      agentId={row.agentId}
+      indentLevel={indentLevel}
+      open={openThread}
+      rail={nested}
+      trailing={children}
+      onBeforeNavigate={onBeforeNavigate}
+    >
+      {({ lit }) => <WorkspaceThreadLine {...line} lit={lit} />}
+    </ThreadOutlineRow>
+  );
+}
+
+/**
+ * The floating frame's thread line: the existing sidebar's thread line, with its checklist progress
  * flush on the right edge and the ⋮ menu overlaid with a gradient scrim on hover (taking zero
  * layout space at rest). Hovering the row opens the full WorkspaceHoverCard merged with the
  * thread's own title and state.
  */
-export function FolderThreadLine({
+function FloatingFolderThreadLine({
   serverId,
   row,
   indentLevel,
@@ -99,15 +206,7 @@ export function FolderThreadLine({
     () => (renderMenu ? renderMenu(title, { open: menuOpen, onOpenChange: setMenuOpen }) : null),
     [menuOpen, renderMenu, title],
   );
-  const rawContextMenu = useMemo(
-    () => (renderContextMenu ? renderContextMenu(title) : undefined),
-    [renderContextMenu, title],
-  );
-  const contextPages = useFolderThreadContextPages(rawContextMenu?.workspace ?? workspace);
-  const contextMenu = useMemo(
-    () => (rawContextMenu ? { ...rawContextMenu, pages: contextPages } : undefined),
-    [contextPages, rawContextMenu],
-  );
+  const contextMenu = useThreadContextMenu({ title, workspace, renderContextMenu });
   const inlineControls = useMemo(
     () => (
       <View
@@ -258,5 +357,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   menuOverlaySolid: (backdrop: SidebarSurfaceBackdrop) => followRowSurface(theme.colors[backdrop]),
   kebabReveal: revealOnGroupHover(FOLDER_THREAD_ROW_HOVER_GROUP),
+  dockedRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   line: { flex: 1, minWidth: 0 },
 }));

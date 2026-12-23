@@ -53,5 +53,5 @@ export const WorkspaceDiffStatPill = memo(function WorkspaceDiffStatPill({
 
 // Browser-owned hover fill, matching `composerPillStyles.bodyActive`.
 const styles = StyleSheet.create((theme) => ({
-  bodyHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  bodyHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
 }));

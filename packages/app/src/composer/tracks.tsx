@@ -475,7 +475,7 @@ const styles = StyleSheet.create((theme) => {
       alignSelf: "stretch",
     },
     // Matches `composerPillStyles.bodyActive`; browser-owned so it clears when the pill moves.
-    pillHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    pillHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
     // Segments sit twice as far apart as a mark sits from its own text, so a count reads as
     // belonging to the mark on its left rather than to the words on its right.
     segments: {

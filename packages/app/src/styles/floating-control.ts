@@ -1,13 +1,18 @@
 import { hoverStyle } from "./hover";
 import type { Theme } from "./theme";
 
+/** The built-in appearances match their quiet panels; plugin themes keep a raised control. */
+function floatingControlFill(theme: Theme) {
+  return theme.appearance ? theme.colors.surfacePanel : theme.colors.surface2;
+}
+
 /** Floating navigation controls share the same surface, outline and soft elevation. */
 export function floatingControlSurface(theme: Theme) {
   return {
     borderWidth: 1,
     borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surfacePanel,
+    backgroundColor: floatingControlFill(theme),
     ...theme.shadow.sm,
   };
 }
@@ -21,7 +26,7 @@ export function floatingControlSurface(theme: Theme) {
 export function floatingControlHover(theme: Theme) {
   const tint = theme.colors.surface4;
   return hoverStyle({
-    backgroundColor: theme.colors.surfacePanel,
+    backgroundColor: floatingControlFill(theme),
     backgroundImage: `linear-gradient(${tint}, ${tint})`,
     borderColor: theme.colors.controlBorder,
   });

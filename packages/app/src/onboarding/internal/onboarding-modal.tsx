@@ -313,7 +313,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     borderRadius: theme.borderRadius.full,
   },
-  railItemHovered: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  railItemHovered: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   railItemCurrent: {
     backgroundColor: theme.colors.surface2,
   },

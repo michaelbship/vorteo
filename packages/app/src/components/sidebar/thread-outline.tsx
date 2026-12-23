@@ -20,6 +20,7 @@ import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspac
 import { useSidebarFocus } from "@/sidebar-focus/context";
 import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
+import { useIsDockedChrome } from "@/appearance/shape";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
@@ -289,6 +290,12 @@ function HelperLine({
   );
 }
 
+/** In a docked frame the thread line draws its own fill; elsewhere the whole row draws it. */
+function outlineRowSurface(input: { docked: boolean; lit: boolean; trailing: boolean }) {
+  if (input.docked) return [styles.railWrapperDocked, input.trailing && styles.railWrapperFlush];
+  return [input.lit ? styles.rowSelected : styles.rowHoverable];
+}
+
 /**
  * A thread line drawn as part of an outline: the tree line beside it, lit for the open thread, a
  * count that unfolds the thread's helpers, and the helpers as an outline below. The line itself is
@@ -326,6 +333,7 @@ export function ThreadOutlineRow({
 }) {
   // Helper outlines open only while the sidebar is focused on one project, as the room for them.
   const outlines = Boolean(useSidebarFocus()?.focus);
+  const docked = useIsDockedChrome();
   const helpers = useThreadHelpers(serverId, workspaceId, agentId, outlines);
   const unfolded = useSidebarSubagentFoldStore(
     (state) => state.overridesByParent.get(agentId) ?? null,
@@ -345,8 +353,7 @@ export function ThreadOutlineRow({
         style={[
           styles.railWrapper,
           rowStyle,
-          !lit && styles.rowHoverable,
-          lit && styles.rowSelected,
+          ...outlineRowSurface({ docked, lit, trailing: trailing !== undefined }),
           rail && sidebarIndentStyle(indentLevel),
         ]}
       >
@@ -385,6 +392,11 @@ export function ThreadOutlineRow({
   );
 }
 
+/** A docked frame draws its tree lines as quiet borders; elsewhere they match the neutral icons. */
+function treeLineColor(theme: Theme) {
+  return theme.docked ? theme.colors.border : theme.colors.foregroundExtraMuted;
+}
+
 /** Styles the stock thread line takes when it is drawn inside an outline row. */
 export const threadOutlineLineStyles = StyleSheet.create((theme) => ({
   line: {
@@ -393,9 +405,16 @@ export const threadOutlineLineStyles = StyleSheet.create((theme) => ({
     paddingLeft: SIDEBAR_ROW_INSET,
     paddingRight: 0,
   },
+  // A transparent border at rest, so the docked lit line's border moves nothing.
+  lineDocked: {
+    borderWidth: theme.borderWidth[1],
+    borderColor: "transparent",
+    paddingRight: theme.spacing[2],
+  },
   lineLit: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
   },
+  lineLitDocked: { borderColor: theme.colors.border },
   titleOpen: {
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.semibold,
@@ -412,6 +431,8 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     userSelect: "none",
   },
+  railWrapperDocked: { borderRadius: 0, overflow: "visible" },
+  railWrapperFlush: { paddingRight: 0 },
   rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   rowSelected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
@@ -431,7 +452,7 @@ const styles = StyleSheet.create((theme) => ({
     top: 0,
     bottom: 0,
     width: 1.5,
-    backgroundColor: theme.colors.foregroundExtraMuted,
+    backgroundColor: treeLineColor(theme),
   },
   railTick: {
     position: "absolute",
@@ -439,7 +460,7 @@ const styles = StyleSheet.create((theme) => ({
     top: "100%",
     width: 7,
     height: 1,
-    backgroundColor: theme.colors.foregroundExtraMuted,
+    backgroundColor: treeLineColor(theme),
   },
   railLit: { backgroundColor: theme.colors.foreground },
   lineWithPill: {
@@ -485,7 +506,7 @@ const styles = StyleSheet.create((theme) => ({
   outlineRoot: { marginLeft: theme.spacing[4], marginVertical: theme.spacing[1] },
   outlineGuide: {
     borderLeftWidth: theme.borderWidth[1],
-    borderLeftColor: theme.colors.foregroundExtraMuted,
+    borderLeftColor: theme.docked ? theme.colors.borderAccent : theme.colors.foregroundExtraMuted,
     paddingLeft: theme.spacing[2] - theme.borderWidth[1],
   },
   outlineGuideLit: { borderLeftColor: theme.colors.foreground },
@@ -507,6 +528,7 @@ const styles = StyleSheet.create((theme) => ({
   helperLineHover: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   lineLit: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
+    borderColor: theme.docked ? theme.colors.border : "transparent",
   },
   lineTouch: { minHeight: 44 },
   markSlot: { width: 16, alignItems: "center", justifyContent: "center" },

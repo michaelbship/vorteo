@@ -208,7 +208,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
   },
   tileHovered: hoverStyle({
-    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+    backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,
     borderColor: theme.colors.borderAccent,
   }),
   tilePressed: {

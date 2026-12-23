@@ -132,15 +132,16 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       gap: 0,
       flexShrink: 0,
     },
+    // A docked card insets its header, so the highlight keeps its own corners there.
     headerInteractive: {
-      borderRadius: theme.shape.panelRadius,
+      borderRadius: theme.docked ? theme.borderRadius.lg : theme.shape.panelRadius,
     },
     headerHoverable: hoverStyle({ backgroundColor: theme.colors.cardHeaderHover }),
     staticHeader: { paddingHorizontal: TASK_CARD_ICON_CENTER - 10, gap: theme.spacing[2] },
     touchStaticHeader: { paddingHorizontal: 12 },
     touchHeader: { height: 44 },
-    // Docked frame: compact card headers and heading actions with the card's outer corner radius.
-    dockedHeader: { height: DOCKED_CARD_HEADER_HEIGHT, borderRadius: theme.shape.panelRadius },
+    // Docked frame: compact card headers and heading actions with the theme's control corners.
+    dockedHeader: { height: DOCKED_CARD_HEADER_HEIGHT, borderRadius: theme.shape.controlRadius },
     dockedAccordionTrigger: { height: DOCKED_CARD_HEADER_HEIGHT },
     dockedHeadingAction: {
       borderRadius: theme.shape.controlRadius,

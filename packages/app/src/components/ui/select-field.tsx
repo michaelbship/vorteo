@@ -388,7 +388,7 @@ const styles = StyleSheet.create((theme) => {
       borderRadius: theme.borderRadius["2xl"],
     },
     toolbarHover: { backgroundColor: theme.colors.surface2 },
-    toolbarHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+    toolbarHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
     trigger: {
       flexDirection: "row",
       alignItems: "center",

@@ -8,6 +8,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { useSidebarListReach } from "./list-reach";
+import { SidebarSectionRule } from "./sidebar-separator";
 
 /** Rows of the sidebar footer block that follow the global sections, in display order. */
 export type SidebarFooterRow = "demo" | "rows" | "maintenance" | "identity";
@@ -24,17 +27,21 @@ interface FooterRules {
 const FooterRulesContext = createContext<FooterRules | null>(null);
 
 /**
- * Owns the footer block below the sidebar's scrollable list. Scroll edge fade gradients denote
- * scrolling boundaries above, so no horizontal rule is drawn above the footer block.
+ * Owns the footer block below the sidebar's scrollable list. In a docked frame a single rule
+ * appears at its top edge only while the list above overflows and scrolls underneath it. In a
+ * floating frame scroll edge fades denote that boundary and no rule is drawn.
  */
 export function SidebarFooterBlock({
-  topScrollRule: _topScrollRule,
+  topScrollRule,
   children,
 }: {
-  /** Retained for caller compatibility; scroll gradients replace horizontal footer rules. */
+  /** Override whether the scroll list directly above overflows (defaults to main sidebar list). */
   topScrollRule?: boolean;
   children: ReactNode;
 }) {
+  const docked = useIsDockedChrome();
+  const listOverflows = useSidebarListReach((state) => state.reaches);
+  const showTopRule = docked && (topScrollRule ?? listOverflows);
   const [sectionsShown, setSectionsShown] = useState(false);
   const [sectionsEndRuleShown, setSectionsEndRuleShown] = useState(false);
   const [visible, setVisibleState] = useState<ReadonlySet<SidebarFooterRow>>(
@@ -62,7 +69,10 @@ export function SidebarFooterBlock({
   );
   return (
     <FooterRulesContext.Provider value={value}>
-      <View style={footerContainerStyle}>{children}</View>
+      <View style={footerContainerStyle}>
+        {showTopRule ? <SidebarSectionRule testID="sidebar-footer-top-rule" /> : null}
+        {children}
+      </View>
     </FooterRulesContext.Provider>
   );
 }

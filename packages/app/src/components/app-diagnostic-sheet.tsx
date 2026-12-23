@@ -363,7 +363,7 @@ const styles = StyleSheet.create((theme) => ({
   iconButtonHovered: {
     backgroundColor: theme.colors.surface2,
   },
-  iconButtonHoverable: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  iconButtonHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   disabled: {
     opacity: 0.5,
   },

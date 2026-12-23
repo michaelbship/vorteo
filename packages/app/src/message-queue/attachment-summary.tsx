@@ -40,8 +40,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.statusBadgeBorder,
-    backgroundColor: theme.colors.statusBadgeBackground,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.statusBadgeBackground : theme.colors.surface2,
   },
   count: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));

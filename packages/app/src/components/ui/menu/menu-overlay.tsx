@@ -511,7 +511,7 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
   },
   content: {
-    backgroundColor: theme.colors.popover,
+    backgroundColor: theme.colors.menuBackground,
     borderWidth: 1,
     borderColor: theme.colors.popoverBorder,
     borderRadius: theme.borderRadius.lg,

@@ -630,7 +630,7 @@ const styles = StyleSheet.create((theme) => ({
   thumbnailPlaceholder: {
     width: THUMBNAIL_SIZE,
     height: THUMBNAIL_SIZE,
-    backgroundColor: theme.colors.statusBadgeBackground,
+    backgroundColor: theme.appearance ? theme.colors.statusBadgeBackground : theme.colors.surface2,
   },
   removeBadge: {
     position: "absolute",
@@ -639,7 +639,7 @@ const styles = StyleSheet.create((theme) => ({
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: theme.colors.statusBadgeBackground,
+    backgroundColor: theme.appearance ? theme.colors.statusBadgeBackground : theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.controlBorder,
     alignItems: "center",
@@ -668,7 +668,7 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: 0,
   },
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.interactionHighlight, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
   iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },

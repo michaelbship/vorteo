@@ -67,6 +67,17 @@ export function useThemePreviewActive() {
   return useContext(ThemePreviewActiveContext);
 }
 
+/**
+ * `value`, held as it was while a hovered theme is previewed. Layout around the theme pills reads
+ * it, so a preview never moves the pill out from under the pointer and ends itself.
+ */
+export function useHeldDuringThemePreview(value: boolean): boolean {
+  const previewing = useThemePreviewActive();
+  const [settled, setSettled] = useState(value);
+  if (!previewing && settled !== value) setSettled(value);
+  return previewing ? settled : value;
+}
+
 const ThemePreviewContext = createContext<Dispatch<
   SetStateAction<ThemePreviewTarget | null>
 > | null>(null);
