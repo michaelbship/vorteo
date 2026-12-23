@@ -11,6 +11,7 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useInstallationOwnerClient } from "@/execution-installation/panel";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
@@ -21,6 +22,7 @@ import {
   formatMigrationBytes as formatBytes,
   initialStepFor,
   keptFromHostLines,
+  retiredDevEnvironmentId,
   unacknowledgedKeptFromHost,
   shouldAutoInspectOnOpen,
   type WizardStep,
@@ -878,6 +880,14 @@ export function DevMigrationWizard({
   const [progress, setProgress] = useState<DevMigrationProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const syncRetiredHostProfile = useCallback((next: DevEnvironmentStatus | null) => {
+    const retiredId = retiredDevEnvironmentId(next);
+    if (!retiredId) return;
+    void getHostRuntimeStore()
+      .retireExecutionEnvironment(retiredId)
+      .catch(() => undefined);
+  }, []);
+
   const runAction = useCallback(
     async (fn: () => Promise<void>) => {
       setBusy(true);
@@ -891,13 +901,14 @@ export function DevMigrationWizard({
         const current = await client?.devEnvironment().catch(() => null);
         if (current) {
           setStatus(current);
+          syncRetiredHostProfile(current);
           if (current.state === "removed") setStep("done");
         }
       } finally {
         setBusy(false);
       }
     },
-    [client],
+    [client, syncRetiredHostProfile],
   );
 
   const loadAndInspect = useCallback(async () => {
@@ -905,6 +916,7 @@ export function DevMigrationWizard({
     await runAction(async () => {
       const current = await client.devEnvironment();
       setStatus(current);
+      syncRetiredHostProfile(current);
       if (!current) return;
       if (
         current.state === "removing" &&
@@ -925,7 +937,7 @@ export function DevMigrationWizard({
       }
       setStep(nextStep);
     });
-  }, [client, runAction]);
+  }, [client, runAction, syncRetiredHostProfile]);
 
   useEffect(() => {
     if (visible) void loadAndInspect();
@@ -1100,6 +1112,7 @@ export function DevMigrationWizard({
   const applyRemovalStatus = useCallback(
     (next: DevEnvironmentStatus) => {
       setStatus(next);
+      syncRetiredHostProfile(next);
       if (next.state === "removed") {
         setStep("done");
         onCompleted?.(next);
@@ -1107,7 +1120,7 @@ export function DevMigrationWizard({
         setError(next.detail);
       }
     },
-    [onCompleted],
+    [onCompleted, syncRetiredHostProfile],
   );
 
   const handleDeleteContainer = useCallback(() => {

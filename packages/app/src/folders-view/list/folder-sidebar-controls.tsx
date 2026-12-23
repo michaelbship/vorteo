@@ -27,6 +27,10 @@ import type {
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
+import {
+  readExecutionInstallation,
+  readRetiredExecutionEnvironmentId,
+} from "@/execution-installation/policy";
 import { useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
@@ -89,8 +93,26 @@ function readOnlineKey(): string {
   return online.sort().join("\n");
 }
 
+function readRetiredKey(): string {
+  const ids = new Set<string>(getHostRuntimeStore().getRetiredServerIds());
+  const fromGlobal = readRetiredExecutionEnvironmentId();
+  if (fromGlobal) ids.add(fromGlobal);
+  const installation = readExecutionInstallation("constraints");
+  for (const env of installation?.environments ?? []) {
+    if (env.kind === "container") ids.add(env.serverId);
+  }
+  for (const env of installation?.environments ?? []) {
+    if (env.kind === "host") ids.delete(env.serverId);
+  }
+  return [...ids].sort().join("\n");
+}
+
 function subscribeRuntime(notify: () => void): () => void {
   return getHostRuntimeStore().subscribeAll(notify);
+}
+
+function subscribeHostList(notify: () => void): () => void {
+  return getHostRuntimeStore().subscribeHostList(notify);
 }
 
 /** The tidies and Undos still settling, for the whole app: every runner shares this count. */
@@ -113,6 +135,11 @@ function useTidyBlock(setupInFlight: boolean): TidyBlock | null {
   const setUp = useSidebarFolderStore(useShallow((state) => Object.keys(state.treeSetup ?? {})));
   const configured = useHosts();
   const configuredIds = useMemo(() => configured.map((host) => host.serverId), [configured]);
+  const retiredKey = useSyncExternalStore(subscribeHostList, readRetiredKey, readRetiredKey);
+  const retired = useMemo(
+    () => new Set(retiredKey === "" ? [] : retiredKey.split("\n")),
+    [retiredKey],
+  );
   const loaded = useSessionStore(useShallow(readLoaded));
   const onlineKey = useSyncExternalStore(subscribeRuntime, readOnlineKey, readOnlineKey);
   const authority = useSidebarSyncStatus((state) => state.serverId);
@@ -127,6 +154,7 @@ function useTidyBlock(setupInFlight: boolean): TidyBlock | null {
       authorityReady: threadFoldersSupported && authority !== undefined && online.has(authority),
       configured: configuredIds,
       setUp,
+      retired,
       online,
       loaded,
     });
@@ -136,6 +164,7 @@ function useTidyBlock(setupInFlight: boolean): TidyBlock | null {
     filtersActive,
     loaded,
     onlineKey,
+    retired,
     setUp,
     setupInFlight,
     threadFoldersSupported,

@@ -3522,6 +3522,96 @@ describe("HostRuntimeStore", () => {
     }
   });
 
+  it("hides a saved container from __VORTEO_RETIRED_ENVIRONMENT_ID__ even without a prior retired cache", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const retired = makeHost({ serverId: "srv_retired_late" });
+    const other = makeHost({ serverId: "srv_other" });
+    await storage.setItem("@paseo:e2e", "1");
+    await storage.setItem("@paseo:daemon-registry", JSON.stringify([retired, other]));
+    const installationId = "3386c661-7e90-4e01-abf7-e7ca3b9fca00";
+    const read = vi.spyOn(installationPolicy, "readExecutionInstallation").mockReturnValue(
+      validateExecutionInstallation({
+        version: 1,
+        installationId,
+        origin: "https://owner.example.test",
+        environments: [
+          {
+            kind: "host",
+            serverId: "srv_host",
+            endpoint: "host.example.test",
+            useTls: true,
+          },
+        ],
+      }),
+    );
+    const readRetired = vi
+      .spyOn(installationPolicy, "readRetiredExecutionEnvironmentId")
+      .mockReturnValue(retired.serverId);
+    const store = createAppearanceStore(storage);
+    try {
+      await store.boot();
+      expect(store.getHosts().map((item) => item.serverId)).toEqual([other.serverId]);
+      expect(store.getRetiredServerIds().has(retired.serverId)).toBe(true);
+      expect(await storage.getItem(`@paseo:daemon-registry:retired:${installationId}`)).toBe(
+        retired.serverId,
+      );
+      expect(await storage.getItem("@paseo:daemon-registry")).toContain(retired.serverId);
+    } finally {
+      store.syncHosts([]);
+      read.mockRestore();
+      readRetired.mockRestore();
+    }
+  });
+
+  it("retireExecutionEnvironment hides a retired container immediately without touching the Host", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const host = makeHost({ serverId: "srv_host" });
+    const retired = makeHost({ serverId: "srv_dev_old" });
+    await storage.setItem("@paseo:e2e", "1");
+    await storage.setItem("@paseo:daemon-registry", JSON.stringify([host, retired]));
+    const installationId = "3386c661-7e90-4e01-abf7-e7ca3b9fca00";
+    const read = vi.spyOn(installationPolicy, "readExecutionInstallation").mockReturnValue(
+      validateExecutionInstallation({
+        version: 1,
+        installationId,
+        origin: "https://owner.example.test",
+        environments: [
+          {
+            kind: "host",
+            serverId: host.serverId,
+            endpoint: "host.example.test",
+            useTls: true,
+          },
+        ],
+      }),
+    );
+    const store = createAppearanceStore(storage);
+    try {
+      await store.boot();
+      expect(store.getHosts().map((item) => item.serverId)).toEqual([
+        host.serverId,
+        retired.serverId,
+      ]);
+      // Refuses to retire the Host environment itself.
+      await store.retireExecutionEnvironment(host.serverId);
+      expect(store.getHosts().map((item) => item.serverId)).toEqual([
+        host.serverId,
+        retired.serverId,
+      ]);
+      // Retires the container immediately and persists the retired marker for future boots.
+      await store.retireExecutionEnvironment(retired.serverId);
+      expect(store.getHosts().map((item) => item.serverId)).toEqual([host.serverId]);
+      expect(store.getRetiredServerIds().has(retired.serverId)).toBe(true);
+      expect(await storage.getItem(`@paseo:daemon-registry:retired:${installationId}`)).toBe(
+        retired.serverId,
+      );
+      expect(await storage.getItem("@paseo:daemon-registry")).toContain(retired.serverId);
+    } finally {
+      store.syncHosts([]);
+      read.mockRestore();
+    }
+  });
+
   it.each([
     { endpoint: "container.example.test", useTls: true, expected: "container.example.test:443" },
     { endpoint: "localhost", useTls: false, expected: "localhost:80" },

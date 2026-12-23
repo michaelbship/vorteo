@@ -7,6 +7,7 @@ import {
   createDevEnvironmentManagement,
 } from "./dev-environment-management.js";
 import { DevEnvironmentConflict } from "./dev-environment-lifecycle.js";
+import { readDevEnvironmentRecord } from "./dev-environment-state.js";
 import { ClaudeOAuthRecoveryRequestSchema } from "./accounts/claude-oauth-recovery.js";
 import { forwardLeanOwnerAction, leanOwnerSocketPath } from "../factory/lean/owner-ingress.js";
 import { InstallationManagement } from "./management.js";
@@ -4227,6 +4228,27 @@ export function createInstallationServer(
     config.recoveryOrigin && origin === config.public.origin
       ? { recoveryOrigin: config.recoveryOrigin }
       : {};
+  // Once Dev is retired, `effectiveInstallationConfig` projects `config.public.environments`
+  // to Host-only. Expose the retired container's serverId beside the strict descriptor so every
+  // client browser can drop stale saved profiles even if it missed the pre-retirement window.
+  const retiredEnvironment = (): { retiredEnvironmentId?: string } => {
+    try {
+      const retiredId = readDevEnvironmentRecord(
+        config.stateDir,
+        config.public.installationId,
+      )?.environmentId;
+      if (
+        !retiredId ||
+        config.public.environments.some(
+          (entry) => entry.kind === "host" && entry.serverId === retiredId,
+        )
+      )
+        return {};
+      return { retiredEnvironmentId: retiredId };
+    } catch {
+      return {};
+    }
+  };
   const webUi = (origin: string, local = false) =>
     createWebUiMiddleware({
       enabled: true,
@@ -4242,6 +4264,7 @@ export function createInstallationServer(
         idleRestarts: Boolean(executor.inspect && executor.restartWhenIdle),
         gracefulRestarts: Boolean(executor.holdCurrentTurns && executor.releaseCurrentTurns),
         ...(local ? {} : recoveryLink(origin)),
+        ...retiredEnvironment(),
       }),
     });
   const canonicalWebUi = webUi(config.public.origin);
@@ -4255,6 +4278,7 @@ export function createInstallationServer(
     idleRestarts: Boolean(executor.inspect && executor.restartWhenIdle),
     gracefulRestarts: Boolean(executor.holdCurrentTurns && executor.releaseCurrentTurns),
     ...recoveryLink(origin),
+    ...retiredEnvironment(),
   });
   const liveDevWebUi = liveDev.middleware(liveDevConfigFor(config.public.origin));
   const recoveryWebUi = config.recoveryOrigin ? webUi(config.recoveryOrigin) : canonicalWebUi;
