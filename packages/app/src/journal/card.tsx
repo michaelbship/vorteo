@@ -237,7 +237,7 @@ function JournalCount({ count, unread, ready }: { count: number; unread: number;
             mark: null,
             leadingIcon: <JournalHeaderSpark />,
             label: `${unread} unread`,
-            narrowLabel: `${unread} unread`,
+            narrowLabel: String(unread),
             accessibilityLabel: `${unread} unread of ${count} journal entries`,
             testID: "journal-unread-count",
           },
