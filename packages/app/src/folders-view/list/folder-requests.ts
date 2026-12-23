@@ -78,7 +78,10 @@ const MENU_REQUESTS = {
   rename: "rename",
   move: "move-folder",
   "set-place": "set-place",
-} as const satisfies Record<FolderMenuRequest["kind"], FolderSidebarRequest["kind"]>;
+} as const satisfies Record<
+  Exclude<FolderMenuRequest["kind"], "new-folder">,
+  Exclude<FolderSidebarRequest["kind"], "new-folder" | "move-thread" | "tidy">
+>;
 
 /** What each of the dialog parts' callbacks asks the sidebar to do. */
 export function folderRequestHandlers(ports: {
@@ -91,7 +94,8 @@ export function folderRequestHandlers(ports: {
       else ports.startThread(parentId);
     },
     onMenuRequest({ kind, folderId }) {
-      ports.open({ kind: MENU_REQUESTS[kind], folderId });
+      if (kind === "new-folder") ports.open({ kind: "new-folder", parentId: folderId });
+      else ports.open({ kind: MENU_REQUESTS[kind], folderId });
     },
     onMoveThread(thread, title) {
       ports.open({ kind: "move-thread", thread, title });

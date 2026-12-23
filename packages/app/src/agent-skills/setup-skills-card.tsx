@@ -220,6 +220,7 @@ function SetupSkillsCardContent({
         <CardDisclosure
           icon={HEADING_ICON}
           title="Setup & skills"
+          collapsedTitle="Skills"
           expanded={expanded}
           onPress={toggle}
           count={badge}

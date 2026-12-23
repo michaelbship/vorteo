@@ -11,6 +11,8 @@ function nextFrame(): Promise<void> {
 }
 
 const triggerStyle = { position: "absolute", top: 180, left: 220 } as const;
+const iconRowStyle = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
+const iconBoxStyle = { width: 16, height: 16, flexShrink: 0 } as const;
 
 function Harness({ open }: { open?: boolean }) {
   return (
@@ -175,5 +177,40 @@ describe("Tooltip portal cleanup", () => {
     await userEvent.keyboard("{Escape}");
     await expectRemoved();
     expect(document.activeElement).toBe(wrapper);
+  });
+
+  it("wraps TooltipText beside an icon and long unbroken strings inside the tooltip frame", async () => {
+    flushSync(() =>
+      root.render(
+        <Tooltip open enabledOnMobile>
+          <TooltipTrigger asChild>
+            <Pressable testID="tooltip-trigger" style={triggerStyle}>
+              <Text>Status</Text>
+            </Pressable>
+          </TooltipTrigger>
+          <TooltipContent>
+            <View style={iconRowStyle}>
+              <View style={iconBoxStyle} />
+              <TooltipText
+                label="Unfinished"
+                description="Work has stopped with open tasks and no confirmed wait. https://very-long-unbroken-preview-subdomain.tailnet-example.ts.net/path/to/resource"
+              />
+            </View>
+          </TooltipContent>
+        </Tooltip>,
+      ),
+    );
+    await expect
+      .poll(() => document.querySelector('[role="tooltip"]')?.getBoundingClientRect().x)
+      .toBeGreaterThanOrEqual(0);
+    const tooltip = document.querySelector<HTMLElement>('[role="tooltip"]');
+    if (!tooltip) throw new Error("Tooltip did not render");
+    const box = tooltip.getBoundingClientRect();
+    for (const child of tooltip.querySelectorAll<HTMLElement>("*")) {
+      if (child.getAttribute("data-testid") === "tooltip-arrow") continue;
+      const rect = child.getBoundingClientRect();
+      expect(rect.right).toBeLessThanOrEqual(box.right + 1);
+    }
+    expect(tooltip.scrollWidth).toBeLessThanOrEqual(tooltip.clientWidth + 1);
   });
 });

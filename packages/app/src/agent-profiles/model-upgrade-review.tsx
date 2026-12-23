@@ -1087,7 +1087,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     paddingRight: theme.spacing[1],
-    ...hoverStyle({ backgroundColor: theme.colors.surface2 }),
+    ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   },
   choice: {
     flex: 1,

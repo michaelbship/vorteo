@@ -394,6 +394,16 @@ export function useThemeColorScheme(): "light" | "dark" {
   return useSyncExternalStore(subscribeThemeChange, readThemeColorScheme, () => "dark");
 }
 
+/** True only when the active theme opts into colourful project icons (e.g. Strata). */
+export function readThemeUsesColorProjectIcons(): boolean {
+  if (!UnistylesRuntime.themeName) return false;
+  return UnistylesRuntime.getTheme().colors.artworkFilter === "none";
+}
+
+export function useThemeUsesColorProjectIcons(): boolean {
+  return useSyncExternalStore(subscribeThemeChange, readThemeUsesColorProjectIcons, () => false);
+}
+
 export interface ProjectColorResolution {
   readonly colorName: ProjectBadgePaintName;
   /** True when the daemon recorded an explicit owner choice for this project. */

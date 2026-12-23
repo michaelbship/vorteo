@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { sidebarTrailingActionStyles } from "@/components/sidebar/trailing-actions";
@@ -9,6 +9,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Theme } from "@/styles/theme";
 import { NEW_FOLDER_LABEL, NEW_LABEL, NEW_THREAD_LABEL } from "./words";
 
@@ -45,29 +47,62 @@ export function newButtonHandlers({
   };
 }
 
+/**
+ * Inside a folder row (`parentId !== null`), pressing `+` creates a new thread directly; creating a
+ * subfolder lives in the row's `⋮` menu. At top level (`parentId === null`), it offers both.
+ */
 export function NewButton({
   parentId,
   onNew,
   testID = `folder-sidebar-new-${parentId ?? "top"}`,
 }: NewButtonProps): ReactNode {
+  const [open, setOpen] = useState(false);
   const actionSize = useSidebarActionSize();
+  const style = useMemo(() => [sidebarTrailingActionStyles.kebab, actionSize], [actionSize]);
   const handlers = useMemo(() => newButtonHandlers({ parentId, onNew }), [onNew, parentId]);
+  if (parentId !== null) {
+    return (
+      <Tooltip delayDuration={300} enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <PressHighlight
+            style={style}
+            accessibilityRole="button"
+            accessibilityLabel={NEW_THREAD_LABEL}
+            testID={testID}
+            onPress={handlers.thread}
+          >
+            <ThemedPlus size={14} uniProps={mutedColorMapping} />
+          </PressHighlight>
+        </TooltipTrigger>
+        <TooltipContent>
+          <TooltipText label={NEW_THREAD_LABEL} />
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
   return (
-    <DropdownMenu compactMode="sheet">
-      <DropdownMenuTrigger
-        style={[sidebarTrailingActionStyles.kebab, actionSize]}
-        accessibilityRole="button"
-        accessibilityLabel={NEW_LABEL}
-        testID={testID}
-      >
-        <ThemedPlus size={14} uniProps={mutedColorMapping} />
-      </DropdownMenuTrigger>
+    <DropdownMenu compactMode="sheet" open={open} onOpenChange={setOpen}>
+      <Tooltip delayDuration={300} enabledOnDesktop={!open} enabledOnMobile={false}>
+        <TooltipTrigger asChild passive>
+          <DropdownMenuTrigger
+            style={style}
+            accessibilityRole="button"
+            accessibilityLabel={NEW_LABEL}
+            testID={testID}
+          >
+            <ThemedPlus size={14} uniProps={mutedColorMapping} />
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          <TooltipText label={NEW_LABEL} />
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" width={220} sheetTitle={NEW_LABEL}>
-        <DropdownMenuItem onSelect={handlers.folder} testID={`${testID}-folder`}>
-          {NEW_FOLDER_LABEL}
-        </DropdownMenuItem>
         <DropdownMenuItem onSelect={handlers.thread} testID={`${testID}-thread`}>
           {NEW_THREAD_LABEL}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={handlers.folder} testID={`${testID}-folder`}>
+          {NEW_FOLDER_LABEL}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

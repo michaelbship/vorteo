@@ -220,6 +220,7 @@ vi.mock("lucide-react-native", () => ({
   CircleX: () => null,
   Clock: () => null,
   Globe: () => null,
+  Pin: () => null,
   Hourglass: () => null,
   Images: () => null,
   FileText: () => null,

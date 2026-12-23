@@ -11,6 +11,7 @@ const SECTION_KEYS = SECTION_OPACITIES.map((_, i) => `skeleton-section-${i}`);
 const ROW_KEYS_BY_SECTION: readonly (readonly string[])[] = SECTION_OPACITIES.map((_, sIdx) =>
   [0, 1, 2].map((r) => `skeleton-row-${sIdx}-${r}`),
 );
+const ROW_TITLE_STYLE_KEYS = ["rowTitleLong", "rowTitleMedium", "rowTitleWide"] as const;
 
 function SkeletonSection({
   pulse,
@@ -34,11 +35,13 @@ function SkeletonSection({
       </View>
 
       <View style={styles.rows}>
-        {ROW_KEYS_BY_SECTION[sectionIdx]?.map((key) => (
+        {ROW_KEYS_BY_SECTION[sectionIdx]?.map((key, rowIdx) => (
           <View key={key} style={styles.row}>
             <SkeletonPulse pulse={pulse} style={styles.rowDot} />
-            <SkeletonPulse pulse={pulse} style={styles.rowTitle} />
-            <SkeletonPulse pulse={pulse} style={styles.rowBadge} />
+            <SkeletonPulse
+              pulse={pulse}
+              style={styles[ROW_TITLE_STYLE_KEYS[rowIdx % ROW_TITLE_STYLE_KEYS.length]]}
+            />
           </View>
         ))}
       </View>
@@ -46,12 +49,21 @@ function SkeletonSection({
   );
 }
 
-export function SidebarAgentListSkeleton() {
+export function SidebarAgentListSkeleton({
+  sections = SECTION_OPACITIES.length,
+  testID = "sidebar-agent-list-skeleton",
+}: {
+  /** Number of pulsing folder/thread groups to show; pass 1 for inline pending-host loading. */
+  sections?: number;
+  testID?: string;
+} = {}) {
   const pulse = useSkeletonPulse();
+  const count = Math.max(1, Math.min(SECTION_OPACITIES.length, sections));
+  const compact = count < SECTION_OPACITIES.length;
 
   return (
-    <View style={styles.container}>
-      {SECTION_OPACITIES.map((sectionOpacity, sectionIdx) => (
+    <View style={[styles.container, compact && styles.compactContainer]} testID={testID}>
+      {SECTION_OPACITIES.slice(0, count).map((sectionOpacity, sectionIdx) => (
         <SkeletonSection
           key={SECTION_KEYS[sectionIdx]}
           pulse={pulse}
@@ -69,6 +81,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[2],
     paddingBottom: theme.spacing[4],
   },
+  compactContainer: {
+    flex: 0,
+    paddingTop: theme.spacing[1],
+    paddingBottom: theme.spacing[1],
+  },
   section: {
     marginHorizontal: theme.spacing[2],
     marginBottom: theme.spacing[2],
@@ -77,14 +94,14 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    marginTop: theme.spacing[2],
-    marginBottom: theme.spacing[2],
+    paddingVertical: theme.spacing[1.5],
+    paddingHorizontal: theme.spacing[2],
+    marginTop: theme.spacing[1],
+    marginBottom: theme.spacing[1],
   },
   chevron: {
-    width: 14,
-    height: 14,
+    width: 12,
+    height: 12,
     borderRadius: theme.borderRadius.sm,
     backgroundColor: theme.colors.surface2,
   },
@@ -96,7 +113,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   sectionTitle: {
-    width: "45%",
+    width: "42%",
     height: 12,
     borderRadius: theme.borderRadius.sm,
     backgroundColor: theme.colors.surface2,
@@ -108,26 +125,32 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    marginLeft: theme.spacing[1],
+    paddingVertical: theme.spacing[1.5],
+    paddingHorizontal: theme.spacing[2],
+    marginLeft: theme.spacing[2],
   },
   rowDot: {
-    width: 8,
-    height: 8,
+    width: 7,
+    height: 7,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface2,
   },
-  rowTitle: {
-    flex: 1,
+  rowTitleLong: {
+    width: "74%",
     height: 12,
     borderRadius: theme.borderRadius.sm,
     backgroundColor: theme.colors.surface2,
   },
-  rowBadge: {
-    width: 40,
-    height: 20,
-    borderRadius: theme.borderRadius.md,
+  rowTitleMedium: {
+    width: "58%",
+    height: 12,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface2,
+  },
+  rowTitleWide: {
+    width: "82%",
+    height: 12,
+    borderRadius: theme.borderRadius.sm,
     backgroundColor: theme.colors.surface2,
   },
 }));

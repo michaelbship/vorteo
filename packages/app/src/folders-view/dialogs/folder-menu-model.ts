@@ -7,6 +7,7 @@ import {
 import type { PlaceDirectory } from "./set-place-dialog";
 
 export type FolderMenuItemId =
+  | "new-folder"
   | "focus"
   | "project-settings"
   | "rename"
@@ -32,7 +33,8 @@ interface FolderMenuInput {
 }
 
 export function folderMenuItems(input: FolderMenuInput): FolderMenuEntry[] {
-  const items: FolderMenuEntry[] = input.canFocus ? ["focus"] : [];
+  const items: FolderMenuEntry[] = ["new-folder"];
+  if (input.canFocus) items.push("focus");
   if (input.projectSettings) items.push("project-settings");
   items.push("rename", "move", input.pinned ? "unpin" : "pin", "set-place");
   if (input.hasPlace) items.push("clear-place");

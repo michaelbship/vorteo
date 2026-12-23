@@ -1,7 +1,10 @@
 import { useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
-import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import {
+  useSidebarListReachReporter,
+  useSidebarScrollTopController,
+} from "@/components/sidebar/list-reach";
 import { SidebarCanExpandContext } from "@/components/sidebar/sidebar-width";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
@@ -185,9 +188,13 @@ function DirectoryList({
  */
 function SidebarScroll({ children }: { children: ReactNode }) {
   const reach = useSidebarListReachReporter();
+  const scrollTop = useSidebarScrollTopController();
   return (
     <ScrollView
+      ref={scrollTop.setScrollRef}
       style={styles.scroll}
+      onScroll={scrollTop.onScroll}
+      scrollEventThrottle={16}
       onLayout={reach.onLayout}
       onContentSizeChange={reach.onContentSizeChange}
     >

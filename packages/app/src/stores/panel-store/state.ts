@@ -28,6 +28,7 @@ export const SUPPORTING_CARD_DEFAULTS = {
   buildQueue: true,
   /** Left-sidebar cards that span every thread and account. */
   globalSystem: true,
+  globalPinned: true,
   globalPreviews: true,
   globalQuestions: true,
   globalQuota: true,
@@ -54,6 +55,7 @@ const SupportingCardStateSchema = z
     // Added 11 December. The object is not strict, so an older build drops this key on read and
     // simply forgets the System section's state; nothing fails.
     globalSystem: z.boolean(),
+    globalPinned: z.boolean(),
     globalPreviews: z.boolean(),
     globalQuestions: z.boolean(),
     globalQuota: z.boolean(),

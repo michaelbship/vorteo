@@ -1,10 +1,12 @@
 import { useMemo } from "react";
 import { type StyleProp, Text, type TextStyle, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import { ProjectIconImage } from "@/components/project-icon-image";
 import {
   resolveProjectBadgeAppearance,
   useProjectColorName,
   useThemeColorScheme,
+  useThemeUsesColorProjectIcons,
   type ProjectBadgePaintName,
 } from "@/styles/project-colors";
 
@@ -27,8 +29,9 @@ export function projectIconRadius(size: number): number {
 }
 
 /**
- * A project's icon: its chosen image, or a rounded lettered square carrying its saved 20-colour
- * project identity.
+ * A project's icon: its chosen image, or a rounded lettered square carrying its neutral badge in
+ * classic themes and its saved 20-colour project identity in themes that opt into colour icons
+ * (Strata).
  *
  * Geometry lives here, not at the call site. It used to be five copies of the same
  * width/height/radius/centering block, which is how the radius drifted apart in the first
@@ -52,7 +55,8 @@ export function ProjectIconView({
 }) {
   const assignedColor = useProjectColorName(projectViewKey);
   const colorScheme = useThemeColorScheme();
-  const paintName = colorNameOverride ?? assignedColor;
+  const usesColorIcons = useThemeUsesColorProjectIcons();
+  const paintName = colorNameOverride ?? (usesColorIcons ? assignedColor : "neutral");
   const appearance = resolveProjectBadgeAppearance(paintName, colorScheme);
 
   // The uploaded image is sized but never clipped — see projectIconRadius.
@@ -86,8 +90,14 @@ export function ProjectIconView({
   );
 
   return iconDataUri ? (
-    <ProjectIconImage dataUri={iconDataUri} fallback={fallback} style={box} />
+    <View style={colorNameOverride ? undefined : styles.artworkFilter}>
+      <ProjectIconImage dataUri={iconDataUri} fallback={fallback} style={box} />
+    </View>
   ) : (
     fallback
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  artworkFilter: { filter: theme.colors.artworkFilter },
+}));

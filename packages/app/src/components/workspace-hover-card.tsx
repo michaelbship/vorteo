@@ -5,6 +5,7 @@ import { WorkspaceHoverCardContext } from "@/components/workspace-hover-card-sco
 import {
   WorkspaceHoverHostRow,
   WorkspaceHoverIconRows,
+  type WorkspaceHoverThreadInfo,
 } from "@/components/workspace-hover-icon-rows";
 
 import { useVortonTouch } from "@/vorton-touch";
@@ -60,6 +61,8 @@ import { useProjectFactory } from "@/components/sidebar/factory-instructions";
 
 const HOVER_CARD_WIDTH = 260;
 
+export type { WorkspaceHoverThreadInfo };
+
 interface WorkspaceHoverCardProps {
   workspace: SidebarWorkspaceEntry;
   loading?: boolean;
@@ -71,6 +74,8 @@ interface WorkspaceHoverCardProps {
   showPinMarker?: boolean;
   /** Whether the sidebar row has the thread count that folds its threads out. */
   showThreadFold?: boolean;
+  /** When hovering a specific thread row (e.g. in the folder sidebar), show its title and state. */
+  thread?: WorkspaceHoverThreadInfo;
 }
 
 export function WorkspaceHoverCard({
@@ -82,6 +87,7 @@ export function WorkspaceHoverCard({
   disabled = false,
   showPinMarker = false,
   showThreadFold = false,
+  thread,
   children,
 }: PropsWithChildren<WorkspaceHoverCardProps>): ReactNode {
   const { t } = useTranslation();
@@ -115,28 +121,14 @@ export function WorkspaceHoverCard({
           prHint={prHint}
           showPinMarker={showPinMarker}
           showThreadFold={showThreadFold}
+          thread={thread}
         />
       </HoverCardContent>
     </HoverCard>
   );
 }
 
-export function WorkspaceHoverCardContent({
-  workspace,
-  loading,
-  showProjectIcon,
-  prHint,
-  showPinMarker = false,
-  showThreadFold = false,
-}: {
-  workspace: SidebarWorkspaceEntry;
-  loading?: boolean;
-  showProjectIcon?: boolean;
-  prHint: PrHint | null;
-  showPinMarker?: boolean;
-  showThreadFold?: boolean;
-}): ReactElement {
-  const { t } = useTranslation();
+function useHasFactoryReview(workspace: SidebarWorkspaceEntry): boolean {
   const factoryState = useProjectFactory(
     workspace.serverId,
     workspace.projectId ?? "",
@@ -148,14 +140,33 @@ export function WorkspaceHoverCardContent({
   const factoryRole = factoryState.data?.roles.find(
     (candidate) => candidate.workspaceId === workspace.workspaceId,
   );
-  const hasFactoryReview = Boolean(
-    factoryRole?.instructions && factoryRole.instructions.review !== "none",
-  );
+  return Boolean(factoryRole?.instructions && factoryRole.instructions.review !== "none");
+}
+
+export function WorkspaceHoverCardContent({
+  workspace,
+  loading,
+  showProjectIcon,
+  prHint,
+  showPinMarker = false,
+  showThreadFold = false,
+  thread,
+}: {
+  workspace: SidebarWorkspaceEntry;
+  loading?: boolean;
+  showProjectIcon?: boolean;
+  prHint: PrHint | null;
+  showPinMarker?: boolean;
+  showThreadFold?: boolean;
+  thread?: WorkspaceHoverThreadInfo;
+}): ReactElement {
+  const { t } = useTranslation();
+  const hasFactoryReview = useHasFactoryReview(workspace);
   return (
     <>
       <View style={styles.cardHeader}>
         <Text style={styles.cardTitle} testID="hover-card-workspace-name">
-          {workspace.name}
+          {thread?.title ?? workspace.name}
         </Text>
       </View>
       <HoverStatusLineRow workspace={workspace} />
@@ -163,9 +174,10 @@ export function WorkspaceHoverCardContent({
         workspace={workspace}
         loading={loading}
         showProjectIcon={showProjectIcon}
-        showPinMarker={showPinMarker}
+        showPinMarker={showPinMarker || Boolean(thread?.isPinned)}
         showThreadFold={showThreadFold}
         hasFactoryReview={hasFactoryReview}
+        thread={thread}
       />
       {prHint ? <PrBadge hint={prHint} style={styles.cardInfoRow} /> : null}
       {workspace.diffStat ? (
@@ -509,7 +521,7 @@ const styles = StyleSheet.create((theme) => ({
     height: 1,
     backgroundColor: theme.colors.border,
   },
-  listRowHovered: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  listRowHovered: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   checksSummaryHoverGroup: hoverGroup("workspace-card-checks"),
   checksSummaryIdleIcon: groupHoverStyle("workspace-card-checks", { display: "none" }),
   checksSummaryHoverIcon: groupHoverStyle(

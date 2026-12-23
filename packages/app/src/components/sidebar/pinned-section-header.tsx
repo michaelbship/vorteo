@@ -84,7 +84,7 @@ const styles = StyleSheet.create((theme) => ({
   touchHeader: { minHeight: 44 },
   title: {
     color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm,
+    fontSize: theme.docked ? theme.fontSize.sm : theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
   },
 }));

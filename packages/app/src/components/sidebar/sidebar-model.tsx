@@ -237,6 +237,10 @@ export function SidebarModelProvider({
   return <SidebarModelContext.Provider value={value}>{children}</SidebarModelContext.Provider>;
 }
 
+export function useOptionalSidebarModel(): SidebarModel | null {
+  return useContext(SidebarModelContext);
+}
+
 export function useSidebarModel(): SidebarModel {
   const model = useContext(SidebarModelContext);
   if (!model) throw new Error("SidebarModelProvider is required");

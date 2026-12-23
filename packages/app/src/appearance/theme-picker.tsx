@@ -218,7 +218,7 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[2],
     borderColor: "transparent",
   },
-  tileHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  tileHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   tileSelected: {
     borderColor: theme.colors.accent,
   },

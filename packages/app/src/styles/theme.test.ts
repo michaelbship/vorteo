@@ -26,7 +26,7 @@ function asCssVariables(value: unknown, path: string): unknown {
 
 describe("Theme catalog", () => {
   it("selects bundled body fonts and native display fonts in authored order", () => {
-    const theme = APPEARANCE_DEFINITIONS.find((appearance) => appearance.id === "scriptorium")!;
+    const theme = APPEARANCE_DEFINITIONS.find((appearance) => appearance.id === "ember")!;
     expect(
       resolveAppearanceFont({
         stack: theme.previewBodyFont,
@@ -171,17 +171,14 @@ describe("Theme catalog", () => {
       }
     }
   });
-  it("offers all six reference themes and system selection without retired choices", () => {
+  it("offers the three core themes and system selection without retired choices", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "starship-light",
       "starship-dark",
-      "scriptorium",
-      "midas",
       "ember",
-      "neon",
       "auto",
     ]);
-    expect(getNextThemePreference("neon")).toBe("auto");
+    expect(getNextThemePreference("ember")).toBe("auto");
     expect(getNextThemePreference("auto")).toBe("starship-light");
   });
 
@@ -204,7 +201,7 @@ describe("Theme catalog", () => {
     expect(lightTheme.appearance.id).toBe("starship-light");
     expect(darkTheme.appearance.id).toBe("starship-dark");
     expect(darkTheme.colors.surface0).toBe("#222222");
-    expect(lightTheme.colors.surface0).toBe("#e2e2ee");
+    expect(lightTheme.colors.surface0).toBe("#f6f6f7");
   });
 
   // Translucent colours are derived from the final palette, so a web stylesheet never has to
@@ -236,10 +233,34 @@ describe("Theme catalog", () => {
       ]);
       // Project icons stay grey: the artwork filter is never switched off.
       expect(theme.colors.artworkFilter).not.toBe("none");
+      // Classic themes use one subtle, lower-contrast solid surface for sidebar, cards, tabs,
+      // and user messages (with the messaging field lifted above it) instead of outlines.
+      expect(theme.colors.surfaceSidebar).not.toBe(theme.colors.surface0);
       expect(theme.colors.surfacePanel).toBe(theme.colors.surfaceSidebar);
+      expect(theme.colors.surfaceSelectedTab).toBe(theme.colors.surfaceSidebar);
+      expect(theme.colors.userMessageBackground).toBe(theme.colors.surfaceSidebar);
+      expect(theme.colors.composerBackground).not.toBe(theme.colors.surfacePanel);
+      expect(theme.colors.statusBadgeBackground).toBe(theme.colors.countBadgeBackground);
+      expect(theme.colors.statusBadgeBackground).not.toBe(theme.colors.surfacePanel);
+      expect(theme.colors.statusBadgeBorder).toBe("transparent");
+      expect(theme.colors.floatingPanelBorder).toBe("transparent");
+      expect(theme.colors.cardBorder).toBe("transparent");
+      expect(theme.colors.composerBorder).toBe("transparent");
+      expect(theme.colors.popoverBorder).toBe("transparent");
+      expect(theme.colors.popover).not.toBe(theme.colors.surfacePanel);
+      expect(theme.colors.controlBorder).toBe("transparent");
+      expect(theme.colors.controlBorderAccent).toBe("transparent");
+      expect(
+        contrast(theme.colors.foregroundExtraMuted, theme.colors.statusBadgeBackground),
+        option.name + " badge muted text",
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast(theme.colors.foregroundExtraMuted, theme.colors.popover),
+        option.name + " popover muted text",
+      ).toBeGreaterThanOrEqual(4.5);
     }
-    // Starship Light's sidebar is its lighter tone, not the window's.
-    expect(lightTheme.colors.surfaceSidebar).toBe(lightTheme.colors.surface2);
+    expect(lightTheme.colors.composerBackground).toBe("#ffffff");
+    expect(lightTheme.colors.popover).toBe("#ffffff");
   });
 
   it("keeps working surfaces opaque and sidebar selection distinct", () => {
@@ -331,9 +352,21 @@ describe("Vorton theme reference", () => {
     reason: string,
   ];
 
-  // Differences the owner decided to keep. The owner decided every colour matches in all
-  // products, so the list is empty; declare a row here only for a future intentional difference.
-  const DECIDED: readonly DriftException[] = [];
+  // Differences the owner decided to keep.
+  const STARSHIP_STRATA_REASON = "Owner matched Starship light colors to Strata Light";
+  const DECIDED: readonly DriftException[] = [
+    ["starship-light", "surface0", "#f6f6f7", "#e2e2ee", STARSHIP_STRATA_REASON],
+    ["starship-light", "surface1", "#eeeeef", "#e8e8f1", STARSHIP_STRATA_REASON],
+    ["starship-light", "surface2", "#ffffff", "#eeeef6", STARSHIP_STRATA_REASON],
+    ["starship-light", "surface3", "#e7e7ea", "rgb(240 240 248)", STARSHIP_STRATA_REASON],
+    ["starship-light", "foreground", "#1a1a1e", "#16163a", STARSHIP_STRATA_REASON],
+    ["starship-light", "foregroundMuted", "#52525b", "#4a4a84", STARSHIP_STRATA_REASON],
+    ["starship-light", "foregroundExtraMuted", "#606066", "#5f5f9c", STARSHIP_STRATA_REASON],
+    ["starship-light", "border", "#d9d9de", "rgb(0 0 40 / 0.1)", STARSHIP_STRATA_REASON],
+    ["starship-light", "accent", "#20744a", "#0a5fbd", STARSHIP_STRATA_REASON],
+    ["starship-light", "destructive", "#8f3a33", "#b3261e", STARSHIP_STRATA_REASON],
+    ["starship-light", "ring", "#20744a", "#0a5fbd", STARSHIP_STRATA_REASON],
+  ];
 
   function canonicalColor(value: string): string {
     const text = value.trim().toLowerCase();

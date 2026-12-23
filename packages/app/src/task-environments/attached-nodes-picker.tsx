@@ -5,6 +5,7 @@ import { Check, Server } from "lucide-react-native";
 import type { HostTelemetry, NodeSummary } from "@getpaseo/protocol/nodes";
 import { ProfileSelectorTile } from "@/agent-profiles/profile-selector-tile";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { hoverStyle } from "@/styles/hover";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { setKnownNodes } from "./attached-nodes-store";
 
@@ -96,7 +97,11 @@ export function WorkerTileControls({
             accessibilityRole="button"
             accessibilityLabel="Re-pin changed node certificate"
             accessibilityState={repinAccessibilityState}
-            style={[styles.primaryPill, styles.repinPill]}
+            style={[
+              styles.primaryPill,
+              styles.repinPill,
+              !primaryDisabled && styles.repinPillHoverable,
+            ]}
             testID={repinTestID}
           >
             <Text style={[styles.primaryText, styles.repinText]} numberOfLines={1}>
@@ -116,6 +121,10 @@ export function WorkerTileControls({
             style={[
               styles.primaryPill,
               isPrimary ? styles.primaryPillActive : styles.primaryPillInactive,
+              !primaryDisabled &&
+                (isPrimary
+                  ? styles.primaryPillActiveHoverable
+                  : styles.primaryPillInactiveHoverable),
             ]}
             testID={primaryTestID}
           >
@@ -311,10 +320,17 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.accent,
     borderColor: theme.colors.accent,
   },
+  primaryPillActiveHoverable: hoverStyle({
+    backgroundColor: theme.colors.accentHover,
+    borderColor: theme.colors.accentHover,
+  }),
   primaryPillInactive: {
     backgroundColor: theme.colors.surface2,
     borderColor: theme.colors.border,
   },
+  primaryPillInactiveHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+  }),
   primaryText: {
     fontSize: theme.fontSize.code,
     fontWeight: theme.fontWeight.semibold,
@@ -329,6 +345,9 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     borderColor: theme.colors.destructive,
   },
+  repinPillHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+  }),
   repinText: {
     color: theme.colors.destructive,
   },

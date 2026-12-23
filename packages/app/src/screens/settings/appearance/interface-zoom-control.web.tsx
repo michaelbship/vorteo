@@ -174,7 +174,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
   },
   stepActive: { backgroundColor: theme.colors.surface2 },
-  stepHover: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  stepHover: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   stepDisabled: { opacity: 0.38 },
   smallA: { fontSize: 11, fontWeight: "700", color: theme.colors.foregroundMuted },
   largeA: { fontSize: 16, fontWeight: "700", color: theme.colors.foregroundMuted },

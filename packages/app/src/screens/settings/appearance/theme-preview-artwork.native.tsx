@@ -8,10 +8,7 @@ import type { AppearanceId } from "@/styles/appearance-catalog";
 const stops: Record<AppearanceId, readonly [string, string, string]> = {
   "starship-light": ["#fbffff", "#e9f8ff", "#aabcf6"],
   "starship-dark": ["#07090d", "#171a24", "#28405e"],
-  scriptorium: ["#f4ead7", "#d8c4a1", "#86684a"],
-  midas: ["#7c5c38", "#b08a48", "#5f4a32"],
   ember: ["#7a2f1f", "#c15a2e", "#5b1711"],
-  neon: ["#3b82f6", "#8b5cf6", "#06b6d4"],
 };
 
 export function ThemePreviewArtwork({

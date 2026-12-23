@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -102,7 +102,26 @@ export interface SidebarWorkspacesListResult {
   isLoading: boolean;
   isInitialLoad: boolean;
   isRevalidating: boolean;
+  /** True while at least one registered host is actively connecting or hydrating its directory. */
+  hasPendingHostLoad?: boolean;
+  /** True once at least one registered host has hydrated both its workspaces and agents. */
+  hasAnyHydratedHost?: boolean;
   refreshAll: () => void;
+}
+
+function booleanArraysEqual(left: readonly boolean[], right: readonly boolean[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+export function isHostDirectoryPending(input: {
+  hydrated: boolean;
+  connectionStatus: string;
+  agentDirectoryStatus: string;
+}): boolean {
+  if (input.hydrated) return false;
+  if (input.connectionStatus === "connecting") return true;
+  if (input.agentDirectoryStatus === "initial_loading") return true;
+  return input.connectionStatus === "online";
 }
 
 export function useSidebarWorkspacesList(options?: {
@@ -248,6 +267,44 @@ export function useSidebarWorkspacesList(options?: {
     }
   }, [isActive, runtime, serverIds]);
 
+  const readHostRuntimeStates = useCallback(
+    () =>
+      serverIds
+        .map((id) => {
+          const snapshot = runtime.getSnapshot(id);
+          return `${snapshot?.connectionStatus ?? ""}:${snapshot?.agentDirectoryStatus ?? ""}`;
+        })
+        .join(","),
+    [runtime, serverIds],
+  );
+  const hostRuntimeStates = useSyncExternalStore(
+    (notify) => runtime.subscribeAll(notify),
+    readHostRuntimeStates,
+    readHostRuntimeStates,
+  );
+  const hostHydrationFlags = useStoreWithEqualityFn(
+    useSessionStore,
+    (state) =>
+      serverIds.map((id) => {
+        const session = state.sessions[id];
+        return Boolean(session?.hasHydratedWorkspaces && session?.hasHydratedAgents);
+      }),
+    booleanArraysEqual,
+  );
+  const hasAnyHydratedHost = hostHydrationFlags.some(Boolean);
+  const hasPendingHostLoad = useMemo(() => {
+    if (!isActive || serverIds.length === 0) return false;
+    const pairs = hostRuntimeStates.split(",");
+    return serverIds.some((_, index) => {
+      const [connectionStatus = "", agentDirectoryStatus = ""] = (pairs[index] ?? ":").split(":");
+      return isHostDirectoryPending({
+        hydrated: hostHydrationFlags[index] === true,
+        connectionStatus,
+        agentDirectoryStatus,
+      });
+    });
+  }, [hostHydrationFlags, hostRuntimeStates, isActive, serverIds]);
+
   const loadingState = deriveSidebarLoadingState({
     isActive,
     serverIds,
@@ -261,6 +318,8 @@ export function useSidebarWorkspacesList(options?: {
     projects,
     projectNamesByViewKey,
     ...loadingState,
+    hasPendingHostLoad,
+    hasAnyHydratedHost,
     refreshAll,
   };
 }

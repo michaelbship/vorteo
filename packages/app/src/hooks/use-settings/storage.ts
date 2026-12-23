@@ -62,7 +62,19 @@ export type ChatDisplay = "full" | "collapseToolCalls" | "collapseTurns";
 const ThemePreferenceSchema = z.preprocess(
   (value) => {
     if (value === "light") return "starship-light";
-    if (["dark", "zinc", "midnight", "claude", "ghostty", "pureBlack"].includes(String(value))) {
+    if (
+      [
+        "dark",
+        "zinc",
+        "midnight",
+        "claude",
+        "ghostty",
+        "pureBlack",
+        "scriptorium",
+        "midas",
+        "neon",
+      ].includes(String(value))
+    ) {
       return "starship-dark";
     }
     return value;

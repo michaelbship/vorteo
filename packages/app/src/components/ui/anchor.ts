@@ -22,7 +22,7 @@ export interface Size {
 }
 
 /** Gap kept between the surface and the edge of the display area. */
-const EDGE_PADDING = 8;
+export const EDGE_PADDING = 8;
 
 export function measureElement(element: View): Promise<Rect> {
   return new Promise((resolve) => {

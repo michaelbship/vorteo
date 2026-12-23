@@ -11,8 +11,8 @@
 export const LAYOUT_SETTINGS = {
   /** Dashboard, History and Schedules as labelled rows, or as icons over a panel of global lists. */
   homeLinks: ["rows", "icons"],
-  /** A thread line with its state as a word, or as a mark alone on a lit tree line. */
-  sidebarRows: ["word", "mark"],
+  /** A thread line as a mark on a lit tree line, or with its state as a word. */
+  sidebarRows: ["mark", "word"],
   /** A workspace's threads most urgent first, or newest first and never moving. */
   threadOrder: ["urgency", "newest"],
   /** A sidebar row picked up as soon as it moves, or after a press and hold. */

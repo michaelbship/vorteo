@@ -3101,7 +3101,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius["2xl"],
     gap: theme.spacing[1],
   },
-  badgeHovered: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  badgeHovered: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   badgePressed: {
     backgroundColor: theme.colors.surface0,
   },

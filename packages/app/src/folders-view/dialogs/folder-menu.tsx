@@ -33,6 +33,7 @@ import { folderMenuItems, guardFolderRemoval, type FolderMenuItemId } from "./fo
 import {
   CLEAR_PREFERRED_PLACE_LABEL,
   FOCUS_LABEL,
+  NEW_FOLDER_LABEL,
   PIN_LABEL,
   SET_PREFERRED_PLACE_LABEL,
   UNPIN_LABEL,
@@ -42,7 +43,7 @@ const ThemedMoreVertical = withUnistyles(MoreVertical);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export interface FolderMenuRequest {
-  kind: "rename" | "move" | "set-place";
+  kind: "new-folder" | "rename" | "move" | "set-place";
   folderId: string;
 }
 
@@ -56,6 +57,9 @@ interface FolderMenuProps {
   settingsTarget?: { serverId: string; projectId: string } | null;
   /** The Space this folder stands for, while the sidebar lists it: its own actions join the menu. */
   space?: SidebarWorkspaceEntry;
+  /** Controlled open state so a hover-overlaid row can keep the trigger visible while open. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 /** A Project's own folder: its menu also opens the project settings, as today's project row does. */
@@ -143,15 +147,20 @@ function FolderMenuView({
   settingsTarget = null,
   children,
   pages,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
 }: FolderMenuViewProps) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = controlledOnOpenChange ?? setInternalOpen;
   const actionSize = useSidebarActionSize();
   const { id, name } = node.folder;
   const menuLabel = t("sidebar.folders.actions.menu");
   const focusTarget = useMemo(() => ({ kind: "folder" as const, folderId: id }), [id]);
   const focus = useSidebarFocusAction(focusTarget);
   const labels: Record<FolderMenuItemId, string> = {
+    "new-folder": NEW_FOLDER_LABEL,
     focus: FOCUS_LABEL,
     "project-settings": t("sidebar.project.actions.openSettings"),
     rename: t("sidebar.folders.dialogs.rename"),

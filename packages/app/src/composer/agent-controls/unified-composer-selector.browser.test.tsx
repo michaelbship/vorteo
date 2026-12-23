@@ -5,6 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { AgentProfilePicker } from "@/agent-profiles/internal/use-agent-profile-picker";
 import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
+import type { AgentFeature } from "@getpaseo/protocol/agent-types";
 import type { ProviderUsageView } from "@/provider-usage/types";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
@@ -20,6 +21,8 @@ const fixtures = vi.hoisted(() => {
   return {
     selectProfile: vi.fn(),
     selectModel: vi.fn(),
+    setFeature: vi.fn(),
+    setAgentFeature: vi.fn(async () => undefined),
     updateAgent: vi.fn(async () => undefined),
     getAccountOrderStatus: vi.fn<() => Promise<AccountOrderStatus & { requestId: string }>>(),
     openAccountOrder: vi.fn(),
@@ -75,6 +78,7 @@ vi.mock("@/runtime/host-runtime", () => {
     canMutateExecutionNodesLive: () => fixtures.liveNodeEditing,
     executionNodesLiveAttachReason: () => null,
     updateAgent: fixtures.updateAgent,
+    setAgentFeature: fixtures.setAgentFeature,
     getAccountOrderStatus: fixtures.getAccountOrderStatus,
   };
   return {
@@ -149,7 +153,12 @@ afterEach(async () => {
 async function renderChooser({
   accountOrderStatus = false,
   thread = "running",
-}: { accountOrderStatus?: boolean; thread?: "running" | "loading" } = {}) {
+  features,
+}: {
+  accountOrderStatus?: boolean;
+  thread?: "running" | "loading";
+  features?: AgentFeature[];
+} = {}) {
   await page.viewport(1280, 800);
   const agent = {
     id: agentId,
@@ -157,6 +166,7 @@ async function renderChooser({
     attachedNodeIds: ["shop"],
     mismatchedNodeIds: ["shop"],
     nodePolicy: { independent: false, shareWithWorkers: false },
+    ...(features ? { features } : {}),
   } as Agent;
   useSessionStore.setState({
     sessions: {
@@ -185,6 +195,8 @@ async function renderChooser({
           currentProvider="claude"
           modelOptions={[{ id: "model-small", label: "Model Small" }]}
           onSelectModel={fixtures.selectModel}
+          features={features}
+          onSetFeature={fixtures.setFeature}
           onOpenAccountOrder={fixtures.openAccountOrder}
           isCompactLayout
         />
@@ -261,11 +273,51 @@ test("selects a profile or a Manual model from a narrow desktop pane", async () 
   expect(fixtures.selectModel).toHaveBeenCalledWith("model-small");
 });
 
+test("shows Nodes in a left-hand column beside Profiles and Manual on the right", async () => {
+  await renderChooser();
+  await page.getByTestId("agent-preset-selector").click();
+
+  const nodesColumn = page.getByTestId("unified-nodes-column");
+  const mainColumn = page.getByTestId("unified-main-column");
+  await expect.element(nodesColumn).toBeVisible();
+  await expect.element(mainColumn).toBeVisible();
+  await expect.element(page.getByTestId("unified-execution-nodes-heading")).toBeVisible();
+  await expect.element(page.getByTestId("preset-node-survey")).toBeVisible();
+  await expect.element(page.getByTestId("unified-composer-tabs")).toBeVisible();
+
+  const nodesRect = nodesColumn.element().getBoundingClientRect();
+  const mainRect = mainColumn.element().getBoundingClientRect();
+  expect(nodesRect.right).toBeLessThanOrEqual(mainRect.left + 1);
+});
+
+test("shows Browser access controls in the right column and toggles per thread without duplicating Chrome in Manual", async () => {
+  await renderChooser({
+    features: [
+      { id: "chrome", label: "Chrome", type: "toggle", value: false },
+      { id: "fast_mode", label: "Fast mode", type: "toggle", value: false },
+    ],
+  });
+  await page.getByTestId("agent-preset-selector").click();
+
+  await expect.element(page.getByTestId("preset-browser-access-card")).toBeVisible();
+  await page.getByTestId("unified-tab-manual").click();
+  await expect.element(page.getByTestId("preset-browser-access-card")).toBeVisible();
+  await expect.element(page.getByTestId("unified-manual-feature-toggle-fast_mode")).toBeVisible();
+  await expect
+    .element(page.getByTestId("unified-manual-feature-toggle-chrome"))
+    .not.toBeInTheDocument();
+
+  await page.getByTestId("preset-browser-access").click();
+  await page.getByRole("button", { name: /^On\b/ }).click();
+  expect(fixtures.setAgentFeature).toHaveBeenCalledExactlyOnceWith(agentId, "chrome", true);
+  expect(fixtures.setFeature).not.toHaveBeenCalled();
+  await expect.element(page.getByTestId("unified-composer-popover")).toBeVisible();
+});
+
 test("keeps active-thread Nodes read-only when live editing is unavailable", async () => {
   fixtures.liveNodeEditing = false;
   await renderChooser();
   await page.getByTestId("agent-preset-selector").click();
-  await page.getByTestId("unified-execution-nodes-toggle").click();
   const node = page.getByTestId("preset-node-survey").getByRole("button");
   await expect.element(node).toHaveAttribute("aria-disabled", "true");
   expect(fixtures.updateAgent).not.toHaveBeenCalled();
@@ -274,7 +326,6 @@ test("keeps active-thread Nodes read-only when live editing is unavailable", asy
 test("re-pins the current Node without applying an unrelated pending change", async () => {
   await renderChooser();
   await page.getByTestId("agent-preset-selector").click();
-  await page.getByTestId("unified-execution-nodes-toggle").click();
   await page.getByTestId("preset-node-survey").click();
   expect(fixtures.updateAgent).not.toHaveBeenCalled();
   await page.getByTestId("preset-node-repin-shop").click();
@@ -294,7 +345,6 @@ test("re-pins the current Node without applying an unrelated pending change", as
 test("applies Home off with the thread's current Nodes", async () => {
   await renderChooser();
   await page.getByTestId("agent-preset-selector").click();
-  await page.getByTestId("unified-execution-nodes-toggle").click();
   await page.getByTestId(`preset-environment-${serverId}`).click();
   expect(fixtures.updateAgent).not.toHaveBeenCalled();
 
@@ -313,7 +363,6 @@ test.each(["running", "loading"] as const)(
     resetAttachedNodesStore(serverId);
     await renderChooser({ thread });
     await page.getByTestId("agent-preset-selector").click();
-    await page.getByTestId("unified-execution-nodes-toggle").click();
     await expect.element(page.getByTestId("preset-node-survey")).toBeVisible();
 
     expect(getAttachedNodesSelection(serverId).attachedNodeIds).toEqual([]);

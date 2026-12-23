@@ -4,14 +4,7 @@ import {
   type QuestionAnswerUpload,
 } from "@getpaseo/protocol/agent-questions";
 import { useMutation } from "@tanstack/react-query";
-import {
-  ArrowUpRight,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  ListTodo,
-  Maximize2,
-} from "lucide-react-native";
+import { ChevronDown, ChevronRight, Clock, ListTodo, Maximize2 } from "lucide-react-native";
 import {
   useCallback,
   useContext,
@@ -21,11 +14,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  openConversationTarget,
-  useConversationHighlight,
-  useConversationTargetStore,
-} from "./conversation-target";
+import { useConversationHighlight, useConversationTargetStore } from "./conversation-target";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
@@ -50,14 +39,12 @@ import { LinkedText } from "@/components/ui/linked-text";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { isNative, isWeb } from "@/constants/platform";
 import { useReportActionError } from "@/hooks/use-action-error";
-import { selectPendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
-import { useHostRuntimeClient, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { SupportingCardUpdate } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import type { TodoEntry } from "@/types/stream";
-import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { formatTimeAgo } from "@/utils/time";
 import { useVortonTouch } from "@/vorton-touch";
 import { QuestionAnswerControls } from "./answer-controls";
@@ -72,14 +59,6 @@ import {
   resolveQuestionForgeContext,
   type QuestionForgeContext,
 } from "./forge-references";
-import {
-  collectGlobalOpenQuestions,
-  collectThreadApprovals,
-  collectThreadQuestions,
-  countOtherWaitingGlobalItems,
-  selectNextGlobalQuestionTarget,
-  type QuestionHostInput,
-} from "./global-model";
 import {
   inlineVisibilityThreadKey,
   useTriageDockOverrideIds,
@@ -101,7 +80,7 @@ import {
 } from "./model";
 import { QuestionDescription } from "./question-description";
 import { QuestionMetaStrip, type QuestionPositionBadge } from "./question-meta";
-import { collapseThreadOpenQuestions, onGoToThreadFromGlobal } from "./single-slot";
+import { collapseThreadOpenQuestions } from "./single-slot";
 
 const EMPTY_QUESTIONS: AgentQuestion[] = [];
 const EMPTY_TASKS: TodoEntry[] = [];
@@ -229,98 +208,6 @@ export function OpenQuestionsCard({ serverId, agentId }: { serverId: string; age
   );
 }
 
-type CardSessionState = ReturnType<typeof useSessionStore.getState>;
-type CardHostSession = NonNullable<CardSessionState["sessions"][string]>;
-type CardHostSources = Array<
-  string | CardHostSession["agents"] | CardHostSession["workspaces"] | boolean
->;
-
-function selectCardWaitingSources(state: CardSessionState): CardHostSources {
-  const sources: CardHostSources = [];
-  for (const [id, session] of Object.entries(state.sessions)) {
-    const questionsSupported = session?.serverInfo?.features?.agentQuestions === true;
-    const approvalsSupported = session?.serverInfo?.features?.agentCreatedBy === true;
-    if (!questionsSupported && !approvalsSupported) continue;
-    sources.push(id, session.agents, session.workspaces, questionsSupported, approvalsSupported);
-  }
-  return sources;
-}
-
-/**
- * Lets the owner jump straight to the next waiting thread, oldest question first, from the
- * thread's question card without returning to the sidebar.
- */
-function NextWaitingThreadHeaderAction({
-  serverId,
-  agentId,
-}: {
-  serverId: string;
-  agentId: string;
-}) {
-  const sources = useSessionStore(useShallow(selectCardWaitingSources));
-  const hosts = useHosts();
-  const pending = usePendingArchiveState();
-  const { nextTarget, otherCount } = useMemo(() => {
-    const labels = new Map(hosts.map((host) => [host.serverId, host.label]));
-    const questionInputs: QuestionHostInput[] = [];
-    const approvalInputs: QuestionHostInput[] = [];
-    for (let index = 0; index < sources.length; index += 5) {
-      const hostId = sources[index] as string;
-      const agents = sources[index + 1] as CardHostSession["agents"];
-      const workspaces = sources[index + 2] as CardHostSession["workspaces"];
-      const questionsSupported = sources[index + 3] as boolean;
-      const approvalsSupported = sources[index + 4] as boolean;
-      const base: QuestionHostInput = {
-        serverId: hostId,
-        hostLabel: labels.get(hostId) ?? hostId,
-        agents: agents.values(),
-        workspaces,
-        pendingArchive: selectPendingArchiveAgentIds(pending, hostId),
-      };
-      if (questionsSupported) questionInputs.push(base);
-      if (approvalsSupported) approvalInputs.push({ ...base, approvalsSupported: true });
-    }
-    const threads = collectThreadQuestions(questionInputs);
-    const globalQuestions = collectGlobalOpenQuestions(threads);
-    const approvals = collectThreadApprovals(approvalInputs);
-    const exclude = { serverId, agentId };
-    return {
-      nextTarget: selectNextGlobalQuestionTarget(globalQuestions, approvals, exclude),
-      otherCount: countOtherWaitingGlobalItems(globalQuestions, approvals, exclude),
-    };
-  }, [agentId, hosts, pending, serverId, sources]);
-
-  const jumpToNext = useCallback(() => {
-    if (!nextTarget) return;
-    onGoToThreadFromGlobal();
-    openConversationTarget(
-      {
-        serverId: nextTarget.serverId,
-        agentId: nextTarget.agentId,
-        kind: nextTarget.kind,
-        id: nextTarget.id,
-        seq: nextTarget.seq,
-        epoch: nextTarget.epoch,
-      },
-      navigateToAgent,
-    );
-  }, [nextTarget]);
-
-  if (!nextTarget) return null;
-  const label = otherCount > 1 ? `Next (${otherCount})` : "Next";
-  return (
-    <TaskCardAction
-      leftIcon={ArrowUpRight}
-      onPress={jumpToNext}
-      accessibilityLabel={`Open next waiting question: ${nextTarget.threadTitle}`}
-      tooltipDescription={`${nextTarget.threadTitle} — ${nextTarget.summary}`}
-      testID="open-questions-next-waiting"
-    >
-      {label}
-    </TaskCardAction>
-  );
-}
-
 function OpenQuestionsContent({
   serverId,
   agentId,
@@ -424,36 +311,23 @@ function OpenQuestionsContent({
     ],
   );
   const summary = useMemo<CardHeaderSummary>(() => {
-    if (open.length > 0) {
+    const unansweredCount = open.length + triageQuestions.length;
+    if (unansweredCount > 0) {
       return {
         pills: [
           {
             tone: "needs_input",
             mark: "needs_input",
-            label: String(open.length),
-            accessibilityLabel: `${open.length} open questions`,
+            label: String(unansweredCount),
+            accessibilityLabel: `${unansweredCount} open questions`,
             testID: "open-questions-count",
           },
         ],
-        accessibilityLabel: `${open.length} open questions`,
-      };
-    }
-    if (answered.length > 0) {
-      return {
-        pills: [
-          {
-            tone: "quiet",
-            mark: null,
-            label: `${answered.length} answered`,
-            narrowLabel: String(answered.length),
-            accessibilityLabel: `${answered.length} answered questions`,
-          },
-        ],
-        accessibilityLabel: `${answered.length} answered questions`,
+        accessibilityLabel: `${unansweredCount} open questions`,
       };
     }
     return { pills: [], accessibilityLabel: "0 open questions" };
-  }, [answered.length, open.length]);
+  }, [open.length, triageQuestions.length]);
   const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
   const expandAction =
     allOpen.length + answered.length > 0 ? (
@@ -479,10 +353,7 @@ function OpenQuestionsContent({
               count={triage}
               testID="open-questions-toggle"
             />
-            <TaskCardActions>
-              <NextWaitingThreadHeaderAction serverId={serverId} agentId={agentId} />
-              {expandAction}
-            </TaskCardActions>
+            {expandAction ? <TaskCardActions>{expandAction}</TaskCardActions> : null}
           </TaskCardHeader>
           {expanded ? (
             <View>

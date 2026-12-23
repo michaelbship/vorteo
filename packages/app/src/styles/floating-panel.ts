@@ -28,7 +28,7 @@ export const DOCKED_CARD_ACTION_SIZE = 28;
 export const floatingPanelStyles = StyleSheet.create((theme) => ({
   surface: {
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.floatingPanelBorder,
     borderRadius: theme.shape.panelRadius,
     backgroundColor: theme.colors.surfaceSidebar,
     ...theme.shadow.md,

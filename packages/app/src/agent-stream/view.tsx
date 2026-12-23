@@ -1849,12 +1849,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
           </WorkspaceCardsPortal>
-          <StreamColumns
-            layout={columns}
-            cardsInline={Boolean(inlineCardsHost)}
-            outline={outline}
-            composer={composer}
-          >
+          <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
               <QueueDragScrollContext.Provider value={queueDragScroll.onDragActive}>
                 <StreamMessageProviders timeline={rewindTimeline}>
@@ -2711,7 +2706,9 @@ const permissionStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface1,
     borderColor: theme.colors.borderAccent,
   },
-  optionButtonHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  optionButtonHoverable: hoverStyle({
+    backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,
+  }),
   optionButtonPressed: {
     opacity: 0.9,
   },

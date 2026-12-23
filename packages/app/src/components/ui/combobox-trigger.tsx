@@ -45,20 +45,29 @@ interface ComboboxTriggerProps extends Omit<PressableProps, "style" | "children"
   // the trailing edge. Default (false) keeps the content-width pill used by the
   // composer triggers.
   block?: boolean;
+  /** Minimum height when touch sizing is active. Defaults to 44. */
+  touchMinHeight?: number;
 }
 
 export const ComboboxTrigger = forwardRef<View, ComboboxTriggerProps>(function ComboboxTrigger(
-  { children, chevron, style, block = false, onFocus, onBlur, ...props },
+  { children, chevron, style, block = false, touchMinHeight = 44, onFocus, onBlur, ...props },
   ref,
 ): ReactElement {
   const touch = useVortonTouch();
   const [focused, setFocused] = useState(false);
+  const resolvedTouchStyle = useMemo(
+    () =>
+      touchMinHeight === 44
+        ? touchTriggerStyle
+        : { minHeight: touchMinHeight, minWidth: 44, justifyContent: "center" as const },
+    [touchMinHeight],
+  );
   const pressableStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => {
       const resolved = typeof style === "function" ? style({ pressed, focused }) : style;
-      return touch ? [resolved, touchTriggerStyle] : resolved;
+      return touch ? [resolved, resolvedTouchStyle] : resolved;
     },
-    [focused, style, touch],
+    [focused, resolvedTouchStyle, style, touch],
   );
   const handleFocus = useCallback(
     (event: NativeSyntheticEvent<TargetedEvent>) => {

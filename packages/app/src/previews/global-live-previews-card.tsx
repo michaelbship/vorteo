@@ -880,7 +880,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   headerActionButtonHoverable: hoverStyle(
     {
-      backgroundColor: theme.colors.surface2,
+      backgroundColor: theme.colors.hoverFill,
       color: theme.colors.foreground,
     },
     { color: theme.colors.foregroundExtraMuted },
