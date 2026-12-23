@@ -126,12 +126,19 @@ function QueueViewContent({
   const pendingSwitch = snapshot?.pendingProfileSwitch;
   const deliveryError =
     snapshot?.deliveryError && !(goalErrorHandled && isQueueGoalError(snapshot.deliveryError));
+  if (!control.visible) return null;
+  const switchCard = pendingSwitch ? (
+    <PendingSwitchCard
+      serverId={serverId}
+      agentId={agentId}
+      pending={pendingSwitch}
+      queuedCount={rows.length}
+    />
+  ) : null;
   // Cached rows stay readable while the host renegotiates capabilities.
   // In-flight commands alone should never leave an empty card.
   if (
-    !control.visible ||
     !(
-      pendingSwitch ||
       rows.length ||
       recovery.length ||
       edits.error ||
@@ -139,55 +146,55 @@ function QueueViewContent({
       (control.supported && control.error)
     )
   )
-    return null;
+    return switchCard;
   return (
-    <TaskCard flushBody testID="shared-message-queue" bodyVisible={expanded}>
-      <TaskCardHeader testID="message-queue-header">
-        <QueueHeader
-          count={rows.length}
-          control={control}
-          expanded={expanded}
-          toggleExpanded={toggleExpanded}
-          quotaHeld={quotaHeld}
-          agentWorking={agentWorking}
-          goalErrorHandled={goalErrorHandled}
-        />
-      </TaskCardHeader>
+    <>
+      {switchCard}
+      <TaskCard flushBody testID="shared-message-queue" bodyVisible={expanded}>
+        <TaskCardHeader testID="message-queue-header">
+          <QueueHeader
+            count={rows.length}
+            control={control}
+            expanded={expanded}
+            toggleExpanded={toggleExpanded}
+            quotaHeld={quotaHeld}
+            agentWorking={agentWorking}
+            goalErrorHandled={goalErrorHandled}
+          />
+        </TaskCardHeader>
 
-      <CollapsibleCardBody expanded={expanded} testID="message-queue-body">
-        {pendingSwitch ? (
-          <ScheduledSwitch serverId={serverId} agentId={agentId} pending={pendingSwitch} />
-        ) : null}
-        {deliveryError ? <QueueDeliveryError control={control} /> : null}
-        {edits.error ? (
-          <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
-            {toErrorMessage(edits.error)}
-          </Text>
-        ) : null}
-        {control.error ? (
-          <View style={styles.row}>
+        <CollapsibleCardBody expanded={expanded} testID="message-queue-body">
+          {deliveryError ? <QueueDeliveryError control={control} /> : null}
+          {edits.error ? (
             <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
-              {control.error}
+              {toErrorMessage(edits.error)}
             </Text>
-            <Button
-              variant="ghost"
-              size="sm"
-              style={styles.compactInlineAction}
-              hitSlop={COMPACT_ACTION_HIT_SLOP}
-              onPress={control.refresh}
-            >
-              Retry
-            </Button>
+          ) : null}
+          {control.error ? (
+            <View style={styles.row}>
+              <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
+                {control.error}
+              </Text>
+              <Button
+                variant="ghost"
+                size="sm"
+                style={styles.compactInlineAction}
+                hitSlop={COMPACT_ACTION_HIT_SLOP}
+                onPress={control.refresh}
+              >
+                Retry
+              </Button>
+            </View>
+          ) : null}
+          <View>
+            <QueueRows rows={rows} control={control} serverId={serverId} agentId={agentId} />
+            {recovery.map((record) => (
+              <PendingRow key={record.operation.operationId} record={record} control={control} />
+            ))}
           </View>
-        ) : null}
-        <View>
-          <QueueRows rows={rows} control={control} serverId={serverId} agentId={agentId} />
-          {recovery.map((record) => (
-            <PendingRow key={record.operation.operationId} record={record} control={control} />
-          ))}
-        </View>
-      </CollapsibleCardBody>
-    </TaskCard>
+        </CollapsibleCardBody>
+      </TaskCard>
+    </>
   );
 }
 
@@ -263,7 +270,8 @@ function QueueHeader({
   const pillCarriesStatus = count > 0 && (status === "paused" || status === "held");
   let statusLabel: string | null =
     status && !pillCarriesStatus ? QUEUE_HEADER_STATUS_LABELS[status] : null;
-  if (snapshot?.pendingProfileSwitch) statusLabel = "Switching after this turn";
+  // The pending-switch card above already says why the queue waits.
+  if (snapshot?.pendingProfileSwitch) statusLabel = count > 0 ? "Held for switch" : null;
   const toggle = useCallback(() => {
     if (snapshot)
       void control
@@ -473,18 +481,29 @@ function QueueCountBadge({
   return <CardTriageStrip summary={summary} />;
 }
 
-function ScheduledSwitch({
+/** A scheduled profile switch: what will happen, from and to, and the way to call it off. */
+function PendingSwitchCard({
   serverId,
   agentId,
   pending,
+  queuedCount,
 }: {
   serverId: string;
   agentId: string;
   pending: { id: string; provider: string };
+  queuedCount: number;
 }) {
   const reportError = useReportActionError();
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
-  const label = profileSwitchEndpointLabel(pending, entries);
+  const target = profileSwitchEndpointLabel(pending, entries);
+  const sourceProvider = useSessionStore((state) => {
+    const session = state.sessions?.[serverId];
+    const agent = session?.agentDetails?.get?.(agentId) ?? session?.agents?.get?.(agentId);
+    return agent?.provider ?? null;
+  });
+  const source = sourceProvider
+    ? profileSwitchEndpointLabel({ provider: sourceProvider }, entries)
+    : null;
   const cancel = useCallback(() => {
     void Promise.resolve()
       .then(() =>
@@ -496,12 +515,46 @@ function ScheduledSwitch({
       .catch(reportError);
   }, [serverId, agentId, pending, reportError]);
   return (
-    <View style={styles.row}>
-      <Button variant="ghost" size="sm" onPress={cancel}>
-        Cancel switch to {label}
-      </Button>
-    </View>
+    <TaskCard scrollBody={false} testID="pending-profile-switch">
+      <View style={styles.switchCard}>
+        <View style={styles.switchText}>
+          <Text style={styles.switchTitle} accessibilityRole="header">
+            Switching to {target} after this turn
+          </Text>
+          <Text style={styles.secondary}>
+            This thread will move to {target} as soon as the current turn finishes.
+            {pendingSwitchQueueNote(queuedCount, target)}
+          </Text>
+          {source && source !== target ? (
+            <View style={styles.switchRoute}>
+              <Text style={styles.switchChip} numberOfLines={1}>
+                {source}
+              </Text>
+              <Text style={styles.secondary}>→</Text>
+              <Text style={[styles.switchChip, styles.switchChipTarget]} numberOfLines={1}>
+                {target}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={cancel}
+          accessibilityLabel={`Cancel switch to ${target}`}
+          testID="pending-profile-switch-cancel"
+        >
+          Cancel switch
+        </Button>
+      </View>
+    </TaskCard>
   );
+}
+
+function pendingSwitchQueueNote(count: number, target: string): string {
+  if (count === 0) return "";
+  if (count === 1) return ` Your queued message waits until then and is sent to ${target}.`;
+  return ` Your ${count} queued messages wait until then and are sent to ${target}.`;
 }
 
 function QueueDeliveryError({ control }: { control: MessageQueueControl }) {
@@ -1126,6 +1179,36 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   summaryText: { flex: 1, minWidth: 0 },
+  switchCard: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
+  switchText: { flex: 1, minWidth: 220, gap: theme.spacing[1] },
+  switchTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+  },
+  switchRoute: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    marginTop: theme.spacing[1],
+  },
+  switchChip: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: 2,
+    flexShrink: 1,
+  },
+  switchChipTarget: { color: theme.colors.foreground },
   heading: {
     flex: 1,
   },
