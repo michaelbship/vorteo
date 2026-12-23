@@ -52,7 +52,10 @@ import {
   WorkspaceDesktopTabsRow,
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
-import { SupportingViewCards } from "@/screens/workspace/supporting-view-cards";
+import {
+  isDesktopSupportingCardTab,
+  SupportingViewCards,
+} from "@/screens/workspace/supporting-view-cards";
 import { SupportingCardsContext } from "@/screens/workspace/supporting-cards-context";
 import { COLUMN_BREAKPOINT } from "@/agent-stream/columns/geometry";
 import { SupportingCardGroup } from "@/screens/workspace/supporting-card-group";
@@ -262,8 +265,18 @@ export function SplitContainer({
       }),
     [requestedExplorerSidebarWidth, workspaceShellWidth],
   );
+  const hasExplorerSupportingTabs = useMemo(
+    () =>
+      Boolean(
+        explorerSidebarPane &&
+        deriveWorkspacePaneState({ pane: explorerSidebarPane, tabs: uiTabs }).tabs.some(
+          ({ descriptor }) => isDesktopSupportingCardTab(descriptor),
+        ),
+      ),
+    [explorerSidebarPane, uiTabs],
+  );
   const supportingViewsVisible = Boolean(
-    explorerSidebarPane && explorerSidebarPane.hidden !== true,
+    explorerSidebarPane && explorerSidebarPane.hidden !== true && hasExplorerSupportingTabs,
   );
   const focusedMainPane = mainRoot ? findPaneById(mainRoot, layout.focusedPaneId) : null;
   const focusedTarget = deriveWorkspacePaneState({
@@ -457,7 +470,7 @@ export function SplitContainer({
             resizeHandle={sidebarResizeHandle}
             renderHeader={renderToolbarSpacer}
             visible={renderExplorerSidebarDock}
-            supportingVisible={Boolean(explorerSidebarPane?.tabIds.length)}
+            supportingVisible={hasExplorerSupportingTabs}
             hostName={cardHostName}
             inline={Boolean(cardsAgentId) && !renderExplorerSidebarDock}
             style={explorerSidebarDockStyle}

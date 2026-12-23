@@ -11,7 +11,6 @@ import {
 } from "@/stores/workspace-layout-store";
 import type { OpenInSidePanePreferences, PullRequestOpenLocation } from "@/hooks/use-settings";
 import {
-  isExplorerSidebarOpen,
   openExplorerSidebarView,
   revealCompactDetail,
   type ExplorerSidebarView,
@@ -58,13 +57,9 @@ export function openWorkspaceChanges(input: OpenWorkspaceChangesInput): string |
   });
 }
 
-/** Reveals Changes from the composer, then opens its diff on a subsequent desktop action. */
+/** Opens workspace Changes directly (Diff tab on desktop, inline/sheet on compact). */
 export function openComposerChanges(input: OpenWorkspaceChangesInput): string | null {
-  if (supportingViewsBelongInExplorer(input) || isExplorerSidebarOpen(input)) {
-    return openWorkspaceChanges(input);
-  }
-  openExplorerView(input, "changes");
-  return null;
+  return openWorkspaceChanges(input);
 }
 
 /** Opens the workspace pull request at its semantic destination. */

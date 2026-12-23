@@ -6,12 +6,12 @@ describe("getBuiltInLaunchOrder", () => {
     expect(getBuiltInLaunchOrder("primary")).toEqual([
       "agent",
       "terminal",
-      "changes",
-      "diff",
       "files",
+      "diff",
       "sharedFiles",
       "browser",
       "pullRequest",
+      "changes",
     ]);
   });
 
