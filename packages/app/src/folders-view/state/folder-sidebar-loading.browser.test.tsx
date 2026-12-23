@@ -1,0 +1,229 @@
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, expect, test, vi } from "vitest";
+import { page } from "vitest/browser";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ToastProvider } from "@/contexts/toast-context";
+import { FolderSidebarList } from "@/folders-view/list/folder-sidebar-list";
+import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
+
+const HOST_SERVER = "host-1";
+const DEV_SERVER = "dev-1";
+const DAY = new Date("2026-12-20T12:00:00.000Z");
+
+const modelState = vi.hoisted(() => ({
+  hasPendingHostLoad: false,
+  allProjects: [] as never[],
+  allWorkspaceEntriesByKey: new Map(),
+}));
+
+vi.mock("expo-router", () => {
+  const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), navigate: vi.fn() };
+  return {
+    router: navigation,
+    useRouter: () => navigation,
+    usePathname: () => "/",
+    useLocalSearchParams: () => ({}),
+    useGlobalSearchParams: () => ({}),
+    useFocusEffect: () => {},
+    useRootNavigationState: () => ({ key: "root" }),
+    useNavigationContainerRef: () => ({ current: null }),
+    Redirect: () => null,
+    Stack: Object.assign(() => null, { Screen: () => null }),
+    ExpoRoot: () => null,
+  };
+});
+
+vi.mock("@/components/sidebar/sidebar-model", () => ({
+  useSidebarModel: () => modelState,
+  useOptionalSidebarModel: () => modelState,
+}));
+
+vi.mock("@/runtime/host-runtime", () => {
+  const hosts = [
+    { serverId: "host-1", label: "Host", connections: [] },
+    { serverId: "dev-1", label: "Dev", connections: [] },
+  ];
+  const store = {
+    getHosts: () => hosts,
+    getRetiredServerIds: () => [],
+    subscribe: () => () => undefined,
+    subscribeAll: () => () => undefined,
+    subscribeHostList: () => () => undefined,
+    getSnapshot: () => ({ connectionStatus: "online" }),
+  };
+  return {
+    getHostRuntimeStore: () => store,
+    getHostRuntimeConnectionStatusSince: () => null,
+    hasConfiguredLocalDaemonOverride: () => false,
+    isHostRuntimeConnected: () => true,
+    isHostRuntimeDirectoryLoading: () => false,
+    useHostConfirmation: () => undefined,
+    useHostMutations: () => undefined,
+    useHostRegistryLoaded: () => true,
+    useHostRegistryStatus: () => "ready",
+    useHostRuntimeAgentDirectoryStatus: () => "ready",
+    useHostRuntimeClient: () => undefined,
+    useHostRuntimeConnectionStatus: () => "online",
+    useHostRuntimeConnectionStatuses: () => new Map(),
+    useHostRuntimeIsConnected: () => true,
+    useHostRuntimeIsDirectoryLoading: () => false,
+    useHostRuntimeLastError: () => null,
+    useHostRuntimeSnapshot: () => null,
+    useHosts: () => hosts,
+  };
+});
+
+function makeSpace(id: string, name: string, dir: string): WorkspaceDescriptor {
+  return {
+    id,
+    projectId: `project-${id}`,
+    projectDisplayName: name,
+    projectRootPath: dir,
+    workspaceDirectory: dir,
+    workspaceKind: "directory",
+    projectKind: "directory",
+    name,
+    createdAt: DAY,
+    lastUserMessageAt: null,
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+  };
+}
+
+function makeAgent(
+  serverId: string,
+  workspaceId: string,
+  id: string,
+  title: string,
+  parentAgentId: string | null = null,
+): Agent {
+  return {
+    serverId,
+    id,
+    workspaceId,
+    parentAgentId,
+    provider: "claude",
+    status: "closed",
+    turn: { phase: "idle", cancellationRequestId: null },
+    createdAt: DAY,
+    updatedAt: DAY,
+    lastUserMessageAt: null,
+    lastActivityAt: DAY,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title,
+    cwd: "/work",
+    model: null,
+    labels: {},
+  };
+}
+
+let mount: HTMLDivElement | undefined;
+let root: Root | undefined;
+const initialSessions = useSessionStore.getState().sessions;
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  mount?.remove();
+  useSessionStore.setState({ sessions: initialSessions });
+  useSidebarFolderStore.setState(EMPTY_SIDEBAR_FOLDER_STATE);
+  modelState.hasPendingHostLoad = false;
+  vi.clearAllMocks();
+});
+
+test("hides unhydrated orphaned subagents and shows a skeleton until the connecting host hydrates", async () => {
+  await page.viewport(1280, 800);
+  const hostSpace = makeSpace("ws-host", "Vorteo", "/work/vorteo");
+  const devSpace = makeSpace("ws-dev", "Mira", "/work/mira");
+  const hostEntry = createSidebarWorkspaceEntry({ serverId: HOST_SERVER, workspace: hostSpace });
+  const devEntry = createSidebarWorkspaceEntry({ serverId: DEV_SERVER, workspace: devSpace });
+  const workspaceEntries = new Map([
+    [hostEntry.workspaceKey, hostEntry],
+    [devEntry.workspaceKey, devEntry],
+  ]);
+
+  const sampleChild = makeAgent(
+    HOST_SERVER,
+    hostSpace.id,
+    "sample-1",
+    "Threads Card Sample One",
+    "builds-parent",
+  );
+  const buildsParent = makeAgent(HOST_SERVER, hostSpace.id, "builds-parent", "Vorteo :: Builds");
+  const devThread = makeAgent(DEV_SERVER, devSpace.id, "dev-thread-1", "Mira prototype");
+
+  const store = useSessionStore.getState();
+  store.initializeSession(HOST_SERVER, null);
+  store.setWorkspaces(HOST_SERVER, new Map([[hostSpace.id, hostSpace]]));
+  // Partial / unhydrated Host agent map containing only a subagent without its parent.
+  store.setAgents(HOST_SERVER, new Map([[sampleChild.id, sampleChild]]));
+  store.setHasHydratedWorkspaces(HOST_SERVER, true);
+  store.setHasHydratedAgents(HOST_SERVER, false);
+
+  store.initializeSession(DEV_SERVER, null);
+  store.setWorkspaces(DEV_SERVER, new Map([[devSpace.id, devSpace]]));
+  store.setAgents(DEV_SERVER, new Map([[devThread.id, devThread]]));
+  store.setHasHydratedWorkspaces(DEV_SERVER, true);
+  store.setHasHydratedAgents(DEV_SERVER, true);
+
+  modelState.hasPendingHostLoad = true;
+  mount = document.createElement("div");
+  mount.style.cssText = "width:320px;height:640px;display:flex";
+  document.body.appendChild(mount);
+  const componentRoot = createRoot(mount);
+  root = componentRoot;
+
+  const renderList = () => (
+    <QueryClientProvider client={new QueryClient()}>
+      <ToastProvider>
+        <FolderSidebarList
+          workspaceEntries={workspaceEntries}
+          projects={[]}
+          projectNames={new Map()}
+        />
+      </ToastProvider>
+    </QueryClientProvider>
+  );
+
+  await act(async () => componentRoot.render(renderList()));
+
+  // While Host is unhydrated: orphaned subagent must NOT leak, and inline skeleton shows above Dev's loaded thread.
+  await expect.element(page.getByTestId("sidebar-pending-host-skeleton")).toBeVisible();
+  await expect.element(page.getByText("Mira prototype")).toBeVisible();
+  await expect.element(page.getByText("Threads Card Sample One")).not.toBeInTheDocument();
+
+  // Once Host finishes hydrating with the parent present: skeleton clears, parent shows, and subagent stays hidden.
+  await act(async () => {
+    const nextStore = useSessionStore.getState();
+    nextStore.setAgents(
+      HOST_SERVER,
+      new Map([
+        [buildsParent.id, buildsParent],
+        [sampleChild.id, sampleChild],
+      ]),
+    );
+    nextStore.setHasHydratedAgents(HOST_SERVER, true);
+    modelState.hasPendingHostLoad = false;
+    componentRoot.render(renderList());
+  });
+
+  await expect.element(page.getByTestId("sidebar-pending-host-skeleton")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Vorteo :: Builds")).toBeVisible();
+  await expect.element(page.getByText("Threads Card Sample One")).not.toBeInTheDocument();
+});

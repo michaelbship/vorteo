@@ -336,7 +336,11 @@ function workspaceHeaderMenuButtonStyle({ pressed, open }: { pressed: boolean; o
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
  */
 export function WorkspaceHeaderMenuDesktop(
-  props: WorkspaceHeaderWorkspaceActions & { children?: ReactNode },
+  props: WorkspaceHeaderWorkspaceActions & {
+    children?: ReactNode;
+    leadingItems?: ReactNode;
+    extraPages?: readonly MenuPageDefinition[];
+  },
 ) {
   return <WorkspaceHeaderActionsMenu {...props} />;
 }

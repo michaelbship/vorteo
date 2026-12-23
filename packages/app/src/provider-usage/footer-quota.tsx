@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
@@ -18,12 +18,7 @@ import { useUsageSetting } from "@/usage/setting";
 import { quotaAccounts, type QuotaAccount } from "./global-quota";
 import { QuotaAccountList } from "./quota-account-list";
 import { QuotaFooter } from "./quota-footer";
-import {
-  quotaCellLayout,
-  quotaCellSeries,
-  quotaChartWidth,
-  type QuotaCellSeries,
-} from "./quota-timeline";
+import { quotaCellLayout, quotaCellSeries, quotaChartWidth } from "./quota-timeline";
 import { QuotaCells, quotaCellsLabel } from "./quota-timelines";
 import type { ProviderUsageView } from "./types";
 import { useProviderUsage } from "./use-provider-usage";
@@ -74,7 +69,6 @@ export function SidebarFooterQuota({
     <SidebarPopoverRoot open={open} onOpenChange={setOpen}>
       <FooterQuotaTrigger
         label={quotaCellsLabel(series) || `${accounts.length} accounts`}
-        series={series}
         popoverOpen={open}
         controlHeight={controlHeight}
         onOpen={setOpen}
@@ -93,15 +87,13 @@ export function SidebarFooterQuota({
 
 function FooterQuotaTrigger({
   label,
-  series,
   popoverOpen,
   controlHeight,
   onOpen,
   children,
 }: {
   label: string;
-  series: readonly QuotaCellSeries[];
-  /** The open Quotas panel already names every account, so the hover stays out of its way. */
+  /** Keep the hover label out of the way while the accounts popover is open. */
   popoverOpen: boolean;
   controlHeight: number;
   onOpen: (open: boolean) => void;
@@ -137,18 +129,9 @@ function FooterQuotaTrigger({
           {children}
         </PressHighlight>
       </TooltipTrigger>
-      {series.length > 0 && !popoverOpen ? (
-        <TooltipContent side="top" align="end" maxWidth={320} testID="sidebar-footer-quota-tooltip">
-          {/* Each short label spelled out: its account, then lab and app, then what is left. */}
-          <View style={styles.hoverRows}>
-            {series.map((entry) => (
-              <TooltipText
-                key={entry.key}
-                label={`${entry.label} · ${entry.name} · ${entry.maker}`}
-                description={entry.summary}
-              />
-            ))}
-          </View>
+      {!popoverOpen ? (
+        <TooltipContent side="top" align="end" testID="sidebar-footer-quota-tooltip">
+          <TooltipText label="Connected accounts" />
         </TooltipContent>
       ) : null}
     </Tooltip>
@@ -204,7 +187,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: 2,
   },
   overflow: { fontSize: theme.fontSize.sm - 2, color: theme.colors.foregroundMuted },
-  hoverRows: { gap: theme.spacing[2] },
   triggerHovered: { backgroundColor: theme.colors.surfaceSidebarHover },
   triggerHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
 }));

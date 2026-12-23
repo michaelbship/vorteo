@@ -27,12 +27,20 @@ export interface SupportingViewCardsProps {
   }) => WorkspacePaneContentModel;
 }
 
+export function isDesktopSupportingCardTab(tab: Pick<WorkspaceTabDescriptor, "kind">): boolean {
+  return tab.kind !== "files" && tab.kind !== "changes_tree";
+}
+
 export function SupportingViewCards(props: SupportingViewCardsProps) {
   const state = useMemo(
     () => deriveWorkspacePaneState({ pane: props.pane, tabs: props.uiTabs }),
     [props.pane, props.uiTabs],
   );
-  return state.tabs.map(({ descriptor }) => (
+  const visibleTabs = useMemo(
+    () => state.tabs.filter(({ descriptor }) => isDesktopSupportingCardTab(descriptor)),
+    [state.tabs],
+  );
+  return visibleTabs.map(({ descriptor }) => (
     <SupportingViewCard
       key={descriptor.tabId}
       {...props}

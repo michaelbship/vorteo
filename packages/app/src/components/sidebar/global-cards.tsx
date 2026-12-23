@@ -5,6 +5,8 @@ import { useShallow } from "zustand/shallow";
 import { GlobalOpenQuestionsCard } from "@/open-questions/global-card";
 import { GlobalLivePreviewsCard } from "@/previews/global-live-previews-card";
 import { usePanelStore } from "@/stores/panel-store";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { GlobalPinnedCard } from "./global-pinned-card";
 import { useReportSectionsEndRuleShown, useReportSectionsShown } from "./footer-rules";
 import { allocateGlobalCardHeights, computeGlobalCardBudget } from "./global-card-budget";
 import {
@@ -164,6 +166,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
     ],
   );
 
+  const docked = useIsDockedChrome();
   const last = GLOBAL_CARD_KINDS.findLast((kind) => shown.has(kind));
   const endRuleShown = last ? scrolling.has(last) : false;
   const reportShown = useReportSectionsShown();
@@ -180,6 +183,8 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   return (
     <GlobalCardLayoutContext.Provider value={layout}>
       <View style={styles.stack} testID="sidebar-global-cards">
+        {/* A docked frame keeps pins in the list. */}
+        {docked ? null : <GlobalPinnedCard onBeforeNavigate={onBeforeNavigate} />}
         <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalOpenQuestionsCard onBeforeNavigate={onBeforeNavigate} />
         {endRuleShown ? <SidebarSectionRule testID="sidebar-global-cards-end-rule" /> : null}

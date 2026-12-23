@@ -1,5 +1,11 @@
 import { Fragment, useCallback, type ReactNode } from "react";
-import { Text, View, type GestureResponderEvent } from "react-native";
+import {
+  Text,
+  View,
+  type GestureResponderEvent,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -13,7 +19,8 @@ import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSidebarFocus } from "@/sidebar-focus/context";
 import { useSessionStore } from "@/stores/session-store";
-import { hoverStyle } from "@/styles/hover";
+import { hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
+import { useIsDockedChrome } from "@/appearance/shape";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
@@ -283,6 +290,12 @@ function HelperLine({
   );
 }
 
+/** In a docked frame the thread line draws its own fill; elsewhere the whole row draws it. */
+function outlineRowSurface(input: { docked: boolean; lit: boolean; trailing: boolean }) {
+  if (input.docked) return [styles.railWrapperDocked, input.trailing && styles.railWrapperFlush];
+  return [input.lit ? styles.rowSelected : styles.rowHoverable];
+}
+
 /**
  * A thread line drawn as part of an outline: the tree line beside it, lit for the open thread, a
  * count that unfolds the thread's helpers, and the helpers as an outline below. The line itself is
@@ -297,6 +310,9 @@ export function ThreadOutlineRow({
   open,
   rail = true,
   trailing,
+  overlay,
+  rowTestID,
+  rowStyle,
   onBeforeNavigate,
   children,
 }: {
@@ -308,11 +324,16 @@ export function ThreadOutlineRow({
   /** False for a thread with nothing above it to hang from: no tree line is drawn. */
   rail?: boolean;
   trailing?: ReactNode;
+  /** Hover-revealed trailing overlay (e.g. gradient scrim + ⋮ menu) anchored to the row's right edge. */
+  overlay?: ReactNode;
+  rowTestID?: string;
+  rowStyle?: StyleProp<ViewStyle>;
   onBeforeNavigate?: () => void;
   children: (line: { lit: boolean }) => ReactNode;
 }) {
   // Helper outlines open only while the sidebar is focused on one project, as the room for them.
   const outlines = Boolean(useSidebarFocus()?.focus);
+  const docked = useIsDockedChrome();
   const helpers = useThreadHelpers(serverId, workspaceId, agentId, outlines);
   const unfolded = useSidebarSubagentFoldStore(
     (state) => state.overridesByParent.get(agentId) ?? null,
@@ -328,9 +349,11 @@ export function ThreadOutlineRow({
   return (
     <View>
       <View
+        testID={rowTestID}
         style={[
           styles.railWrapper,
-          trailing !== undefined && styles.railWrapperFlush,
+          rowStyle,
+          ...outlineRowSurface({ docked, lit, trailing: trailing !== undefined }),
           rail && sidebarIndentStyle(indentLevel),
         ]}
       >
@@ -347,6 +370,7 @@ export function ThreadOutlineRow({
           ) : null}
           {trailing}
         </View>
+        {overlay}
       </View>
       {pill ? (
         <SidebarDisclosureBody expanded={expanded}>
@@ -368,20 +392,29 @@ export function ThreadOutlineRow({
   );
 }
 
+/** A docked frame draws its tree lines as quiet borders; elsewhere they match the neutral icons. */
+function treeLineColor(theme: Theme) {
+  return theme.docked ? theme.colors.border : theme.colors.foregroundExtraMuted;
+}
+
 /** Styles the stock thread line takes when it is drawn inside an outline row. */
 export const threadOutlineLineStyles = StyleSheet.create((theme) => ({
-  // A transparent border at rest, so the lit line's border moves nothing.
   line: {
     flex: 1,
     minWidth: 0,
+    paddingLeft: SIDEBAR_ROW_INSET,
+    paddingRight: 0,
+  },
+  // A transparent border at rest, so the docked lit line's border moves nothing.
+  lineDocked: {
     borderWidth: theme.borderWidth[1],
     borderColor: "transparent",
-    paddingLeft: SIDEBAR_ROW_INSET,
+    paddingRight: theme.spacing[2],
   },
   lineLit: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
-    borderColor: theme.colors.border,
   },
+  lineLitDocked: { borderColor: theme.colors.border },
   titleOpen: {
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.semibold,
@@ -390,11 +423,21 @@ export const threadOutlineLineStyles = StyleSheet.create((theme) => ({
 
 const styles = StyleSheet.create((theme) => ({
   railWrapper: {
+    position: "relative",
     flexDirection: "row",
     alignItems: "stretch",
     paddingRight: theme.spacing[2],
+    borderRadius: theme.borderRadius.lg,
+    overflow: "hidden",
+    userSelect: "none",
   },
+  railWrapperDocked: { borderRadius: 0, overflow: "visible" },
   railWrapperFlush: { paddingRight: 0 },
+  rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  rowSelected: {
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+    ...rowSurface(theme.colors.surfaceSidebarSelected),
+  },
   railColumn: {
     position: "relative",
     width: 10,
@@ -409,7 +452,7 @@ const styles = StyleSheet.create((theme) => ({
     top: 0,
     bottom: 0,
     width: 1.5,
-    backgroundColor: theme.colors.border,
+    backgroundColor: treeLineColor(theme),
   },
   railTick: {
     position: "absolute",
@@ -417,7 +460,7 @@ const styles = StyleSheet.create((theme) => ({
     top: "100%",
     width: 7,
     height: 1,
-    backgroundColor: theme.colors.border,
+    backgroundColor: treeLineColor(theme),
   },
   railLit: { backgroundColor: theme.colors.foreground },
   lineWithPill: {
@@ -463,7 +506,7 @@ const styles = StyleSheet.create((theme) => ({
   outlineRoot: { marginLeft: theme.spacing[4], marginVertical: theme.spacing[1] },
   outlineGuide: {
     borderLeftWidth: theme.borderWidth[1],
-    borderLeftColor: theme.colors.borderAccent,
+    borderLeftColor: theme.docked ? theme.colors.borderAccent : theme.colors.foregroundExtraMuted,
     paddingLeft: theme.spacing[2] - theme.borderWidth[1],
   },
   outlineGuideLit: { borderLeftColor: theme.colors.foreground },
@@ -485,7 +528,7 @@ const styles = StyleSheet.create((theme) => ({
   helperLineHover: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
   lineLit: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
-    borderColor: theme.colors.border,
+    borderColor: theme.docked ? theme.colors.border : "transparent",
   },
   lineTouch: { minHeight: 44 },
   markSlot: { width: 16, alignItems: "center", justifyContent: "center" },
@@ -505,7 +548,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.statusWarningTint,
   },
   questionText: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm },
-  tip: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  tip: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2], maxWidth: "100%" },
 }));
 
 export { threadWantsYou, type OpenThread } from "./thread-outline-model";

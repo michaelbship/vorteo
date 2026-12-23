@@ -18,7 +18,7 @@ interface MoveThreadButtonProps {
   onMove: (thread: ThreadRef, title: string) => void;
 }
 
-/** The thread line's "Move to folder" control. A thread line has no other menu item yet. */
+/** The docked thread line's "Move to folder" control; its other actions are in the right-click menu. */
 export function MoveThreadButton({ serverId, threadId, title, onMove }: MoveThreadButtonProps) {
   const { t } = useTranslation();
   const actionSize = useSidebarActionSize();

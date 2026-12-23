@@ -870,9 +870,13 @@ class AcpRuntime {
       response = newSession;
       this.nativeSessionId = newSession.sessionId;
     }
-    this.modes = response.modes ?? null;
-    this.configOptions = response.configOptions ?? [];
-    await this.applyInitialConfig(input.config);
+    if (response.modes !== undefined && response.modes !== null) {
+      this.modes = response.modes;
+    }
+    if (response.configOptions && response.configOptions.length > 0) {
+      this.configOptions = response.configOptions;
+    }
+    await this.applyInitialConfig(input.config, { isResume: nativeSessionId !== null });
     const sessionCapabilities = connectionCapabilities.filter(
       (capability) =>
         capability !== "session.configure" ||
@@ -1394,7 +1398,10 @@ class AcpRuntime {
     }
   }
 
-  private async applyInitialConfig(config: ProviderSessionConfig): Promise<void> {
+  private async applyInitialConfig(
+    config: ProviderSessionConfig,
+    options: { isResume: boolean },
+  ): Promise<void> {
     const requested: AcpConfigChange[] = [];
     if (config.model) requested.push({ target: "model", value: config.model });
     const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
@@ -1412,7 +1419,16 @@ class AcpRuntime {
     for (const [id, value] of Object.entries(settings)) {
       requested.push({ target: "setting", id, value });
     }
-    for (const change of this.inAgentOrder(requested)) await this.applyConfigChange(change);
+    for (const change of this.inAgentOrder(requested)) {
+      if (
+        options.isResume &&
+        (change.target === "model" || change.target === "thinking") &&
+        !this.configIdFor(change)
+      ) {
+        continue;
+      }
+      await this.applyConfigChange(change);
+    }
   }
 
   private offersMode(mode: string | undefined): boolean {

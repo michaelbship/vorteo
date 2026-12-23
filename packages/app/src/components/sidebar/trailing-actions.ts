@@ -28,7 +28,7 @@ export const sidebarTrailingActionStyles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     // The kebab strokes with this color on web.
     ...hoverStyle(
-      { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+      { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
       { color: theme.colors.foregroundMuted },
     ),
   },

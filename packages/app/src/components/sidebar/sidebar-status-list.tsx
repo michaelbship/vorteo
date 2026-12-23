@@ -25,7 +25,10 @@ import {
 } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
-import { useSidebarListReachReporter } from "@/components/sidebar/list-reach";
+import {
+  useSidebarListReachReporter,
+  useSidebarScrollTopController,
+} from "@/components/sidebar/list-reach";
 import type { GestureType } from "react-native-gesture-handler";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -138,7 +141,8 @@ export function SidebarStatusWorkspaceList({
   parentGestureRef,
   dragGestureHostActive,
 }: StatusWorkspaceListProps) {
-  const onScroll = useScrollReporter(onScrolledChange);
+  const reportedOnScroll = useScrollReporter(onScrolledChange);
+  const scrollTop = useSidebarScrollTopController(reportedOnScroll);
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
@@ -269,10 +273,11 @@ export function SidebarStatusWorkspaceList({
     <View style={styles.container}>
       {platformIsNative ? (
         <NestableScrollContainer
+          ref={scrollTop.setScrollRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onScroll={onScroll}
+          onScroll={scrollTop.onScroll}
           scrollEventThrottle={16}
           onLayout={listReach.onLayout}
           onContentSizeChange={listReach.onContentSizeChange}
@@ -283,10 +288,11 @@ export function SidebarStatusWorkspaceList({
         </NestableScrollContainer>
       ) : (
         <ScrollView
+          ref={scrollTop.setScrollRef}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
-          onScroll={onScroll}
+          onScroll={scrollTop.onScroll}
           scrollEventThrottle={16}
           onLayout={listReach.onLayout}
           onContentSizeChange={listReach.onContentSizeChange}

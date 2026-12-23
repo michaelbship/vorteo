@@ -94,7 +94,9 @@ it("L1 a control in the thread line's trailing slot is not inside the line's but
   );
 
   const line = container.querySelector('[data-testid="sidebar-workspace-thread-cabinet"]');
+  const rowEl = container.querySelector('[data-testid="folder-thread-row-cabinet"]')!;
   expect(line?.querySelector('[data-testid="folder-thread-menu"]')).toBeNull();
+  await userEvent.hover(rowEl);
   await userEvent.click(page.getByTestId("folder-thread-menu"));
   expect(pressed).toEqual(["menu"]);
   expect(navigation.opened).toEqual([]);

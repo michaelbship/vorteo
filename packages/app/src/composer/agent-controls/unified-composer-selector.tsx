@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useIsDockedChrome } from "@/appearance/shape";
 import {
   ArrowRight,
   Check,
@@ -33,6 +34,7 @@ import { resolveAgentProfileIconKey } from "@/agent-profiles/internal/profile-ap
 import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
 import { sharedChoiceState } from "@/agent-profiles/shared-choices";
 import { usePresetData } from "@/agent-profiles/use-preset-data";
+import { BrowserAccessCard } from "@/agent-profiles/browser-access-card";
 import { ComposerExecutionNodesSection } from "@/agent-profiles/execution-nodes-section";
 import { quotaAccounts } from "@/provider-usage/global-quota";
 import { deriveProfileRouteSummary } from "@/provider-usage/multi-limit";
@@ -55,11 +57,16 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useReportActionError } from "@/hooks/use-action-error";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useSessionStore } from "@/stores/session-store";
 import { getAgentFeatureIcon } from "@/agent-controls/icons";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
+import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
+import { findThreadChromeFeature, THREAD_CHROME_FEATURE_ID } from "./thread-chrome-switch";
 import {
   buildUnifiedProfileRows,
   formatManualEffortLabel,
@@ -79,7 +86,8 @@ import {
 
 const EMPTY_OPTIONS: { id: string; label: string }[] = [];
 const SHEET_SNAP_POINTS = ["75%"];
-const POPOVER_MAX_HEIGHT = 440;
+const POPOVER_MAX_HEIGHT = 480;
+const POPOVER_TWO_COLUMN_MIN_WINDOW_WIDTH = 640;
 const POPOVER_MARGIN = 16;
 const NOOP_SELECT = () => undefined;
 
@@ -93,7 +101,7 @@ const MutedChevronUp = withUnistyles(ChevronUp, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const SuccessCheck = withUnistyles(Check, (theme) => ({
-  color: theme.colors.accentText,
+  color: theme.appearance ? theme.colors.accentText : theme.colors.statusDotSuccess,
 }));
 const MutedArrowRight = withUnistyles(ArrowRight, (theme) => ({
   color: theme.colors.foregroundMuted,
@@ -457,24 +465,40 @@ const PopoverTabs = memo(function PopoverTabs({
   return (
     <View style={styles.tabBar} testID="unified-composer-tabs" accessibilityRole="tablist">
       <PressHighlight
-        style={[styles.tabButton, activeTab === "profiles" && styles.tabButtonActive]}
+        style={[
+          styles.tabButton,
+          activeTab === "profiles" ? styles.tabButtonActive : styles.tabButtonHoverable,
+        ]}
         onPress={onSelectProfiles}
         accessibilityRole="tab"
         accessibilityState={profilesState}
         testID="unified-tab-profiles"
       >
-        <Text style={[styles.tabLabel, activeTab === "profiles" && styles.tabLabelActive]}>
+        <Text
+          style={[
+            styles.tabLabel,
+            activeTab === "profiles" ? styles.tabLabelActive : styles.tabLabelHoverable,
+          ]}
+        >
           Profiles
         </Text>
       </PressHighlight>
       <PressHighlight
-        style={[styles.tabButton, activeTab === "manual" && styles.tabButtonActive]}
+        style={[
+          styles.tabButton,
+          activeTab === "manual" ? styles.tabButtonActive : styles.tabButtonHoverable,
+        ]}
         onPress={onSelectManual}
         accessibilityRole="tab"
         accessibilityState={manualState}
         testID="unified-tab-manual"
       >
-        <Text style={[styles.tabLabel, activeTab === "manual" && styles.tabLabelActive]}>
+        <Text
+          style={[
+            styles.tabLabel,
+            activeTab === "manual" ? styles.tabLabelActive : styles.tabLabelHoverable,
+          ]}
+        >
           Manual
         </Text>
       </PressHighlight>
@@ -499,7 +523,11 @@ const ProfileRowItem = memo(function ProfileRowItem({
   );
   return (
     <PressHighlight
-      style={[styles.profileRow, row.active && styles.profileRowActive]}
+      style={[
+        styles.profileRow,
+        row.active && styles.profileRowActive,
+        !row.active && !disabled && !row.unavailable && styles.profileRowHoverable,
+      ]}
       onPress={handlePress}
       disabled={disabled || row.unavailable}
       accessibilityRole="button"
@@ -547,12 +575,14 @@ const ProfilesPanel = memo(function ProfilesPanel({
       {rows.length === 0 ? <Text style={styles.emptyText}>No saved profiles yet.</Text> : null}
       {onManage ? (
         <PressHighlight
-          style={styles.actionFooterRow}
+          style={[styles.actionFooterRow, styles.actionFooterRowHoverable]}
           onPress={onManage}
           accessibilityRole="button"
           testID="preset-manage-profiles"
         >
-          <Text style={styles.actionFooterText}>Manage profiles…</Text>
+          <Text style={[styles.actionFooterText, styles.actionFooterTextHoverable]}>
+            Manage profiles…
+          </Text>
           <MutedArrowRight size={14} />
         </PressHighlight>
       ) : null}
@@ -583,7 +613,10 @@ const ModelOptionRow = memo(function ModelOptionRow({
   );
   return (
     <PressHighlight
-      style={[styles.inlineOptionRow, selected && styles.inlineOptionRowSelected]}
+      style={[
+        styles.inlineOptionRow,
+        selected ? styles.inlineOptionRowSelected : styles.inlineOptionRowHoverable,
+      ]}
       onPress={handlePress}
       testID={`unified-manual-model-option-${option.id}`}
     >
@@ -629,7 +662,7 @@ const ManualModelSection = memo(function ManualModelSection({
       testID="unified-manual-row-model"
     >
       <PressHighlight
-        style={styles.manualRow}
+        style={[styles.manualRow, !disabled && styles.manualRowHoverable]}
         onPress={onToggle}
         disabled={disabled}
         accessibilityRole="button"
@@ -696,14 +729,25 @@ const SegmentButton = memo(function SegmentButton({
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
   return (
     <PressHighlight
-      style={[styles.segmentItem, selected && styles.segmentItemSelected]}
+      style={[
+        styles.segmentItem,
+        selected && styles.segmentItemSelected,
+        !selected && !disabled && styles.segmentItemHoverable,
+      ]}
       onPress={handlePress}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       testID={testID}
     >
-      <Text style={[styles.segmentText, selected && styles.segmentTextSelected]} numberOfLines={1}>
+      <Text
+        style={[
+          styles.segmentText,
+          selected && styles.segmentTextSelected,
+          !selected && !disabled && styles.segmentTextHoverable,
+        ]}
+        numberOfLines={1}
+      >
         {label}
       </Text>
     </PressHighlight>
@@ -786,7 +830,7 @@ const ManualFeatureRow = memo(function ManualFeatureRow({
   }
   return (
     <PressHighlight
-      style={[styles.manualRow, styles.manualRowTopDivider]}
+      style={[styles.manualRow, styles.manualRowTopDivider, !disabled && styles.manualRowHoverable]}
       onPress={handleToggle}
       disabled={disabled}
       accessibilityRole="switch"
@@ -822,7 +866,10 @@ const ModeOptionRow = memo(function ModeOptionRow({
   );
   return (
     <PressHighlight
-      style={[styles.inlineOptionRow, selected && styles.inlineOptionRowSelected]}
+      style={[
+        styles.inlineOptionRow,
+        selected ? styles.inlineOptionRowSelected : styles.inlineOptionRowHoverable,
+      ]}
       onPress={handlePress}
       testID={`unified-manual-mode-option-${mode.id}`}
     >
@@ -857,7 +904,7 @@ const ManualModeSection = memo(function ManualModeSection({
   return (
     <View style={styles.manualRowTopDivider} testID="unified-manual-row-mode">
       <PressHighlight
-        style={styles.manualRow}
+        style={[styles.manualRow, !disabled && styles.manualRowHoverable]}
         onPress={onToggle}
         disabled={disabled}
         accessibilityRole="button"
@@ -904,7 +951,10 @@ const AccountOptionRow = memo(function AccountOptionRow({
   const handlePress = useCallback(() => onSelect(provider), [onSelect, provider]);
   return (
     <PressHighlight
-      style={[styles.inlineOptionRow, selected && styles.inlineOptionRowSelected]}
+      style={[
+        styles.inlineOptionRow,
+        selected ? styles.inlineOptionRowSelected : styles.inlineOptionRowHoverable,
+      ]}
       onPress={handlePress}
       testID={testID}
     >
@@ -946,7 +996,7 @@ const ManualAccountSection = memo(function ManualAccountSection({
   return (
     <View testID="unified-manual-row-account">
       <PressHighlight
-        style={styles.manualRow}
+        style={[styles.manualRow, !disabled && styles.manualRowHoverable]}
         onPress={onToggle}
         disabled={disabled}
         accessibilityRole="button"
@@ -985,7 +1035,7 @@ const ManualAccountSection = memo(function ManualAccountSection({
           ))}
           {!existingConversation && onUseAccountDefaults ? (
             <PressHighlight
-              style={styles.inlineOptionRow}
+              style={[styles.inlineOptionRow, styles.inlineOptionRowHoverable]}
               onPress={onUseAccountDefaults}
               testID="preset-account-defaults"
             >
@@ -1433,12 +1483,14 @@ const ManualPanel = memo(function ManualPanel({
 
       {onSaveOwn ? (
         <PressHighlight
-          style={styles.actionFooterRow}
+          style={[styles.actionFooterRow, styles.actionFooterRowHoverable]}
           onPress={onSaveOwn}
           accessibilityRole="button"
           testID="preset-save-own-settings"
         >
-          <Text style={styles.actionFooterText}>Save as profile…</Text>
+          <Text style={[styles.actionFooterText, styles.actionFooterTextHoverable]}>
+            Save as profile…
+          </Text>
           <MutedPlus size={14} />
         </PressHighlight>
       ) : null}
@@ -1792,6 +1844,162 @@ function ActiveProfileRouteStrip({
   );
 }
 
+function useUnifiedBrowserAccess(input: {
+  serverId: string | null;
+  activeAgentId?: string;
+  features?: AgentFeature[];
+  onSetFeature?: (featureId: string, value: unknown) => void;
+}) {
+  const { serverId, activeAgentId, features, onSetFeature } = input;
+  const hostClient = useHostRuntimeClient(serverId ?? "");
+  const reportError = useReportActionError();
+  const sessionFeature = useSessionStore((state) => {
+    if (!serverId || !activeAgentId) return null;
+    const session = state.sessions[serverId];
+    const agent = session?.agentDetails.get(activeAgentId) ?? session?.agents.get(activeAgentId);
+    return findThreadChromeFeature(agent?.features);
+  });
+  const feature = useMemo(
+    () => findThreadChromeFeature(features) ?? sessionFeature,
+    [features, sessionFeature],
+  );
+  const applied = feature?.value === true;
+  const [pendingValue, setPendingValue] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (pendingValue !== null && applied === pendingValue) {
+      setPendingValue(null);
+    }
+  }, [applied, pendingValue]);
+
+  const currentValue = pendingValue ?? applied;
+  const setEnabled = useCallback(
+    (enabled: boolean) => {
+      if (!feature || enabled === currentValue) return;
+      if (activeAgentId && hostClient?.setAgentFeature) {
+        setPendingValue(enabled);
+        setBusy(true);
+        void hostClient
+          .setAgentFeature(activeAgentId, THREAD_CHROME_FEATURE_ID, enabled)
+          .catch((error) => {
+            setPendingValue(null);
+            reportError(error);
+          })
+          .finally(() => {
+            setBusy(false);
+          });
+        return;
+      }
+      onSetFeature?.(THREAD_CHROME_FEATURE_ID, enabled);
+    },
+    [activeAgentId, currentValue, feature, hostClient, onSetFeature, reportError],
+  );
+
+  return {
+    available: feature !== null,
+    enabled: currentValue,
+    busy,
+    setEnabled,
+  };
+}
+
+function UnifiedPopoverMainContent(props: {
+  showProfilesTab: boolean;
+  open: boolean;
+  summary: ReturnType<typeof useUnifiedProfileSummary>;
+  popover: ReturnType<typeof usePopoverState>;
+  manual: ReturnType<typeof useManualDisplayModel>;
+  callbacks: ReturnType<typeof useSelectorCallbacks>;
+  filteredProviderGroups: ModelGroup[];
+  manualFeatures: AgentFeature[] | undefined;
+  selectionDisabled: boolean;
+  showAccountOverride: boolean;
+  onSaveOwn: (() => void) | undefined;
+  onOpenOrder: ((familyId: string) => void) | undefined;
+  selectorProps: UnifiedComposerSelectorProps;
+  view: ProviderUsageView;
+  now: number;
+}) {
+  const {
+    showProfilesTab,
+    open,
+    summary,
+    popover,
+    manual,
+    callbacks,
+    filteredProviderGroups,
+    manualFeatures,
+    selectionDisabled,
+    showAccountOverride,
+    onSaveOwn,
+    onOpenOrder,
+    selectorProps,
+  } = props;
+  if (showProfilesTab) {
+    return (
+      <>
+        {open && selectorProps.currentProvider ? (
+          <ActiveProfileRouteStrip
+            serverId={selectorProps.serverId}
+            view={props.view}
+            now={props.now}
+            providerId={selectorProps.currentProvider}
+            accountName={summary.accountDisplayName}
+            modelId={selectorProps.currentModelId ?? summary.activeProfileModelId}
+            quotaPaused={selectorProps.quotaPaused}
+            onOpenOrder={onOpenOrder}
+          />
+        ) : null}
+        <ProfilesPanel
+          rows={summary.unifiedRows}
+          disabled={selectionDisabled}
+          onApply={callbacks.handleApplyProfile}
+          onManage={selectorProps.onEditProfiles ? callbacks.handleManageProfiles : undefined}
+        />
+      </>
+    );
+  }
+  return (
+    <ManualPanel
+      rawModelDisplay={manual.rawModelDisplay}
+      expandedSection={popover.expandedSection}
+      selectionDisabled={selectionDisabled}
+      modelSearch={popover.modelSearch}
+      onSearchChange={popover.setModelSearch}
+      onToggleModel={callbacks.toggleModelSection}
+      filteredProviderGroups={filteredProviderGroups}
+      currentModelId={selectorProps.currentModelId}
+      currentProvider={selectorProps.currentProvider}
+      onSelectModelOption={callbacks.handleSelectModelOption}
+      thinkingOptions={selectorProps.thinkingOptions}
+      selectedThinkingOptionId={selectorProps.selectedThinkingOptionId}
+      onSelectThinkingOption={selectorProps.onSelectThinkingOption}
+      features={manualFeatures}
+      onSetFeature={selectorProps.onSetFeature}
+      modeOptions={selectorProps.onSelectMode ? selectorProps.modeOptions : undefined}
+      selectedModeId={manual.selectedMode?.id}
+      modeVisual={manual.modeVisual}
+      onToggleMode={callbacks.toggleModeSection}
+      onSelectModeOption={callbacks.handleSelectModeOption}
+      existingConversation={Boolean(selectorProps.existingConversation)}
+      accountChosenByOwner={Boolean(selectorProps.accountChosenByOwner)}
+      currentAccountLabel={summary.currentAccountLabel}
+      readyAccounts={summary.readyAccounts}
+      onToggleAccount={callbacks.toggleAccountSection}
+      onSelectAccountOption={callbacks.handleSelectAccountOption}
+      onUseAccountDefaults={
+        selectorProps.onUseAccountDefaults ? callbacks.handleUseAccountDefaults : undefined
+      }
+      noCompatibleProfiles={!summary.hasCompatibleProfileForCurrentAccount}
+      showAccountOverride={showAccountOverride}
+      onSaveOwn={onSaveOwn}
+      isProfileMode={summary.isProfileMode}
+      isProtectedProfile={summary.isProtectedProfile}
+    />
+  );
+}
+
 function UnifiedSelectorPopover(props: {
   summary: ReturnType<typeof useUnifiedProfileSummary>;
   popover: ReturnType<typeof usePopoverState>;
@@ -1801,6 +2009,7 @@ function UnifiedSelectorPopover(props: {
   anchorRef: React.RefObject<View | null>;
   /** The Combobox presents a bottom sheet (window form factor), not the pane-width layout. */
   usesBottomSheet: boolean;
+  useTwoColumns: boolean;
   popoverWidth: number;
   maxPopoverHeight: number;
   selectionDisabled: boolean;
@@ -1816,6 +2025,7 @@ function UnifiedSelectorPopover(props: {
     filteredProviderGroups,
     anchorRef,
     usesBottomSheet,
+    useTwoColumns,
     popoverWidth,
     maxPopoverHeight,
     selectionDisabled,
@@ -1832,6 +2042,16 @@ function UnifiedSelectorPopover(props: {
     },
     [onOpenAccountOrder, setOpen],
   );
+  const browserAccess = useUnifiedBrowserAccess({
+    serverId: selectorProps.serverId,
+    activeAgentId: selectorProps.activeAgentId,
+    features: selectorProps.features,
+    onSetFeature: selectorProps.onSetFeature,
+  });
+  const manualFeatures = useMemo(() => {
+    if (!browserAccess.available) return selectorProps.features;
+    return selectorProps.features?.filter((entry) => entry.id !== THREAD_CHROME_FEATURE_ID);
+  }, [browserAccess.available, selectorProps.features]);
   const showAccountOverride = Boolean(
     selectorProps.onSelectAccountOverride && summary.readyAccounts.length > 1,
   );
@@ -1866,91 +2086,137 @@ function UnifiedSelectorPopover(props: {
       keepOpenOnSelect
     >
       <View style={popoverStyle} testID="unified-composer-popover">
-        {summary.hasProfiles ? (
-          <PopoverTabs
-            activeTab={popover.activeTab}
-            onSelectProfiles={callbacks.selectProfilesTab}
-            onSelectManual={callbacks.selectManualTab}
-          />
-        ) : null}
-
-        <PanelScrollView
-          style={styles.panelScroll}
-          contentContainerStyle={styles.panelContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {showProfilesTab ? (
-            <>
-              {popover.open && selectorProps.currentProvider ? (
-                <ActiveProfileRouteStrip
+        {useTwoColumns ? (
+          <View style={styles.popoverSplit}>
+            <View style={styles.nodesColumn} testID="unified-nodes-column">
+              {popover.open ? (
+                <ComposerExecutionNodesSection
                   serverId={selectorProps.serverId}
-                  view={props.view}
-                  now={props.now}
-                  providerId={selectorProps.currentProvider}
-                  accountName={summary.accountDisplayName}
-                  modelId={selectorProps.currentModelId ?? summary.activeProfileModelId}
-                  quotaPaused={selectorProps.quotaPaused}
-                  onOpenOrder={onOpenAccountOrder ? handleOpenOrder : undefined}
+                  activeAgentId={selectorProps.activeAgentId}
+                  profile={summary.activeProfileDef}
+                  onSelectEnvironment={selectorProps.onSelectEnvironment}
+                  layout="column"
                 />
               ) : null}
-              <ProfilesPanel
-                rows={summary.unifiedRows}
-                disabled={selectionDisabled}
-                onApply={callbacks.handleApplyProfile}
-                onManage={selectorProps.onEditProfiles ? callbacks.handleManageProfiles : undefined}
+            </View>
+            <View style={styles.mainColumn} testID="unified-main-column">
+              {summary.hasProfiles ? (
+                <PopoverTabs
+                  activeTab={popover.activeTab}
+                  onSelectProfiles={callbacks.selectProfilesTab}
+                  onSelectManual={callbacks.selectManualTab}
+                />
+              ) : null}
+              <PanelScrollView
+                style={styles.panelScroll}
+                contentContainerStyle={styles.panelContent}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
+                <UnifiedPopoverMainContent
+                  showProfilesTab={showProfilesTab}
+                  open={popover.open}
+                  summary={summary}
+                  popover={popover}
+                  manual={manual}
+                  callbacks={callbacks}
+                  filteredProviderGroups={filteredProviderGroups}
+                  manualFeatures={manualFeatures}
+                  selectionDisabled={selectionDisabled}
+                  showAccountOverride={showAccountOverride}
+                  onSaveOwn={onSaveOwn}
+                  onOpenOrder={onOpenAccountOrder ? handleOpenOrder : undefined}
+                  selectorProps={selectorProps}
+                  view={props.view}
+                  now={props.now}
+                />
+              </PanelScrollView>
+              {browserAccess.available ? (
+                <BrowserAccessCard
+                  enabled={browserAccess.enabled}
+                  disabled={selectionDisabled || browserAccess.busy}
+                  onChange={browserAccess.setEnabled}
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : (
+          <>
+            {summary.hasProfiles ? (
+              <PopoverTabs
+                activeTab={popover.activeTab}
+                onSelectProfiles={callbacks.selectProfilesTab}
+                onSelectManual={callbacks.selectManualTab}
               />
-            </>
-          ) : (
-            <ManualPanel
-              rawModelDisplay={manual.rawModelDisplay}
-              expandedSection={popover.expandedSection}
-              selectionDisabled={selectionDisabled}
-              modelSearch={popover.modelSearch}
-              onSearchChange={popover.setModelSearch}
-              onToggleModel={callbacks.toggleModelSection}
-              filteredProviderGroups={filteredProviderGroups}
-              currentModelId={selectorProps.currentModelId}
-              currentProvider={selectorProps.currentProvider}
-              onSelectModelOption={callbacks.handleSelectModelOption}
-              thinkingOptions={selectorProps.thinkingOptions}
-              selectedThinkingOptionId={selectorProps.selectedThinkingOptionId}
-              onSelectThinkingOption={selectorProps.onSelectThinkingOption}
-              features={selectorProps.features}
-              onSetFeature={selectorProps.onSetFeature}
-              modeOptions={selectorProps.onSelectMode ? selectorProps.modeOptions : undefined}
-              selectedModeId={manual.selectedMode?.id}
-              modeVisual={manual.modeVisual}
-              onToggleMode={callbacks.toggleModeSection}
-              onSelectModeOption={callbacks.handleSelectModeOption}
-              existingConversation={Boolean(selectorProps.existingConversation)}
-              accountChosenByOwner={Boolean(selectorProps.accountChosenByOwner)}
-              currentAccountLabel={summary.currentAccountLabel}
-              readyAccounts={summary.readyAccounts}
-              onToggleAccount={callbacks.toggleAccountSection}
-              onSelectAccountOption={callbacks.handleSelectAccountOption}
-              onUseAccountDefaults={
-                selectorProps.onUseAccountDefaults ? callbacks.handleUseAccountDefaults : undefined
-              }
-              noCompatibleProfiles={!summary.hasCompatibleProfileForCurrentAccount}
-              showAccountOverride={showAccountOverride}
-              onSaveOwn={onSaveOwn}
-              isProfileMode={summary.isProfileMode}
-              isProtectedProfile={summary.isProtectedProfile}
-            />
-          )}
-          {popover.open ? (
-            <ComposerExecutionNodesSection
-              serverId={selectorProps.serverId}
-              activeAgentId={selectorProps.activeAgentId}
-              profile={summary.activeProfileDef}
-              onSelectEnvironment={selectorProps.onSelectEnvironment}
-            />
-          ) : null}
-        </PanelScrollView>
+            ) : null}
+            <PanelScrollView
+              style={styles.panelScroll}
+              contentContainerStyle={styles.panelContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <UnifiedPopoverMainContent
+                showProfilesTab={showProfilesTab}
+                open={popover.open}
+                summary={summary}
+                popover={popover}
+                manual={manual}
+                callbacks={callbacks}
+                filteredProviderGroups={filteredProviderGroups}
+                manualFeatures={manualFeatures}
+                selectionDisabled={selectionDisabled}
+                showAccountOverride={showAccountOverride}
+                onSaveOwn={onSaveOwn}
+                onOpenOrder={onOpenAccountOrder ? handleOpenOrder : undefined}
+                selectorProps={selectorProps}
+                view={props.view}
+                now={props.now}
+              />
+              {browserAccess.available ? (
+                <View style={styles.compactBrowserWrap}>
+                  <BrowserAccessCard
+                    enabled={browserAccess.enabled}
+                    disabled={selectionDisabled || browserAccess.busy}
+                    onChange={browserAccess.setEnabled}
+                  />
+                </View>
+              ) : null}
+              {popover.open ? (
+                <ComposerExecutionNodesSection
+                  serverId={selectorProps.serverId}
+                  activeAgentId={selectorProps.activeAgentId}
+                  profile={summary.activeProfileDef}
+                  onSelectEnvironment={selectorProps.onSelectEnvironment}
+                  layout="collapsible"
+                />
+              ) : null}
+            </PanelScrollView>
+          </>
+        )}
       </View>
     </Combobox>
   );
+}
+
+function resolvePopoverGeometry(input: {
+  isCompactFormFactor: boolean;
+  serverId: string | null;
+  width: number;
+  windowHeight: number;
+}): {
+  useTwoColumns: boolean;
+  popoverWidth: number;
+  maxPopoverHeight: number;
+} {
+  const useTwoColumns =
+    !input.isCompactFormFactor &&
+    Boolean(input.serverId) &&
+    input.width >= POPOVER_TWO_COLUMN_MIN_WINDOW_WIDTH;
+  const popoverWidth = useTwoColumns
+    ? Math.min(688, Math.max(608, input.width - 32))
+    : Math.min(380, Math.max(280, input.width - 32));
+  const maxPopoverHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(240, input.windowHeight - 120));
+  return { useTwoColumns, popoverWidth, maxPopoverHeight };
 }
 
 export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
@@ -2024,13 +2290,16 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
     () => ({ expanded: popover.open, busy: isApplying }),
     [isApplying, popover.open],
   );
+  // A docked frame keeps a tinted, framed pill; elsewhere it is quiet until hovered.
+  const docked = useIsDockedChrome();
   const triggerStyle = useMemo(
     () => [
       styles.triggerPill,
       hasUsageCapsule && styles.triggerPillWithCapsule,
       summary.isProfileMode ? styles.pillProfile : styles.pillManual,
+      !selectionDisabled && !docked && styles.triggerPillHoverable,
     ],
-    [hasUsageCapsule, summary.isProfileMode],
+    [docked, hasUsageCapsule, selectionDisabled, summary.isProfileMode],
   );
   const accessibilityLabel = useMemo(() => {
     let label = buildSelectorAccessibilityLabel({
@@ -2082,14 +2351,19 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
     currentProvider: props.currentProvider,
   });
 
-  const popoverWidth = Math.min(380, Math.max(280, width - 32));
-  const maxPopoverHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(240, windowHeight - 120));
+  const { useTwoColumns, popoverWidth, maxPopoverHeight } = resolvePopoverGeometry({
+    isCompactFormFactor,
+    serverId: props.serverId,
+    width,
+    windowHeight,
+  });
 
   return (
     <View style={styles.root} onLayout={handleRootLayout} testID="unified-composer-selector">
       <View ref={anchorRef} collapsable={false} style={styles.triggerWrap}>
         <ComboboxTrigger
           style={triggerStyle}
+          touchMinHeight={docked ? undefined : 36}
           accessibilityRole="button"
           accessibilityState={triggerAccessibilityState}
           accessibilityLabel={accessibilityLabel}
@@ -2146,6 +2420,7 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
         filteredProviderGroups={filteredProviderGroups}
         anchorRef={anchorRef}
         usesBottomSheet={isCompactFormFactor}
+        useTwoColumns={useTwoColumns}
         popoverWidth={popoverWidth}
         maxPopoverHeight={maxPopoverHeight}
         selectionDisabled={selectionDisabled}
@@ -2217,13 +2492,16 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   pillProfile: {
-    backgroundColor: theme.colors.surface2,
-    borderColor: theme.colors.borderAccent,
+    backgroundColor: theme.docked ? theme.colors.statusSuccessTint : "transparent",
+    borderColor: theme.docked ? theme.colors.statusSuccess : "transparent",
   },
   pillManual: {
-    backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.border,
+    backgroundColor: theme.docked ? theme.colors.accentSubtle : "transparent",
+    borderColor: theme.docked ? theme.colors.accentBorder : "transparent",
   },
+  triggerPillHoverable: hoverStyle({
+    backgroundColor: theme.colors.interactionHighlight,
+  }),
   faceRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2282,6 +2560,29 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[3],
     gap: 10,
   },
+  popoverSplit: {
+    flex: 1,
+    minHeight: 0,
+    flexDirection: "row",
+    gap: theme.spacing[3],
+  },
+  nodesColumn: {
+    flex: 0.86,
+    minWidth: 272,
+    minHeight: 0,
+    borderRightWidth: 1,
+    borderRightColor: theme.colors.border,
+    paddingRight: theme.spacing[3],
+  },
+  mainColumn: {
+    flex: 1.14,
+    minWidth: 300,
+    minHeight: 0,
+    gap: 10,
+  },
+  compactBrowserWrap: {
+    marginTop: theme.spacing[2],
+  },
   tabBar: {
     flexDirection: "row",
     backgroundColor: theme.colors.surface0,
@@ -2299,6 +2600,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  tabButtonHoverable: hoverGroup(
+    "unified-tab",
+    hoverStyle({ backgroundColor: theme.colors.interactionHighlight })._web,
+  ),
   tabButtonActive: {
     backgroundColor: theme.colors.surface2,
   },
@@ -2307,6 +2612,7 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
   },
+  tabLabelHoverable: groupHoverStyle("unified-tab", { color: theme.colors.foreground }),
   tabLabelActive: {
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.semibold,
@@ -2330,6 +2636,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 10,
     borderRadius: theme.borderRadius.lg,
   },
+  profileRowHoverable: hoverStyle({
+    backgroundColor: theme.colors.interactionHighlight,
+  }),
   profileRowActive: {
     backgroundColor: theme.colors.surface2,
   },
@@ -2374,7 +2683,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[1.5],
     minHeight: 38,
+    borderRadius: theme.borderRadius.md,
   },
+  manualRowHoverable: hoverStyle({
+    backgroundColor: theme.colors.interactionHighlight,
+  }),
   manualRowLabel: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
@@ -2410,6 +2723,10 @@ const styles = StyleSheet.create((theme) => ({
     borderRightWidth: 1,
     borderRightColor: theme.colors.border,
   },
+  segmentItemHoverable: hoverGroup(
+    "unified-segment",
+    hoverStyle({ backgroundColor: theme.colors.interactionHighlight })._web,
+  ),
   segmentItemSelected: {
     backgroundColor: theme.colors.accent,
   },
@@ -2418,6 +2735,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontWeight: theme.fontWeight.medium,
   },
+  segmentTextHoverable: groupHoverStyle("unified-segment", { color: theme.colors.foreground }),
   segmentTextSelected: {
     color: theme.colors.accentForeground,
     fontWeight: theme.fontWeight.semibold,
@@ -2433,8 +2751,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   toggleTrackActive: {
-    backgroundColor: theme.colors.accent,
-    borderColor: theme.colors.accent,
+    backgroundColor: theme.appearance ? theme.colors.accent : theme.colors.statusDotSuccess,
+    borderColor: theme.appearance ? theme.colors.accent : theme.colors.statusDotSuccess,
   },
   toggleThumb: {
     width: 14,
@@ -2485,6 +2803,9 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     gap: theme.spacing[2],
   },
+  inlineOptionRowHoverable: hoverStyle({
+    backgroundColor: theme.colors.interactionHighlight,
+  }),
   inlineOptionRowSelected: {
     backgroundColor: theme.colors.surface2,
   },
@@ -2512,12 +2833,20 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.spacing[1],
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
+    borderRadius: theme.borderRadius.md,
   },
+  actionFooterRowHoverable: hoverGroup(
+    "unified-footer-action",
+    hoverStyle({ backgroundColor: theme.colors.interactionHighlight })._web,
+  ),
   actionFooterText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     fontWeight: theme.fontWeight.medium,
   },
+  actionFooterTextHoverable: groupHoverStyle("unified-footer-action", {
+    color: theme.colors.foreground,
+  }),
   manualHint: {
     fontSize: 11,
     color: theme.colors.foregroundExtraMuted,

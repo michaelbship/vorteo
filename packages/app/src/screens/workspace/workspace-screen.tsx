@@ -67,7 +67,7 @@ import { RetainedPanel } from "@/components/retained-panel";
 import { WorkspaceActions } from "@/git/workspace-actions";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import { WorkspaceDiffCounter } from "@/screens/workspace/workspace-diff-counter";
-import { WorkspaceScriptsButton } from "@/screens/workspace/scripts";
+import { useWorkspaceScriptsMenuPages } from "@/screens/workspace/scripts";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { useToast } from "@/contexts/toast-context";
@@ -88,7 +88,10 @@ import {
   openPreferredWorkspaceTarget,
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
-import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import {
+  openWorkspaceChanges,
+  openWorkspacePullRequest,
+} from "@/workspace-tabs/open-supporting-view";
 import { traceInstant } from "@/performance/native-trace";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSharedFilesSupported } from "@/shared-files/use-shared-files";
@@ -1028,7 +1031,7 @@ function useWorkspaceTerminalTabActions({
 function resolveCommandCenterPanelTarget(target: WorkspacePanelTarget): WorkspaceTabTarget {
   switch (target) {
     case "changes":
-      return { kind: "changes_tree" };
+      return { kind: "working_diff" };
     case "files":
       return { kind: "files" };
     case "pull-request":
@@ -2700,10 +2703,10 @@ function WorkspaceScreenContent({
           return true;
         case "workspace.tab.target.changes":
           if (persistenceKey && isGitCheckout) {
-            openExplorerSidebarView({
+            openWorkspaceChanges({
               isCompact: isMobile,
               workspaceKey: persistenceKey,
-              view: "changes",
+              preferences: openInSidePane,
             });
           }
           return true;
@@ -2726,6 +2729,7 @@ function WorkspaceScreenContent({
       handleCreateDraftTab,
       isGitCheckout,
       isMobile,
+      openInSidePane,
       persistenceKey,
     ],
   );
@@ -3056,7 +3060,9 @@ function WorkspaceScreenContent({
         onOpenTargetToSide:
           canRenderDesktopPaneSplits &&
           input.paneId !== null &&
-          input.paneId === explorerSidebarPaneId
+          (input.paneId === explorerSidebarPaneId ||
+            input.tab.kind === "files" ||
+            input.tab.kind === "working_diff")
             ? (target) => {
                 if (!persistenceKey) return;
                 openWorkspaceTargetBeside({
@@ -3339,41 +3345,23 @@ function WorkspaceScreenContent({
       handleOpenUrlInBrowserTab,
     ],
   );
-  const singleScriptMenu = useMemo(
-    () =>
-      workspaceDescriptor?.scripts.length === 1 ? (
-        <WorkspaceScriptsButton
-          serverId={normalizedServerId}
-          workspaceId={normalizedWorkspaceId}
-          scripts={workspaceDescriptor.scripts}
-          liveTerminalIds={liveTerminalIds}
-          onScriptTerminalStarted={handleScriptTerminalStarted}
-          onViewTerminal={handleViewScriptTerminal}
-          onOpenUrlInBrowserTab={handleOpenUrlInBrowserTab}
-          presentation="menu"
-        />
-      ) : null,
-    [
-      normalizedServerId,
-      normalizedWorkspaceId,
-      workspaceDescriptor,
-      liveTerminalIds,
-      handleScriptTerminalStarted,
-      handleViewScriptTerminal,
-      handleOpenUrlInBrowserTab,
-    ],
-  );
+  const desktopScriptsMenu = useWorkspaceScriptsMenuPages(compactHeaderScripts);
 
   const workspaceMenu = useMemo(
     () => (
       <WorkspaceHeaderMenuDesktop
         normalizedServerId={normalizedServerId}
         normalizedWorkspaceId={normalizedWorkspaceId}
-      >
-        {singleScriptMenu}
-      </WorkspaceHeaderMenuDesktop>
+        leadingItems={desktopScriptsMenu.trigger}
+        extraPages={desktopScriptsMenu.pages}
+      />
     ),
-    [normalizedServerId, normalizedWorkspaceId, singleScriptMenu],
+    [
+      normalizedServerId,
+      normalizedWorkspaceId,
+      desktopScriptsMenu.trigger,
+      desktopScriptsMenu.pages,
+    ],
   );
 
   const desktopToolbarActions = useMemo(
@@ -3383,18 +3371,6 @@ function WorkspaceScreenContent({
           <WorkspaceDiffCounter serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
         )}
         <PluginHeaderButtons serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
-        {workspaceDescriptor && workspaceDescriptor.scripts.length > 0 ? (
-          <WorkspaceScriptsButton
-            serverId={normalizedServerId}
-            workspaceId={normalizedWorkspaceId}
-            scripts={workspaceDescriptor.scripts}
-            liveTerminalIds={liveTerminalIds}
-            onScriptTerminalStarted={handleScriptTerminalStarted}
-            onViewTerminal={handleViewScriptTerminal}
-            onOpenUrlInBrowserTab={handleOpenUrlInBrowserTab}
-            hideLabels
-          />
-        ) : null}
         {workspaceDirectory ? (
           <WorkspaceOpenInEditorButton
             serverId={normalizedServerId}
@@ -3415,10 +3391,6 @@ function WorkspaceScreenContent({
       normalizedWorkspaceId,
       workspaceDirectory,
       activeFileLocation,
-      liveTerminalIds,
-      handleScriptTerminalStarted,
-      handleViewScriptTerminal,
-      handleOpenUrlInBrowserTab,
       isMobile,
     ],
   );
@@ -3671,7 +3643,8 @@ function WorkspaceScreenContent({
         value={supportingCardsVisible ? null : collapsedExplorerToggle}
       >
         <WorkspaceOverflowProvider
-          extraItems={singleScriptMenu}
+          extraItems={desktopScriptsMenu.trigger}
+          extraPages={desktopScriptsMenu.pages}
           normalizedServerId={normalizedServerId}
           normalizedWorkspaceId={normalizedWorkspaceId}
         >
@@ -3721,7 +3694,8 @@ function WorkspaceScreenContent({
     workspaceLayout,
     renderWorkspaceScreenHeader,
     persistenceKey,
-    singleScriptMenu,
+    desktopScriptsMenu.trigger,
+    desktopScriptsMenu.pages,
     normalizedServerId,
     normalizedWorkspaceId,
     isRouteFocused,

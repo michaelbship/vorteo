@@ -547,7 +547,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   menuButtonHoverable: hoverStyle({
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
     color: theme.colors.foreground,
   }),
   menuButtonPressed: {

@@ -28,7 +28,7 @@ export const changesStateSchema = z
 export type ChangesState = z.infer<typeof changesStateSchema>;
 
 export const defaultChangesState: ChangesState = {
-  treeVisible: false,
+  treeVisible: true,
   collapsedFilePaths: [],
   collapsedFolderPaths: [],
   commitsCollapsed: true,

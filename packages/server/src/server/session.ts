@@ -7197,6 +7197,8 @@ export class Session {
                   },
                   id,
                   onReady,
+                  undefined,
+                  source,
                 );
                 naming?.bind(created.agent);
                 return created;
@@ -13237,12 +13239,14 @@ export class Session {
     // Reading history never resumes a thread. A resumed thread stays registered with its
     // whole history resident, so a client paging every saved thread could exhaust the heap.
     // Sending a message or another interactive request loads it. Providers without a reliable
-    // passive history reader keep loading through the provider until they gain one.
+    // passive history reader keep loading through the provider until they gain one, unless
+    // this process still holds the closed thread's complete retained timeline.
     const loadsForHistory =
       !live &&
       record?.persistence?.sessionId &&
       isStoredAgentProviderAvailable(record, registeredProviders) &&
-      !this.readsHistoryPassively(record.persistence.provider);
+      !this.readsHistoryPassively(record.persistence.provider) &&
+      !this.agentManager.hasCompleteRetainedTimeline(agentId);
     if (!live && record && !loadsForHistory) {
       try {
         return await readSaved(record, registeredProviders);

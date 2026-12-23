@@ -1359,7 +1359,7 @@ const styles = StyleSheet.create((theme) => ({
     padding: 2,
     borderRadius: 4,
     ...hoverStyle(
-      { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+      { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
       { color: theme.colors.foregroundMuted },
     ),
   },

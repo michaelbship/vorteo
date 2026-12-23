@@ -1124,7 +1124,7 @@ const styles = StyleSheet.create((theme) => ({
   resultActive: {
     backgroundColor: theme.colors.surface2,
   },
-  resultHover: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  resultHover: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   resultText: {
     flex: 1,
     minWidth: 0,

@@ -16,6 +16,8 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 
 import { CardDisclosure } from "./card-disclosure";
+import { CardTileContext } from "./card-grid";
+import { CountBadge } from "@/components/ui/count-badge";
 import { TaskCardAction, TaskCardActions, TaskCardHeader, TaskCardTitle } from "./task-card";
 import { TaskCardHeaderHoverContext } from "./task-card-styles";
 
@@ -25,6 +27,9 @@ function HoverContextProbe({ testID }: { testID: string }) {
 }
 
 const HEADING_ICON = <span />;
+const MEDIUM_TILE = { compact: true, width: 145 };
+const TIGHT_TILE = { compact: true, width: 100 };
+const SKILLS_COUNT = <CountBadge label="41" accessibilityLabel="41 skills" testID="skills-count" />;
 
 let root: Root;
 let container: HTMLDivElement;
@@ -118,5 +123,58 @@ describe("TaskCardHeader full-width hover ownership", () => {
     expect(container.querySelector('[data-testid="hoverless-hover-owned"]')?.textContent).toBe(
       "false",
     );
+  });
+
+  it("shows collapsedTitle and count chip when a collapsed tile has room, and keeps the title when tighter", () => {
+    const onPress = vi.fn();
+
+    act(() => {
+      root.render(
+        <CardTileContext.Provider value={MEDIUM_TILE}>
+          <CardDisclosure
+            icon={HEADING_ICON}
+            title="Setup & skills"
+            collapsedTitle="Skills"
+            expanded={false}
+            onPress={onPress}
+            count={SKILLS_COUNT}
+            testID="skills-toggle"
+          />
+        </CardTileContext.Provider>,
+      );
+    });
+
+    const mediumTitle = container.querySelector<HTMLElement>('[data-testid="skills-toggle-title"]');
+    const mediumMeta = container.querySelector<HTMLElement>(
+      '[data-testid="skills-toggle-metadata"]',
+    );
+    expect(mediumTitle?.textContent).toBe("Skills");
+    expect(mediumTitle?.style.display).not.toBe("none");
+    expect(mediumMeta?.style.display).not.toBe("none");
+    expect(container.querySelector('[data-testid="skills-count"]')?.textContent).toBe("41");
+
+    act(() => {
+      root.render(
+        <CardTileContext.Provider value={TIGHT_TILE}>
+          <CardDisclosure
+            icon={HEADING_ICON}
+            title="Setup & skills"
+            collapsedTitle="Skills"
+            expanded={false}
+            onPress={onPress}
+            count={SKILLS_COUNT}
+            testID="skills-toggle"
+          />
+        </CardTileContext.Provider>,
+      );
+    });
+
+    const tightTitle = container.querySelector<HTMLElement>('[data-testid="skills-toggle-title"]');
+    const tightMeta = container.querySelector<HTMLElement>(
+      '[data-testid="skills-toggle-metadata"]',
+    );
+    expect(tightTitle?.textContent).toBe("Skills");
+    expect(tightTitle?.style.display).not.toBe("none");
+    expect(tightMeta?.style.display).toBe("none");
   });
 });

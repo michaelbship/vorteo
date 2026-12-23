@@ -74,29 +74,22 @@ describe("openComposerChanges", () => {
     preferences: DEFAULT_APP_SETTINGS.openInSidePane,
   };
 
-  it("opens the desktop Explorer on Changes when it is closed", () => {
+  it("opens the desktop Diff tab directly according to diff routing preferences", () => {
     openComposerChanges(input);
 
     const state = useWorkspaceLayoutStore.getState();
-    const explorerPaneId = state.explorerSidebarPaneIdByWorkspace[WORKSPACE_KEY];
     const layout = state.layoutByWorkspace[WORKSPACE_KEY];
-    const explorerPane =
-      layout && explorerPaneId ? findPaneById(layout.root, explorerPaneId) : null;
-    const explorerTabKinds = layout
+    const mainPane = layout ? findPaneById(layout.root, layout.focusedPaneId) : null;
+    const mainTabKinds = layout
       ? collectAllTabs(layout.root)
-          .filter((tab) => explorerPane?.tabIds.includes(tab.tabId))
+          .filter((tab) => mainPane?.tabIds.includes(tab.tabId))
           .map((tab) => tab.target.kind)
       : [];
 
-    expect(explorerPane?.hidden).not.toBe(true);
-    expect(explorerTabKinds).toContain("changes_tree");
-    expect(layout && collectAllTabs(layout.root).map((tab) => tab.target.kind)).not.toContain(
-      "working_diff",
-    );
+    expect(mainTabKinds).toContain("working_diff");
   });
 
-  it("opens the diff through Changes link routing when the desktop Explorer is open", () => {
-    openComposerChanges(input);
+  it("opens the desktop Diff tab in the side pane when configured", () => {
     openComposerChanges({
       ...input,
       preferences: { ...input.preferences, diffs: true },

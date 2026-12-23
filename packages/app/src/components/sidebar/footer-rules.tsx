@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarListReach } from "./list-reach";
 import { SidebarSectionRule } from "./sidebar-separator";
 
@@ -26,9 +27,9 @@ interface FooterRules {
 const FooterRulesContext = createContext<FooterRules | null>(null);
 
 /**
- * Owns the footer block below the sidebar's scrollable list. Horizontal rules at the bottom of
- * the sidebar act strictly as scroll cut lines: a single rule appears at the top edge of this
- * block only while the list above actually overflows and scrolls underneath it.
+ * Owns the footer block below the sidebar's scrollable list. In a docked frame a single rule
+ * appears at its top edge only while the list above overflows and scrolls underneath it. In a
+ * floating frame scroll edge fades denote that boundary and no rule is drawn.
  */
 export function SidebarFooterBlock({
   topScrollRule,
@@ -38,8 +39,9 @@ export function SidebarFooterBlock({
   topScrollRule?: boolean;
   children: ReactNode;
 }) {
+  const docked = useIsDockedChrome();
   const listOverflows = useSidebarListReach((state) => state.reaches);
-  const showTopRule = topScrollRule ?? listOverflows;
+  const showTopRule = docked && (topScrollRule ?? listOverflows);
   const [sectionsShown, setSectionsShown] = useState(false);
   const [sectionsEndRuleShown, setSectionsEndRuleShown] = useState(false);
   const [visible, setVisibleState] = useState<ReadonlySet<SidebarFooterRow>>(

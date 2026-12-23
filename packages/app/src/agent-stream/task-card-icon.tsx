@@ -15,6 +15,7 @@ import {
   Globe,
   Images,
   Layers,
+  Pin,
   TriangleAlert,
 } from "lucide-react-native";
 import { View } from "react-native";
@@ -41,6 +42,7 @@ const icons = {
   setupSkills: withUnistyles(Layers),
   previews: withUnistyles(Images),
   livePreviews: withUnistyles(Globe),
+  pin: withUnistyles(Pin),
   systemAttention: withUnistyles(TriangleAlert),
   buildQueue: withUnistyles(ChartGantt),
 };

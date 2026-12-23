@@ -2358,6 +2358,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         touch && styles.touchButton,
         submitLabel ? styles.sendButtonLabeled : undefined,
         (isNewlineAction || highlightQueue) && styles.sendButtonNewline,
+        !buttonDisabled &&
+          (isNewlineAction || highlightQueue
+            ? styles.sendButtonNewlineHoverable
+            : styles.sendButtonHoverable),
         buttonDisabled && styles.buttonDisabled,
       ],
       [buttonDisabled, isNewlineAction, highlightQueue, submitLabel, touch],
@@ -2765,9 +2769,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexShrink: 1,
     flexDirection: "column",
     gap: theme.spacing[1],
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.composerBackground,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.composerBorder,
     borderRadius: theme.borderRadius["2xl"],
     paddingTop: {
       xs: theme.spacing[2],
@@ -2820,6 +2824,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   // into it" without swapping the border colour, which reads as an error state.
   inputWrapperReadOnly: {
     borderStyle: "dotted",
+    borderColor: theme.colors.border,
   },
   touchInputSurface: {
     paddingTop: COMPOSER_CORNER_INSET,
@@ -2835,8 +2840,8 @@ const styles = StyleSheet.create((theme: Theme) => ({
     gap: theme.spacing[1],
   },
   phoneDockSurface: {
-    backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.borderAccent,
+    backgroundColor: theme.colors.composerBackground,
+    borderColor: theme.colors.composerBorder,
     borderRadius: 26,
     paddingHorizontal: theme.spacing[2],
     ...theme.shadow.md,
@@ -2864,8 +2869,8 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderWidth: theme.appearance ? 0 : 1,
+    borderColor: theme.colors.controlBorderAccent,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2937,8 +2942,8 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderWidth: theme.appearance ? 0 : 1,
+    borderColor: theme.colors.controlBorderAccent,
   },
   buttonRow: {
     flexShrink: 0,
@@ -2993,9 +2998,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  sendButtonHoverable: hoverStyle({
+    backgroundColor: theme.colors.accentHover,
+  }),
   sendButtonNewline: {
     backgroundColor: theme.colors.surface3,
   },
+  sendButtonNewlineHoverable: hoverStyle({
+    backgroundColor: theme.colors.surface4,
+  }),
   sendButtonLabeled: {
     width: "auto",
     minWidth: 28,
@@ -3009,7 +3020,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   // `color` tints the icon, which inherits it on web through `iconInheritedColorMapping`.
   iconButtonHoverable: hoverStyle(
-    { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+    { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
   ),
   iconButtonRest: { _web: { color: theme.colors.foregroundMuted } },

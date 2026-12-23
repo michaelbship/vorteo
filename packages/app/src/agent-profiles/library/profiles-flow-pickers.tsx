@@ -310,7 +310,7 @@ const styles = StyleSheet.create((theme) => {
   };
   return {
     task: { gap: theme.spacing[4] },
-    row: { ...row, ...hoverStyle({ backgroundColor: theme.colors.surface2 }) },
+    row: { ...row, ...hoverStyle({ backgroundColor: theme.colors.hoverFill }) },
     unavailable: { ...row, opacity: 0.65 },
     label: { flex: 1, minWidth: 0 },
     title: {

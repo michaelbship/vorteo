@@ -115,7 +115,13 @@ export function useFolderSidebar({
   );
   const agentMaps = useStoreWithEqualityFn(
     useSessionStore,
-    (state) => serverIds.map((id) => state.sessions[id]?.agents),
+    (state) =>
+      serverIds.map((id) => {
+        const session = state.sessions[id];
+        // Never draw a partial or cached agent map before the host's agent directory hydrates;
+        // missing parents would otherwise promote closed subagents into top-level threads.
+        return session?.hasHydratedAgents ? session.agents : undefined;
+      }),
     sameAgentMaps,
   );
   const agentsByServer = useMemo(() => {

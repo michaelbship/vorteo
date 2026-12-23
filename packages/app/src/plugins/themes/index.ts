@@ -330,6 +330,15 @@ function selectTarget(
   return newest;
 }
 
+/** Retired built-in theme plugins hidden from the catalog and discarded if previously selected. */
+const RETIRED_PLUGIN_THEME_PLUGINS = new Set(["classic"]);
+
+function isRetiredPluginThemeId(id: string | null | undefined): boolean {
+  if (!id) return false;
+  const slash = id.indexOf("/");
+  return slash > 0 && RETIRED_PLUGIN_THEME_PLUGINS.has(id.slice(0, slash));
+}
+
 /**
  * The installed themes, one per id. Several hosts can answer one id; `selectTarget` decides which.
  * `fallbackHosts` maps a theme id to the remembered startup copy's host, used only as a tie-break.
@@ -343,6 +352,7 @@ export function collectPluginThemes(
   const targetsById = new Map<string, PluginThemeTarget[]>();
   for (const plugin of plugins) {
     if (!supportedHosts.has(plugin.serverId)) continue;
+    if (RETIRED_PLUGIN_THEME_PLUGINS.has(plugin.id)) continue;
     for (const contribution of plugin.themes) {
       const id = `${plugin.id}/theme/${contribution.id}`;
       const target = { serverId: plugin.serverId, contribution, plugin };
@@ -426,6 +436,9 @@ export function resolveSelectedPluginTheme(input: {
   hostVersions?: ReadonlyMap<string, string | null>;
 }): SelectedPluginTheme {
   const { pluginThemeId, snapshot, options, snapshotHostStatus, configuredHosts } = input;
+  if (isRetiredPluginThemeId(pluginThemeId)) {
+    return { option: null, discardSnapshot: snapshot !== null };
+  }
   const hostVersions = input.hostVersions ?? new Map<string, string | null>();
   const live = options.find((option) => option.id === pluginThemeId) ?? null;
   const current = snapshot !== null && snapshot.id === pluginThemeId ? snapshot : null;

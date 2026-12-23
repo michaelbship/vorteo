@@ -694,12 +694,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.full,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface2,
     flexShrink: 0,
   },
   nextQuestionPillHoverable: hoverStyle({
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     backgroundColor: theme.colors.surface3,
   }),
   nextQuestionPillText: {
@@ -737,7 +737,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   expandActionButtonHoverable: hoverStyle(
     {
-      backgroundColor: theme.colors.surface2,
+      backgroundColor: theme.colors.hoverFill,
       color: theme.colors.foreground,
     },
     { color: theme.colors.foregroundMuted },

@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { useThreadRowsInOrder } from "./thread-order";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -20,6 +20,7 @@ import {
   ContextMenuTrigger,
   useContextMenu,
 } from "@/components/ui/context-menu";
+import type { MenuPageDefinition } from "@/components/ui/dropdown-menu";
 import { isWeb } from "@/constants/platform";
 import {
   useSidebarThreadPinController,
@@ -28,6 +29,7 @@ import {
 } from "@/hooks/use-sidebar-thread-pins";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { useQueryClient } from "@tanstack/react-query";
 import { useOptionalToast } from "@/contexts/toast-context";
@@ -50,6 +52,8 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import type { Theme } from "@/styles/theme";
+import { useIsDockedChrome } from "@/appearance/shape";
+import { hoverSurface, rowSurface } from "@/styles/hover";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
 import { STATUS_EXPLANATION } from "./explanations";
@@ -217,12 +221,14 @@ interface ThreadLinesProps {
 
 /** The stock lines. They mark no thread as open, so they read nothing about the open thread. */
 function StockThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }: ThreadLinesProps) {
+  const openThread = useOpenThread(workspace);
   return rows.map((row) => (
     <WorkspaceThreadLine
       key={row.agentId}
       serverId={workspace.serverId}
       row={row}
       indentLevel={indentLevel}
+      selected={openThread.agentId === row.agentId}
       onBeforeNavigate={onBeforeNavigate}
     />
   ));
@@ -247,6 +253,7 @@ function OutlinedThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }:
           row={row}
           indentLevel={indentLevel}
           lit={lit}
+          rowOwnsSurface
           onBeforeNavigate={onBeforeNavigate}
         />
       )}
@@ -368,6 +375,11 @@ function PinnedThreadLine({
   indentLevel: number;
   onBeforeNavigate?: () => void;
 }) {
+  const workspaceId =
+    useSessionStore(
+      (state) => state.sessions[thread.serverId]?.agents.get(thread.agentId)?.workspaceId,
+    ) ?? "";
+  const openThread = useOpenThread({ serverId: thread.serverId, workspaceId });
   const row = useMemo<WorkspaceThreadRow>(
     () => ({
       agentId: thread.agentId,
@@ -383,6 +395,7 @@ function PinnedThreadLine({
       serverId={thread.serverId}
       row={row}
       indentLevel={indentLevel}
+      selected={openThread.agentId === thread.agentId}
       onBeforeNavigate={onBeforeNavigate}
       projectName={thread.projectName}
     />
@@ -391,12 +404,48 @@ function PinnedThreadLine({
 
 const SELECTED_LINE = { selected: true } as const;
 
+/** A docked frame keeps quiet stock lines, and frames the open thread's line in an outline. */
+function dockedThreadLineStyles(
+  lit: boolean | null,
+  wantsYou: boolean,
+  touch: boolean,
+  indent: number,
+) {
+  return {
+    line: [
+      styles.line,
+      touch && styles.lineTouch,
+      lit === null
+        ? sidebarIndentStyle(indent)
+        : [threadOutlineLineStyles.line, threadOutlineLineStyles.lineDocked],
+      lit && threadOutlineLineStyles.lineLit,
+      lit && threadOutlineLineStyles.lineLitDocked,
+    ],
+    title: [styles.title, wantsYou && styles.titleLit, lit && threadOutlineLineStyles.titleOpen],
+  };
+}
+
 /** The stock line's styles, or the outline's when `lit` says the line is part of one. */
-function threadLineStyles(lit: boolean | null, wantsYou: boolean, touch: boolean, indent: number) {
+function threadLineStyles(
+  lit: boolean | null,
+  selected: boolean,
+  rowOwnsSurface: boolean,
+  wantsYou: boolean,
+  touch: boolean,
+  indent: number,
+  docked: boolean,
+) {
+  if (docked) return dockedThreadLineStyles(lit, wantsYou, touch, indent);
   if (lit === null) {
     return {
-      line: [styles.line, touch && styles.lineTouch, sidebarIndentStyle(indent)],
-      title: [styles.title, wantsYou && styles.titleLit],
+      line: [
+        styles.line,
+        touch && styles.lineTouch,
+        sidebarIndentStyle(indent),
+        !rowOwnsSurface && !selected && styles.lineHoverable,
+        !rowOwnsSurface && selected && styles.lineSelected,
+      ],
+      title: [styles.title, (wantsYou || selected) && styles.titleLit],
     };
   }
   return {
@@ -404,7 +453,8 @@ function threadLineStyles(lit: boolean | null, wantsYou: boolean, touch: boolean
       styles.line,
       touch && styles.lineTouch,
       threadOutlineLineStyles.line,
-      lit && threadOutlineLineStyles.lineLit,
+      !rowOwnsSurface && !lit && styles.lineHoverable,
+      !rowOwnsSurface && lit && threadOutlineLineStyles.lineLit,
     ],
     title: [styles.title, wantsYou && styles.titleLit, lit && threadOutlineLineStyles.titleOpen],
   };
@@ -420,17 +470,30 @@ export function WorkspaceThreadLine({
   row,
   indentLevel,
   lit = null,
+  selected = false,
+  rowOwnsSurface = false,
   onBeforeNavigate,
   projectName,
+  contextMenu,
 }: {
   serverId: string;
   row: WorkspaceThreadRow;
   indentLevel: number;
   /** null: the stock line. Otherwise the line is part of an outline, lit when its thread is open. */
   lit?: boolean | null;
+  /** Marks the thread as active in stock mode (`lit === null`). */
+  selected?: boolean;
+  /** True when a parent row wrapper paints the hover/selected pill across the line and its trailing controls. */
+  rowOwnsSurface?: boolean;
   onBeforeNavigate?: () => void;
   /** Set where the line is listed away from its project, as under Pinned. */
   projectName?: string;
+  /** Optional custom right-click menu content (shared with the hover ⋮ menu in the folder sidebar). */
+  contextMenu?: {
+    content: ReactNode;
+    pages?: readonly MenuPageDefinition[];
+    width?: number;
+  };
 }) {
   const { t } = useTranslation();
   const { canPin, isPinned } = useThreadPinState(serverId, row.agentId);
@@ -450,32 +513,41 @@ export function WorkspaceThreadLine({
         row={row}
         indentLevel={indentLevel}
         lit={lit}
+        selected={selected}
+        rowOwnsSurface={rowOwnsSurface}
         onBeforeNavigate={onBeforeNavigate}
         projectName={projectName}
         showPinMarker={isPinned && !projectName}
       />
       <ContextMenuContent
         align="start"
-        width={200}
+        width={contextMenu?.width ?? 200}
+        pages={contextMenu?.pages}
         testID={`sidebar-thread-context-${row.agentId}`}
       >
-        {canPin ? (
-          <ContextMenuItem
-            leading={isPinned ? UNPIN_THREAD_ICON : PIN_THREAD_ICON}
-            onSelect={handleTogglePin}
-            testID={`sidebar-thread-context-pin-${row.agentId}`}
-          >
-            {isPinned ? t("sidebar.threads.unpin") : t("sidebar.threads.pin")}
-          </ContextMenuItem>
-        ) : null}
-        <ContextMenuItem
-          destructive
-          leading={ARCHIVE_THREAD_ICON}
-          onSelect={handleArchive}
-          testID={`sidebar-thread-context-archive-${row.agentId}`}
-        >
-          {t("sidebar.threads.archive")}
-        </ContextMenuItem>
+        {contextMenu ? (
+          contextMenu.content
+        ) : (
+          <>
+            {canPin ? (
+              <ContextMenuItem
+                leading={isPinned ? UNPIN_THREAD_ICON : PIN_THREAD_ICON}
+                onSelect={handleTogglePin}
+                testID={`sidebar-thread-context-pin-${row.agentId}`}
+              >
+                {isPinned ? t("sidebar.threads.unpin") : t("sidebar.threads.pin")}
+              </ContextMenuItem>
+            ) : null}
+            <ContextMenuItem
+              destructive
+              leading={ARCHIVE_THREAD_ICON}
+              onSelect={handleArchive}
+              testID={`sidebar-thread-context-archive-${row.agentId}`}
+            >
+              {t("sidebar.threads.archive")}
+            </ContextMenuItem>
+          </>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -530,6 +602,8 @@ function WorkspaceThreadLineBody({
   row,
   indentLevel,
   lit,
+  selected,
+  rowOwnsSurface,
   onBeforeNavigate,
   projectName,
   showPinMarker,
@@ -538,6 +612,8 @@ function WorkspaceThreadLineBody({
   row: WorkspaceThreadRow;
   indentLevel: number;
   lit: boolean | null;
+  selected: boolean;
+  rowOwnsSurface: boolean;
   onBeforeNavigate?: () => void;
   projectName?: string;
   showPinMarker: boolean;
@@ -546,11 +622,22 @@ function WorkspaceThreadLineBody({
   const menu = useContextMenu();
   const { t } = useTranslation();
   const touch = useVortonTouch();
+  const insideHoverCard = useInsideWorkspaceHoverCard();
   const word = agentStateWord(row.state, t);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const wantsYou = threadWantsYou(row.state);
   const outlined = lit !== null;
-  const lineStyles = threadLineStyles(lit, wantsYou, touch, indentLevel);
+  const docked = useIsDockedChrome();
+  const isSelected = outlined ? lit : selected && !docked;
+  const lineStyles = threadLineStyles(
+    lit,
+    selected,
+    rowOwnsSurface,
+    wantsYou,
+    touch,
+    indentLevel,
+    docked,
+  );
   const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
   const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
   const { tooltipLabel, a11yLabel, description } = useThreadLineDescription({
@@ -568,77 +655,82 @@ function WorkspaceThreadLineBody({
   const handleLongPress = useCallback(() => {
     if (!isWeb) menu.setOpen(true);
   }, [menu]);
+  const button = (
+    <PressHighlight
+      accessibilityRole="button"
+      accessibilityLabel={a11yLabel}
+      accessibilityState={isSelected ? SELECTED_LINE : undefined}
+      onPress={handlePress}
+      onLongPress={handleLongPress}
+      style={lineStyles.line}
+      highlightStyle={styles.linePressed}
+      testID={`sidebar-workspace-thread-${row.agentId}`}
+    >
+      <View style={styles.markSlot}>
+        <StatusMark
+          state={row.state}
+          surface={isSelected ? "surfaceSidebarSelected" : "surfaceSidebar"}
+          tone={wantsYou || isSelected ? "lit" : "calm"}
+          testID={`sidebar-workspace-thread-mark-${row.state}`}
+        />
+      </View>
+      {outlined ? (
+        <FadingSingleLineText
+          containerStyle={styles.titleClip}
+          style={lineStyles.title}
+          testID={`sidebar-workspace-thread-title-${row.agentId}`}
+        >
+          {title}
+        </FadingSingleLineText>
+      ) : (
+        <Text style={lineStyles.title} numberOfLines={1}>
+          {title}
+        </Text>
+      )}
+      {row.migratedFromDev ? (
+        <View
+          style={styles.migratedBadge}
+          testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
+        >
+          <Text style={styles.migratedText}>{migratedBadge}</Text>
+        </View>
+      ) : null}
+      {row.openQuestions > 0 ? (
+        <View style={styles.questionBadge}>
+          <ThemedQuestion size={12} uniProps={warningColor} />
+          <Text style={styles.questionText}>{row.openQuestions}</Text>
+        </View>
+      ) : null}
+      {showPinMarker ? (
+        <ThemedPin
+          size={12}
+          uniProps={mutedColor}
+          testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
+        />
+      ) : null}
+      {outlined ? null : (
+        <Text style={styles.word} numberOfLines={1}>
+          {word}
+        </Text>
+      )}
+    </PressHighlight>
+  );
   return (
     <ContextMenuTrigger contextOnly style={outlined ? styles.outlinedTrigger : undefined}>
-      <Tooltip enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <PressHighlight
-            accessibilityRole="button"
-            accessibilityLabel={a11yLabel}
-            accessibilityState={lit ? SELECTED_LINE : undefined}
-            onPress={handlePress}
-            onLongPress={handleLongPress}
-            style={lineStyles.line}
-            highlightStyle={styles.linePressed}
-            testID={`sidebar-workspace-thread-${row.agentId}`}
-          >
-            <View style={styles.markSlot}>
-              <StatusMark
-                state={row.state}
-                surface={lit ? "surfaceSidebarSelected" : "surfaceSidebar"}
-                tone={wantsYou || lit ? "lit" : "calm"}
-                testID={`sidebar-workspace-thread-mark-${row.state}`}
-              />
+      {insideHoverCard ? (
+        button
+      ) : (
+        <Tooltip enabledOnMobile={false}>
+          <TooltipTrigger asChild>{button}</TooltipTrigger>
+          {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
+          <TooltipContent>
+            <View style={styles.tip}>
+              <StatusMark state={row.state} surface="popover" />
+              <TooltipText label={tooltipLabel} description={description} />
             </View>
-            {outlined ? (
-              <FadingSingleLineText
-                containerStyle={styles.titleClip}
-                style={lineStyles.title}
-                testID={`sidebar-workspace-thread-title-${row.agentId}`}
-              >
-                {title}
-              </FadingSingleLineText>
-            ) : (
-              <Text style={lineStyles.title} numberOfLines={1}>
-                {title}
-              </Text>
-            )}
-            {row.migratedFromDev ? (
-              <View
-                style={styles.migratedBadge}
-                testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
-              >
-                <Text style={styles.migratedText}>{migratedBadge}</Text>
-              </View>
-            ) : null}
-            {row.openQuestions > 0 ? (
-              <View style={styles.questionBadge}>
-                <ThemedQuestion size={12} uniProps={warningColor} />
-                <Text style={styles.questionText}>{row.openQuestions}</Text>
-              </View>
-            ) : null}
-            {showPinMarker ? (
-              <ThemedPin
-                size={12}
-                uniProps={mutedColor}
-                testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
-              />
-            ) : null}
-            {outlined ? null : (
-              <Text style={styles.word} numberOfLines={1}>
-                {word}
-              </Text>
-            )}
-          </PressHighlight>
-        </TooltipTrigger>
-        {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
-        <TooltipContent>
-          <View style={styles.tip}>
-            <StatusMark state={row.state} surface="popover" />
-            <TooltipText label={tooltipLabel} description={description} />
-          </View>
-        </TooltipContent>
-      </Tooltip>
+          </TooltipContent>
+        </Tooltip>
+      )}
     </ContextMenuTrigger>
   );
 }
@@ -668,9 +760,14 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: 28,
+    minHeight: theme.docked ? 28 : 32,
     paddingRight: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
+  },
+  lineHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  lineSelected: {
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+    ...rowSurface(theme.colors.surfaceSidebarSelected),
   },
   lineTouch: {
     minHeight: 44,
@@ -726,5 +823,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+    maxWidth: "100%",
   },
 }));

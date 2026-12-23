@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/shallow";
 import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { FolderMenu, ProjectFolderMenu } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
@@ -61,6 +62,8 @@ import {
   useFolderSidebarRequest,
   useTidyNoticeDismissal,
 } from "./folder-requests";
+import { FolderThreadContextMenuBody, FolderThreadMenu } from "./folder-thread-menu";
+import type { FolderThreadMenuState } from "./folder-thread-line";
 import { MoveThreadButton } from "./move-thread-button";
 import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
 import { undoLastTidy as runUndoLastTidy, type UndoLastTidyPorts } from "./undo-last-tidy";
@@ -350,13 +353,25 @@ interface FolderRequestControlsInput {
   setupInFlight: boolean;
   /** Every Project, filtered or not, so a Project's folder offers its settings under a filter. */
   projects: readonly SidebarProjectEntry[];
+  projectNames: ReadonlyMap<string, string>;
   onBeforeNavigate?: () => void;
 }
 
 export interface FolderRequestControls {
-  renderFolderMenu: (node: FolderTreeFolderNode<FolderSidebarThread>) => ReactNode;
+  renderFolderMenu: (
+    node: FolderTreeFolderNode<FolderSidebarThread>,
+    state?: { open: boolean; onOpenChange: (open: boolean) => void },
+  ) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
-  renderThreadMenu: (thread: FolderSidebarThread, title: string) => ReactNode;
+  renderThreadMenu: (
+    thread: FolderSidebarThread,
+    title: string,
+    state: FolderThreadMenuState,
+  ) => ReactNode;
+  renderThreadContextMenu: (
+    thread: FolderSidebarThread,
+    title: string,
+  ) => { content: ReactNode; workspace?: SidebarWorkspaceEntry; width?: number };
   /** The tidy notice and the paused-edits line, drawn under the top New button. */
   notices: ReactNode;
 }
@@ -380,6 +395,7 @@ export function useFolderRequestControls({
   actions,
   setupInFlight,
   projects,
+  projectNames,
   onBeforeNavigate,
 }: FolderRequestControlsInput): FolderRequestControls {
   const toast = useToast();
@@ -424,8 +440,18 @@ export function useFolderRequestControls({
     () => spacesByFolderId(allWorkspaceEntriesByKey.values()),
     [allWorkspaceEntriesByKey],
   );
+  const workspaceBySpaceKey = useMemo(() => {
+    const map = new Map<string, SidebarWorkspaceEntry>();
+    for (const entry of allWorkspaceEntriesByKey.values()) {
+      map.set(`${entry.serverId}:${entry.workspaceId}`, entry);
+    }
+    return map;
+  }, [allWorkspaceEntriesByKey]);
   const renderFolderMenu = useCallback(
-    (node: FolderTreeFolderNode<FolderSidebarThread>) => {
+    (
+      node: FolderTreeFolderNode<FolderSidebarThread>,
+      state?: { open: boolean; onOpenChange: (open: boolean) => void },
+    ) => {
       const menu = {
         node,
         hasPlace: treeState.folderPlaces[node.folder.id] !== undefined,
@@ -433,6 +459,8 @@ export function useFolderRequestControls({
         onRequest: handlers.onMenuRequest,
         onFailed,
         space: spaceFolders.get(node.folder.id),
+        open: state?.open,
+        onOpenChange: state?.onOpenChange,
       };
       const project = projectOfFolder.get(node.folder.id);
       return project ? <ProjectFolderMenu {...menu} project={project} /> : <FolderMenu {...menu} />;
@@ -443,17 +471,63 @@ export function useFolderRequestControls({
     (parentId: string | null) => <NewButton parentId={parentId} onNew={handlers.onNew} />,
     [handlers],
   );
+  const docked = useIsDockedChrome();
   const renderThreadMenu = useCallback(
-    (thread: FolderSidebarThread, title: string) =>
-      threadFoldersSupported && !thread.archived ? (
-        <MoveThreadButton
+    (thread: FolderSidebarThread, title: string, state: FolderThreadMenuState) => {
+      if (thread.archived) return null;
+      if (docked) {
+        return threadFoldersSupported ? (
+          <MoveThreadButton
+            serverId={thread.serverId}
+            threadId={thread.id}
+            title={title}
+            onMove={handlers.onMoveThread}
+          />
+        ) : null;
+      }
+      const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
+      const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
+      const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
+      return (
+        <FolderThreadMenu
           serverId={thread.serverId}
           threadId={thread.id}
           title={title}
-          onMove={handlers.onMoveThread}
+          workspace={workspace}
+          projectKey={projectKey}
+          projectName={projectName}
+          canMoveToFolder={threadFoldersSupported}
+          onMoveToFolder={handlers.onMoveThread}
+          open={state.open}
+          onOpenChange={state.onOpenChange}
         />
-      ) : null,
-    [handlers, threadFoldersSupported],
+      );
+    },
+    [docked, handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
+  );
+  const renderThreadContextMenu = useCallback(
+    (thread: FolderSidebarThread, title: string) => {
+      const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
+      const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
+      const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
+      return {
+        workspace,
+        width: workspace ? 260 : 220,
+        content: (
+          <FolderThreadContextMenuBody
+            serverId={thread.serverId}
+            threadId={thread.id}
+            title={title}
+            workspace={workspace}
+            projectKey={projectKey}
+            projectName={projectName}
+            canMoveToFolder={threadFoldersSupported && !thread.archived}
+            onMoveToFolder={handlers.onMoveThread}
+          />
+        ),
+      };
+    },
+    [handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
   );
   const notices = useMemo(
     () => (
@@ -469,7 +543,13 @@ export function useFolderRequestControls({
     ),
     [dismissTidy, handlers, setupInFlight, tidyCount, tidyWaitsFor],
   );
-  return { renderFolderMenu, renderNewButton, renderThreadMenu, notices };
+  return {
+    renderFolderMenu,
+    renderNewButton,
+    renderThreadMenu,
+    renderThreadContextMenu,
+    notices,
+  };
 }
 
 interface FolderDialogHostInput {

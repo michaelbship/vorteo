@@ -112,28 +112,28 @@ describe("applyAppearance", () => {
     });
     applyAppearance(makeInput());
     updateTheme.mockClear();
-    runtime.themeName = "midas";
+    runtime.themeName = "ember";
     applyAppearance(makeInput());
     expect(updateTheme).not.toHaveBeenCalled();
 
     // A contributed theme can be replaced while the user's settings stay equal.
-    themes.set("midas", makeFakeTheme());
+    themes.set("ember", makeFakeTheme());
     applyAppearance(makeInput());
-    expect(updateTheme.mock.calls.map((call) => call[0])).toEqual(["midas"]);
+    expect(updateTheme.mock.calls.map((call) => call[0])).toEqual(["ember"]);
     updateTheme.mockClear();
     applyAppearance(makeInput({ uiBaseFontSize: 18 }));
     expect(updateTheme).toHaveBeenCalledTimes(ALL_THEME_KEYS.length);
-    expect(themes.get("midas")?.fontSize.base).toBe(18);
+    expect(themes.get("ember")?.fontSize.base).toBe(18);
   });
 
   it("patches the active theme before inactive registry entries", () => {
-    runtime.themeName = "midas";
+    runtime.themeName = "ember";
 
     applyAppearance(makeInput({ uiBaseFontSize: 15 }));
 
     expect(updateTheme.mock.calls.map((call) => call[0])).toEqual([
-      "midas",
-      ...ALL_THEME_KEYS.filter((key) => key !== "midas"),
+      "ember",
+      ...ALL_THEME_KEYS.filter((key) => key !== "ember"),
     ]);
   });
 

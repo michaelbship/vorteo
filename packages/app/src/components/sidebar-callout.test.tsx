@@ -35,7 +35,9 @@ const { theme } = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native-unistyles", () => ({
+  UnistylesRuntime: {},
   StyleSheet: {
+    addChangeListener: () => () => {},
     create: (factory: unknown) =>
       typeof factory === "function" ? (factory as (t: typeof theme) => unknown)(theme) : factory,
   },

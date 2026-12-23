@@ -1806,8 +1806,8 @@ const styles = StyleSheet.create((theme) => ({
           marginBottom: theme.spacing[1],
         }),
   },
-  comboboxItemHoverable: hoverStyle({ backgroundColor: theme.colors.surface1 }),
-  comboboxItemHoverableElevated: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  comboboxItemHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFillSubtle }),
+  comboboxItemHoverableElevated: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   comboboxItemPressed: {
     backgroundColor: theme.colors.surface1,
   },
@@ -1883,7 +1883,11 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
   },
   desktopOverlayWeb: {
-    ...StyleSheet.absoluteFill,
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     pointerEvents: "auto" as const,
   },
   desktopBackdrop: {
@@ -1894,10 +1898,10 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
   },
   desktopContainer: {
-    backgroundColor: theme.colors.surface0,
+    backgroundColor: theme.appearance ? theme.colors.popover : theme.colors.surface0,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.border,
     ...theme.shadow.md,
     maxHeight: 400,
     overflow: "hidden",

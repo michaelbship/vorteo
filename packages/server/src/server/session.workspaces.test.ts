@@ -630,6 +630,9 @@ function createSessionForWorkspaceTests(
     ) => Promise<{ previousBranch: string | null; currentBranch: string | null }>;
     generateWorkspaceName?: () => Promise<GeneratedWorkspaceName | null>;
     workspaceLock?: SessionOptions["workspaceLock"];
+    principalId?: SessionOptions["principalId"];
+    clientType?: SessionOptions["clientType"];
+    executionNodes?: SessionOptions["executionNodes"];
   } = {},
 ): TestSession {
   const logger = {
@@ -649,6 +652,7 @@ function createSessionForWorkspaceTests(
       listProviderSubagentActivity: () => [],
       listProviderSubagents: () => [],
       getAgent: () => null,
+      hasCompleteRetainedTimeline: () => false,
       getLastAssistantMessage: async () => null,
       assertWorkspaceArchiveAllowed: async () => {},
       archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
@@ -717,6 +721,9 @@ function createSessionForWorkspaceTests(
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
       clientId: "test-client",
+      ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
+      clientType: options.clientType,
+      executionNodes: options.executionNodes,
       serverId: options.serverId,
       permissions: OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
@@ -3454,6 +3461,112 @@ test("timeline reads of a thread closed in this process keep its live epoch", as
   await manager.closeAgent(partial.id);
   expect((await read(partial.id))?.epoch).not.toBe(resumedEpoch);
   expect(readHistory).toHaveBeenCalledTimes(2);
+});
+
+test("timeline reads of an idle-closed non-passive thread serve its retained timeline without resuming", async () => {
+  const provider = "pi-work";
+  const hydrated = makeStoredAgent({
+    id: "00000000-0000-4000-8000-000000000121",
+    cwd: process.cwd(),
+    updatedAt: "2026-11-23T00:00:00.000Z",
+  });
+  hydrated.provider = provider;
+  hydrated.persistence = { provider, sessionId: "retained-non-passive" };
+  const partial = makeStoredAgent({
+    id: "00000000-0000-4000-8000-000000000122",
+    cwd: process.cwd(),
+    updatedAt: "2026-11-23T00:00:00.000Z",
+  });
+  partial.provider = provider;
+  partial.persistence = { provider, sessionId: "partial-non-passive" };
+
+  const records = new Map([hydrated, partial].map((record) => [record.id, record]));
+  const client = new CreateAgentTestClient();
+  const resume = vi.spyOn(client, "resumeSession");
+  const timelineStore = new InMemoryAgentTimelineStore();
+  const manager = new AgentManager({
+    clients: { [provider]: client },
+    timelineStore,
+    logger: createTestLogger(),
+  });
+  const providers = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: { [provider]: { extends: "pi", label: "Work pi" } },
+  });
+  const readHistory = vi.spyOn(providers, "readSessionHistory");
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    providerSnapshotManager: providers,
+    agentStorage: { get: async (id: string) => records.get(id) ?? null },
+    onMessage: (message) => emitted.push(message),
+  });
+  try {
+    await manager.resumeAgentFromPersistence(
+      hydrated.persistence,
+      { cwd: hydrated.cwd },
+      hydrated.id,
+    );
+    await manager.hydrateTimelineFromProvider(hydrated.id);
+    timelineStore.append(hydrated.id, { type: "user_message", text: "Retained question" });
+    timelineStore.append(hydrated.id, { type: "assistant_message", text: "Retained answer" });
+    const liveEpoch = manager.fetchTimeline(hydrated.id).epoch;
+    await manager.closeAgent(hydrated.id);
+    expect(manager.hasCompleteRetainedTimeline(hydrated.id)).toBe(true);
+    expect(resume).toHaveBeenCalledTimes(1);
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "retained-non-passive-fetch",
+      agentId: hydrated.id,
+    });
+    expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+      error: null,
+      epoch: liveEpoch,
+      agent: { id: hydrated.id, status: "closed" },
+      entries: [
+        { item: { type: "user_message", text: "Retained question" } },
+        { item: { type: "assistant_message", text: "Retained answer" } },
+      ],
+    });
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "agent.timeline.list_prompts.request",
+      requestId: "retained-non-passive-prompts",
+      agentId: hydrated.id,
+    });
+    expect(findByType(emitted, "agent.timeline.list_prompts.response")?.payload).toMatchObject({
+      error: null,
+      epoch: liveEpoch,
+      prompts: [expect.objectContaining({ preview: "Retained question" })],
+    });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(readHistory).not.toHaveBeenCalled();
+
+    // A non-passive thread closed before hydration still loads through its provider.
+    await manager.resumeAgentFromPersistence(partial.persistence, { cwd: partial.cwd }, partial.id);
+    await manager.closeAgent(partial.id);
+    expect(manager.hasCompleteRetainedTimeline(partial.id)).toBe(false);
+    expect(resume).toHaveBeenCalledTimes(2);
+
+    emitted.length = 0;
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "partial-non-passive-fetch",
+      agentId: partial.id,
+    });
+    expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+      error: null,
+      agent: { id: partial.id },
+    });
+    expect(resume).toHaveBeenCalledTimes(3);
+  } finally {
+    await manager.closeAgent(hydrated.id).catch(() => {});
+    await manager.closeAgent(partial.id).catch(() => {});
+    await providers.shutdown();
+  }
 });
 
 // Only Claude and Codex transcripts replay in full without resuming. OpenCode refuses passive
@@ -10948,6 +11061,58 @@ test("workspace.create.request attaches a directory workspace to its explicit ac
     cwd: REPO_CWD,
     projectId: "prj_explicit",
   });
+});
+
+test("workspace.create.request starts its first thread as the socket that asked, so only the owner's app attaches Nodes", async () => {
+  const create = async (credential: "password" | "local") => {
+    const emitted: SessionOutboundMessage[] = [];
+    const workspaces = new Map<string, PersistedWorkspaceRecord>();
+    const createAgent = vi.fn(async (_config: unknown) => {
+      throw new Error("reached the provider");
+    });
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+      onMessageToSource: (_source, message) => emitted.push(message),
+      principalId: "owner",
+      clientType: "mobile",
+      executionNodes: {
+        listNodes: async () => [{ nodeId: "node_m5", fingerprint: "fp_m5" }],
+        getFingerprintSync: () => "fp_m5",
+      } as unknown as NonNullable<SessionOptions["executionNodes"]>,
+      agentManager: { createAgent, getRegisteredProviderIds: () => ["codex"] },
+      agentStorage: { list: async () => [], get: async () => null },
+    });
+    session.workspaceRegistry.upsert = async (record: unknown) => {
+      const workspace = record as PersistedWorkspaceRecord;
+      workspaces.set(workspace.workspaceId, workspace);
+    };
+    session.workspaceRegistry.get = async (workspaceId: string) =>
+      workspaces.get(workspaceId) ?? null;
+    const source = {};
+    session.setSourceCredential(source, credential);
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: `req-new-thread-${credential}`,
+        source: { kind: "directory", path: REPO_CWD },
+        agent: {
+          config: { provider: "codex", cwd: REPO_CWD },
+          attachedNodeIds: ["node_m5"],
+          labels: {},
+        },
+      },
+      source,
+    );
+    return { createAgent, error: findByType(emitted, "workspace.create.response")?.payload.error };
+  };
+
+  const owner = await create("password");
+  expect(owner.error).toBe("reached the provider");
+  expect(owner.createAgent.mock.calls[0]?.[0]).toMatchObject({ attachedNodeIds: ["node_m5"] });
+
+  const local = await create("local");
+  expect(local.error).toMatch(/password-authenticated owner app session/);
+  expect(local.createAgent).not.toHaveBeenCalled();
 });
 
 test("workspace.create.request with background persists a hidden workspace that only opted-in listings show", async () => {

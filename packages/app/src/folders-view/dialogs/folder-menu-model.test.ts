@@ -15,32 +15,53 @@ describe("folderMenuItems", () => {
   const goneSpaceFolder = treeFolderIdForSpace("host", "old-pantry");
   const projectFolder = treeFolderIdForProject("redwood");
   it.each([
-    [made, false, false, false, false, ["rename", "move", "pin", "set-place", "remove"]],
+    [
+      made,
+      false,
+      false,
+      false,
+      false,
+      ["new-folder", "rename", "move", "pin", "set-place", "remove"],
+    ],
     [
       made,
       false,
       true,
       false,
       false,
-      ["rename", "move", "pin", "set-place", "clear-place", "remove"],
+      ["new-folder", "rename", "move", "pin", "set-place", "clear-place", "remove"],
     ],
-    [made, true, false, false, false, ["rename", "move", "unpin", "set-place", "remove"]],
+    [
+      made,
+      true,
+      false,
+      false,
+      false,
+      ["new-folder", "rename", "move", "unpin", "set-place", "remove"],
+    ],
     [
       made,
       true,
       true,
       false,
       false,
-      ["rename", "move", "unpin", "set-place", "clear-place", "remove"],
+      ["new-folder", "rename", "move", "unpin", "set-place", "clear-place", "remove"],
     ],
-    [made, false, false, true, false, ["focus", "rename", "move", "pin", "set-place", "remove"]],
+    [
+      made,
+      false,
+      false,
+      true,
+      false,
+      ["new-folder", "focus", "rename", "move", "pin", "set-place", "remove"],
+    ],
     [
       spaceFolder,
       false,
       false,
       true,
       false,
-      ["focus", "rename", "move", "pin", "set-place", "space", "remove"],
+      ["new-folder", "focus", "rename", "move", "pin", "set-place", "space", "remove"],
     ],
     [
       projectFolder,
@@ -48,7 +69,7 @@ describe("folderMenuItems", () => {
       false,
       true,
       true,
-      ["focus", "project-settings", "rename", "move", "pin", "set-place", "remove"],
+      ["new-folder", "focus", "project-settings", "rename", "move", "pin", "set-place", "remove"],
     ],
     [
       goneSpaceFolder,
@@ -56,7 +77,7 @@ describe("folderMenuItems", () => {
       false,
       true,
       false,
-      ["focus", "rename", "move", "pin", "set-place", "remove"],
+      ["new-folder", "focus", "rename", "move", "pin", "set-place", "remove"],
     ],
   ])(
     "orders actions for %s when pinned=%s, hasPlace=%s, canFocus=%s and projectSettings=%s",

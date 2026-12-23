@@ -56,6 +56,7 @@ vi.mock("expo-router/react-navigation", async () => {
 vi.mock("@/appearance/provider", () => ({
   AppearanceProvider: ({ children }: { children: React.ReactNode }) => children,
   useThemePreviewActive: () => false,
+  useHeldDuringThemePreview: (value: boolean) => value,
   useThemePreview: () => () => undefined,
   useContributedThemes: () => ({ options: [], selected: null, select: () => undefined }),
 }));

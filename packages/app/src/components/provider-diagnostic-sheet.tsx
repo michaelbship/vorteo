@@ -851,7 +851,7 @@ const sheetStyles = StyleSheet.create((theme) => ({
   iconButtonHovered: {
     backgroundColor: theme.colors.surface2,
   },
-  iconButtonHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
+  iconButtonHoverable: hoverStyle({ backgroundColor: theme.colors.hoverFill }),
   headerActions: {
     flexDirection: "row",
     alignItems: "center",

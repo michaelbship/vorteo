@@ -2,6 +2,7 @@ import { ProjectRailPreview } from "./project-rail-preview";
 import { memo, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { SidebarInsetContext } from "./sidebar-separator";
 import { StyleSheet } from "react-native-unistyles";
@@ -63,11 +64,13 @@ const ProjectRailItem = memo(function ProjectRailItem({
 });
 
 /**
- * A rule across the whole rail, through its margin and the sidebar's inset, like the rules
- * around the full sidebar's list. `hidden` keeps its place so the scroller never shifts.
+ * A docked frame's rule across the whole rail, through its margin and the sidebar's inset, like
+ * the rules around the full sidebar's list. `hidden` keeps its place so the scroller never shifts.
+ * A floating frame draws none: the fading scroller denotes overflowing projects there.
  */
 export function RailRule({ hidden = false, testID }: { hidden?: boolean; testID: string }) {
   const inset = useContext(SidebarInsetContext);
+  if (!useIsDockedChrome()) return null;
   return (
     <View
       pointerEvents="none"

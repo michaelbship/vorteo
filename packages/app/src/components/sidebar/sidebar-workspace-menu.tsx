@@ -14,6 +14,7 @@ import {
   useMemo,
   type ComponentProps,
   type PropsWithChildren,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
@@ -172,6 +173,12 @@ export interface SidebarWorkspaceMenuItemsProps extends Omit<
   testIDPrefix?: string;
   /** Only the Space's own actions, for another menu to hold: no schedules, no Move to project. */
   spaceActionsOnly?: boolean;
+  /** Custom leading icon for Move to project (e.g. the current project's badge). */
+  moveToProjectLeading?: ReactElement | null;
+  /** Custom trailing content for Move to project (e.g. the current project's name). */
+  moveToProjectTrailing?: ReactElement | null;
+  /** Overrides Move to folder… (used by thread rows to move the thread in the folder sidebar). */
+  onMoveToFolder?: () => void;
 }
 
 type MenuSurface = "context" | "dropdown";
@@ -253,6 +260,71 @@ function offersMoveToProject(canMove: boolean, spaceActionsOnly?: boolean): bool
   return canMove && !spaceActionsOnly;
 }
 
+function WorkspaceMoveMenuItems({
+  surface,
+  itemId,
+  canMove,
+  spaceActionsOnly,
+  serverId,
+  workspaceId,
+  workspaceKey,
+  workspaceTitle,
+  projectViewKey,
+  moveToProjectLeading,
+  moveToProjectTrailing,
+  onMoveToFolder,
+}: {
+  surface: MenuSurface;
+  itemId: (action: string) => string;
+  canMove: boolean;
+  spaceActionsOnly?: boolean;
+  serverId?: string;
+  workspaceId?: string;
+  workspaceKey: string;
+  workspaceTitle?: string;
+  projectViewKey?: string;
+  moveToProjectLeading?: ReactElement | null;
+  moveToProjectTrailing?: ReactElement | null;
+  onMoveToFolder?: () => void;
+}) {
+  const { t } = useTranslation();
+  const moveProject = useCallback(() => {
+    if (serverId && workspaceId) useProjectMoveRequest.getState().open({ serverId, workspaceId });
+  }, [serverId, workspaceId]);
+  const folderScope = useMemo(() => projectFolderScope(projectViewKey ?? ""), [projectViewKey]);
+  const moveToFolder = useMoveToSidebarFolderAction({
+    scope: folderScope,
+    entry: workspaceKey,
+    title: workspaceTitle ?? workspaceKey,
+  });
+  const resolvedMoveToFolder = onMoveToFolder ?? (projectViewKey ? moveToFolder : null);
+  return (
+    <>
+      {offersMoveToProject(canMove, spaceActionsOnly) ? (
+        <WorkspaceMenuItem
+          surface={surface}
+          testID={itemId("move-project")}
+          leading={moveToProjectLeading ?? moveLeadingIcon}
+          trailing={moveToProjectTrailing ?? undefined}
+          onSelect={moveProject}
+        >
+          Move to project
+        </WorkspaceMenuItem>
+      ) : null}
+      {resolvedMoveToFolder ? (
+        <WorkspaceMenuItem
+          surface={surface}
+          testID={itemId("move-folder")}
+          leading={moveLeadingIcon}
+          onSelect={resolvedMoveToFolder}
+        >
+          {t("sidebar.folders.actions.moveToFolder")}
+        </WorkspaceMenuItem>
+      ) : null}
+    </>
+  );
+}
+
 export function WorkspaceMenuItems({
   surface,
   testIDPrefix,
@@ -278,6 +350,9 @@ export function WorkspaceMenuItems({
   onTogglePin,
   openInFileManagerPath,
   spaceActionsOnly,
+  moveToProjectLeading,
+  moveToProjectTrailing,
+  onMoveToFolder,
 }: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
   const { t } = useTranslation();
   const { membership, canMove, renameAction, archiveAction } = useManagedWorkspaceActions({
@@ -286,21 +361,17 @@ export function WorkspaceMenuItems({
     onRename,
     onArchive,
   });
-  const itemId = (action: string) =>
-    testIDPrefix ? `${testIDPrefix}-${action}` : `sidebar-workspace-menu-${action}-${workspaceKey}`;
-  const moveProject = useCallback(() => {
-    if (serverId && workspaceId) useProjectMoveRequest.getState().open({ serverId, workspaceId });
-  }, [serverId, workspaceId]);
+  const itemId = useCallback(
+    (action: string) =>
+      testIDPrefix
+        ? `${testIDPrefix}-${action}`
+        : `sidebar-workspace-menu-${action}-${workspaceKey}`,
+    [testIDPrefix, workspaceKey],
+  );
   const labelLeading = useMemo(
     () => <ThemedTag size={14} uniProps={foregroundMutedColorMapping} />,
     [],
   );
-  const folderScope = useMemo(() => projectFolderScope(projectViewKey ?? ""), [projectViewKey]);
-  const moveToFolder = useMoveToSidebarFolderAction({
-    scope: folderScope,
-    entry: workspaceKey,
-    title: workspaceTitle ?? workspaceKey,
-  });
 
   return (
     <>
@@ -337,26 +408,20 @@ export function WorkspaceMenuItems({
           {t("sidebar.workspace.actions.rename")}
         </WorkspaceMenuItem>
       ) : null}
-      {offersMoveToProject(canMove, spaceActionsOnly) ? (
-        <WorkspaceMenuItem
-          surface={surface}
-          testID={itemId("move-project")}
-          leading={moveLeadingIcon}
-          onSelect={moveProject}
-        >
-          Move to project
-        </WorkspaceMenuItem>
-      ) : null}
-      {projectViewKey && moveToFolder ? (
-        <WorkspaceMenuItem
-          surface={surface}
-          testID={itemId("move-folder")}
-          leading={moveLeadingIcon}
-          onSelect={moveToFolder}
-        >
-          {t("sidebar.folders.actions.moveToFolder")}
-        </WorkspaceMenuItem>
-      ) : null}
+      <WorkspaceMoveMenuItems
+        surface={surface}
+        itemId={itemId}
+        canMove={canMove}
+        spaceActionsOnly={spaceActionsOnly}
+        serverId={serverId}
+        workspaceId={workspaceId}
+        workspaceKey={workspaceKey}
+        workspaceTitle={workspaceTitle}
+        projectViewKey={projectViewKey}
+        moveToProjectLeading={moveToProjectLeading}
+        moveToProjectTrailing={moveToProjectTrailing}
+        onMoveToFolder={onMoveToFolder}
+      />
       {onMarkAsRead ? (
         <WorkspaceMenuItem
           surface={surface}
@@ -874,7 +939,7 @@ const styles = StyleSheet.create((theme) => ({
   triggerHoverable: hoverStyle(
     {
       borderRadius: theme.borderRadius.md,
-      backgroundColor: theme.colors.surface2,
+      backgroundColor: theme.colors.hoverFill,
       color: theme.colors.foreground,
     },
     { color: theme.colors.foregroundMuted },

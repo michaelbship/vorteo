@@ -403,14 +403,14 @@ describe("sidebar rows as glyphs", () => {
     return found;
   }
 
-  it("keeps the state word on the line until the setting asks for glyphs", () => {
-    const container = mountWithSettings({});
+  it("keeps the state word on the line when the setting asks for words", () => {
+    const container = mountWithSettings({ sidebarRows: "word" });
     expect(line(container).textContent).toContain("Working");
     expect(container.querySelector('[data-testid^="sidebar-guide-"]')).toBeNull();
   });
 
-  it("draws the state as a mark alone, on a tree line, and still says it to a reader", () => {
-    const container = mountWithSettings({ sidebarRows: "mark" });
+  it("draws the state as a mark alone on a tree line by default, and still says it to a reader", () => {
+    const container = mountWithSettings({});
     expect(line(container).textContent).not.toContain("Working");
     expect(line(container).getAttribute("aria-label")).toContain("Working");
     expect(

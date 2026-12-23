@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "react-native";
+import { View, type Role, type StyleProp, type ViewStyle } from "react-native";
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal } from "@gorhom/portal";
@@ -21,10 +21,12 @@ import {
   measureFloatingPanelPortalHost,
   useFloatingPanelPortalHostName,
 } from "@/components/ui/floating-panel-portal";
+import { getInterfaceWindow } from "@/appearance/interface-geometry";
 import { isWeb } from "@/constants/platform";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import {
   computePosition,
+  EDGE_PADDING,
   measureElement,
   type Alignment,
   type Placement,
@@ -384,7 +386,8 @@ function HoverCardSurface({
 
   useEffect(() => {
     if (!anchor || !contentSize) return;
-    const { width, height } = Dimensions.get("window");
+    // The trigger and the card are measured without interface zoom, so the window is too.
+    const { width, height } = getInterfaceWindow();
     const { x, y } = computePosition({
       triggerRect: anchor.triggerRect,
       contentSize,
@@ -410,6 +413,10 @@ function HoverCardSurface({
       position: "absolute" as const,
       top: position?.y ?? -9999,
       left: position?.x ?? -9999,
+      // Resizing the window closes the card, so this height holds while it is open. A card with
+      // more to say than the window can show scrolls.
+      maxHeight: getInterfaceWindow().height - EDGE_PADDING * 2,
+      overflowY: "auto" as const,
     }),
     [position?.x, position?.y],
   );
@@ -449,7 +456,7 @@ const styles = StyleSheet.create((theme) => ({
   surface: {
     backgroundColor: theme.colors.popover,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.popoverBorder,
     borderRadius: theme.borderRadius.xl,
     ...theme.shadow.md,
     zIndex: 1000,

@@ -43,7 +43,7 @@ const styles = StyleSheet.create((theme) => ({
   // One `_web` key per style: the group class rides along with the hover fill.
   bodyHoverable: hoverGroup(
     "import-pill",
-    hoverStyle({ backgroundColor: theme.colors.surface2 })._web,
+    hoverStyle({ backgroundColor: theme.colors.hoverFill })._web,
   ),
   labelHoverable: groupHoverStyle("import-pill", { color: theme.colors.foreground }),
 }));
