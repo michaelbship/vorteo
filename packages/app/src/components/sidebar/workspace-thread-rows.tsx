@@ -726,5 +726,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+    maxWidth: "100%",
   },
 }));

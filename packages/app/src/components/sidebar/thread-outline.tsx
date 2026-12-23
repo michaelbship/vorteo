@@ -505,7 +505,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.statusWarningTint,
   },
   questionText: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm },
-  tip: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  tip: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2], maxWidth: "100%" },
 }));
 
 export { threadWantsYou, type OpenThread } from "./thread-outline-model";

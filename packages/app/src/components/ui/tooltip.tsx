@@ -783,13 +783,21 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: side === "top" || side === "right" ? 1 : 0,
     borderLeftWidth: side === "bottom" || side === "right" ? 1 : 0,
   }),
-  textBody: { alignItems: "center", gap: 4 },
+  textBody: {
+    alignItems: "center",
+    gap: 4,
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: "100%",
+  },
   label: {
     color: theme.colors.foreground,
     fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.base * (13 / 14),
     fontWeight: theme.fontWeight.semibold,
     textAlign: "center",
+    maxWidth: "100%",
+    _web: { overflowWrap: "anywhere" },
   },
   description: {
     color: theme.colors.foregroundMuted,
@@ -797,6 +805,8 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     lineHeight: theme.fontSize.sm * 1.5,
     textAlign: "center",
+    maxWidth: "100%",
+    _web: { overflowWrap: "anywhere" },
   },
   overlay: { flex: 1 },
   portalOverlay: {
@@ -816,5 +826,6 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.borderAccent,
     ...theme.shadow.md,
     zIndex: 1000,
+    _web: { overflowWrap: "anywhere" },
   },
 }));
