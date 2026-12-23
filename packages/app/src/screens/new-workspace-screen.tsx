@@ -399,7 +399,7 @@ function ProjectPickerTrigger({
           disabled={disabled}
           style={badgePressableStyle}
           accessibilityRole="button"
-          accessibilityLabel="Workspace project"
+          accessibilityLabel="Thread project"
         >
           <View style={heading ? styles.compactHeadingText : styles.projectLabelRow}>
             {heading ? (
@@ -732,7 +732,7 @@ function IsolationPickerTrigger({
           disabled={disabled}
           style={badgePressableStyle}
           accessibilityRole="button"
-          accessibilityLabel="Workspace isolation"
+          accessibilityLabel="Thread isolation"
         >
           <View style={styles.badgeIconBox}>
             {isolation === "worktree" ? (
@@ -2134,7 +2134,7 @@ export function NewWorkspaceScreen({
         )
       ) {
         setErrorMessage(
-          "Remove workspace file references and plugin attachments before changing environments. The draft stays here.",
+          "Remove thread file references and plugin attachments before changing environments. The draft stays here.",
         );
         return;
       }
@@ -3040,7 +3040,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   composerTitleContainer: {
     marginBottom: theme.spacing[8],
-    paddingLeft: theme.spacing[6],
+    // Shares its left edge with the profile selector inside the composer below.
+    paddingLeft: theme.spacing[4],
     paddingRight: theme.spacing[4],
   },
   composerTitle: {
@@ -3065,10 +3066,10 @@ const styles = StyleSheet.create((theme) => ({
     // Matches the gap between the composer and the Import session pill below it.
     marginBottom: theme.spacing[4],
     // The badge adds its own left padding; offset it so the project icon's left
-    // edge lands exactly on the "New workspace" title's left edge. The trailing
-    // inset mirrors it so the launch chip stops on the composer's inner content
-    // rather than running out to the composer's border.
-    paddingLeft: theme.spacing[4],
+    // edge lands exactly on the "New thread" title's left edge. The trailing
+    // inset stops the launch chip on the composer's inner content rather than
+    // running out to the composer's border.
+    paddingLeft: theme.spacing[2],
     paddingRight: theme.spacing[4],
     gap: theme.spacing[2],
   },
@@ -3077,12 +3078,12 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   // The row's left inset matches the heading's text x (composerTitleContainer
-  // paddingLeft) so the control aligns with the "New workspace" glyph. The badge
+  // paddingLeft) so the control aligns with the "New thread" glyph. The badge
   // adds its own left padding, so the row inset is reduced by that amount.
   row: {
     flexDirection: "row",
     alignItems: "center",
-    paddingLeft: theme.spacing[4],
+    paddingLeft: theme.spacing[2],
     gap: theme.spacing[1],
   },
   // Pushes the launch control to the trailing edge of the desktop meta row,

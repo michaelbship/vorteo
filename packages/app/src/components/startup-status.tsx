@@ -21,7 +21,7 @@ interface StartupStatusProps {
 const labels = {
   unavailable: "Host unavailable",
   host: "Connecting host",
-  workspace: "Loading workspace",
+  workspace: "Loading thread",
 };
 
 function reloadStartup(): void {

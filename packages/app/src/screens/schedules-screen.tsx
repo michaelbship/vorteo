@@ -202,7 +202,7 @@ function SchedulesScreenContent(): ReactElement {
 
   return (
     <View style={styles.container}>
-      <MenuHeader title={scoped ? "Workspace schedules" : "Schedules"} />
+      <MenuHeader title={scoped ? "Thread schedules" : "Schedules"} />
       {scoped ? (
         <View style={styles.filterRow}>
           {agentOptions.length > 0 ? (

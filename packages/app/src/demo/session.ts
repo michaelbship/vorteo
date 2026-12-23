@@ -499,7 +499,7 @@ export class DemoSession {
         timestamp,
         reply: demoReply({
           text,
-          title: agent.title ?? "this workspace",
+          title: agent.title ?? "this thread",
           tasks: agent.tasks ?? [],
           files: this.files.diff(agent.cwd).map((file) => file.path),
         }),

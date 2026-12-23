@@ -1189,7 +1189,7 @@ function SidebarToolbar({
               openSchedules={openSchedules}
               openHistory={openHistory}
             />
-            <DropdownMenuLabel>Workspace</DropdownMenuLabel>
+            <DropdownMenuLabel>Thread</DropdownMenuLabel>
             <DropdownMenuItem
               testID="sidebar-add-project"
               onSelect={handleOpenProject}

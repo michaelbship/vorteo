@@ -716,7 +716,7 @@ function ClearArtifactsButton({
   disabled: boolean;
   onPress: () => void;
 }) {
-  const label = scope === "all" ? "Clear workspace artifacts" : "Clear thread artifacts";
+  const label = scope === "all" ? "Clear artifacts for all threads here" : "Clear thread artifacts";
   return (
     <Tooltip enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
@@ -755,10 +755,10 @@ function ClearArtifactsModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const scopeNoun = scope === "all" ? "this workspace" : "this thread";
+  const scopeNoun = scope === "all" ? "this thread and the threads under it" : "this thread";
   const header = useMemo(
     () => ({
-      title: scope === "all" ? "Clear workspace artifacts?" : "Clear thread artifacts?",
+      title: scope === "all" ? "Clear artifacts for all threads here?" : "Clear thread artifacts?",
     }),
     [scope],
   );
@@ -777,7 +777,7 @@ function ClearArtifactsModal({
           onPress={onConfirm}
           testID="artifacts-clear-confirm"
         >
-          {scope === "all" ? "Clear workspace" : "Clear all"}
+          {scope === "all" ? "Clear for all threads" : "Clear all"}
         </Button>
       </ActionFooter>
     ),

@@ -631,7 +631,7 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
           disabled={mutation.isPending}
-          accessibilityLabel="Archive merged PR workspaces"
+          accessibilityLabel="Archive merged PR threads"
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
       </View>

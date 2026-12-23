@@ -158,7 +158,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     id: "projects",
     group: "Work",
     label: "Projects",
-    subtitle: "Repos · Import chats · Workspaces",
+    subtitle: "Repos · Import chats · Threads",
     keywords: [
       "projects",
       "repositories",
@@ -350,14 +350,14 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   {
     id: "workspaces.newWorkspace",
     section: "projects",
-    label: "New workspace",
+    label: "New thread",
     legacySlugs: ["workspaces.newWorkspace"],
-    keywords: ["default", "new chat", "suggest", "existing workspace"],
+    keywords: ["default", "new chat", "suggest", "existing thread"],
   },
   {
     id: "workspaces.workspaces",
     section: "projects",
-    label: "Workspaces",
+    label: "Threads",
     legacySlugs: ["workspaces.workspaces", "workspaces"],
     requiresHost: true,
   },
@@ -1260,7 +1260,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "appearance.workspaceStatusLine",
     pane: "appearance.appearance",
-    label: "Workspace status line",
+    label: "Thread status line",
     labelKey: "settings.appearance.statusLine.label",
     hintKey: "settings.appearance.statusLine.hint",
     keywords: ["sidebar", "factory", "status", "second line", "hover"],
@@ -1297,7 +1297,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "workspaces.newWorkspace.relatedSuggestions",
     pane: "workspaces.newWorkspace",
-    label: "Suggest an existing workspace",
+    label: "Suggest an existing thread",
     keywords: ["duplicate", "related", "new chat", "same subject", "merge"],
     scope: installation,
   },
@@ -1321,7 +1321,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "workspaces.archiveMerged",
     pane: "workspaces.workspaces",
-    label: "Archive merged PR workspaces",
+    label: "Archive merged PR threads",
     keywords: ["auto archive", "pull request", "cleanup"],
     scope: environment,
   },

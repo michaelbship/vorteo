@@ -282,7 +282,7 @@ export function SharedProviderSection({
     <View style={settingsStyles.row}>
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>Model upgrades</Text>
-        <Text style={settingsStyles.rowHint}>Compare profiles and existing workspaces</Text>
+        <Text style={settingsStyles.rowHint}>Compare profiles and existing threads</Text>
       </View>
       <Button variant="outline" disabled={!shared || pending} onPress={openReview}>
         Review

@@ -554,7 +554,7 @@ export function WorkspaceDraftAgentTab({
         attachments,
       });
       if (environment.state.status !== "ready")
-        return "Choose the workspace folder in the selected environment before starting.";
+        return "Choose the thread folder in the selected environment before starting.";
       if (
         executionServerId !== serverId &&
         draftInput.attachments.some(
@@ -562,7 +562,7 @@ export function WorkspaceDraftAgentTab({
             attachment.kind === "plugin_resource" || attachment.kind === "workspace_file",
         )
       )
-        return "Workspace file references and plugin attachments belong to the original environment. Remove those attachments or switch back before starting. Images and uploaded files can transfer.";
+        return "Thread file references and plugin attachments belong to the original environment. Remove those attachments or switch back before starting. Images and uploaded files can transfer.";
       return validateDraftSubmission({
         text,
         allowsEmptyAutoSubmit: allowsEmptyDraftText,

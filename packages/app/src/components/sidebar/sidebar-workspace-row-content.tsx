@@ -191,7 +191,7 @@ export function SidebarWorkspaceRowFrame({
       optionalWidth,
     ],
   );
-  const systemProtectionLabel = systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected workspace";
+  const systemProtectionLabel = systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected thread";
   const protectionLabel = membership ? FACTORY_MANAGED_EXPLANATION : systemProtectionLabel;
   const budget = useMemo(() => {
     const infoLabels = {
