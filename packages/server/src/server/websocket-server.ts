@@ -2355,14 +2355,16 @@ export class VoiceAssistantWebSocketServer {
 
   async reconcileSidebarState(): Promise<void> {
     if (!this.supportsSidebarState()) return;
-    const [projects, workspaces] = await Promise.all([
+    const [projects, workspaces, retiredServerIds] = await Promise.all([
       this.projectRegistry.list(),
       this.workspaceRegistry.list(),
+      this.connectedHosts.retiredServerIds(),
     ]);
     await this.sidebarState.reconcileWithRegistries({
       serverId: this.serverId,
       projects,
       workspaces,
+      retiredServerIds,
     });
   }
 
