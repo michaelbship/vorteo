@@ -137,6 +137,7 @@ vi.mock("@/execution-installation/owner-access", () => ({
 }));
 vi.mock("@/execution-installation/policy", () => ({
   readExecutionInstallation: () => fixture.installation,
+  readRetiredExecutionEnvironmentId: () => null,
   findInstallationEnvironment: (_installation: unknown, serverId: string) =>
     fixture.installation.environments.find((item) => item.serverId === serverId) ?? null,
   installationDefaultServerId: () => "demo-host",
