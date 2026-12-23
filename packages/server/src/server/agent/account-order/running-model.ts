@@ -1,5 +1,10 @@
 import type { ProviderOverride, ProviderOverrides } from "@getpaseo/protocol/provider-config";
-import type { AgentModelDefinition } from "../agent-sdk-types.js";
+import {
+  findAgentModel,
+  withoutReleaseDate,
+  type AgentModelDefinition,
+} from "../agent-sdk-types.js";
+import { normalizeClaudeManifestModelId } from "../providers/claude/model-manifest.js";
 import { claudeSignInMode } from "../providers/claude/sign-in-mode.js";
 import { isGatewayAccount } from "./paid-usage.js";
 
@@ -15,7 +20,7 @@ interface AccountCatalog {
  * still lists is missing from the other account's plan, and an empty list is a catalog that has
  * not loaded: neither goes along. Never onto an account that may pay per use: a gateway, a key,
  * another address, or a sign-in that does not say. Only for the thread's own model, never a
- * chosen one.
+ * chosen one. A dated name counts as listed when the undated one is.
  */
 export function keepsRunningModel(input: {
   model: string;
@@ -24,12 +29,19 @@ export function keepsRunningModel(input: {
   providers: ProviderOverrides | undefined;
 }): boolean {
   const { model, source, target, providers = {} } = input;
-  const unlisted = ({ models = [] }: AccountCatalog) =>
-    models.length > 0 &&
-    !models.some(({ id, aliases }) => id === model || aliases?.includes(model));
-  if (!source || !unlisted(source) || !unlisted(target)) return false;
+  const lists = ({ models = [] }: AccountCatalog) =>
+    Boolean(findAgentModel(models, model) ?? findAgentModel(models, withoutReleaseDate(model)));
+  if (!source?.models?.length || !target.models?.length) return false;
+  if (lists(source) && !lists(target)) return false;
   const gateway = [source, target].some((entry) => isGatewayAccount(entry.provider, { providers }));
   return !gateway && isDirectClaudeBinding(providers[target.provider]);
+}
+
+/** One model under two names: Claude Code reports a dated or short name by its full one. */
+export function isSameModel(left: string, right: string): boolean {
+  if (left === right) return true;
+  const name = normalizeClaudeManifestModelId(left);
+  return name !== null && name === normalizeClaudeManifestModelId(right);
 }
 
 /**

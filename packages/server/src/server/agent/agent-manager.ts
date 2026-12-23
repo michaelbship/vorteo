@@ -1,6 +1,6 @@
 import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
-import { keepsRunningModel } from "./account-order/running-model.js";
+import { isSameModel, keepsRunningModel } from "./account-order/running-model.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRestartHoldError, RestartHoldError } from "./restart-hold.js";
 import {
@@ -184,7 +184,9 @@ import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
 import {
+  findAgentModel,
   getAgentStreamEventTurnId,
+  withoutReleaseDate,
   type AgentCapabilityFlags,
   type AgentClient,
   type ImportHold,
@@ -7809,10 +7811,7 @@ export class AgentManager {
       force: false,
       providerOptions: input.target.providerOptions,
     });
-    const model = catalog.models.find(
-      (candidate) =>
-        candidate.id === input.target.model || candidate.aliases?.includes(input.target.model!),
-    );
+    const model = findAgentModel(catalog.models, input.target.model);
     if (!model) {
       throw new ProfileSwitchError(
         "Incompatible target: the model is not advertised.",
@@ -8026,28 +8025,17 @@ export class AgentManager {
         "incompatible-target",
       );
     }
-    const model = target.model
-      ? catalog.models.find(
-          (candidate) =>
-            candidate.id === target.model || candidate.aliases?.includes(target.model!),
-        )
-      : catalog.models.find((candidate) => candidate.isDefault);
-    if (target.model && !model) {
-      const kept =
-        !preserved.fromNamedProfile &&
-        (await this.keepsUnlistedModel(sourceProvider, target, catalog.models, rescueContext));
-      // Its level goes along too: no list says which levels it has, and it runs at this one.
-      if (kept) {
-        await this.validateProfileSwitchFeatures(target, client, { keptModel: true });
-        return true;
-      }
-      throw new ProfileSwitchError(
-        "Incompatible target: the model is not advertised.",
-        "incompatible-target",
-      );
-    }
+    const { model, kept } = await this.resolveSwitchModel(
+      sourceProvider,
+      preserved,
+      target,
+      catalog.models,
+      rescueContext,
+    );
+    // A dropped model's level goes along too: no list says which it has, and it runs at this one.
     if (
       target.thinkingOptionId &&
+      (model || !kept) &&
       !model?.thinkingOptions?.some((option) => option.id === target.thinkingOptionId)
     ) {
       throw new ProfileSwitchError(
@@ -8055,8 +8043,35 @@ export class AgentManager {
         "incompatible-target",
       );
     }
-    await this.validateProfileSwitchFeatures(target, client, preserved);
-    return false;
+    await this.validateProfileSwitchFeatures(
+      target,
+      client,
+      kept ? { keptModel: true } : preserved,
+    );
+    return kept;
+  }
+
+  /** The target's entry for the model, and whether the thread keeps it though it is unlisted. */
+  private async resolveSwitchModel(
+    sourceProvider: AgentProvider,
+    preserved: NonNullable<AgentProfileSwitchInput["preservedSettings"]>,
+    target: AgentSessionConfig,
+    models: AgentModelDefinition[],
+    context: CrossProviderRescueContext | undefined,
+  ): Promise<{ model: AgentModelDefinition | undefined; kept: boolean }> {
+    if (!target.model)
+      return { model: models.find((candidate) => candidate.isDefault), kept: false };
+    const model = findAgentModel(models, target.model);
+    if (model) return { model, kept: false };
+    if (
+      preserved.fromNamedProfile ||
+      !(await this.keepsUnlistedModel(sourceProvider, target, models, context))
+    )
+      throw new ProfileSwitchError(
+        "Incompatible target: the model is not advertised.",
+        "incompatible-target",
+      );
+    return { model: findAgentModel(models, withoutReleaseDate(target.model)), kept: true };
   }
 
   private async keepsUnlistedModel(
@@ -8066,7 +8081,8 @@ export class AgentManager {
     context: CrossProviderRescueContext | undefined,
   ): Promise<boolean> {
     const client = this.clients.get(sourceProvider);
-    if (!client || !target.model || target.model !== context?.sourceModel) return false;
+    if (!client || !target.model || !context?.sourceModel) return false;
+    if (!isSameModel(target.model, context.sourceModel)) return false;
     const models = await this.readWorkspaceModelCatalog(client, target.cwd);
     return keepsRunningModel({
       model: target.model,

@@ -319,8 +319,8 @@ interface ResolvedCreateAgent {
 /**
  * Carries source settings across an account move and fills omitted settings on a named profile.
  * Cross-family rescue maps the source settings through `profile-switch/cross-provider.ts`.
+ * Resolves to true when the thread keeps a model the target does not list.
  */
-/** Resolves to true when the thread keeps a model the target does not list. */
 async function applyProfileSwitchPreservation(input: {
   dependencies: CreateAgentCommandDependencies;
   config: AgentSessionConfig;

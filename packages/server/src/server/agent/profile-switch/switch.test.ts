@@ -5582,6 +5582,12 @@ test("an idle owner send moves a connected account at 1% to the next with usage 
 // Claude Code drops older models from its list and still runs them. A thread on one keeps it, and
 // its level, on another subscription; nothing else gets a model the account does not list.
 const UNLISTED = "claude-opus-5-5";
+const LISTED = {
+  provider: "claude-studio",
+  id: UNLISTED,
+  label: "Opus 5.5",
+  thinkingOptions: [{ id: "xhigh", label: "Extra High" }],
+};
 test.each<{
   scenario: string;
   /** Moved by the account order at a usage limit, instead of by an agent. */
@@ -5594,9 +5600,36 @@ test.each<{
   /** Started from a shared profile: its launch is checked against the live catalog on a move. */
   savedLaunch?: boolean;
   fastOff?: boolean;
+  /** The name it was started with, when Claude Code reports the model under another. */
+  startedAs?: string;
   moves: boolean;
 }>([
   { scenario: "the account order moves it", automatic: true, moves: true },
+  {
+    scenario: "the account order moves it and it was started by a dated name",
+    automatic: true,
+    startedAs: `${UNLISTED}-20260901`,
+    moves: true,
+  },
+  {
+    scenario: "it was started by a dated name and the other account lists the undated one",
+    startedAs: `${UNLISTED}-20260901`,
+    studioModels: [LISTED],
+    moves: true,
+  },
+  {
+    scenario: "it was started by a dated name and a gateway lists the undated one",
+    startedAs: `${UNLISTED}-20260901`,
+    studio: { gateway: {} },
+    studioModels: [LISTED],
+    moves: false,
+  },
+  {
+    scenario: "it was started by a dated name and only the other account's plan lacks it",
+    startedAs: `${UNLISTED}-20260901`,
+    homeLists: true,
+    moves: false,
+  },
   {
     scenario: "the account order moves it and a shared profile started it",
     automatic: true,
@@ -5657,11 +5690,14 @@ test.each<{
         defaultProfileId: null,
         aliases: {},
       };
+    if (row.startedAs) home.runtimeModel = UNLISTED;
+    // The order asks for the name Claude Code reports; an agent's switch keeps the saved one.
+    const keeps = row.automatic ? UNLISTED : (row.startedAs ?? UNLISTED);
     const agent = await manager.createAgent(
       {
         provider: "claude",
         cwd: workdir,
-        model: UNLISTED,
+        model: row.startedAs ?? UNLISTED,
         thinkingOptionId: "xhigh",
         ...(row.fastOff ? { featureValues: { fast_mode: false } } : {}),
         ...(row.savedLaunch
@@ -5692,7 +5728,7 @@ test.each<{
       );
       expect(result).toMatchObject(
         row.moves
-          ? { outcome: "switched", model: UNLISTED }
+          ? { outcome: "switched", model: keeps }
           : { outcome: "refused", refusalCode: "incompatible-target" },
       );
       if (!row.moves) expect(result.error).toContain("the model is not advertised");
@@ -5700,7 +5736,7 @@ test.each<{
     expect(manager.getAgent(agent.id)?.provider).toBe(row.moves ? "claude-studio" : "claude");
     expect(studio.created).toHaveLength(row.moves ? 1 : 0);
     if (row.moves)
-      expect(studio.created[0]).toMatchObject({ model: UNLISTED, thinkingOptionId: "xhigh" });
+      expect(studio.created[0]).toMatchObject({ model: keeps, thinkingOptionId: "xhigh" });
     await manager.closeAgent(agent.id);
     await manager.flush();
   } finally {

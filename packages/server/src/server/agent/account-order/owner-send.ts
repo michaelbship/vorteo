@@ -7,7 +7,11 @@ import { safeProviderType } from "../../system-project/launch-selection.js";
 import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import { ProfileSwitchError, type ManagedAgent } from "../agent-manager.js";
 import type { SerializableAgentConfig, StoredAgentRecord } from "../agent-storage.js";
-import { filterSelectableAgentModels, type ProviderSnapshotEntry } from "../agent-sdk-types.js";
+import {
+  filterSelectableAgentModels,
+  findAgentModel,
+  type ProviderSnapshotEntry,
+} from "../agent-sdk-types.js";
 import {
   switchAgentProfileCommand,
   type ProfileSwitchDependencies,
@@ -768,7 +772,7 @@ export async function readOrderRows(
 }
 
 export function offersModel(provider: ProviderSnapshotEntry, model: string): boolean {
-  return filterSelectableAgentModels(provider.models).some(({ id }) => id === model);
+  return findAgentModel(filterSelectableAgentModels(provider.models), model) !== undefined;
 }
 
 /** Why the mover leaves a row out before judging it, or null when it judges it. */

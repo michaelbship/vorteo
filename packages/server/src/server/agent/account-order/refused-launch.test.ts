@@ -42,12 +42,12 @@ const settings = {
   },
   profileLibrary: library,
 };
-const catalog = (provider: string, model: string) => ({
+const catalog = (provider: string, model: string, alias?: string) => ({
   provider,
   status: "ready",
   enabled: true,
   label: provider,
-  models: [{ provider, id: model, label: model }],
+  models: [{ provider, id: model, label: model, ...(alias ? { aliases: [alias] } : {}) }],
 });
 const claudeWithRoom = {
   providerId: "claude-work",
@@ -77,6 +77,8 @@ function world(input: {
   claude?: boolean;
   /** A model no account lists any more, though the thread or the profile names it. */
   unlisted?: string;
+  /** Every account lists the thread's model under a newer name, with this one as its alias. */
+  renamed?: boolean;
   /** Profiles live with the installation coordinator, as on a Host + Dev installation. */
   installation?: boolean;
   /** When the stopped accounts reset, in minutes from now; null when the stop names no reset. */
@@ -154,6 +156,8 @@ function world(input: {
     }),
     readProviders: async () => {
       const listed = (model: string) => (model === input.unlisted ? "another-model" : model);
+      if (input.renamed)
+        return [ONE, TWO].map((provider) => catalog(provider, "newer-name", GEMINI));
       return [
         catalog(ONE, listed(GEMINI)),
         catalog(TWO, listed(GEMINI)),
@@ -228,6 +232,14 @@ describe("a new thread refused at its usage limit before any work", () => {
       actor: { kind: "daemon" },
       accountOrderReturnAfter: iso(108),
       expectedQuotaModel: GEMINI,
+    });
+  });
+
+  it("finds the model on accounts that list it under a newer name", async () => {
+    const { recovery } = world({ stopped: [ONE], renamed: true });
+    await expect(recovery.plan("thread-1", launch)).resolves.toEqual({
+      provider: TWO,
+      model: GEMINI,
     });
   });
 
