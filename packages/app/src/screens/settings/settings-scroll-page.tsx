@@ -1078,7 +1078,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     // Line up with the pane titles, which sit inset from their cards.
     marginLeft: theme.spacing[1],
-    marginBottom: theme.spacing[3],
+    marginBottom: theme.spacing[4],
   },
   sectionHeaderHost: {
     flex: 1,
