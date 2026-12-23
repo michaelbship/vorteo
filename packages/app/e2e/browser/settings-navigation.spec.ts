@@ -87,7 +87,7 @@ async function openWorkspace(
   await expect(page.getByTestId("menu-button")).toBeVisible();
 }
 
-// Short enough that the sidebar's ten sections overflow by more than 60px. A click scrolls a hidden
+// Short enough that the sidebar's eleven sections overflow by more than 60px. A click scrolls a hidden
 // section into view, so these tests open sections that show at the current end of the list.
 const SHORT_SETTINGS_VIEWPORT = { width: 1000, height: 500 };
 
@@ -273,6 +273,7 @@ test.describe("Settings sidebar navigation", () => {
       "settings-section-chat",
       "settings-section-connection",
       "settings-section-system",
+      "settings-section-about",
     ]);
     await expect(sidebar.getByTestId("settings-section-pair-device")).toHaveCount(0);
     // Sections of one group sit close together.
