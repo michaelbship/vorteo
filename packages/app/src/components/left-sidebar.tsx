@@ -2350,7 +2350,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   footerIconButtonHairline: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   sidebarToolbarHairline: {
     gap: SIDEBAR_TOOLBAR_HAIRLINE_GAP,

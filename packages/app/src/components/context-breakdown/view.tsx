@@ -396,7 +396,7 @@ const styles = StyleSheet.create((theme) => ({
   swatchFill: (slot: number | null, kind: ContextRow["kind"]) => ({
     backgroundColor: rowColor(theme, slot, kind),
   }),
-  swatchOutline: { borderWidth: 1, borderColor: theme.colors.border },
+  swatchOutline: { borderWidth: 1, borderColor: theme.colors.controlBorder },
   legendLabel: {
     flex: 1,
     color: theme.colors.foreground,

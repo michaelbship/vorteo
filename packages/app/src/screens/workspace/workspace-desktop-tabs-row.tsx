@@ -1813,7 +1813,7 @@ const styles = StyleSheet.create((theme) => ({
   // The docked active tab: the thread's shade with a 1px outline; light themes with depth lift it.
   tabActiveDocked: {
     backgroundColor: theme.colors.depthThread,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderWidth: 1,
     borderRadius: theme.shape.tabRadius,
     _web: { boxShadow: theme.depth.tabWebBoxShadow },

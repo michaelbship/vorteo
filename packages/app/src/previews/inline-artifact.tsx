@@ -339,7 +339,7 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[2],
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
     marginVertical: theme.spacing[1.5],
     alignSelf: "flex-start",

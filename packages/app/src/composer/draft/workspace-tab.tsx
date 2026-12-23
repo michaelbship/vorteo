@@ -925,7 +925,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface2,
     borderWidth: 1,
-    borderColor: theme.colors.destructive,
+    borderColor: theme.appearance ? "transparent" : theme.colors.destructive,
   },
   errorText: {
     color: theme.colors.destructive,

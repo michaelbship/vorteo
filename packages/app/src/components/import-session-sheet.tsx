@@ -961,7 +961,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   filterTriggerHovered: hoverStyle({
     backgroundImage: `linear-gradient(${theme.colors.hoverFill}, ${theme.colors.hoverFill})`,
@@ -1069,7 +1069,8 @@ const styles = StyleSheet.create((theme) => ({
   errorBanner: {
     marginBottom: theme.spacing[2],
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     borderRadius: theme.borderRadius.lg,
     paddingVertical: theme.spacing[1],
     paddingHorizontal: theme.spacing[3],

@@ -1740,7 +1740,8 @@ const styles = StyleSheet.create((theme) => ({
   retryButton: {
     borderRadius: theme.borderRadius.full,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[1],
   },

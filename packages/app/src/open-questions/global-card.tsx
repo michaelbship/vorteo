@@ -727,7 +727,7 @@ const styles = StyleSheet.create((theme) => ({
   modalApprovals: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
     overflow: "hidden",
   },

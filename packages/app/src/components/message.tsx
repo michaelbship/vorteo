@@ -1009,7 +1009,7 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     borderBottomRightRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],
     borderTopWidth: 0,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     padding: 0,
     gap: 0,
     flexShrink: 1,

@@ -631,7 +631,7 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     borderRadius: theme.borderRadius.sm,
     borderWidth: 1,
-    borderColor: theme.colors.surface2,
+    borderColor: theme.appearance ? "transparent" : theme.colors.surface2,
     backgroundColor: theme.colors.surface0,
     flexShrink: 0,
   },

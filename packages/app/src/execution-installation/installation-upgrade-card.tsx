@@ -798,7 +798,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.lg,
     backgroundColor: theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   },
   focusFailed: { borderColor: theme.colors.statusDanger },
   focusLabel: {
@@ -870,9 +870,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   borderedOutlineButton: {
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     ...hoverStyle({
-      borderColor: theme.colors.borderAccent,
+      borderColor: theme.colors.controlBorderAccent,
       backgroundColor: theme.colors.surface3,
     }),
   },

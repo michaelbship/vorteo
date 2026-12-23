@@ -467,7 +467,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 320,
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     overflow: "hidden",
     backgroundColor: theme.colors.surface1,
   },

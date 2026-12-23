@@ -205,7 +205,7 @@ const styles = StyleSheet.create((theme) => ({
   strip: {
     flexDirection: "row",
     backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderWidth: 1,
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing[0.5],

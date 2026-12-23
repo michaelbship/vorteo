@@ -468,7 +468,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   errorsBanner: {
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
+    backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing[3],
     gap: theme.spacing[1],

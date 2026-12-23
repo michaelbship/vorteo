@@ -705,7 +705,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     borderRadius: theme.borderRadius.full,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
   },
   filterPillActive: {
@@ -840,7 +840,7 @@ const styles = StyleSheet.create((theme) => ({
   decisionCard: {
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     backgroundColor: theme.colors.surface1,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
