@@ -32,9 +32,20 @@ import { SystemHealthSection } from "@/screens/settings/general/attention-sectio
 import { registerSettingsJump, type SettingsJumpTarget } from "@/screens/settings/settings-jump";
 import { EnvironmentsPane } from "./settings/environments-page";
 import { SkillLibraryContent } from "@/agent-skills/library";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
-import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
+import {
+  Pressable,
+  StyleSheet as RNStyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
+import { Gesture } from "react-native-gesture-handler";
+import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -72,7 +83,21 @@ import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { type HostProfile } from "@/types/host-connection";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
-import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
+import {
+  WindowChromeRegion,
+  WindowChromeSafeArea,
+  useOwnsWindowChromeCorner,
+} from "@/utils/desktop-window";
+import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
+import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
+import {
+  SIDEBAR_RESIZE_ACTIVATION_OFFSET,
+  SIDEBAR_RESIZE_FAIL_OFFSET,
+} from "@/components/sidebar-resize-handle-layout";
+import { usePointerResize } from "@/components/use-pointer-resize";
+import { useResponsiveSidebar } from "@/hooks/use-responsive-sidebar";
+import { usePanelStore } from "@/stores/panel-store";
+import { SIDEBAR_OUTER_GAP } from "@/stores/panel-store/state";
 import { BackHeader } from "@/components/headers/back-header";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
@@ -96,7 +121,7 @@ import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
 import { hoverStyle } from "@/styles/hover";
-import { floatingPanelStyles, FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { floatingPanelStyles } from "@/styles/floating-panel";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { thinkingToneSource } from "@/audio/thinking-tone";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -793,6 +818,198 @@ interface SettingsSidebarProps {
   layout: "desktop" | "mobile";
 }
 
+function useSynchronizedSettingsSidebarWidth(enabled: boolean) {
+  const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
+  const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
+  const { width: windowWidth } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
+  const { sidebarNarrow: narrow } = useResponsiveSidebar();
+  const viewportWidth = windowWidth - insets.left - insets.right;
+  const visibleWidth = resolveDesktopSidebarWidth({
+    requestedWidth: sidebarWidth,
+    viewportWidth,
+    compact: false,
+    narrow,
+    hasTopLeftWindowControls: ownsTopLeft,
+  });
+  const [resizePressed, setResizePressed] = useState(false);
+  const startWidthRef = useRef(visibleWidth);
+  const resizeWidth = useSharedValue(visibleWidth);
+  const showResizeGrip = useCallback(() => setResizePressed(true), []);
+  const hideResizeGrip = useCallback(() => setResizePressed(false), []);
+
+  useEffect(() => {
+    resizeWidth.value = visibleWidth;
+  }, [resizeWidth, visibleWidth]);
+
+  const beginPointerResize = useCallback(() => {
+    const initialWidth = visibleWidth;
+    let nextWidth = initialWidth;
+    return {
+      move: (delta: number) => {
+        nextWidth = resolveDesktopSidebarWidth({
+          requestedWidth: initialWidth + delta,
+          viewportWidth,
+        });
+        resizeWidth.value = nextWidth;
+      },
+      finish: () => setSidebarWidth(nextWidth),
+    };
+  }, [resizeWidth, setSidebarWidth, viewportWidth, visibleWidth]);
+
+  const handlePointerResize = usePointerResize({
+    direction: "horizontal",
+    begin: beginPointerResize,
+    onDraggingChange: setResizePressed,
+  });
+
+  const resizeGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(enabled)
+        .hitSlop({ left: 8, right: 8, top: 0, bottom: 0 })
+        .onBegin(() => {
+          scheduleOnRN(showResizeGrip);
+        })
+        .activeOffsetX([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
+        .failOffsetY([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
+        .onStart((event) => {
+          startWidthRef.current = visibleWidth - event.translationX;
+          resizeWidth.value = visibleWidth;
+        })
+        .onUpdate((event) => {
+          const next = resolveDesktopSidebarWidth({
+            requestedWidth: startWidthRef.current + event.translationX,
+            viewportWidth,
+          });
+          resizeWidth.value = next;
+        })
+        .onEnd(() => {
+          runOnJS(setSidebarWidth)(resizeWidth.value);
+        })
+        .onFinalize(() => {
+          scheduleOnRN(hideResizeGrip);
+        }),
+    [
+      enabled,
+      hideResizeGrip,
+      resizeWidth,
+      setSidebarWidth,
+      showResizeGrip,
+      viewportWidth,
+      visibleWidth,
+    ],
+  );
+
+  const animatedWidthStyle = useAnimatedStyle(() => ({
+    width: resizeWidth.value,
+  }));
+
+  return {
+    animatedWidthStyle,
+    handlePointerResize,
+    resizeGesture,
+    resizePressed,
+  };
+}
+
+function SettingsSidebarHeader({
+  onBackToWorkspace,
+  search,
+}: {
+  onBackToWorkspace: () => void;
+  search: SettingsSearchControls;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={sidebarStyles.sidebarDragArea}>
+      <TitlebarDragRegion />
+      <WindowChromeSafeArea placement="below" />
+      {/* Back and search share one height and sit the same distance from either edge. */}
+      <View style={sidebarStyles.modeHeader} testID="settings-mode-header">
+        <Button
+          variant="ghost"
+          size="sm"
+          leftIcon={ArrowLeft}
+          onPress={onBackToWorkspace}
+          testID="settings-back-to-workspace"
+          style={sidebarStyles.backButton}
+          accessibilityLabel={t("settings.backToWorkspace")}
+        >
+          {t("common.back")}
+        </Button>
+        <View {...searchLandmarkProps} style={sidebarStyles.search}>
+          <SettingsSearchBox search={search} compact />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function SettingsDesktopSidebarFrame({
+  desktopFrameStyle,
+  outerContainerStyle,
+  innerContainerStyle,
+  sidebarHeight,
+  onSidebarLayout,
+  onBackToWorkspace,
+  search,
+  sidebarScrollOverflow,
+  openUpdates,
+  docked,
+  resize,
+  children,
+}: {
+  desktopFrameStyle: Parameters<typeof Animated.View>[0]["style"];
+  outerContainerStyle: StyleProp<ViewStyle>;
+  innerContainerStyle: StyleProp<ViewStyle>;
+  sidebarHeight: number | null;
+  onSidebarLayout: (event: LayoutChangeEvent) => void;
+  onBackToWorkspace: () => void;
+  search: SettingsSearchControls;
+  sidebarScrollOverflow: ReturnType<typeof useScrollOverflow>;
+  openUpdates: () => void;
+  docked: boolean;
+  resize: ReturnType<typeof useSynchronizedSettingsSidebarWidth>;
+  children: ReactNode;
+}) {
+  return (
+    <Animated.View style={desktopFrameStyle}>
+      <View style={outerContainerStyle} onLayout={onSidebarLayout} testID="settings-sidebar">
+        <SidebarHeightContext.Provider value={sidebarHeight}>
+          <View style={innerContainerStyle}>
+            <SettingsSidebarHeader onBackToWorkspace={onBackToWorkspace} search={search} />
+            <ScrollView
+              style={sidebarStyles.scrollBody}
+              showsVerticalScrollIndicator={false}
+              onLayout={sidebarScrollOverflow.onLayout}
+              onContentSizeChange={sidebarScrollOverflow.onContentSizeChange}
+              testID="settings-sidebar-scroll-body"
+            >
+              {children}
+            </ScrollView>
+            <SidebarBottomFooter
+              includeGlobalCards={false}
+              topScrollRule={sidebarScrollOverflow.overflows}
+              onOpenUpdates={openUpdates}
+              versionTestID="settings-sidebar-version"
+            />
+          </View>
+        </SidebarHeightContext.Provider>
+      </View>
+      <SidebarResizeHandle
+        edge="right"
+        floating={!docked}
+        onPointerDown={resize.handlePointerResize}
+        gesture={resize.resizeGesture}
+        pressed={resize.resizePressed}
+        testID="settings-sidebar-resize-handle"
+      />
+    </Animated.View>
+  );
+}
+
 function SettingsSidebar({
   sections,
   selectedSection,
@@ -823,8 +1040,16 @@ function SettingsSidebar({
   const insets = useSafeAreaInsets();
   const isDesktop = layout === "desktop";
   const docked = useIsDockedChrome();
-  // Settings keeps its own narrow width instead of following the workspace sidebar's, which
-  // the owner sizes for long workspace names. The split layout reserves this width.
+  const resize = useSynchronizedSettingsSidebarWidth(isDesktop);
+  // Settings matches and stays synchronized with the main workspace sidebar's width.
+  const desktopFrameStyle = useMemo(
+    () => [
+      staticSidebarStyles.desktopSidebar,
+      docked && staticSidebarStyles.desktopSidebarDocked,
+      resize.animatedWidthStyle,
+    ],
+    [docked, resize.animatedWidthStyle],
+  );
   const outerContainerStyle = useMemo(
     () => [
       isDesktop && !docked && floatingPanelStyles.surface,
@@ -932,56 +1157,30 @@ function SettingsSidebar({
     </View>
   );
 
+  if (!isDesktop) {
+    return (
+      <View style={outerContainerStyle} testID="settings-sidebar">
+        {sidebarBody}
+      </View>
+    );
+  }
+
   return (
-    <View
-      style={outerContainerStyle}
-      onLayout={isDesktop ? handleSidebarLayout : undefined}
-      testID="settings-sidebar"
+    <SettingsDesktopSidebarFrame
+      desktopFrameStyle={desktopFrameStyle}
+      outerContainerStyle={outerContainerStyle}
+      innerContainerStyle={innerContainerStyle}
+      sidebarHeight={sidebarHeight}
+      onSidebarLayout={handleSidebarLayout}
+      onBackToWorkspace={onBackToWorkspace}
+      search={search}
+      sidebarScrollOverflow={sidebarScrollOverflow}
+      openUpdates={openUpdates}
+      docked={docked}
+      resize={resize}
     >
-      {isDesktop ? (
-        <SidebarHeightContext.Provider value={sidebarHeight}>
-          <View style={innerContainerStyle}>
-            <View style={sidebarStyles.sidebarDragArea}>
-              <TitlebarDragRegion />
-              <WindowChromeSafeArea placement="below" />
-              {/* Back and search share one height and sit the same distance from either edge. */}
-              <View style={sidebarStyles.modeHeader} testID="settings-mode-header">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  leftIcon={ArrowLeft}
-                  onPress={onBackToWorkspace}
-                  testID="settings-back-to-workspace"
-                  style={sidebarStyles.backButton}
-                  accessibilityLabel={t("settings.backToWorkspace")}
-                >
-                  {t("common.back")}
-                </Button>
-                <View {...searchLandmarkProps} style={sidebarStyles.search}>
-                  <SettingsSearchBox search={search} compact />
-                </View>
-              </View>
-            </View>
-            <ScrollView
-              style={sidebarStyles.scrollBody}
-              showsVerticalScrollIndicator={false}
-              onLayout={sidebarScrollOverflow.onLayout}
-              onContentSizeChange={sidebarScrollOverflow.onContentSizeChange}
-              testID="settings-sidebar-scroll-body"
-            >
-              {sidebarBody}
-            </ScrollView>
-            <SidebarBottomFooter
-              topScrollRule={sidebarScrollOverflow.overflows}
-              onOpenUpdates={openUpdates}
-              versionTestID="settings-sidebar-version"
-            />
-          </View>
-        </SidebarHeightContext.Provider>
-      ) : (
-        sidebarBody
-      )}
-    </View>
+      {sidebarBody}
+    </SettingsDesktopSidebarFrame>
   );
 }
 
@@ -1867,7 +2066,11 @@ export default function SettingsScreen({
           ) : (
             detailPage
           )}
-          <SidebarBottomFooter surface="phone-settings" topScrollRule={false} />
+          <SidebarBottomFooter
+            surface="phone-settings"
+            includeGlobalCards={false}
+            topScrollRule={false}
+          />
         </View>
       </SettingsCloseGesture>
     );
@@ -2010,9 +2213,20 @@ const desktopStyles = StyleSheet.create({
   },
 });
 
+// Static styles for Animated.View so Reanimated and Unistyles never contend on the same node.
+const staticSidebarStyles = RNStyleSheet.create({
+  desktopSidebar: {
+    position: "relative" as const,
+    margin: SIDEBAR_OUTER_GAP,
+    zIndex: 10,
+  },
+  desktopSidebarDocked: {
+    margin: 0,
+  },
+});
+
 const sidebarStyles = StyleSheet.create((theme) => ({
   floatingContainer: {
-    margin: FLOATING_PANEL_INSET,
     overflow: "hidden",
   },
   // Flush against the window edge, closed by a 1px line, in the sidebar tone.
@@ -2023,7 +2237,7 @@ const sidebarStyles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   desktopContainer: {
-    width: SETTINGS_DESKTOP_SIDEBAR_WIDTH - FLOATING_PANEL_INSET * 2,
+    flex: 1,
   },
   scrollBody: {
     flex: 1,
