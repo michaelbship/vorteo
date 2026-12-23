@@ -15,6 +15,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
+import { useOverlayRegistration } from "@/keyboard";
+import { useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { WindowChromeRootRegion, useOwnedWindowChromeObstruction } from "@/utils/desktop-window";
 
 const corners = [
@@ -24,6 +26,10 @@ const corners = [
   ["bottom right", ArrowDownRight],
 ] as const;
 type Corner = (typeof corners)[number][0];
+
+const NO_KEYS: readonly string[] = [];
+// The modal itself closes on Escape; the registration only claims focus.
+const ignoreKey = () => false;
 
 interface PreviewWindowProps {
   title: string;
@@ -48,29 +54,46 @@ export function PreviewWindow({
   const [more, setMore] = useState(false);
   const toggle = useCallback(() => setMore((value) => !value), []);
   const dismiss = useCallback(() => setMore(false), []);
+  // Opened over a dialog, such as the full Questions view, this window must become the top
+  // focus scope. Otherwise that dialog pulls focus back while this modal traps it, and the two
+  // hand focus to each other without end, which freezes the page.
+  const layer = useGlobalOverlayLayer("modal", true);
+  const setOverlayScope = useOverlayRegistration({
+    keys: NO_KEYS,
+    active: true,
+    layer,
+    onKeyDown: ignoreKey,
+  });
   return (
     <Modal visible transparent onRequestClose={more ? dismiss : onClose}>
       <WindowChromeRootRegion corners="both">
-        <View ref={stageRef} style={styles.window} testID="preview-zoom" accessibilityLabel={title}>
-          {children}
-          {more ? (
-            <PressHighlight
-              accessibilityLabel="Dismiss review panel"
-              testID="preview-dismiss-review"
-              style={styles.dismiss}
-              onPress={dismiss}
-            />
-          ) : null}
-          <FloatingControls
-            title={title}
-            canOpen={canOpen}
-            onOpen={onOpen}
-            onClose={onClose}
-            more={more}
-            toggle={toggle}
+        <View ref={setOverlayScope} style={styles.scope}>
+          <View
+            ref={stageRef}
+            style={styles.window}
+            testID="preview-zoom"
+            accessibilityLabel={title}
           >
-            {review}
-          </FloatingControls>
+            {children}
+            {more ? (
+              <PressHighlight
+                accessibilityLabel="Dismiss review panel"
+                testID="preview-dismiss-review"
+                style={styles.dismiss}
+                onPress={dismiss}
+              />
+            ) : null}
+            <FloatingControls
+              title={title}
+              canOpen={canOpen}
+              onOpen={onOpen}
+              onClose={onClose}
+              more={more}
+              toggle={toggle}
+            >
+              {review}
+            </FloatingControls>
+          </View>
         </View>
       </WindowChromeRootRegion>
     </Modal>
@@ -192,6 +215,7 @@ function PositionButton({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  scope: { flex: 1 },
   window: { flex: 1, backgroundColor: theme.colors.surface0 },
   dismiss: { position: "absolute", top: 0, bottom: 0, left: 0, right: 0 },
   overlay: {
