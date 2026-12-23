@@ -2218,11 +2218,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   pillProfile: {
     backgroundColor: theme.colors.surface2,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
   },
   pillManual: {
-    backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface2,
+    borderColor: theme.colors.controlBorder,
   },
   faceRow: {
     flexDirection: "row",

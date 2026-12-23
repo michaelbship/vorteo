@@ -2767,7 +2767,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     gap: theme.spacing[1],
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.composerBorder,
     borderRadius: theme.borderRadius["2xl"],
     paddingTop: {
       xs: theme.spacing[2],
@@ -2820,6 +2820,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   // into it" without swapping the border colour, which reads as an error state.
   inputWrapperReadOnly: {
     borderStyle: "dotted",
+    borderColor: theme.colors.border,
   },
   touchInputSurface: {
     paddingTop: COMPOSER_CORNER_INSET,
@@ -2836,7 +2837,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   phoneDockSurface: {
     backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.composerBorder,
     borderRadius: 26,
     paddingHorizontal: theme.spacing[2],
     ...theme.shadow.md,
@@ -2864,8 +2865,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
+    backgroundColor: theme.colors.surface2,
     borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2937,8 +2939,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
+    backgroundColor: theme.colors.surface2,
     borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
   },
   buttonRow: {
     flexShrink: 0,

@@ -236,10 +236,16 @@ describe("Theme catalog", () => {
       ]);
       // Project icons stay grey: the artwork filter is never switched off.
       expect(theme.colors.artworkFilter).not.toBe("none");
-      expect(theme.colors.surfacePanel).toBe(theme.colors.surfaceSidebar);
+      // Core themes separate sidebar and cards by gentle solid surface steps instead of outlines.
+      expect(theme.colors.surfaceSidebar).toBe(theme.colors.surface1);
+      expect(theme.colors.surfacePanel).toBe(theme.colors.surface2);
+      expect(theme.colors.floatingPanelBorder).toBe("transparent");
+      expect(theme.colors.cardBorder).toBe("transparent");
+      expect(theme.colors.composerBorder).toBe("transparent");
+      expect(theme.colors.controlBorder).toBe("transparent");
+      expect(theme.colors.controlBorderAccent).toBe("transparent");
     }
-    // Starship Light's sidebar is its lighter tone, not the window's.
-    expect(lightTheme.colors.surfaceSidebar).toBe(lightTheme.colors.surface2);
+    expect(lightTheme.colors.surfaceSidebar).toBe(lightTheme.colors.surface1);
   });
 
   it("keeps working surfaces opaque and sidebar selection distinct", () => {

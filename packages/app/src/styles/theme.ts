@@ -929,7 +929,7 @@ function buildAppearanceTheme(id: AppearanceId) {
     surface3: p.raised,
     surface4: p.strong,
     surfaceDiffEmpty: p.deep,
-    surfaceSidebar: id === "starship-light" ? p.surface : p.root,
+    surfaceSidebar: p.deep,
     foreground: p.text,
     foregroundMuted: p.secondary,
     foregroundExtraMuted: p.muted,
@@ -950,11 +950,22 @@ function buildAppearanceTheme(id: AppearanceId) {
   const base = light
     ? buildLightTheme(buildLightSemanticColors(config))
     : buildDarkTheme(buildDarkSemanticColors(config));
+  let sidebarHover = p.surface;
+  let sidebarSelected = p.raised;
+  if (id === "starship-light") {
+    sidebarHover = p.surface;
+    sidebarSelected = p.root;
+  } else if (id === "scriptorium") {
+    sidebarHover = p.root;
+    sidebarSelected = p.surface;
+  }
   return {
     ...base,
     colors: {
       ...base.colors,
-      surfaceSidebarSelected: id === "starship-light" ? p.root : base.colors.surfaceSidebarSelected,
+      surfaceSidebarHover: sidebarHover,
+      surfaceSidebarSelected: sidebarSelected,
+      surfacePanel: p.surface,
       ...appearanceStatusColors(light),
       successForeground: light ? "#ffffff" : "#000000",
       destructiveForeground: light ? "#ffffff" : "#000000",
@@ -1005,11 +1016,19 @@ export function statusFamilyColors(status: typeof lightStatusColors, light: bool
  */
 function affordanceColors(base: BaseTheme) {
   const { colors } = base;
+  const softSurfaces = base.appearance !== null;
+  const light = base.colorScheme === "light";
   if (base.affordance !== "hairline") {
+    let countBadgeBackground = colors.surface2;
+    let cardHeaderHover = colors.surfaceSidebarHover;
+    if (softSurfaces) {
+      countBadgeBackground = light ? colors.interactionHighlight : colors.surface3;
+      cardHeaderHover = light ? colors.surface1 : colors.surface3;
+    }
     return {
       statusBadgeBackground: colors.surface3,
-      statusBadgeBorder: colors.border,
-      countBadgeBackground: colors.surface2,
+      statusBadgeBorder: softSurfaces ? "transparent" : colors.border,
+      countBadgeBackground,
       buttonOutlineBackground: colors.surface2,
       buttonOutlineBorder: "transparent",
       iconButtonRestingBackground: "transparent",
@@ -1017,9 +1036,14 @@ function affordanceColors(base: BaseTheme) {
       toolbarTriggerRestingBackground: "transparent",
       toolbarTriggerRestingBorder: "transparent",
       dropdownTriggerBackground: "transparent",
+      floatingPanelBorder: softSurfaces ? "transparent" : colors.border,
+      cardBorder: softSurfaces ? "transparent" : colors.border,
+      cardHeaderHover,
+      composerBorder: softSurfaces ? "transparent" : colors.borderAccent,
+      controlBorder: softSurfaces ? "transparent" : colors.border,
+      controlBorderAccent: softSurfaces ? "transparent" : colors.borderAccent,
     };
   }
-  const light = base.colorScheme === "light";
   const foreground = opaqueHexColor(colors.foreground);
   return {
     statusBadgeBackground: hexColorWithAlpha(foreground, light ? 0.05 : 0.06),
@@ -1032,6 +1056,12 @@ function affordanceColors(base: BaseTheme) {
     toolbarTriggerRestingBackground: hexColorWithAlpha(foreground, light ? 0.035 : 0.04),
     toolbarTriggerRestingBorder: colors.borderAccent,
     dropdownTriggerBackground: hexColorWithAlpha(foreground, light ? 0.035 : 0.04),
+    floatingPanelBorder: colors.border,
+    cardBorder: colors.border,
+    cardHeaderHover: colors.surfaceSidebarHover,
+    composerBorder: colors.borderAccent,
+    controlBorder: colors.border,
+    controlBorderAccent: colors.borderAccent,
   };
 }
 

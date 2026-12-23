@@ -29,7 +29,7 @@ export const TASK_CARD_TOUCH_ROW_HEIGHT = LIST_ROW_TOUCH_HEIGHT;
 export const taskCardStyles = StyleSheet.create((theme) => {
   const surface = {
     backgroundColor: theme.colors.surfacePanel,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.cardBorder,
     borderWidth: theme.borderWidth[1],
     borderRadius: theme.shape.panelRadius,
   };
@@ -122,7 +122,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     touchAction: { width: 44, height: 44, minWidth: 44, minHeight: 44 },
     // A sunken well, so an active mode toggle reads as a button held down.
     selectedAction: {
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.controlBorder,
       boxShadow: "inset 0 1px 3px rgba(0, 0, 0, 0.45)",
     },
     header: {
@@ -135,7 +135,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     headerInteractive: {
       borderRadius: theme.borderRadius.lg,
     },
-    headerHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+    headerHoverable: hoverStyle({ backgroundColor: theme.colors.cardHeaderHover }),
     staticHeader: { paddingHorizontal: TASK_CARD_ICON_CENTER - 10, gap: theme.spacing[2] },
     touchStaticHeader: { paddingHorizontal: 12 },
     touchHeader: { height: 44 },

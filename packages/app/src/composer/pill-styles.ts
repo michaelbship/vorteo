@@ -35,7 +35,7 @@ export const composerPillStyles = StyleSheet.create((theme) => ({
     // clamping the radius and pulling the point where the curve meets the straight edge inward.
     borderRadius: theme.borderRadius["2xl"],
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     backgroundColor: theme.colors.surface1,
   },
   bodyActive: {

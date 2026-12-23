@@ -5,7 +5,7 @@ import type { Theme } from "./theme";
 export function floatingControlSurface(theme: Theme) {
   return {
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface2,
     ...theme.shadow.sm,
@@ -23,6 +23,6 @@ export function floatingControlHover(theme: Theme) {
   return hoverStyle({
     backgroundColor: theme.colors.surface2,
     backgroundImage: `linear-gradient(${tint}, ${tint})`,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
   });
 }

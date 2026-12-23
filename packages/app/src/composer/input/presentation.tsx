@@ -145,7 +145,7 @@ const styles = StyleSheet.create((theme) => ({
     height: CONTROL_SIZE,
     padding: 0,
     borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     borderRadius: theme.borderRadius.full,
   },
   enterButton: {
@@ -156,7 +156,7 @@ const styles = StyleSheet.create((theme) => ({
     height: CONTROL_SIZE,
     padding: 0,
     borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.controlBorderAccent,
     borderRadius: theme.borderRadius.full,
   },
   fullscreen: {
