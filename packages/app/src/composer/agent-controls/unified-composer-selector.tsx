@@ -33,6 +33,7 @@ import { resolveAgentProfileIconKey } from "@/agent-profiles/internal/profile-ap
 import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
 import { sharedChoiceState } from "@/agent-profiles/shared-choices";
 import { usePresetData } from "@/agent-profiles/use-preset-data";
+import { BrowserAccessCard } from "@/agent-profiles/browser-access-card";
 import { ComposerExecutionNodesSection } from "@/agent-profiles/execution-nodes-section";
 import { quotaAccounts } from "@/provider-usage/global-quota";
 import { deriveProfileRouteSummary } from "@/provider-usage/multi-limit";
@@ -55,11 +56,15 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useReportActionError } from "@/hooks/use-action-error";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useSessionStore } from "@/stores/session-store";
 import { getAgentFeatureIcon } from "@/agent-controls/icons";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
+import { findThreadChromeFeature, THREAD_CHROME_FEATURE_ID } from "./thread-chrome-switch";
 import {
   buildUnifiedProfileRows,
   formatManualEffortLabel,
@@ -79,7 +84,8 @@ import {
 
 const EMPTY_OPTIONS: { id: string; label: string }[] = [];
 const SHEET_SNAP_POINTS = ["75%"];
-const POPOVER_MAX_HEIGHT = 440;
+const POPOVER_MAX_HEIGHT = 480;
+const POPOVER_TWO_COLUMN_MIN_WINDOW_WIDTH = 640;
 const POPOVER_MARGIN = 16;
 const NOOP_SELECT = () => undefined;
 
@@ -1792,6 +1798,162 @@ function ActiveProfileRouteStrip({
   );
 }
 
+function useUnifiedBrowserAccess(input: {
+  serverId: string | null;
+  activeAgentId?: string;
+  features?: AgentFeature[];
+  onSetFeature?: (featureId: string, value: unknown) => void;
+}) {
+  const { serverId, activeAgentId, features, onSetFeature } = input;
+  const hostClient = useHostRuntimeClient(serverId ?? "");
+  const reportError = useReportActionError();
+  const sessionFeature = useSessionStore((state) => {
+    if (!serverId || !activeAgentId) return null;
+    const session = state.sessions[serverId];
+    const agent = session?.agentDetails.get(activeAgentId) ?? session?.agents.get(activeAgentId);
+    return findThreadChromeFeature(agent?.features);
+  });
+  const feature = useMemo(
+    () => findThreadChromeFeature(features) ?? sessionFeature,
+    [features, sessionFeature],
+  );
+  const applied = feature?.value === true;
+  const [pendingValue, setPendingValue] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (pendingValue !== null && applied === pendingValue) {
+      setPendingValue(null);
+    }
+  }, [applied, pendingValue]);
+
+  const currentValue = pendingValue ?? applied;
+  const setEnabled = useCallback(
+    (enabled: boolean) => {
+      if (!feature || enabled === currentValue) return;
+      if (activeAgentId && hostClient?.setAgentFeature) {
+        setPendingValue(enabled);
+        setBusy(true);
+        void hostClient
+          .setAgentFeature(activeAgentId, THREAD_CHROME_FEATURE_ID, enabled)
+          .catch((error) => {
+            setPendingValue(null);
+            reportError(error);
+          })
+          .finally(() => {
+            setBusy(false);
+          });
+        return;
+      }
+      onSetFeature?.(THREAD_CHROME_FEATURE_ID, enabled);
+    },
+    [activeAgentId, currentValue, feature, hostClient, onSetFeature, reportError],
+  );
+
+  return {
+    available: feature !== null,
+    enabled: currentValue,
+    busy,
+    setEnabled,
+  };
+}
+
+function UnifiedPopoverMainContent(props: {
+  showProfilesTab: boolean;
+  open: boolean;
+  summary: ReturnType<typeof useUnifiedProfileSummary>;
+  popover: ReturnType<typeof usePopoverState>;
+  manual: ReturnType<typeof useManualDisplayModel>;
+  callbacks: ReturnType<typeof useSelectorCallbacks>;
+  filteredProviderGroups: ModelGroup[];
+  manualFeatures: AgentFeature[] | undefined;
+  selectionDisabled: boolean;
+  showAccountOverride: boolean;
+  onSaveOwn: (() => void) | undefined;
+  onOpenOrder: ((familyId: string) => void) | undefined;
+  selectorProps: UnifiedComposerSelectorProps;
+  view: ProviderUsageView;
+  now: number;
+}) {
+  const {
+    showProfilesTab,
+    open,
+    summary,
+    popover,
+    manual,
+    callbacks,
+    filteredProviderGroups,
+    manualFeatures,
+    selectionDisabled,
+    showAccountOverride,
+    onSaveOwn,
+    onOpenOrder,
+    selectorProps,
+  } = props;
+  if (showProfilesTab) {
+    return (
+      <>
+        {open && selectorProps.currentProvider ? (
+          <ActiveProfileRouteStrip
+            serverId={selectorProps.serverId}
+            view={props.view}
+            now={props.now}
+            providerId={selectorProps.currentProvider}
+            accountName={summary.accountDisplayName}
+            modelId={selectorProps.currentModelId ?? summary.activeProfileModelId}
+            quotaPaused={selectorProps.quotaPaused}
+            onOpenOrder={onOpenOrder}
+          />
+        ) : null}
+        <ProfilesPanel
+          rows={summary.unifiedRows}
+          disabled={selectionDisabled}
+          onApply={callbacks.handleApplyProfile}
+          onManage={selectorProps.onEditProfiles ? callbacks.handleManageProfiles : undefined}
+        />
+      </>
+    );
+  }
+  return (
+    <ManualPanel
+      rawModelDisplay={manual.rawModelDisplay}
+      expandedSection={popover.expandedSection}
+      selectionDisabled={selectionDisabled}
+      modelSearch={popover.modelSearch}
+      onSearchChange={popover.setModelSearch}
+      onToggleModel={callbacks.toggleModelSection}
+      filteredProviderGroups={filteredProviderGroups}
+      currentModelId={selectorProps.currentModelId}
+      currentProvider={selectorProps.currentProvider}
+      onSelectModelOption={callbacks.handleSelectModelOption}
+      thinkingOptions={selectorProps.thinkingOptions}
+      selectedThinkingOptionId={selectorProps.selectedThinkingOptionId}
+      onSelectThinkingOption={selectorProps.onSelectThinkingOption}
+      features={manualFeatures}
+      onSetFeature={selectorProps.onSetFeature}
+      modeOptions={selectorProps.onSelectMode ? selectorProps.modeOptions : undefined}
+      selectedModeId={manual.selectedMode?.id}
+      modeVisual={manual.modeVisual}
+      onToggleMode={callbacks.toggleModeSection}
+      onSelectModeOption={callbacks.handleSelectModeOption}
+      existingConversation={Boolean(selectorProps.existingConversation)}
+      accountChosenByOwner={Boolean(selectorProps.accountChosenByOwner)}
+      currentAccountLabel={summary.currentAccountLabel}
+      readyAccounts={summary.readyAccounts}
+      onToggleAccount={callbacks.toggleAccountSection}
+      onSelectAccountOption={callbacks.handleSelectAccountOption}
+      onUseAccountDefaults={
+        selectorProps.onUseAccountDefaults ? callbacks.handleUseAccountDefaults : undefined
+      }
+      noCompatibleProfiles={!summary.hasCompatibleProfileForCurrentAccount}
+      showAccountOverride={showAccountOverride}
+      onSaveOwn={onSaveOwn}
+      isProfileMode={summary.isProfileMode}
+      isProtectedProfile={summary.isProtectedProfile}
+    />
+  );
+}
+
 function UnifiedSelectorPopover(props: {
   summary: ReturnType<typeof useUnifiedProfileSummary>;
   popover: ReturnType<typeof usePopoverState>;
@@ -1801,6 +1963,7 @@ function UnifiedSelectorPopover(props: {
   anchorRef: React.RefObject<View | null>;
   /** The Combobox presents a bottom sheet (window form factor), not the pane-width layout. */
   usesBottomSheet: boolean;
+  useTwoColumns: boolean;
   popoverWidth: number;
   maxPopoverHeight: number;
   selectionDisabled: boolean;
@@ -1816,6 +1979,7 @@ function UnifiedSelectorPopover(props: {
     filteredProviderGroups,
     anchorRef,
     usesBottomSheet,
+    useTwoColumns,
     popoverWidth,
     maxPopoverHeight,
     selectionDisabled,
@@ -1832,6 +1996,16 @@ function UnifiedSelectorPopover(props: {
     },
     [onOpenAccountOrder, setOpen],
   );
+  const browserAccess = useUnifiedBrowserAccess({
+    serverId: selectorProps.serverId,
+    activeAgentId: selectorProps.activeAgentId,
+    features: selectorProps.features,
+    onSetFeature: selectorProps.onSetFeature,
+  });
+  const manualFeatures = useMemo(() => {
+    if (!browserAccess.available) return selectorProps.features;
+    return selectorProps.features?.filter((entry) => entry.id !== THREAD_CHROME_FEATURE_ID);
+  }, [browserAccess.available, selectorProps.features]);
   const showAccountOverride = Boolean(
     selectorProps.onSelectAccountOverride && summary.readyAccounts.length > 1,
   );
@@ -1866,91 +2040,137 @@ function UnifiedSelectorPopover(props: {
       keepOpenOnSelect
     >
       <View style={popoverStyle} testID="unified-composer-popover">
-        {summary.hasProfiles ? (
-          <PopoverTabs
-            activeTab={popover.activeTab}
-            onSelectProfiles={callbacks.selectProfilesTab}
-            onSelectManual={callbacks.selectManualTab}
-          />
-        ) : null}
-
-        <PanelScrollView
-          style={styles.panelScroll}
-          contentContainerStyle={styles.panelContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {showProfilesTab ? (
-            <>
-              {popover.open && selectorProps.currentProvider ? (
-                <ActiveProfileRouteStrip
+        {useTwoColumns ? (
+          <View style={styles.popoverSplit}>
+            <View style={styles.nodesColumn} testID="unified-nodes-column">
+              {popover.open ? (
+                <ComposerExecutionNodesSection
                   serverId={selectorProps.serverId}
-                  view={props.view}
-                  now={props.now}
-                  providerId={selectorProps.currentProvider}
-                  accountName={summary.accountDisplayName}
-                  modelId={selectorProps.currentModelId ?? summary.activeProfileModelId}
-                  quotaPaused={selectorProps.quotaPaused}
-                  onOpenOrder={onOpenAccountOrder ? handleOpenOrder : undefined}
+                  activeAgentId={selectorProps.activeAgentId}
+                  profile={summary.activeProfileDef}
+                  onSelectEnvironment={selectorProps.onSelectEnvironment}
+                  layout="column"
                 />
               ) : null}
-              <ProfilesPanel
-                rows={summary.unifiedRows}
-                disabled={selectionDisabled}
-                onApply={callbacks.handleApplyProfile}
-                onManage={selectorProps.onEditProfiles ? callbacks.handleManageProfiles : undefined}
+            </View>
+            <View style={styles.mainColumn} testID="unified-main-column">
+              {summary.hasProfiles ? (
+                <PopoverTabs
+                  activeTab={popover.activeTab}
+                  onSelectProfiles={callbacks.selectProfilesTab}
+                  onSelectManual={callbacks.selectManualTab}
+                />
+              ) : null}
+              <PanelScrollView
+                style={styles.panelScroll}
+                contentContainerStyle={styles.panelContent}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
+                <UnifiedPopoverMainContent
+                  showProfilesTab={showProfilesTab}
+                  open={popover.open}
+                  summary={summary}
+                  popover={popover}
+                  manual={manual}
+                  callbacks={callbacks}
+                  filteredProviderGroups={filteredProviderGroups}
+                  manualFeatures={manualFeatures}
+                  selectionDisabled={selectionDisabled}
+                  showAccountOverride={showAccountOverride}
+                  onSaveOwn={onSaveOwn}
+                  onOpenOrder={onOpenAccountOrder ? handleOpenOrder : undefined}
+                  selectorProps={selectorProps}
+                  view={props.view}
+                  now={props.now}
+                />
+              </PanelScrollView>
+              {browserAccess.available ? (
+                <BrowserAccessCard
+                  enabled={browserAccess.enabled}
+                  disabled={selectionDisabled || browserAccess.busy}
+                  onChange={browserAccess.setEnabled}
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : (
+          <>
+            {summary.hasProfiles ? (
+              <PopoverTabs
+                activeTab={popover.activeTab}
+                onSelectProfiles={callbacks.selectProfilesTab}
+                onSelectManual={callbacks.selectManualTab}
               />
-            </>
-          ) : (
-            <ManualPanel
-              rawModelDisplay={manual.rawModelDisplay}
-              expandedSection={popover.expandedSection}
-              selectionDisabled={selectionDisabled}
-              modelSearch={popover.modelSearch}
-              onSearchChange={popover.setModelSearch}
-              onToggleModel={callbacks.toggleModelSection}
-              filteredProviderGroups={filteredProviderGroups}
-              currentModelId={selectorProps.currentModelId}
-              currentProvider={selectorProps.currentProvider}
-              onSelectModelOption={callbacks.handleSelectModelOption}
-              thinkingOptions={selectorProps.thinkingOptions}
-              selectedThinkingOptionId={selectorProps.selectedThinkingOptionId}
-              onSelectThinkingOption={selectorProps.onSelectThinkingOption}
-              features={selectorProps.features}
-              onSetFeature={selectorProps.onSetFeature}
-              modeOptions={selectorProps.onSelectMode ? selectorProps.modeOptions : undefined}
-              selectedModeId={manual.selectedMode?.id}
-              modeVisual={manual.modeVisual}
-              onToggleMode={callbacks.toggleModeSection}
-              onSelectModeOption={callbacks.handleSelectModeOption}
-              existingConversation={Boolean(selectorProps.existingConversation)}
-              accountChosenByOwner={Boolean(selectorProps.accountChosenByOwner)}
-              currentAccountLabel={summary.currentAccountLabel}
-              readyAccounts={summary.readyAccounts}
-              onToggleAccount={callbacks.toggleAccountSection}
-              onSelectAccountOption={callbacks.handleSelectAccountOption}
-              onUseAccountDefaults={
-                selectorProps.onUseAccountDefaults ? callbacks.handleUseAccountDefaults : undefined
-              }
-              noCompatibleProfiles={!summary.hasCompatibleProfileForCurrentAccount}
-              showAccountOverride={showAccountOverride}
-              onSaveOwn={onSaveOwn}
-              isProfileMode={summary.isProfileMode}
-              isProtectedProfile={summary.isProtectedProfile}
-            />
-          )}
-          {popover.open ? (
-            <ComposerExecutionNodesSection
-              serverId={selectorProps.serverId}
-              activeAgentId={selectorProps.activeAgentId}
-              profile={summary.activeProfileDef}
-              onSelectEnvironment={selectorProps.onSelectEnvironment}
-            />
-          ) : null}
-        </PanelScrollView>
+            ) : null}
+            <PanelScrollView
+              style={styles.panelScroll}
+              contentContainerStyle={styles.panelContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <UnifiedPopoverMainContent
+                showProfilesTab={showProfilesTab}
+                open={popover.open}
+                summary={summary}
+                popover={popover}
+                manual={manual}
+                callbacks={callbacks}
+                filteredProviderGroups={filteredProviderGroups}
+                manualFeatures={manualFeatures}
+                selectionDisabled={selectionDisabled}
+                showAccountOverride={showAccountOverride}
+                onSaveOwn={onSaveOwn}
+                onOpenOrder={onOpenAccountOrder ? handleOpenOrder : undefined}
+                selectorProps={selectorProps}
+                view={props.view}
+                now={props.now}
+              />
+              {browserAccess.available ? (
+                <View style={styles.compactBrowserWrap}>
+                  <BrowserAccessCard
+                    enabled={browserAccess.enabled}
+                    disabled={selectionDisabled || browserAccess.busy}
+                    onChange={browserAccess.setEnabled}
+                  />
+                </View>
+              ) : null}
+              {popover.open ? (
+                <ComposerExecutionNodesSection
+                  serverId={selectorProps.serverId}
+                  activeAgentId={selectorProps.activeAgentId}
+                  profile={summary.activeProfileDef}
+                  onSelectEnvironment={selectorProps.onSelectEnvironment}
+                  layout="collapsible"
+                />
+              ) : null}
+            </PanelScrollView>
+          </>
+        )}
       </View>
     </Combobox>
   );
+}
+
+function resolvePopoverGeometry(input: {
+  isCompactFormFactor: boolean;
+  serverId: string | null;
+  width: number;
+  windowHeight: number;
+}): {
+  useTwoColumns: boolean;
+  popoverWidth: number;
+  maxPopoverHeight: number;
+} {
+  const useTwoColumns =
+    !input.isCompactFormFactor &&
+    Boolean(input.serverId) &&
+    input.width >= POPOVER_TWO_COLUMN_MIN_WINDOW_WIDTH;
+  const popoverWidth = useTwoColumns
+    ? Math.min(688, Math.max(608, input.width - 32))
+    : Math.min(380, Math.max(280, input.width - 32));
+  const maxPopoverHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(240, input.windowHeight - 120));
+  return { useTwoColumns, popoverWidth, maxPopoverHeight };
 }
 
 export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
@@ -2082,8 +2302,12 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
     currentProvider: props.currentProvider,
   });
 
-  const popoverWidth = Math.min(380, Math.max(280, width - 32));
-  const maxPopoverHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(240, windowHeight - 120));
+  const { useTwoColumns, popoverWidth, maxPopoverHeight } = resolvePopoverGeometry({
+    isCompactFormFactor,
+    serverId: props.serverId,
+    width,
+    windowHeight,
+  });
 
   return (
     <View style={styles.root} onLayout={handleRootLayout} testID="unified-composer-selector">
@@ -2146,6 +2370,7 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
         filteredProviderGroups={filteredProviderGroups}
         anchorRef={anchorRef}
         usesBottomSheet={isCompactFormFactor}
+        useTwoColumns={useTwoColumns}
         popoverWidth={popoverWidth}
         maxPopoverHeight={maxPopoverHeight}
         selectionDisabled={selectionDisabled}
@@ -2281,6 +2506,29 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     padding: theme.spacing[3],
     gap: 10,
+  },
+  popoverSplit: {
+    flex: 1,
+    minHeight: 0,
+    flexDirection: "row",
+    gap: theme.spacing[3],
+  },
+  nodesColumn: {
+    flex: 0.86,
+    minWidth: 272,
+    minHeight: 0,
+    borderRightWidth: 1,
+    borderRightColor: theme.colors.border,
+    paddingRight: theme.spacing[3],
+  },
+  mainColumn: {
+    flex: 1.14,
+    minWidth: 300,
+    minHeight: 0,
+    gap: 10,
+  },
+  compactBrowserWrap: {
+    marginTop: theme.spacing[2],
   },
   tabBar: {
     flexDirection: "row",
