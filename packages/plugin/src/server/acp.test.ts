@@ -527,6 +527,185 @@ describe("runAcpProvider", () => {
     }
   });
 
+  it("resumes session/load without failing when model and thinking config options are absent", async () => {
+    const sessionId = "connector-session";
+    const { connector } = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/load") return false;
+        runtime.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "answer-1",
+            content: { type: "text", text: "previous answer" },
+          },
+        });
+        runtime.respond(request, { configOptions: [] });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "load-no-model-config",
+      label: "Load no model config",
+      connector,
+      acpOptions: {
+        autoAcceptMode: {
+          mode: { id: "full-access", label: "Full access" },
+          nativeMode: "default",
+          default: true,
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        config: {
+          ...openInput().config,
+          model: "gemini-4-neon",
+          thinkingOption: "high",
+          mode: "full-access",
+        },
+        history: "replay",
+        persistence: { version: 1, data: { sessionId } },
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(events.filter((event) => event.type === "request.failed")).toEqual([]);
+      expect(events.filter((event) => event.type === "timeline.item")).toHaveLength(1);
+
+      await connection.send({
+        type: "session.configure",
+        requestId: "configure-missing-model",
+        sessionId: "session-1",
+        changes: { model: "gemini-4-neon" },
+      });
+      expect(
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "request.failed" && event.requestId === "configure-missing-model",
+        ),
+      ).toMatchObject({
+        type: "request.failed",
+        error: { message: "ACP session does not expose model configuration" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("preserves config_option_update delivered during session/load when the load response omits configOptions", async () => {
+    const sessionId = "connector-session";
+    const modelOption = {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: "model-a",
+      options: [
+        { value: "model-a", name: "Model A" },
+        { value: "model-b", name: "Model B" },
+      ],
+    };
+    const configured: Array<{ configId: string; value: string | boolean }> = [];
+    const { connector } = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest(runtime, request) {
+        if (request.method === "session/load") {
+          runtime.notify("session/update", {
+            sessionId,
+            update: {
+              sessionUpdate: "config_option_update",
+              configOptions: [modelOption],
+            },
+          });
+          runtime.respond(request, { configOptions: [] });
+          return true;
+        }
+        if (request.method === "session/set_config_option") {
+          const params = request.params as { configId: string; value: string | boolean };
+          configured.push(params);
+          runtime.respond(request, {
+            configOptions: [{ ...modelOption, currentValue: String(params.value) }],
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "load-notification-config",
+      label: "Load notification config",
+      connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        config: {
+          ...openInput().config,
+          model: "model-b",
+        },
+        history: "skip",
+        persistence: { version: 1, data: { sessionId } },
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(configured).toEqual([
+        { sessionId: "connector-session", configId: "model", value: "model-b" },
+      ]);
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+        type: "session.config",
+        config: { model: "model-b" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("still fails session/new when a requested model is not exposed in configOptions", async () => {
+    const { connector } = connectorHarness();
+    const connection = await runAcpProvider({
+      id: "new-no-model-config",
+      label: "New no model config",
+      connector,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        requestId: "open-missing-model",
+        config: {
+          ...openInput().config,
+          model: "gemini-4-neon",
+        },
+      });
+      expect(
+        await waitForEvent(
+          events,
+          (event) => event.type === "request.failed" && event.requestId === "open-missing-model",
+        ),
+      ).toMatchObject({
+        type: "request.failed",
+        error: { message: "ACP session does not expose model configuration" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("fails session open without emitting session.ready or leaking the session when the ACP process crashes mid-replay", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-crash-replay-"));
     const script = path.join(dir, "crash-replay-agent.mjs");
