@@ -749,10 +749,13 @@ it("holds a backlog across stop and switch, preserving order and a pause after f
       expect(delivered).toEqual([]);
       provider = "new";
     });
-    await expect.poll(async () => (await service.read("agent")).items.length).toBe(0);
+    // Every message is synced to disk several times, so 38 of them take longer than a poll's second.
+    await expect
+      .poll(async () => (await service.read("agent")).items.length, { timeout: 20_000 })
+      .toBe(0);
     expect(delivered).toEqual([...ids, "last", "tail"].map((id) => "new" + id));
   } finally {
     service.close();
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
