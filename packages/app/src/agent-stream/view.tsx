@@ -1849,12 +1849,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
           </WorkspaceCardsPortal>
-          <StreamColumns
-            layout={columns}
-            cardsInline={Boolean(inlineCardsHost)}
-            outline={outline}
-            composer={composer}
-          >
+          <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
               <QueueDragScrollContext.Provider value={queueDragScroll.onDragActive}>
                 <StreamMessageProviders timeline={rewindTimeline}>
