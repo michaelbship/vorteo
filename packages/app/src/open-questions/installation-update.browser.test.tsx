@@ -30,14 +30,15 @@ vi.mock("./card", () => ({
 }));
 vi.mock("./expanded-modal", () => ({ ExpandedOpenQuestionsModal: () => null }));
 vi.mock("@/previews/global-live-previews-card", () => ({ GlobalLivePreviewsCard: () => null }));
+vi.mock("@/components/sidebar/global-pinned-card", () => ({ GlobalPinnedCard: () => null }));
 vi.mock("@/agent-profiles/model-release-notices", () => ({ ModelReleaseNotices: () => null }));
 vi.mock("./approval-item", () => ({ ApprovalItem: () => null }));
 vi.mock("expo-router", () => ({
   router: { push: mocks.push },
   useRouter: () => ({ push: mocks.push }),
   useLocalSearchParams: () => ({}),
-  useGlobalSearchParams: () => ({}),
   usePathname: () => "/",
+  useSegments: () => [],
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => undefined,
