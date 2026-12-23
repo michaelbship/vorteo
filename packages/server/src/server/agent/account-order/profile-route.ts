@@ -73,6 +73,8 @@ export interface ProfileModelChoice {
   readonly provider?: string;
   /** The account a thread runs this model on now, when the choice is that thread's own model. */
   readonly runningOn?: string;
+  /** The level that thread runs at: another account must offer it for this model. */
+  readonly level?: string;
 }
 
 /**

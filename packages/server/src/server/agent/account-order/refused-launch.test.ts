@@ -42,12 +42,20 @@ const settings = {
   },
   profileLibrary: library,
 };
-const catalog = (provider: string, model: string, alias?: string) => ({
+const catalog = (provider: string, model: string, alias?: string, levels: string[] = []) => ({
   provider,
   status: "ready",
   enabled: true,
   label: provider,
-  models: [{ provider, id: model, label: model, ...(alias ? { aliases: [alias] } : {}) }],
+  models: [
+    {
+      provider,
+      id: model,
+      label: model,
+      ...(alias ? { aliases: [alias] } : {}),
+      thinkingOptions: levels.map((id) => ({ id, label: id })),
+    },
+  ],
 });
 const claudeWithRoom = {
   providerId: "claude-work",
@@ -79,6 +87,8 @@ function world(input: {
   unlisted?: string;
   /** Every account lists the thread's model under a newer name, with this one as its alias. */
   renamed?: boolean;
+  /** The thread runs at Max, and only these accounts offer that level for its model. */
+  maxOn?: string[];
   /** Profiles live with the installation coordinator, as on a Host + Dev installation. */
   installation?: boolean;
   /** When the stopped accounts reset, in minutes from now; null when the stop names no reset. */
@@ -102,6 +112,7 @@ function world(input: {
     profileSwitches: [],
     config: {
       model: GEMINI,
+      ...(input.maxOn ? { thinkingOptionId: "max" } : {}),
       usageLimitHold: { stoppedAt: iso(0), resetsAt: iso(108), attempts: 0 },
       profileLaunch: { profile: planner },
     },
@@ -159,8 +170,8 @@ function world(input: {
       if (input.renamed)
         return [ONE, TWO].map((provider) => catalog(provider, "newer-name", GEMINI));
       return [
-        catalog(ONE, listed(GEMINI)),
-        catalog(TWO, listed(GEMINI)),
+        catalog(ONE, listed(GEMINI), undefined, input.maxOn?.includes(ONE) ? ["max"] : ["high"]),
+        catalog(TWO, listed(GEMINI), undefined, input.maxOn?.includes(TWO) ? ["max"] : ["high"]),
         catalog(destination, listed(OPUS)),
       ];
     },
@@ -241,6 +252,11 @@ describe("a new thread refused at its usage limit before any work", () => {
       provider: TWO,
       model: GEMINI,
     });
+  });
+
+  it("passes over an account that lacks the thread's thinking level", async () => {
+    const { recovery } = world({ stopped: [ONE], maxOn: [ONE] });
+    await expect(recovery.plan("thread-1", launch)).resolves.toBeNull();
   });
 
   it("does not send a refused launch to a last-resort account", async () => {
@@ -332,6 +348,16 @@ describe("a ready subscription with the same model beats the next model", () => 
 
   it("holds for a model no account lists any more, which the thread keeps", async () => {
     const { recovery } = world({ stopped: [ONE], moves: true, claude: true, unlisted: GEMINI });
+    await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
+  });
+
+  it("moves on when the only account with room lacks the thread's thinking level", async () => {
+    const { recovery } = world({ stopped: [ONE], moves: true, maxOn: [ONE] });
+    await expect(recovery.planNextModel("thread-1")).resolves.toMatchObject({ model: OPUS });
+  });
+
+  it("holds when the thread's own account has room, though no account lists its level", async () => {
+    const { recovery } = world({ stopped: [], moves: true, maxOn: [] });
     await expect(recovery.planNextModel("thread-1")).resolves.toBeNull();
   });
 

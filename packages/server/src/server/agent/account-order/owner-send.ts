@@ -70,6 +70,7 @@ export interface ThreadView {
     SerializableAgentConfig,
     | "usageLimitHold"
     | "featureValues"
+    | "thinkingOptionId"
     | "controllerExecutionId"
     | "quotaReserve"
     | "quotaPausedAt"
@@ -100,7 +101,11 @@ export function storedView(record: StoredAgentRecord): ThreadView {
     provider: record.provider,
     cwd: record.cwd,
     model: record.runtimeInfo?.model ?? record.config?.model,
-    config: { ...record.config, featureValues: record.config?.featureValues ?? undefined },
+    config: {
+      ...record.config,
+      featureValues: record.config?.featureValues ?? undefined,
+      thinkingOptionId: record.config?.thinkingOptionId ?? undefined,
+    },
     internal: record.internal,
     managed: Boolean(record.owner || record.workerGovernance),
     profileSwitches: record.profileSwitches,
@@ -648,11 +653,7 @@ async function noteEndOfOrder(
 ) {
   const { view, model, rows, providers } = judged;
   const nowMs = (options.now ?? Date.now)();
-  const modelLabel =
-    providers
-      .find((entry) => entry.provider === view.provider)
-      ?.models?.find(({ id }) => id === model)?.label ?? model;
-  const modelOnlyElsewhere = rows.some(
+  const lacking = rows.filter(
     (row) =>
       row.providerId !== view.provider &&
       row.ready &&
@@ -660,14 +661,24 @@ async function noteEndOfOrder(
       row.exactModel !== model &&
       capacityOf(row, nowMs).kind === "room",
   );
+  const listedBy = (providerId: string) => {
+    const entry = providers.find(({ provider }) => provider === providerId);
+    return findAgentModel(filterSelectableAgentModels(entry?.models), model);
+  };
+  const own = listedBy(view.provider);
+  const { thinkingOptionId: level } = view.config;
+  // An account with room that lists the model lacks the thread's level for it.
+  const atLevel = lacking.some(({ providerId }) => listedBy(providerId))
+    ? ` at ${own?.thinkingOptions?.find(({ id }) => id === level)?.label ?? level}`
+    : "";
   try {
     await options.endOfOrder?.noteWaiting({
       agentId: view.id,
       provider: view.provider,
       model,
-      modelLabel,
+      modelLabel: `${own?.label ?? model}${atLevel}`,
       earliestResetAt: decision.earliestResetAt,
-      modelOnlyElsewhere,
+      modelOnlyElsewhere: lacking.length > 0,
       ...(decision.billing
         ? {
             billing: {
@@ -753,9 +764,8 @@ export async function readOrderRows(
               model,
               ready && route === "subscription",
             );
-      const offered =
-        offersModel(provider, model) ||
-        keepsRunningModel({ model, source: running, target: provider, providers: overrides });
+      const level = thread?.config.thinkingOptionId;
+      const offered = takesModel(provider, { model, level, source: running, settings });
       return {
         ref,
         providerId,
@@ -771,8 +781,27 @@ export async function readOrderRows(
   );
 }
 
-export function offersModel(provider: ProviderSnapshotEntry, model: string): boolean {
-  return findAgentModel(filterSelectableAgentModels(provider.models), model) !== undefined;
+/**
+ * Whether an account takes this model: it lists it, or the thread keeps it (keepsRunningModel).
+ * For a thread's own model `level` is the level it runs at. The switch refuses an account that
+ * lists the model without that level, so automatic moves pass over it. The account the thread is
+ * on needs no switch, so its level is not asked.
+ */
+export function takesModel(
+  provider: ProviderSnapshotEntry,
+  thread: {
+    model: string;
+    level?: string;
+    source: ProviderSnapshotEntry | undefined;
+    settings: MutableDaemonConfig;
+  },
+): boolean {
+  const { model, level, source, settings } = thread;
+  const listed = findAgentModel(filterSelectableAgentModels(provider.models), model);
+  if (!listed)
+    return keepsRunningModel({ model, source, target: provider, providers: settings.providers });
+  if (!level || provider.provider === source?.provider) return true;
+  return listed.thinkingOptions?.some(({ id }) => id === level) ?? false;
 }
 
 /** Why the mover leaves a row out before judging it, or null when it judges it. */

@@ -5744,6 +5744,31 @@ test.each<{
   }
 });
 
+test("the account order passes over an account that lacks the thread's level", async () => {
+  const { workdir, home, studio, work, model, manager } = await ownerSendFixture({
+    withWork: true,
+  });
+  try {
+    const levels = (...ids: string[]) => ids.map((id) => ({ id, label: id }));
+    for (const client of [home, work])
+      client.catalog.models[0]!.thinkingOptions = levels("high", "max");
+    studio.catalog.models[0]!.thinkingOptions = levels("high");
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model, thinkingOptionId: "max" },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    await manager.prepareAccountOrderTurn(agent.id);
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude-work");
+    expect(work.created[0]).toMatchObject({ model, thinkingOptionId: "max" });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test.each([
   { caller: "owner's app with the daemon password", answer: true },
   { caller: "the local credential file agents can read", credential: "local", answer: false },
