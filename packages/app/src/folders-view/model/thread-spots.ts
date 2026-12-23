@@ -71,44 +71,50 @@ function aroundSpots(placed: readonly Placed[], loose: readonly string[]): strin
 
 /**
  * One container's unpinned entries with its threads sorted around their spots. The saved order
- * says where the folders stand, which run a placed thread is in, and how many threads sort in each
- * run. A thread it does not mention joins the first run whose threads sort, or the top. When a
- * placed thread stands below another folder than its spot names, an edit that did not know the
- * spot came between, and its saved place counts instead.
+ * says where the folders stand and which run each thread is in, so a thread sorts within its run
+ * and never passes a folder by itself. A thread it does not mention joins the first run that has
+ * threads that sort (`joinedGroup`). When a placed thread stands below another folder than its
+ * spot names, an edit that did not know the spot came between, and its saved place counts instead.
  */
 export function sortAroundSpots(input: {
   container: string;
-  /** Saved entries in their order, folders the order does not mention last. */
+  /** The saved order, with the threads that are not shown now. */
+  saved: readonly string[];
+  /** Its entries that are shown, folders the order does not mention last. */
   arranged: readonly string[];
   /** Every unpinned thread of the container, sorted. */
   threads: readonly string[];
   spots: Spots;
 }): string[] {
   const { container, threads, spots } = input;
-  const saved = runsOf(input.arranged);
-  const runs = saved.map((run) => ({ below: run.below, placed: [] as Placed[], room: 0 }));
+  const runs = runsOf(input.arranged).map(({ below, threads: saved }) => ({
+    below,
+    saved,
+    placed: [] as Placed[],
+    loose: [] as string[],
+  }));
+  const runOf = new Map<string, (typeof runs)[number]>();
   const settled = new Set<string>();
-  for (const [index, run] of runs.entries()) {
-    for (const [position, entry] of saved[index]!.threads.entries()) {
+  for (const run of runs) {
+    for (const [position, entry] of run.saved.entries()) {
       const spot = spotOf(spots, container, entry);
       if (!spot) {
-        run.room += 1;
+        runOf.set(entry, run);
         continue;
       }
       run.placed.push({ entry, at: spot.below === run.below ? spot.at : position });
       settled.add(entry);
     }
   }
-  const loose = threads.filter((entry) => !settled.has(entry));
-  const joined = runs.find((run) => run.room > 0) ?? runs[0]!;
-  joined.room += loose.length - runs.reduce((total, run) => total + run.room, 0);
+  const group = joinedGroup(input);
+  const joined = runs.find((run) => run.below === group) ?? runs[0]!;
+  for (const entry of threads) {
+    if (!settled.has(entry)) (runOf.get(entry) ?? joined).loose.push(entry);
+  }
   const entries: string[] = [];
-  let taken = 0;
   for (const run of runs) {
     if (run.below !== null) entries.push(treeFolderEntry(run.below));
-    for (const entry of aroundSpots(run.placed, loose.slice(taken, taken + run.room)))
-      entries.push(entry);
-    taken += run.room;
+    for (const entry of aroundSpots(run.placed, run.loose)) entries.push(entry);
   }
   return entries;
 }
@@ -240,6 +246,46 @@ export function withPinnedAmongThreads(input: {
   if (moving.size === 0 || first === undefined) return [...entries];
   const index = rest.indexOf(first);
   return [...rest.slice(0, index), ...moving, ...rest.slice(index)];
+}
+
+/**
+ * The folder above the group a thread without a saved place joins: the first group in which the
+ * saved order names a thread that sorts, shown or not. So the threads of a list that starts with a
+ * folder stay below it, also when the ones that were saved there are archived. When the owner
+ * placed them all, it is the first group that has any thread. Null is the top.
+ */
+export function joinedGroup(input: {
+  container: string;
+  saved: readonly string[];
+  /** The unpinned entries that are shown. */
+  arranged: readonly string[];
+  spots: Spots;
+}): string | null {
+  const { container, spots } = input;
+  const shown = new Set(input.arranged);
+  const entries = input.saved.filter(
+    (entry) => shown.has(entry) || parseTreeFolderEntry(entry) === null,
+  );
+  const groups = runsOf(entries).filter((run) => run.threads.length > 0);
+  const sorting = groups.find((run) =>
+    run.threads.some((entry) => !spotOf(spots, container, entry)),
+  );
+  return (sorting ?? groups[0])?.below ?? null;
+}
+
+/** Whether the threads without a saved place would join another group if this entry were gone. */
+export function holdsGroup(input: {
+  container: string;
+  saved: readonly string[];
+  entry: string;
+  spots: Spots;
+}): boolean {
+  const { container, saved, spots } = input;
+  const rest = saved.filter((entry) => entry !== input.entry);
+  return (
+    joinedGroup({ container, saved, arranged: saved, spots }) !==
+    joinedGroup({ container, saved: rest, arranged: saved, spots })
+  );
 }
 
 /** The first unpinned thread that sorts, which another one joins; undefined when none does. */

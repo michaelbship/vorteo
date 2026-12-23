@@ -511,12 +511,21 @@ describe("folders that hold threads", () => {
 
   test("an archived thread's saved position is dropped, only when one is saved", () => {
     const saved = sidebarThreadEntry(HOST, "thread-1");
-    applyLocalSidebar({ ...emptySidebarState(), treeOrder: { root: ["folder:shed", saved] } });
+    const last = sidebarThreadEntry(HOST, "thread-3");
+    applyLocalSidebar({
+      ...emptySidebarState(),
+      treeFolders: {
+        shed: { id: "shed", name: "Shed", parentId: null, createdAt: "2026-12-19T00:00:00Z" },
+      },
+      treeOrder: { root: ["folder:shed", saved, last] },
+    });
     useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
     const { patches, stop } = recordPatches();
     expect(forgetArchivedThread({ serverId: HOST, threadId: "thread-1" })).toBe(true);
-    // A thread with no saved position, and a sidebar host that does not file threads.
+    // A thread with no saved position, the last one that says where threads stand among the
+    // folders, and a sidebar host that does not file threads.
     expect(forgetArchivedThread({ serverId: HOST, threadId: "thread-2" })).toBeNull();
+    expect(forgetArchivedThread({ serverId: HOST, threadId: "thread-3" })).toBeNull();
     useSidebarSyncStatus.setState({ threadFoldersSupported: false });
     expect(forgetArchivedThread({ serverId: HOST, threadId: "thread-1" })).toBeNull();
     stop();

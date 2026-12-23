@@ -274,6 +274,7 @@ export function buildFolderTree<T extends FolderViewThread>(
       ...ordered.filter(isPinnedEntry),
       ...sortAroundSpots({
         container,
+        saved,
         arranged: ordered.filter(
           (entry) =>
             !isPinnedEntry(entry) && (mentioned.has(entry) || parseTreeFolderEntry(entry) !== null),
