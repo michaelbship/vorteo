@@ -2769,7 +2769,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexShrink: 1,
     flexDirection: "column",
     gap: theme.spacing[1],
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.composerBackground,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.composerBorder,
     borderRadius: theme.borderRadius["2xl"],
@@ -2840,7 +2840,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     gap: theme.spacing[1],
   },
   phoneDockSurface: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.composerBackground,
     borderColor: theme.colors.composerBorder,
     borderRadius: 26,
     paddingHorizontal: theme.spacing[2],

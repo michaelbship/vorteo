@@ -1767,7 +1767,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Chip hover follows the frame group (chip plus close button) and publishes the surface its
   // knockout marks paint, per rail; see resolveWorkspaceTabChipBackdrop.
-  tabHoverSurface: groupHoverSurface(TAB_HOVER_GROUP, theme.colors.surface1),
+  tabHoverSurface: groupHoverSurface(TAB_HOVER_GROUP, theme.colors.surfaceSidebar),
   tabHoverSidebar: groupHoverSurface(
     TAB_HOVER_GROUP,
     theme.colors.surface1,

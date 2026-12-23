@@ -565,9 +565,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
   },
   surface: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.composerBackground,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.composerBorder,
     borderRadius: theme.borderRadius.xl,
     paddingTop: {
       xs: theme.spacing[3],
@@ -630,7 +630,7 @@ const styles = StyleSheet.create((theme) => ({
   thumbnailPlaceholder: {
     width: THUMBNAIL_SIZE,
     height: THUMBNAIL_SIZE,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.statusBadgeBackground,
   },
   removeBadge: {
     position: "absolute",
@@ -639,9 +639,9 @@ const styles = StyleSheet.create((theme) => ({
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.statusBadgeBackground,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.controlBorder,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 1,

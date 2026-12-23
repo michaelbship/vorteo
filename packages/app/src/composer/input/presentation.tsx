@@ -161,7 +161,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   fullscreen: {
     flex: 1,
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.composerBackground,
     padding: theme.spacing[4],
     gap: theme.spacing[3],
   },

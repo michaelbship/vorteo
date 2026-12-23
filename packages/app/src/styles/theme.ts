@@ -338,6 +338,8 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surfaceSelectedTab: tint.surface2,
     surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface0,
+    userMessageBackground: tint.surface3,
+    composerBackground: tint.surface1,
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
     foreground: tint.foreground,
@@ -461,6 +463,8 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surfaceSelectedTab: tint.surface2,
     surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface1,
+    userMessageBackground: tint.surface3,
+    composerBackground: tint.surface1,
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
     foreground,
@@ -807,6 +811,16 @@ interface AppearancePalette {
   deep: string;
   surface: string;
   raised: string;
+  /** Lower-contrast background for classic theme sidebar, cards, queue, tabs, and user messages. */
+  subtleSurface: string;
+  /** Subtle hover lift over `subtleSurface`. */
+  subtleHover: string;
+  /** Selected row fill over `subtleSurface`. */
+  subtleSelected: string;
+  /** Solid chip/badge fill (queue count, queued media, outline buttons) over `subtleSurface`. */
+  subtleBadge: string;
+  /** Messaging field surface, kept distinct from the quieter chrome around it. */
+  composerSurface: string;
   text: string;
   secondary: string;
   muted: string;
@@ -824,11 +838,16 @@ interface AppearancePalette {
 }
 const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
   "starship-light": {
-    // Matches Michael's Strata Light neutral palette while keeping Starship's soft core chrome.
+    // Matches Michael's Strata Light neutral palette while keeping Starship's soft classic chrome.
     root: "#f6f6f7",
     deep: "#eeeeef",
     surface: "#ffffff",
     raised: "#e7e7ea",
+    subtleSurface: "#f0f0f2",
+    subtleHover: "#e7e7ea",
+    subtleSelected: "#e1e1e5",
+    subtleBadge: "#e5e5e9",
+    composerSurface: "#ffffff",
     text: "#1a1a1e",
     secondary: "#52525b",
     muted: "#606066",
@@ -846,6 +865,11 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     deep: "#29292b",
     surface: "#2c2c2e",
     raised: "#38383a",
+    subtleSurface: "#262628",
+    subtleHover: "#2e2e31",
+    subtleSelected: "#363639",
+    subtleBadge: "#323235",
+    composerSurface: "#29292b",
     text: "#f5f5f7",
     secondary: "#c7c7cc",
     muted: "#aeaeb2",
@@ -859,6 +883,11 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     deep: "#221411",
     surface: "#2a1a16",
     raised: "#38221c",
+    subtleSurface: "#1e1210",
+    subtleHover: "#271714",
+    subtleSelected: "#301d19",
+    subtleBadge: "#2b1a16",
+    composerSurface: "#221411",
     text: "#f7ede9",
     secondary: "#d5b4a6",
     // Extra-muted text clears 4.5:1 on every surface (was #ab8474, 4.45:1 on raised).
@@ -885,7 +914,7 @@ function buildAppearanceTheme(id: AppearanceId) {
     surface3: p.raised,
     surface4: p.strong,
     surfaceDiffEmpty: p.deep,
-    surfaceSidebar: p.deep,
+    surfaceSidebar: p.subtleSurface,
     foreground: p.text,
     foregroundMuted: p.secondary,
     foregroundExtraMuted: p.muted,
@@ -907,19 +936,17 @@ function buildAppearanceTheme(id: AppearanceId) {
   const base = light
     ? buildLightTheme(buildLightSemanticColors(config))
     : buildDarkTheme(buildDarkSemanticColors(config));
-  let sidebarHover = p.surface;
-  let sidebarSelected = p.raised;
-  if (id === "starship-light") {
-    sidebarHover = p.raised;
-    sidebarSelected = p.surface;
-  }
   return {
     ...base,
     colors: {
       ...base.colors,
-      surfaceSidebarHover: sidebarHover,
-      surfaceSidebarSelected: sidebarSelected,
-      surfacePanel: p.surface,
+      surfaceSidebar: p.subtleSurface,
+      surfaceSidebarHover: p.subtleHover,
+      surfaceSidebarSelected: p.subtleSelected,
+      surfacePanel: p.subtleSurface,
+      surfaceSelectedTab: p.subtleSurface,
+      userMessageBackground: p.subtleSurface,
+      composerBackground: p.composerSurface,
       ...appearanceStatusColors(light),
       successForeground: light ? "#ffffff" : "#000000",
       destructiveForeground: light ? "#ffffff" : "#000000",
@@ -970,20 +997,15 @@ export function statusFamilyColors(status: typeof lightStatusColors, light: bool
  */
 function affordanceColors(base: BaseTheme) {
   const { colors } = base;
-  const softSurfaces = base.appearance !== null;
+  const classic = base.appearance ? APPEARANCE_PALETTES[base.appearance.id] : null;
+  const softSurfaces = classic !== null;
   const light = base.colorScheme === "light";
   if (base.affordance !== "hairline") {
-    let countBadgeBackground = colors.surface2;
-    let cardHeaderHover = colors.surfaceSidebarHover;
-    if (softSurfaces) {
-      countBadgeBackground = light ? colors.interactionHighlight : colors.surface3;
-      cardHeaderHover = light ? colors.surface1 : colors.surface3;
-    }
     return {
-      statusBadgeBackground: colors.surface3,
+      statusBadgeBackground: classic ? classic.subtleBadge : colors.surface3,
       statusBadgeBorder: softSurfaces ? "transparent" : colors.border,
-      countBadgeBackground,
-      buttonOutlineBackground: colors.surface2,
+      countBadgeBackground: classic ? classic.subtleBadge : colors.surface2,
+      buttonOutlineBackground: classic ? classic.subtleBadge : colors.surface2,
       buttonOutlineBorder: "transparent",
       iconButtonRestingBackground: "transparent",
       iconButtonRestingBorder: "transparent",
@@ -992,7 +1014,7 @@ function affordanceColors(base: BaseTheme) {
       dropdownTriggerBackground: "transparent",
       floatingPanelBorder: softSurfaces ? "transparent" : colors.border,
       cardBorder: softSurfaces ? "transparent" : colors.border,
-      cardHeaderHover,
+      cardHeaderHover: classic ? classic.subtleHover : colors.surfaceSidebarHover,
       composerBorder: softSurfaces ? "transparent" : colors.borderAccent,
       controlBorder: softSurfaces ? "transparent" : colors.border,
       controlBorderAccent: softSurfaces ? "transparent" : colors.borderAccent,

@@ -1145,7 +1145,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  dragActive: { backgroundColor: theme.colors.surface2 },
+  dragActive: { backgroundColor: theme.colors.surfaceSidebarHover },
   editorActions: {
     flexDirection: "row",
     justifyContent: "flex-end",

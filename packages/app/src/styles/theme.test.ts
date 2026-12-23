@@ -233,16 +233,27 @@ describe("Theme catalog", () => {
       ]);
       // Project icons stay grey: the artwork filter is never switched off.
       expect(theme.colors.artworkFilter).not.toBe("none");
-      // Core themes separate sidebar and cards by gentle solid surface steps instead of outlines.
-      expect(theme.colors.surfaceSidebar).toBe(theme.colors.surface1);
-      expect(theme.colors.surfacePanel).toBe(theme.colors.surface2);
+      // Classic themes use one subtle, lower-contrast solid surface for sidebar, cards, tabs,
+      // and user messages (with the messaging field lifted above it) instead of outlines.
+      expect(theme.colors.surfaceSidebar).not.toBe(theme.colors.surface0);
+      expect(theme.colors.surfacePanel).toBe(theme.colors.surfaceSidebar);
+      expect(theme.colors.surfaceSelectedTab).toBe(theme.colors.surfaceSidebar);
+      expect(theme.colors.userMessageBackground).toBe(theme.colors.surfaceSidebar);
+      expect(theme.colors.composerBackground).not.toBe(theme.colors.surfacePanel);
+      expect(theme.colors.statusBadgeBackground).toBe(theme.colors.countBadgeBackground);
+      expect(theme.colors.statusBadgeBackground).not.toBe(theme.colors.surfacePanel);
+      expect(theme.colors.statusBadgeBorder).toBe("transparent");
       expect(theme.colors.floatingPanelBorder).toBe("transparent");
       expect(theme.colors.cardBorder).toBe("transparent");
       expect(theme.colors.composerBorder).toBe("transparent");
       expect(theme.colors.controlBorder).toBe("transparent");
       expect(theme.colors.controlBorderAccent).toBe("transparent");
+      expect(
+        contrast(theme.colors.foregroundExtraMuted, theme.colors.statusBadgeBackground),
+        option.name + " badge muted text",
+      ).toBeGreaterThanOrEqual(4.5);
     }
-    expect(lightTheme.colors.surfaceSidebar).toBe(lightTheme.colors.surface1);
+    expect(lightTheme.colors.composerBackground).toBe("#ffffff");
   });
 
   it("keeps working surfaces opaque and sidebar selection distinct", () => {
