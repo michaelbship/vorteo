@@ -843,7 +843,8 @@ const APPEARANCE_PALETTES: Record<AppearanceId, AppearancePalette> = {
     // Strata Light's neutral hues a step darker: the owner found its page too bright here. The
     // sidebar, cards and tabs sit below the page, and fields and menus stay white above it.
     root: "#f0f0f2",
-    deep: "#e6e6ea",
+    // Hovered tabs: between the page and the selected tab (subtleSurface).
+    deep: "#e9e9ed",
     surface: "#ffffff",
     raised: "#dedee3",
     subtleSurface: "#e6e6ea",

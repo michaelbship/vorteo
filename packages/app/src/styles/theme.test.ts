@@ -356,7 +356,7 @@ describe("Vorton theme reference", () => {
   const STARSHIP_STRATA_REASON = "Owner chose Strata Light's neutral hues, a step darker";
   const DECIDED: readonly DriftException[] = [
     ["starship-light", "surface0", "#f0f0f2", "#e2e2ee", STARSHIP_STRATA_REASON],
-    ["starship-light", "surface1", "#e6e6ea", "#e8e8f1", STARSHIP_STRATA_REASON],
+    ["starship-light", "surface1", "#e9e9ed", "#e8e8f1", STARSHIP_STRATA_REASON],
     ["starship-light", "surface2", "#ffffff", "#eeeef6", STARSHIP_STRATA_REASON],
     ["starship-light", "surface3", "#dedee3", "rgb(240 240 248)", STARSHIP_STRATA_REASON],
     ["starship-light", "foreground", "#1a1a1e", "#16163a", STARSHIP_STRATA_REASON],
