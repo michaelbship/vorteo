@@ -771,7 +771,9 @@ test("welcome signs in with the owner password and restores both environments", 
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await openSettings(page);
   await revealSettingsLocation(page, "maintenance.installation");
-  await expect(page.getByTestId("installation-lock")).toBeVisible();
+  await expect(
+    page.getByTestId("owner-access-lock").filter({ visible: true }).first(),
+  ).toBeAttached();
   if (testInfo.project.name === "phone")
     await page.getByRole("button", { name: "Back", exact: true }).first().click();
   const notice = page
@@ -5871,7 +5873,9 @@ for (const failed of [false, true]) {
     await openOwnerUnlock(page);
     await page.getByTestId("installation-password").fill(ownerPassword);
     await page.getByTestId("installation-unlock").click();
-    await expect(page.getByTestId("installation-lock")).toBeVisible();
+    await expect(
+      page.getByTestId("owner-access-lock").filter({ visible: true }).first(),
+    ).toBeAttached();
     const card = page.getByTestId(`restart-request-${job.id}`);
     await expect(card).toBeVisible();
     await expect(page.getByTestId(`restart-finish-${job.id}`)).toHaveCount(0);

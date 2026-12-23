@@ -1014,7 +1014,9 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: -theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
   },
-  rowHovered: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  rowHovered: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   rowPressed: {
     backgroundColor: theme.colors.surface2,
   },

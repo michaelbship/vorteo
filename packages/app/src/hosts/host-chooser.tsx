@@ -340,7 +340,9 @@ const styles = StyleSheet.create((theme) => ({
   rowActive: {
     backgroundColor: theme.colors.surface1,
   },
-  rowHoverable: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  rowHoverable: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   rowIconSlot: {
     width: 18,
     alignItems: "center",

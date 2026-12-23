@@ -36,7 +36,7 @@ const sections = SETTINGS_SECTIONS.map((section) => ({
 }));
 it("finds moved panes by their row or section terms", () => {
   expect(matchPanes(sections, "terminal")).toContain("terminal.terminal");
-  expect(matchPanes(sections, "System")).toContain("general.about");
+  expect(matchPanes(sections, "Help")).toContain("general.about");
   expect(matchPanes(sections, "Workers")).toContain("environments.environments");
   expect(matchPanes(sections, "Skills")).toContain("agents.skills");
   expect(matchPanes(sections, "Plugins")).toContain("plugins.plugins");

@@ -283,7 +283,9 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: "transparent",
   },
   rowTouch: { minHeight: 48 },
-  rowHover: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  rowHover: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   rowSelected: { backgroundColor: theme.colors.surface2, borderColor: theme.colors.accent },
   rowPressed: { opacity: 0.85 },
   name: {

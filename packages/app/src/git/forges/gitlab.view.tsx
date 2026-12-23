@@ -286,7 +286,9 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
-  hoverable: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  hoverable: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   pipelineStageHeader: {
     flexDirection: "row",
     alignItems: "center",

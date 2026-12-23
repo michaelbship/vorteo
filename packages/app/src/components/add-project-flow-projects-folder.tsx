@@ -300,7 +300,9 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
   },
   crumbHovered: { backgroundColor: theme.colors.surface1 },
-  crumbHoverable: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  crumbHoverable: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   crumbText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   crumbCurrent: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   row: {
@@ -310,7 +312,9 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 44,
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[1],
-    ...hoverStyle({ backgroundColor: theme.colors.surface1 }),
+    ...hoverStyle({
+      backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+    }),
   },
   rowActive: { backgroundColor: theme.colors.surface1 },
   iconSlot: { width: 18, alignItems: "center" },

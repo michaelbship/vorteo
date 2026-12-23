@@ -1942,7 +1942,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
   },
   rowActive: { backgroundColor: theme.colors.surface1 },
-  rowHoverable: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  rowHoverable: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   disabled: { opacity: theme.opacity[50] },
   iconSlot: { width: 18, alignItems: "center" },
   rowText: { flex: 1, minWidth: 0 },

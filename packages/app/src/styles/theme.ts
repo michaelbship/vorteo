@@ -937,6 +937,22 @@ function appearanceFont(stack: string): string {
   return resolveAppearanceFont({ stack, platform: Platform.OS, systemFont: DEFAULT_UI_FONT_STACK });
 }
 
+/**
+ * The translucent colour that, laid over `surface` at `alpha`, gives exactly `hover`. Used as the
+ * app-wide hover lift, so a control hovered on the sidebar matches the sidebar's rows and a control
+ * anywhere else is lifted by the same tint.
+ */
+export function hoverLift(surface: string, hover: string, alpha: number): string {
+  const channel = (hex: string, index: number) =>
+    parseInt(hex.slice(1 + index * 2, 3 + index * 2), 16);
+  const [r, g, b] = [0, 1, 2].map((index) => {
+    const from = channel(surface, index);
+    const lifted = from + (channel(hover, index) - from) / alpha;
+    return Math.max(0, Math.min(255, Math.round(lifted)));
+  });
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 function buildAppearanceTheme(id: AppearanceId) {
   const appearance = getAppearanceDefinition(id);
   const p = APPEARANCE_PALETTES[id];
@@ -985,6 +1001,8 @@ function buildAppearanceTheme(id: AppearanceId) {
       surfaceSidebar: p.subtleSurface,
       surfaceSidebarHover: p.subtleHover,
       surfaceSidebarSelected: p.subtleSelected,
+      // Hover lifts across the app carry the theme's own tint, not a neutral grey.
+      interactionHighlight: hoverLift(p.subtleSurface, p.subtleHover, light ? 0.06 : 0.08),
       surfacePanel: p.subtleSurface,
       surfaceSelectedTab: p.subtleSurface,
       userMessageBackground: p.subtleSurface,

@@ -32,6 +32,7 @@ export const SETTINGS_SECTION_IDS = [
   "chat",
   "connection",
   "system",
+  "about",
 ] as const;
 
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number];
@@ -238,7 +239,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     id: "system",
     group: "System",
     label: "Host & Updates",
-    subtitle: "Health · Updates · Host info · Advanced",
+    subtitle: "Health · Updates · Restarts · Host info",
     keywords: [
       "system",
       "host",
@@ -251,10 +252,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
       "maintenance",
       "upstream",
       "diagnostics",
-      "about",
-      "version",
       "advanced",
     ],
+  },
+  {
+    id: "about",
+    group: "System",
+    label: "About & Help",
+    subtitle: "Version · What's new · Shortcuts · Support",
+    keywords: ["about", "help", "version", "what's new", "support", "shortcuts", "feedback"],
   },
 ];
 
@@ -546,16 +552,16 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   },
   {
     id: "general.about",
-    section: "system",
+    section: "about",
     label: "About",
     legacySlugs: ["general.about", "about"],
   },
   {
     id: "maintenance.installation",
     section: "system",
-    label: "Advanced",
-    // Rendered inside Host & Updates' collapsed Advanced group (installation controls + device diagnostics).
-    group: "Advanced",
+    label: "Domain, development and diagnostics",
+    // Automation, domain, live development, upstream merges, the system project and diagnostics,
+    // drawn in line at the end of Host & Updates.
     legacySlugs: ["maintenance.installation", "maintenance", "diagnostics"],
     keywords: ["installation controls", "diagnostics", "audio", "owner", "advanced"],
   },
@@ -1562,6 +1568,8 @@ export function isSettingsSectionId(value: string): value is SettingsSectionId {
  * them, so bookmarks and agent-provided links keep working.
  */
 export function resolveSettingsTarget(slug: string): SettingsTarget {
+  // The old About address opens the pane, which now has a section of its own.
+  if (slug === "about") return { section: "about", pane: "general.about" };
   if (isSettingsSectionId(slug)) return { section: slug, pane: null };
   if (slug === "host-updates") return { section: "system", pane: null };
   if (slug === "general") return { section: "profiles", pane: null };

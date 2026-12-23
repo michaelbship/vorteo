@@ -72,8 +72,6 @@ export async function openSettingsSection(page: Page, section: SettingsSection):
  * groups render in a sibling pane, so the helper opens the group itself rather than the pane.
  */
 const ADVANCED_GROUPS: Record<string, string> = {
-  "general.hosts": "settings-system-advanced",
-  "maintenance.installation": "settings-system-advanced",
   ...(METADATA_SETTING_UNDER_ADVANCED ? { "agents.metadata": "settings-agents-advanced" } : {}),
   "agents.permissions": "settings-interface-advanced",
   "agents.browserData": "settings-interface-advanced",
