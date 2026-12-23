@@ -60,6 +60,20 @@ test.describe("compact theme surfaces", () => {
     await page
       .getByRole("button", { name: "Details for Approve release copy", exact: true })
       .click();
+    // Focus enters the sheet while it is still below the screen. The browser must not scroll the
+    // sheet's container to show it, or the sheet rests too high with a gap under it.
+    const sheet = page.getByRole("dialog", { name: "Task details", exact: true });
+    await expect(sheet.getByRole("button", { name: "Close", exact: true }).first()).toBeFocused();
+    let lastBottom = Number.NaN;
+    await expect
+      .poll(async () => {
+        const box = await sheet.boundingBox();
+        const bottom = box ? Math.round(box.y + box.height) : Number.NaN;
+        const settled = bottom === lastBottom;
+        lastBottom = bottom;
+        return settled ? bottom : "moving";
+      })
+      .toBe(844);
     const title = page.getByTestId("checklist-title");
     await title.fill("");
     await expect(page.getByTestId("checklist-save")).toBeDisabled();

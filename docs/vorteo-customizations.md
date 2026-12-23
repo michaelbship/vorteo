@@ -5229,7 +5229,7 @@ Sidebar metadata and default custom tags use neutral theme colors. Completed tas
 
 Custom tag catalogs retain their legacy hue for wire compatibility. An optional explicit-color marker distinguishes deliberately chosen hues from defaults; absent or false markers display neutral. The Host advertises support before the client enables custom color selection. Static publication delivers the neutral display and layout; persistence of explicit choices requires the prepared Host capability through the tracked lifecycle workflow.
 
-Modal actions remain outside scrolling form content in the shared adaptive sheet footer. Headers and footers do not shrink; footer rows inherit sheet padding and safe-area clearance. Task, goal, account, host, plugin, skill and settings dialogs use this contract. Long-form browser checks cover desktop and compact viewport sizes. README scope is unchanged.
+Modal actions remain outside scrolling form content in the shared adaptive sheet footer. Headers and footers do not shrink; footer rows inherit sheet padding and safe-area clearance. Task, goal, account, host, plugin, skill and settings dialogs use this contract. Long-form browser checks cover desktop and compact viewport sizes. README scope is unchanged. On phone-width web, every bottom sheet rests on the bottom edge whichever control takes focus as it opens: the Gorhom patch clips the sheet's container in a way focus cannot scroll.
 
 Maintenance review (2026-10-13): agent instructions now require early scope reassessment and recommendations to split independent outcomes into focused workspaces. Handoffs preserve evidence, ownership and delivery constraints; owner-confirmed everyday use satisfies the behavior reported. Runtime behavior and README overview are unchanged.
 
