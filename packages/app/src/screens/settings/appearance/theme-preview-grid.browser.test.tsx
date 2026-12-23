@@ -116,6 +116,7 @@ describe("ThemePreviewGrid plugin theme pills", () => {
 
   it("renders Starship, Dark Star, and Ember on row 1 and Strata Dark and Strata Light on row 2", async () => {
     flushSync(() => root.render(<ThemePreviewGrid />));
+    expect(container.querySelector('[data-testid="theme-follow-system"]')).toBeNull();
     const coreRow = container.querySelector<HTMLElement>('[data-testid="theme-row-core"]');
     const pluginRow = container.querySelector<HTMLElement>('[data-testid="theme-row-plugins"]');
     expect(coreRow).not.toBeNull();

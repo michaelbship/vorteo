@@ -350,7 +350,7 @@ export function ThemePreviewGrid({
     };
   }, [preview, previewing]);
   const commit = useCallback(
-    async (target: ThemePreviewTarget | "auto") => {
+    async (target: ThemePreviewTarget) => {
       setSaving(true);
       setError(null);
       try {
@@ -367,7 +367,7 @@ export function ThemePreviewGrid({
     [preview, selectPluginTheme, updateSettings],
   );
   const select = useCallback(
-    (target: ThemePreviewTarget | "auto") => {
+    (target: ThemePreviewTarget) => {
       if (selectTheme)
         selectTheme(() => {
           void commit(target);
@@ -376,7 +376,6 @@ export function ThemePreviewGrid({
     },
     [commit, selectTheme],
   );
-  const followSystem = useCallback(() => select("auto"), [select]);
   const groupRef = useRef<View>(null);
   useEffect(() => {
     if (!isWeb) return;
@@ -392,18 +391,12 @@ export function ThemePreviewGrid({
     pluginPills.length > 0 && pluginPills.length < BUILTIN_THEME_PILLS.length
       ? BUILTIN_THEME_PILLS.length - pluginPills.length
       : 0;
-  const followsSystem = settings.theme === "auto";
   const anyChecked =
-    followsSystem ||
     selectedPluginTheme !== null ||
     APPEARANCE_DEFINITIONS.some((appearance) => appearance.id === settings.theme);
-  const followSystemState = useMemo(
-    () => ({ checked: followsSystem, disabled: saving }),
-    [followsSystem, saving],
-  );
   return (
     <View style={styles.controls}>
-      {/* One choice: Follow system first, then core themes on row 1 and contributed themes on row 2. */}
+      {/* Core themes on row 1 and contributed themes on row 2, as radios with arrow-key movement. */}
       <View
         ref={groupRef}
         accessibilityRole="radiogroup"
@@ -411,21 +404,9 @@ export function ThemePreviewGrid({
         style={styles.choices}
         testID="theme-radio-group"
       >
-        <Button
-          variant={followsSystem ? "default" : "outline"}
-          onPress={followSystem}
-          disabled={saving}
-          accessibilityRole="radio"
-          accessibilityState={followSystemState}
-          aria-checked={followsSystem}
-          tabIndex={followsSystem || !anyChecked ? 0 : -1}
-          testID="theme-follow-system"
-        >
-          {t("vorteoSetup.followSystem")}
-        </Button>
         <View style={styles.rows}>
           <View style={styles.grid} testID="theme-row-core">
-            {BUILTIN_THEME_PILLS.map((pill) => {
+            {BUILTIN_THEME_PILLS.map((pill, index) => {
               const isSelected = selectedPluginTheme === null && settings.theme === pill.key;
               return (
                 <ThemePreviewCard
@@ -433,7 +414,7 @@ export function ThemePreviewGrid({
                   compact={compact}
                   pill={pill}
                   selected={isSelected}
-                  tabStop={isSelected}
+                  tabStop={isSelected || (!anyChecked && index === 0)}
                   pending={saving}
                   onCommit={select}
                 />
