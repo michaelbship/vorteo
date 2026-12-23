@@ -1505,7 +1505,9 @@ export function openTabInLayoutFocused(input: OpenTabInLayoutInput): OpenTabInLa
       layout: revealExistingTab({
         layout: nextLayout,
         tabId: existingTab.tabId,
+        target: input.target,
         placement: input.placement,
+        explorerSidebarPaneId: input.explorerSidebarPaneId,
       }),
     };
   }
@@ -1531,7 +1533,9 @@ export function revealTargetInLayout(input: CreateTabInLayoutInput): OpenTabInLa
       layout: revealExistingTab({
         layout: updateExistingTabTarget(input.layout, existingTab, input.target),
         tabId: existingTab.tabId,
+        target: input.target,
         placement: input.placement,
+        explorerSidebarPaneId: input.explorerSidebarPaneId,
       }),
     };
   }
@@ -1548,19 +1552,38 @@ export function revealTargetInLayout(input: CreateTabInLayoutInput): OpenTabInLa
 function revealExistingTab(input: {
   layout: WorkspaceLayout;
   tabId: string;
+  target: WorkspaceTabTarget;
   placement: WorkspaceTabPlacement;
+  explorerSidebarPaneId?: string | null;
 }): WorkspaceLayout {
+  const currentPane = findPaneContainingTab(asInternalNode(input.layout.root), input.tabId);
+  const currentHostUnsupported =
+    currentPane !== null &&
+    !panelSupportsHost(
+      input.target.kind,
+      currentPane.id === input.explorerSidebarPaneId ? "explorer" : "main",
+    );
+  let destinationPaneId: string | null = null;
   if (input.placement.mode === "pane") {
-    const currentPane = findPaneContainingTab(asInternalNode(input.layout.root), input.tabId);
-    if (currentPane?.id !== input.placement.paneId) {
-      const moved = moveTabToPaneInLayout({
-        layout: input.layout,
-        tabId: input.tabId,
-        toPaneId: input.placement.paneId,
-      });
-      if (moved) {
-        return moved;
-      }
+    destinationPaneId = input.placement.paneId;
+  } else if (currentHostUnsupported) {
+    destinationPaneId =
+      resolvePlacementPane({
+        layout: asInternalLayout(input.layout),
+        target: input.target,
+        placement: input.placement,
+        explorerSidebarPaneId: input.explorerSidebarPaneId ?? null,
+      })?.id ?? null;
+  }
+  if (destinationPaneId && currentPane?.id !== destinationPaneId) {
+    const moved = moveTabToPaneInLayout({
+      layout: input.layout,
+      tabId: input.tabId,
+      toPaneId: destinationPaneId,
+      explorerSidebarPaneId: input.explorerSidebarPaneId,
+    });
+    if (moved) {
+      return moved;
     }
   }
   return focusTabInLayout({ layout: input.layout, tabId: input.tabId }) ?? input.layout;

@@ -13,8 +13,8 @@ describe("panel manifest", () => {
     expect(panelSupportsHost("file", "explorer")).toBe(true);
     expect(panelSupportsHost("working_diff", "explorer")).toBe(true);
     expect(panelSupportsHost("new_tab", "explorer")).toBe(true);
-    expect(panelSupportsHost("files", "explorer")).toBe(true);
-    expect(panelSupportsHost("files", "main")).toBe(false);
+    expect(panelSupportsHost("files", "explorer")).toBe(false);
+    expect(panelSupportsHost("files", "main")).toBe(true);
     expect(panelSupportsHost("setup", "explorer")).toBe(false);
   });
 
@@ -27,7 +27,7 @@ describe("panel manifest", () => {
   });
 
   it("lets navigation tabs hide their close button without losing their close action", () => {
-    expect(getPanelManifest("files").showCloseButton).toBe(false);
+    expect(getPanelManifest("files").showCloseButton).toBe(true);
     expect(getPanelManifest("changes_tree").showCloseButton).toBe(false);
     expect(getPanelManifest("agent").showCloseButton).toBe(true);
     expect(getPanelManifest("terminal").showCloseButton).toBe(true);

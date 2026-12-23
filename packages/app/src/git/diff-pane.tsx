@@ -192,6 +192,7 @@ interface ChangesSurfaceProps {
   onOpenToSide?: (path: string) => void;
   onSelectDiffFile?: (path: string) => void;
   onAddToChat?: (path: string) => void;
+  showInlineDiffOption?: boolean;
   state?: ChangesState;
   onStateChange?: (state: ChangesState) => void;
 }
@@ -1471,6 +1472,7 @@ export function ChangesSurface({
   onOpenToSide,
   onSelectDiffFile,
   onAddToChat,
+  showInlineDiffOption = true,
   state: changesState,
   onStateChange,
 }: ChangesSurfaceProps) {
@@ -1876,9 +1878,10 @@ export function ChangesSurface({
         wrapLines,
         treeVisible: desktopTreeVisible,
         onOpenDiff: handleOpenDiff,
-        inlineDiff: !isMobile
-          ? { value: preferences.inlineDiff, onToggle: handleToggleInlineDiff }
-          : null,
+        inlineDiff:
+          !isMobile && showInlineDiffOption
+            ? { value: preferences.inlineDiff, onToggle: handleToggleInlineDiff }
+            : null,
         onRefresh: handleRefresh,
         onCollapseAll: handleCollapseAllFiles,
         onExpandAll: handleExpandAllFiles,
@@ -1909,6 +1912,7 @@ export function ChangesSurface({
       isRefreshing,
       presentation,
       refreshSupported,
+      showInlineDiffOption,
       wrapLines,
     ],
   );
