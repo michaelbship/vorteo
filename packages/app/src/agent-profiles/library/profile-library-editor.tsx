@@ -40,8 +40,12 @@ import {
   findProfile,
   makeDefault,
   moveRow,
+  matchingProfiles,
   removeModelBlocker,
   replaceProfile,
+  withoutWorkerLink,
+  workerLinks,
+  workerLinkTarget,
   type ProfileWideFields,
 } from "./library-edits";
 import {
@@ -68,8 +72,13 @@ import {
   validateUnifiedNewProfile,
 } from "./unified-model-picker-model";
 import { ProfilePermissionsRow } from "./profile-permissions-row";
+import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { hoverStyle } from "@/styles/hover";
+import { ICON_SIZE } from "@/styles/theme";
 import {
   linesForSave,
+  PERMISSION_LEVEL_WORDS,
   permissionLineDisplay,
   permissionRowState,
   type PermissionCatalogFor,
@@ -99,11 +108,18 @@ function profileProblem(
   return existing ? undefined : validateUnifiedNewProfile({ name, models }).reason;
 }
 
+/** The editor's own fields, and the worker links it can only remove. */
+type DraftFields = Partial<
+  ProfileWideFields & Pick<AgentProfile, "workerProfileId" | "workerProfileIds">
+>;
+
 interface Draft {
   base?: AgentProfile;
-  fields: Partial<ProfileWideFields>;
+  fields: DraftFields;
   models: ProfileModelEntry[];
   workflow: string;
+  /** Counts discards, so the form is rebuilt from the saved profile. */
+  discards?: number;
 }
 type Step = number | null;
 
@@ -126,6 +142,30 @@ function hasEdits(draft: Draft) {
     !draft.base ||
     !equal(draft.models, profileModels(draft.base)) ||
     !equal(profileForDraft(draft), draft.base)
+  );
+}
+
+function isEdited(draft?: Draft) {
+  return draft !== undefined && hasEdits(draft);
+}
+
+/** A discard rebuilds the form, so its fields show the saved profile again. */
+function formKey(draft: Draft) {
+  return `${draft.workflow}:${draft.discards ?? 0}`;
+}
+
+/** The search field above the list; without `onChange`, the note that nothing matched. */
+function ProfileSearch({ shown, onChange }: { shown: boolean; onChange?: (text: string) => void }) {
+  if (!shown) return null;
+  if (!onChange) return <Text style={settingsStyles.rowHint}>No profiles match that search.</Text>;
+  return (
+    <FormTextInput
+      initialValue=""
+      onChangeText={onChange}
+      placeholder="Search profiles"
+      accessibilityLabel="Search agent profiles"
+      testID="profile-library-search"
+    />
   );
 }
 
@@ -221,7 +261,9 @@ function EditorActions({
   isDefault,
   disabled,
   canSave,
+  dirty,
   onReload,
+  onDiscard,
   onDefault,
   onSave,
 }: {
@@ -231,7 +273,9 @@ function EditorActions({
   isDefault: boolean;
   disabled: boolean;
   canSave: boolean;
+  dirty: boolean;
   onReload: () => void;
+  onDiscard: () => void;
   onDefault: () => void;
   onSave: () => void;
 }) {
@@ -259,6 +303,17 @@ function EditorActions({
           Make default
         </Button>
       ) : null}
+      {existing && dirty && !stale ? (
+        <Button
+          style={styles.touch}
+          onPress={onDiscard}
+          variant="ghost"
+          disabled={disabled}
+          testID="profile-library-discard"
+        >
+          Discard
+        </Button>
+      ) : null}
       <Button
         style={styles.touch}
         testID="profile-library-save"
@@ -268,6 +323,87 @@ function EditorActions({
         Save changes
       </Button>
     </ActionFooter>
+  );
+}
+
+/**
+ * Worker links saved on the profile by an earlier editor. This page cannot add them, so it only
+ * lists them and lets each be removed; a link whose profile is gone says so.
+ */
+function WorkerLinks({
+  links,
+  nameOf,
+  disabled,
+  onRemove,
+}: {
+  links: string[];
+  nameOf: (reference: string) => string | undefined;
+  disabled: boolean;
+  onRemove: (reference: string) => void;
+}) {
+  if (links.length === 0) return null;
+  return (
+    <View style={styles.group} testID="profile-worker-links">
+      <Text style={styles.label} accessibilityRole="header">
+        Worker links
+      </Text>
+      <View style={styles.links}>
+        {links.map((reference, index) => (
+          <WorkerLinkRow
+            key={reference}
+            reference={reference}
+            name={nameOf(reference)}
+            last={index === links.length - 1}
+            disabled={disabled}
+            onRemove={onRemove}
+          />
+        ))}
+      </View>
+      <Text style={settingsStyles.rowHint}>
+        Threads on this profile start their workers on these profiles. Removing a link takes effect
+        when you save.
+      </Text>
+    </View>
+  );
+}
+
+function WorkerLinkRow({
+  reference,
+  name,
+  last,
+  disabled,
+  onRemove,
+}: {
+  reference: string;
+  name: string | undefined;
+  last: boolean;
+  disabled: boolean;
+  onRemove: (reference: string) => void;
+}) {
+  const remove = useCallback(() => onRemove(reference), [onRemove, reference]);
+  return (
+    <View style={last ? styles.link : styles.linkDivided}>
+      <View style={styles.linkText}>
+        <Text style={styles.linkName} numberOfLines={1}>
+          {name ?? "Profile no longer exists"}
+        </Text>
+        {name ? null : (
+          <Text style={settingsStyles.rowHint} numberOfLines={1}>
+            {reference}
+          </Text>
+        )}
+      </View>
+      <PressHighlight
+        accessibilityRole="button"
+        accessibilityLabel={`Remove worker link to ${name ?? reference}`}
+        disabled={disabled}
+        onPress={remove}
+        style={styles.linkRemove}
+        testID={`profile-worker-link-remove-${reference}`}
+      >
+        <Text style={styles.linkRemoveText}>Remove</Text>
+      </PressHighlight>
+    </View>
   );
 }
 
@@ -284,10 +420,12 @@ function AgentProfileEditor({
   isDefault,
   stale,
   message,
+  workerName,
   onEdit,
   onStep,
   onBack,
   onSave,
+  onDiscard,
   onDefault,
   onReload,
 }: {
@@ -303,10 +441,12 @@ function AgentProfileEditor({
   isDefault: boolean;
   stale: boolean;
   message?: string;
+  workerName: (reference: string) => string | undefined;
   onEdit: (next: Draft) => void;
   onStep: (next: Step) => void;
   onBack: () => void;
   onSave: () => void;
+  onDiscard: () => void;
   onDefault: () => void;
   onReload: () => void;
 }) {
@@ -366,13 +506,18 @@ function AgentProfileEditor({
     });
   }, [base, models, catalogs, permissions, typeOf, catalogFor, wide]);
   const patch = useCallback(
-    (fields: Partial<ProfileWideFields>) => {
+    (fields: DraftFields) => {
       onEdit({ ...draft, fields: { ...draft.fields, ...fields } });
     },
     [draft, onEdit],
   );
   const setName = useCallback((name: string) => patch({ name }), [patch]);
   const setNodes = useCallback((nodeAccess: ProfileNodeAccess) => patch({ nodeAccess }), [patch]);
+  const links = useMemo(() => workerLinks(profile), [profile]);
+  const removeLink = useCallback(
+    (reference: string) => patch(withoutWorkerLink(profile, reference)),
+    [patch, profile],
+  );
   const setLevel = useCallback(
     (permissionLevel: ProfilePermissionLevel) =>
       onEdit({
@@ -437,6 +582,8 @@ function AgentProfileEditor({
       isDefault={isDefault}
       disabled={disabled}
       canSave={dirty && !disabled && !problem && !permissions.unknownLevel && !stale}
+      dirty={dirty}
+      onDiscard={onDiscard}
       onReload={onReload}
       onDefault={onDefault}
       onSave={onSave}
@@ -504,6 +651,12 @@ function AgentProfileEditor({
                 disabled={disabled}
               />
             </View>
+            <WorkerLinks
+              links={links}
+              nameOf={workerName}
+              disabled={disabled}
+              onRemove={removeLink}
+            />
             <ProfileDetailsSections
               key={details.id}
               serverId={serverId}
@@ -603,6 +756,7 @@ export function ProfileLibraryEditor({
     wide && library.profiles[0] ? edit(library.profiles[0]) : undefined,
   );
   const [step, setStep] = useState<Step>(null);
+  const [query, setQuery] = useState("");
   const [message, setMessage] = useState<string>();
   const [saving, setSaving] = useState(false);
   const toast = useOptionalToast();
@@ -642,12 +796,25 @@ export function ProfileLibraryEditor({
     },
     [draft, selected, unsaved, changeStep],
   );
+  // The list shows the profiles that match the search; its positions map back to the library's.
+  const shown = useMemo(() => matchingProfiles(library.profiles, query), [library, query]);
+  const searchable = library.profiles.length > 4;
   const open = useCallback(
-    (index: number) => {
-      const profile = library.profiles[index];
+    (row: number) => {
+      const profile = library.profiles[shown[row] ?? -1];
       if (profile && profile.id !== selected?.id) void change(edit(profile));
     },
-    [change, library, selected],
+    [change, library, selected, shown],
+  );
+  // Discard is its own confirmation: it puts the saved profile back without asking again.
+  const discard = useCallback(() => {
+    if (!draft || !current) return;
+    changeStep(null);
+    setDraft({ ...edit(current), discards: (draft.discards ?? 0) + 1 });
+  }, [draft, current, changeStep]);
+  const workerName = useCallback(
+    (reference: string) => workerLinkTarget(library, reference)?.name,
+    [library],
   );
   const add = useCallback(() => void change(edit()), [change]);
   const back = useCallback(() => void change(), [change]);
@@ -697,10 +864,11 @@ export function ProfileLibraryEditor({
         // modes and repairs a wider mode saved by an older writer before storing it again.
         const lines = linesForSave(merged, models, typeOf, catalogFor);
         const next = withProfileModels(merged, lines);
+        // Removing a worker link is a worker edit, which the Host otherwise puts back.
         const result = await save(
           revision,
           replaceProfile(created?.library ?? library, next),
-          preserveWorkerSettings,
+          preserveWorkerSettings && fields.workerProfileIds === undefined,
         );
         setDraft(edit(findProfile(result.profileLibrary ?? library, next.id) ?? next));
         return true;
@@ -750,7 +918,8 @@ export function ProfileLibraryEditor({
     [library, unlink],
   );
   const remove = useCallback(
-    async (index: number) => {
+    async (row: number) => {
+      const index = shown[row] ?? -1;
       const target = library.profiles[index];
       if (!target || restrictions[index]) return;
       await write(async () => {
@@ -779,23 +948,40 @@ export function ProfileLibraryEditor({
         return true;
       });
     },
-    [library, revision, unlink, restrictions, save, write, selected, unsaved, changeStep],
+    [library, revision, unlink, restrictions, save, write, selected, unsaved, changeStep, shown],
   );
+  const catalogs = useMemo(() => buildUnifiedProviderCatalogs(entries, typeOf), [entries, typeOf]);
+  const edited = isEdited(draft);
   const rows = useMemo(
     () =>
-      library.profiles.map((profile, index): FlowRow => {
-        const count = profileModels(profile).length;
-        const primary = library.defaultProfileId === profile.id;
+      shown.map((index): FlowRow => {
+        const profile = library.profiles[index]!;
+        const models = profileModels(profile);
+        const first = models[0];
+        const level = profile.permissionLevel as keyof typeof PERMISSION_LEVEL_WORDS | undefined;
+        const detail = [
+          library.defaultProfileId === profile.id ? "Default" : undefined,
+          first
+            ? modelDisplay(findProviderCatalog(catalogs, first.provider), first.model).label
+            : undefined,
+          models.length > 1 ? `+${models.length - 1} more` : undefined,
+          level ? PERMISSION_LEVEL_WORDS[level]?.label : undefined,
+        ];
+        const isSelected = profile.id === selected?.id;
         return {
           key: profile.id,
           title: profile.name,
-          detail: `${primary ? "Default · " : ""}${count} ${count === 1 ? "model" : "models"}`,
+          detail: detail.filter(Boolean).join(" · "),
           testID: `profile-library-row-${profile.id}`,
           restriction: restrictions[index],
-          selected: profile.id === selected?.id,
+          selected: isSelected,
+          leading: (
+            <AgentProfileGlyph icon={profile.icon} color={profile.color} size={ICON_SIZE.md} />
+          ),
+          mark: isSelected && edited ? "Unsaved changes" : undefined,
         };
       }),
-    [library, restrictions, selected],
+    [library, shown, restrictions, selected, catalogs, edited],
   );
 
   if (locked)
@@ -812,16 +998,19 @@ export function ProfileLibraryEditor({
           <Text accessibilityRole="header" style={styles.heading}>
             Agent profiles
           </Text>
+          <ProfileSearch shown={searchable} onChange={setQuery} />
           <FlowList
             rows={rows}
             addLabel="Add agent profile"
             addID="profile-library-add-profile"
             disabled={saving}
+            reorderable={shown.length === library.profiles.length}
             onOpen={open}
             onAdd={add}
             onMove={reorder}
             onRemove={remove}
           />
+          <ProfileSearch shown={searchable && rows.length === 0} />
           {message && (!draft || wide) ? (
             <Text accessibilityRole="alert" style={settingsStyles.rowError}>
               {message}
@@ -831,7 +1020,7 @@ export function ProfileLibraryEditor({
       ) : null}
       {draft ? (
         <AgentProfileEditor
-          key={draft.workflow}
+          key={formKey(draft)}
           serverId={serverId}
           entries={entries}
           typeOf={typeOf}
@@ -848,6 +1037,8 @@ export function ProfileLibraryEditor({
           stale={stale}
           onBack={back}
           onReload={reload}
+          onDiscard={discard}
+          workerName={workerName}
           onDefault={makePrimary}
           onSave={saveDraft}
         />
@@ -890,6 +1081,38 @@ const styles = StyleSheet.create((theme) => {
       flexWrap: "wrap",
     },
     group: { gap: theme.spacing[2] },
+    links: {
+      borderRadius: theme.borderRadius.md,
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+      overflow: "hidden",
+    },
+    link: { flexDirection: "row", alignItems: "center", minHeight: 44 },
+    linkDivided: {
+      flexDirection: "row",
+      alignItems: "center",
+      minHeight: 44,
+      borderBottomWidth: 1,
+      borderBottomColor: theme.colors.border,
+    },
+    linkText: {
+      flex: 1,
+      minWidth: 0,
+      paddingHorizontal: theme.spacing[3],
+      paddingVertical: theme.spacing[2],
+    },
+    linkName: {
+      color: theme.colors.foreground,
+      fontSize: theme.fontSize.base,
+      fontWeight: theme.fontWeight.medium,
+    },
+    linkRemove: {
+      minHeight: 44,
+      justifyContent: "center",
+      paddingHorizontal: theme.spacing[3],
+      ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
+    },
+    linkRemoveText: { color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
     badge: {
       color: theme.colors.accentText ?? theme.colors.accent,
       fontSize: theme.fontSize.sm,

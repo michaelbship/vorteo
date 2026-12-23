@@ -29,7 +29,7 @@ export interface SetupSpace {
   projectKey: string;
   name: string;
   directory: string | null;
-  /** Pinned or standing in the existing sidebar. */
+  /** Pinned in the existing sidebar. */
   pinned: boolean;
 }
 

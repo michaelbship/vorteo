@@ -91,7 +91,7 @@ vi.mock("@/screens/settings/use-provider-detection", () => ({
   useSignInSources: () => [],
 }));
 vi.mock("@/screens/settings/automatic-primary", () => ({
-  PrimaryConnectionRow: () => null,
+  PrimaryConnectionSection: () => null,
   AutomaticEligibilityRow: () => null,
 }));
 vi.mock("@/execution-installation/primary-connection", () => ({
@@ -528,6 +528,8 @@ test("the owner orders accounts in Settings; the picker follows it and the panel
     await expect.poll(() => writes.length).toBe(3);
     expect(settings.accountOrderMoves).toEqual({ enabled: true, afterLast: "wait" });
     await expect.element(nextModel).toBeEnabled();
+    // Gateway spending waits under Advanced.
+    await page.getByTestId("usage-rollover-advanced").click();
     await page.getByTestId("usage-rollover-gateways").getByRole("button").click();
     await page.getByText("Only gateways the profile lists").click();
     await expect.poll(() => fixture.rollover?.gateways).toBe("profile");

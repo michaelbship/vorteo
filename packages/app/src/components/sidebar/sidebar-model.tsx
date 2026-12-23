@@ -1,12 +1,7 @@
 import { useSidebarSync } from "@/sidebar-state/use-sidebar-sync";
-import { useWorkspaceScheduleStates } from "@/workspace/lifecycle/scheduled";
-import {
-  decorateStandingWorkspaces,
-  type StandingWorkspaces,
-} from "@/workspace/lifecycle/scheduled-workspaces";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useProjectExpansion } from "./use-project-expansion";
-import React, { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
+import React, { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useSidebarWorkspacesList,
@@ -105,19 +100,7 @@ export function SidebarModelProvider({
     list.workspacePlacements,
     modelActive || needsWorkspaceEntries,
   );
-  const scheduleStates = useWorkspaceScheduleStates();
-  const standingWorkspacesRef = useRef<StandingWorkspaces<SidebarWorkspaceEntry>>(undefined);
-  // Rows are memoised on their entry, so an entry keeps its identity until it or its standing
-  // value changes.
-  const workspaceEntriesByKey = useMemo(() => {
-    const standingWorkspaces = decorateStandingWorkspaces({
-      entries: rawWorkspaceEntries,
-      scheduleStates,
-      previous: standingWorkspacesRef.current,
-    });
-    standingWorkspacesRef.current = standingWorkspaces;
-    return standingWorkspaces.decorated;
-  }, [rawWorkspaceEntries, scheduleStates]);
+  const workspaceEntriesByKey = rawWorkspaceEntries;
   const filteredWorkspaceEntriesByKey = useMemo(() => {
     const byProject = filterWorkspacesByProjects({
       workspaces: [...workspaceEntriesByKey.values()],

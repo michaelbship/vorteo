@@ -2,6 +2,9 @@ import { useCallback, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
+import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
+import { SettingsDisclosure } from "@/components/settings/disclosure";
+import { PaidUsageSettings } from "./paid-usage-settings";
 import { SettingsGroup, SettingsRow, SettingsSwitch, SettingsSelect } from "@/components/settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { environmentLabel } from "./provider-connection-status";
@@ -29,16 +32,26 @@ import type {
   ProviderFamily,
 } from "./shared-providers-model";
 
+/** A disclosure heading, not a setting of its own, so the settings search does not index it. */
+const ADVANCED_LABEL = "Advanced";
+
 /** Only the Claude order currently supplies per-account reasons. */
 const MOVING_FAMILY = "claude";
 
+/**
+ * "When an account's plan runs out": one card with three plain rows. Pay to keep going, then
+ * switch account, then switch model, with gateway spending under Advanced. An older coordinator
+ * may support only some of them, so each row shows only where its setting exists.
+ */
 export function AccountOrderMovesCard({
   snapshot,
+  definitions,
   environments,
   busy,
   save,
 }: {
   snapshot: InstallationSettingsSnapshot;
+  definitions: readonly InstallationProvider[];
   environments: readonly InstallationEnvironment[];
   busy: boolean;
   save(update: InstallationSettingsUpdate): void;
@@ -72,7 +85,17 @@ export function AccountOrderMovesCard({
     },
     [busy, moves, save, snapshot.revision],
   );
-  if (!moves) return null;
+  const paid = (
+    <PaidUsageSettings
+      embedded
+      snapshot={snapshot}
+      definitions={definitions}
+      environments={environments}
+      busy={busy}
+      save={save}
+    />
+  );
+  if (!moves && !snapshot.settings?.paidUsage) return null;
   return (
     <SettingsGroup
       title={t("settings.rollover.title")}
@@ -80,25 +103,35 @@ export function AccountOrderMovesCard({
       testID="settings-account-order-moves-card"
     >
       <View style={settingsStyles.card}>
-        <SettingsRow label={t("settings.rollover.moves")} hint={t("settings.rollover.orderHint")}>
-          <SegmentedControl
-            size="sm"
-            options={choices}
-            value={moves.enabled ? "on" : "off"}
-            onValueChange={setEnabled}
-            accessibilityLabel={t("settings.rollover.moves")}
-            testID="settings-account-order-moves"
-          />
-        </SettingsRow>
-        {environments.map((environment) => (
-          <DaemonChoices
-            key={environment.serverId}
-            environment={environment}
-            showEnvironment={environments.length > 1}
-            enabled={moves.enabled}
-            busy={busy}
-          />
-        ))}
+        {paid}
+        {moves ? (
+          <View style={snapshot.settings?.paidUsage ? settingsStyles.rowBorder : undefined}>
+            <SettingsRow
+              label={t("settings.rollover.moves")}
+              hint={t("settings.rollover.orderHint")}
+            >
+              <SegmentedControl
+                size="sm"
+                options={choices}
+                value={moves.enabled ? "on" : "off"}
+                onValueChange={setEnabled}
+                accessibilityLabel={t("settings.rollover.moves")}
+                testID="settings-account-order-moves"
+              />
+            </SettingsRow>
+          </View>
+        ) : null}
+        {moves
+          ? environments.map((environment) => (
+              <DaemonChoices
+                key={environment.serverId}
+                environment={environment}
+                showEnvironment={environments.length > 1}
+                enabled={moves.enabled}
+                busy={busy}
+              />
+            ))
+          : null}
       </View>
     </SettingsGroup>
   );
@@ -119,6 +152,12 @@ function DaemonChoices({
   const { config, patchConfig } = useDaemonConfig(environment.serverId);
   const current = config?.usageRollover;
   const [lastUpdatedField, setLastUpdatedField] = useState<"nextModel" | "gateways">("gateways");
+  // Gateway spending is rarely changed, so it waits under Advanced unless it is already in use.
+  const [advanced, setAdvanced] = useState<boolean | null>(null);
+  const toggleAdvanced = useCallback(
+    () => setAdvanced((open) => !(open ?? current?.gateways === "profile")),
+    [current?.gateways],
+  );
   // Each control sends only its own field; the daemon merges it into its current choice, so
   // another screen's change to the other control is never overwritten.
   const { mutate, isPending, error } = useMutation({
@@ -173,20 +212,27 @@ function DaemonChoices({
         testID="usage-rollover-next"
         error={lastUpdatedField === "nextModel" ? error?.message : undefined}
       />
-      <SettingsSelect
-        label={t("settings.rollover.gateways")}
-        hint={
-          isRoutedContainer
-            ? "Changing gateway moves requires a direct Host connection."
-            : undefined
-        }
-        options={options}
-        value={current.gateways}
-        disabled={disabled || !current.nextModel || isRoutedContainer}
-        onValueChange={changeGateway}
-        testID="usage-rollover-gateways"
-        error={lastUpdatedField === "gateways" ? error?.message : undefined}
-      />
+      <SettingsDisclosure
+        label={ADVANCED_LABEL}
+        expanded={advanced ?? current.gateways === "profile"}
+        onToggle={toggleAdvanced}
+        testID="usage-rollover-advanced"
+      >
+        <SettingsSelect
+          label={t("settings.rollover.gateways")}
+          hint={
+            isRoutedContainer
+              ? "Changing gateway moves requires a direct Host connection."
+              : undefined
+          }
+          options={options}
+          value={current.gateways}
+          disabled={disabled || !current.nextModel || isRoutedContainer}
+          onValueChange={changeGateway}
+          testID="usage-rollover-gateways"
+          error={lastUpdatedField === "gateways" ? error?.message : undefined}
+        />
+      </SettingsDisclosure>
     </View>
   );
 }

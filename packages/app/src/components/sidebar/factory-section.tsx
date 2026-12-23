@@ -66,7 +66,7 @@ const ThemedPinOff = withUnistyles(PinOff);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const pinIcon = <ThemedPin size={ICON_SIZE.sm} uniProps={mutedColor} />;
 const unpinIcon = <ThemedPinOff size={ICON_SIZE.sm} uniProps={mutedColor} />;
-// Calm like the Pinned and Standing glyphs beside it.
+// Calm like the Pinned glyph beside it.
 const factoryIcon = <SidebarFactoryIcon calm cssHover />;
 const SELECTED_STATE = { selected: true };
 
@@ -86,7 +86,7 @@ export interface FactorySectionProps {
 }
 
 /**
- * One project's Factory as a folder-like section, styled like Standing: the Factory row, then the
+ * One project's Factory as a folder-like section: the Factory row, then the
  * Foreman to talk to, its crew and the runners, indented under it without a card or dividers.
  */
 export const FactorySection = memo(function FactorySection({
@@ -263,7 +263,7 @@ export interface FactorySectionPill {
 }
 
 /**
- * The folding row both Factory sections share, built on the Pinned and Standing section row: the
+ * The folding row both Factory sections share, built on the Pinned section row: the
  * row folds its contents, and the Overview button at its right edge opens the overview.
  */
 export function FactorySectionRow({

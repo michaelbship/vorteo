@@ -21,7 +21,6 @@ import {
 const ROOT: SidebarFolderScope = { kind: "root" };
 const LABELS = {
   allProjects: "All projects",
-  standing: "Standing",
   factory: "Factory",
   pinned: "Pinned",
 };
@@ -55,7 +54,7 @@ const chain = world({
   ],
   itemFolder: { app: "client" },
   projects: {
-    app: { name: "App", sections: ["standing"] },
+    app: { name: "App", sections: ["factory"] },
     site: { name: "Site", sections: [] },
   },
 });
@@ -76,9 +75,9 @@ describe("sidebar focus breadcrumb", () => {
     expect(first).toEqual({ key: "all", label: "All projects", target: null });
   });
 
-  test("names Standing under its project", () => {
+  test("names Factory under its project", () => {
     const trail = sidebarFocusTrail({
-      target: { kind: "section", projectKey: "app", section: "standing" },
+      target: { kind: "section", projectKey: "app", section: "factory" },
       world: chain,
       labels: LABELS,
     });
@@ -87,7 +86,7 @@ describe("sidebar focus breadcrumb", () => {
       "WORK",
       "CLIENT",
       "App",
-      "Standing",
+      "Factory",
     ]);
   });
 
@@ -140,8 +139,8 @@ describe("sidebar focus fallback", () => {
     expect(resolveSidebarFocus(pinned, chain)).toBeNull();
   });
 
-  test("falls back from an empty Standing section to its project", () => {
-    const target: SidebarFocusTarget = { kind: "section", projectKey: "site", section: "standing" };
+  test("falls back from an empty Factory section to its project", () => {
+    const target: SidebarFocusTarget = { kind: "section", projectKey: "site", section: "factory" };
     expect(resolveSidebarFocus({ target, ancestors: [] }, chain)).toEqual({
       kind: "project",
       projectKey: "site",
@@ -259,7 +258,7 @@ describe("project block levels while focused", () => {
   });
 
   test("a focused section hides its heading and lists its workspaces under the breadcrumb", () => {
-    expect(sidebarProjectBlockLevels({ kind: "section", section: "standing" })).toEqual({
+    expect(sidebarProjectBlockLevels({ kind: "section", section: "factory" })).toEqual({
       showHeader: false,
       childLevel: 1,
       sectionLevel: null,

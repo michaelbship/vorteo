@@ -1,5 +1,6 @@
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { OwnerLockBadge, OwnerLockNotice } from "@/components/settings/owner-lock";
+import { PrimaryConnectionSection } from "@/screens/settings/automatic-primary";
 import { SettingsCloseGesture } from "./settings/close-gesture";
 import {
   SettingsAdvancedGroup,
@@ -1432,6 +1433,7 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
     <>
       <OwnerLockNotice />
       <SystemHealthSection onFix={context.onJump} />
+      <PrimaryConnectionSection />
     </>
   ),
   // One view of Host and Dev status, restarts, updates and their technical details.

@@ -256,3 +256,46 @@ export function describeProfileNodeAccess(
   }
   return `${count} nodes`;
 }
+
+/**
+ * The cards in the order the field draws them: the selected ones first, the primary at the top
+ * and the rest in their saved order, then the ones not selected. Home has no saved position, so
+ * when it is not the primary it follows the linked nodes.
+ */
+export function orderNodeAccessCards(
+  cards: readonly NodeAccessCardItem[],
+  nodeAccess: ProfileNodeAccess | undefined,
+): { selected: NodeAccessCardItem[]; rest: NodeAccessCardItem[] } {
+  const resolved = resolveProfileNodeAccess(nodeAccess);
+  const saved = resolved.mode === "selected" ? resolved.nodeIds : [];
+  const rank = (card: NodeAccessCardItem) => {
+    if (card.isPrimary) return -1;
+    if (card.kind === "main-host") return saved.length;
+    return saved.indexOf(card.id);
+  };
+  const selected = cards.filter((card) => card.selected).sort((a, b) => rank(a) - rank(b));
+  return { selected, rest: cards.filter((card) => !card.selected) };
+}
+
+/** Saves a dragged order of the selected cards. The first one becomes the primary. */
+export function reorderSelectedNodes(
+  current: ProfileNodeAccess | undefined,
+  orderedCardIds: readonly string[],
+): ProfileNodeAccess {
+  const resolved = resolveProfileNodeAccess(current);
+  if (resolved.mode === "none") return { mode: "none" };
+  const known = new Set(resolved.nodeIds);
+  const nodeIds = orderedCardIds.filter((id) => known.has(id));
+  for (const id of resolved.nodeIds) if (!nodeIds.includes(id)) nodeIds.push(id);
+  const first = orderedCardIds[0];
+  const homeFirst = resolved.includeMainHost && first === MAIN_HOST_NODE_CARD_ID;
+  const primaryNodeId = homeFirst ? undefined : (nodeIds.find((id) => id === first) ?? nodeIds[0]);
+  return (
+    normalizeProfileNodeAccess({
+      mode: "selected",
+      includeMainHost: resolved.includeMainHost,
+      ...(nodeIds.length > 0 ? { nodeIds } : {}),
+      ...(primaryNodeId ? { primaryNodeId } : {}),
+    }) ?? { mode: "selected", includeMainHost: true }
+  );
+}

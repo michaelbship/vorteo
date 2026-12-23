@@ -3657,15 +3657,15 @@ export const en = {
   },
   settings: {
     rollover: {
-      title: "When a thread runs out of usage",
-      moves: "Move threads in this order",
+      title: "When an account's plan runs out",
+      moves: "Switch account",
       off: "Off",
       on: "Move in order",
       orderHint: "Try the next available account with the same provider and model.",
-      next: "Continue on the profile's next model",
+      next: "Switch model",
       nextHint:
         "If no account can continue, start a session with recorded context, possibly with another provider.",
-      disabled: "Turn on account moves first.",
+      disabled: "Turn on Switch account first.",
       gateways: "Pay-per-use gateways",
       never: "Never",
       listed: "Only gateways the profile lists",

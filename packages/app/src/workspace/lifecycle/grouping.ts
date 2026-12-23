@@ -22,9 +22,10 @@ function hasProjectFactory(state: FactoryWorkspaceState): boolean {
 
 /**
  * Lean Factory cards render only Lead and Mechanic tiles (not a Crew list), so non-role
- * standing workspaces stay in the project's Standing section instead of folding into Factory.
+ * workspaces the daemon marks as long-lived stay in the project's list instead of folding into
+ * Factory.
  */
-function foldsStandingIntoFactory(
+function foldsLongLivedIntoFactory(
   state: FactoryWorkspaceState | undefined,
   activeStates: readonly FactoryWorkspaceState[],
   projectHasFactory: boolean,
@@ -65,19 +66,6 @@ function isActiveIssueMember(
   );
 }
 
-export function splitStandingWorkspaces(
-  workspaces: readonly SidebarWorkspacePlacement[],
-  entries: ReadonlyMap<string, SidebarWorkspaceEntry>,
-) {
-  const work: SidebarWorkspacePlacement[] = [];
-  const standing: SidebarWorkspacePlacement[] = [];
-  for (const workspace of workspaces) {
-    const group = entries.get(workspace.workspaceKey)?.standing ? standing : work;
-    group.push(workspace);
-  }
-  return { work, standing };
-}
-
 export function splitFactoryWorkspaces(
   workspaces: readonly SidebarWorkspacePlacement[],
   entries: ReadonlyMap<string, SidebarWorkspaceEntry>,
@@ -110,20 +98,20 @@ export function splitFactoryWorkspaces(
     const supported = supportedHosts.get(workspace.serverId) === true;
     const nativeMember =
       supported && entry?.factoryMembership?.installationId.startsWith("project-factory:");
-    const standingMember =
-      foldsStandingIntoFactory(state, activeStates, projectHasFactory) && entry?.standing;
+    const longLivedMember =
+      foldsLongLivedIntoFactory(state, activeStates, projectHasFactory) && entry?.standing;
     const systemRoleMember =
       !state && projectHasFactory && isSystemFactoryRole(entry?.systemMembership?.role);
     const issueMember = isActiveIssueMember(workspace, entry, activeStates);
     // Once a Factory reports its roles, its state owns role identity: a membership no role
     // claims, such as one kept from an older Factory, no longer makes a crew chip (#683).
-    // Standing workspaces still fold in, as the owner's own choice.
+    // Workspaces the daemon marks as long-lived still fold in.
     const rolesKnown = activeStates.length > 0;
     const claimed = activeStates.some((candidate) =>
       candidate.roles.some((role) => role.workspaceId === workspace.workspaceId),
     );
     const native = rolesKnown ? claimed : roleMember || nativeMember;
-    if (native || standingMember || systemRoleMember || issueMember) factory.push(workspace);
+    if (native || longLivedMember || systemRoleMember || issueMember) factory.push(workspace);
     else remaining.push(workspace);
   }
   const roles = PROJECT_FACTORY_ROLE_IDS;
@@ -147,7 +135,7 @@ export function splitFactoryWorkspaces(
     return index < 0 ? roles.length : index;
   };
   factory.sort((a, b) => rank(a) - rank(b));
-  return { ...splitStandingWorkspaces(remaining, entries), factory };
+  return { work: remaining, factory };
 }
 
 /** Native members determine observation routes even when a project spans hosts. */

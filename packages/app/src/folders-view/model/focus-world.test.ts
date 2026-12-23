@@ -87,7 +87,6 @@ const AFTER_REMOVAL = buildFolderTree({
 });
 const LABELS = {
   allProjects: "Top level",
-  standing: "Standing",
   factory: "Factory",
   pinned: "Pinned",
 };

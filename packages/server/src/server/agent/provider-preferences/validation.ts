@@ -26,6 +26,12 @@ export function validateProviderPreferences(input: {
   legacyProfiles: readonly AgentProfile[];
   /** Version 2 profile library entries (including library-only / moved profiles). */
   libraryProfiles?: readonly AgentProfile[];
+  /**
+   * Worker links that were already saved and already broken before this change, from
+   * `brokenWorkerLinkKeys`. They are not refused again, so one profile's old link cannot refuse
+   * a save that never touched it. A link this change breaks is not in the set and is refused.
+   */
+  alreadyBrokenWorkerLinks?: ReadonlySet<string>;
 }): void {
   const { preferences, providers } = input;
   const libraryById = new Map(
@@ -70,6 +76,23 @@ export function validateProviderPreferences(input: {
       );
     }
   }
+  for (const link of brokenWorkerLinks(input)) {
+    if (input.alreadyBrokenWorkerLinks?.has(link.key)) continue;
+    throw new ProviderPreferencesValidationError(
+      link.reference,
+      "Choose an existing worker with an explicit model and no worker team.",
+    );
+  }
+}
+
+type WorkerLinkInput = Pick<
+  Parameters<typeof validateProviderPreferences>[0],
+  "preferences" | "providers" | "legacyProfiles" | "libraryProfiles"
+>;
+
+/** The worker links that name no usable worker: a missing one, one with no model, or a team. */
+function brokenWorkerLinks(input: WorkerLinkInput): { key: string; reference: string }[] {
+  const { preferences, providers } = input;
   const sharedProfiles = sharedProfileDefinitions(preferences, providers);
   const byId = new Map<string, AgentProfile>();
   for (const profile of [
@@ -82,29 +105,22 @@ export function validateProviderPreferences(input: {
   ]) {
     byId.set(profile.id, profile);
   }
-  validateWorkerReferences(sharedProfiles, [...byId.values()], preferences, providers);
-}
-
-function validateWorkerReferences(
-  sharedProfiles: readonly AgentProfile[],
-  profiles: readonly AgentProfile[],
-  preferences: SharedProviderPreferences,
-  providers: MutableDaemonConfig["providers"],
-): void {
+  const broken: { key: string; reference: string }[] = [];
   for (const profile of sharedProfiles) {
     const references = [...(profile.workerProfileIds ?? [])];
     if (profile.workerProfileId) references.push(profile.workerProfileId);
     for (const reference of references) {
-      const workerId = canonicalProfileId(reference, preferences, providers);
-      const worker = profiles.find((candidate) => candidate.id === workerId);
+      const worker = byId.get(canonicalProfileId(reference, preferences, providers));
       // A worker kept only in the list inherits its provider's default model the same way.
       const model = worker?.model || preferences.providers[worker?.provider ?? ""]?.defaults.model;
-      if (!worker || !model || worker.workerProfileId || worker.workerProfileIds?.length) {
-        throw new ProviderPreferencesValidationError(
-          reference,
-          "Choose an existing worker with an explicit model and no worker team.",
-        );
-      }
+      if (!worker || !model || worker.workerProfileId || worker.workerProfileIds?.length)
+        broken.push({ key: JSON.stringify([profile.id, reference]), reference });
     }
   }
+  return broken;
+}
+
+/** The links already broken in a saved state, for `alreadyBrokenWorkerLinks` on the next save. */
+export function brokenWorkerLinkKeys(input: WorkerLinkInput): Set<string> {
+  return new Set(brokenWorkerLinks(input).map((link) => link.key));
 }

@@ -12,6 +12,8 @@ import {
   moveRow,
   removeModelBlocker,
   replaceProfile,
+  withoutWorkerLink,
+  workerLinks,
 } from "./library-edits";
 
 const planner: AgentProfile = {
@@ -89,5 +91,16 @@ describe("profile library edits", () => {
     expect(modelChipLabel({ provider: "claude" }, { model: "Fable 5.2", speed: "High" })).toBe(
       "Fable 5.2 · High",
     );
+  });
+});
+
+it("removes one worker link and keeps the older single slot in step with the team", () => {
+  const lead = { workerProfileIds: ["a", "b"], workerProfileId: "a" };
+  expect(workerLinks(lead)).toEqual(["a", "b"]);
+  expect(withoutWorkerLink(lead, "a")).toEqual({ workerProfileIds: ["b"], workerProfileId: "b" });
+  // The last link leaves an empty team, which the Host reads as no workers.
+  expect(withoutWorkerLink({ workerProfileId: "gone" }, "gone")).toEqual({
+    workerProfileIds: [],
+    workerProfileId: "",
   });
 });
