@@ -604,6 +604,25 @@ describe("daemon web UI route module", () => {
     expect(res.body).toBe("");
   });
 
+  test("injects retiredEnvironmentId as its own global outside the strict installation descriptor", async () => {
+    const app = createApp({
+      enabled: true,
+      distDir,
+      installation: () => ({ ...installationFixture, retiredEnvironmentId: "srv_retired_dev" }),
+    });
+
+    const res = await request(app, "GET", "/");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toContain(
+      `window.__VORTEO_RETIRED_ENVIRONMENT_ID__=${JSON.stringify("srv_retired_dev")}`,
+    );
+    const descriptor = /window\.__VORTEO_EXECUTION_INSTALLATION__=(\{.*?\});/.exec(res.body)?.[1];
+    expect(ExecutionInstallationSchema.parse(JSON.parse(descriptor ?? "null"))).not.toHaveProperty(
+      "retiredEnvironmentId",
+    );
+  });
+
   test("distinguishes absent Accept-Encoding from an empty field per RFC 9110 §12.5.3", () => {
     expect(isEncodingAcceptable(undefined, "gzip")).toBe(true);
     expect(isEncodingAcceptable(undefined, undefined)).toBe(true);

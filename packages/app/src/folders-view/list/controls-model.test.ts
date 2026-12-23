@@ -38,6 +38,17 @@ it("tidy waits for every configured daemon, the sidebar's Host and a set-up tree
   expect(isTidyReady({ ...READY, configured: [], setUp: [], online: new Set() })).toBe(false);
   // A tidy still settling holds the next one.
   expect(isTidyReady({ ...READY, tidyRunning: true })).toBe(false);
+  // A retired installation container left in treeSetup or configured never blocks tidy.
+  expect(
+    tidyBlock({
+      ...READY,
+      configured: ["host"],
+      setUp: ["host", "dev"],
+      retired: new Set(["dev"]),
+      online: new Set(["host"]),
+      loaded: { host: true },
+    }),
+  ).toBeNull();
 });
 
 function entry(serverId: string, path: string, label: string): PlaceSource {

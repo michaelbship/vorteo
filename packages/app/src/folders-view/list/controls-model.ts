@@ -14,6 +14,8 @@ export interface TidyReadiness {
   configured: readonly string[];
   /** Every daemon the sidebar has set up folders for. */
   setUp: readonly string[];
+  /** Retired installation containers that can never come online again. */
+  retired?: ReadonlySet<string>;
   online: ReadonlySet<string>;
   loaded: Readonly<Record<string, boolean>>;
 }
@@ -43,8 +45,13 @@ export function tidyBlock(input: TidyReadiness): TidyBlock | null {
   if (input.setupInFlight) return { kind: "set-up" };
   if (input.tidyRunning) return { kind: "running" };
   if (!input.authorityReady) return { kind: "host-offline" };
-  if (input.setUp.length === 0) return { kind: "nothing-set-up" };
-  const daemons = [...new Set([...input.configured, ...input.setUp])];
+  const activeSetUp = input.retired
+    ? input.setUp.filter((id) => !input.retired!.has(id))
+    : input.setUp;
+  if (activeSetUp.length === 0) return { kind: "nothing-set-up" };
+  const daemons = [...new Set([...input.configured, ...activeSetUp])].filter(
+    (id) => !input.retired?.has(id),
+  );
   const offline = daemons.filter((id) => !input.online.has(id));
   if (offline.length > 0) return { kind: "daemons-offline", serverIds: offline };
   const loading = daemons.filter((id) => input.loaded[id] !== true);

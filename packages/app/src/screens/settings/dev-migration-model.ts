@@ -216,6 +216,17 @@ export function initialStepFor(status: DevEnvironmentStatus | null): WizardStep 
 }
 
 /**
+ * The legacy Dev container's serverId once its lifecycle record suppresses participation
+ * (`ignored`, `removing`, `removed`, or `converted`), matching the server's projection.
+ */
+export function retiredDevEnvironmentId(status: DevEnvironmentStatus | null): string | null {
+  if (!status?.environmentId) return null;
+  if (status.state === "active" || status.state === "not-installed") return null;
+  const trimmed = status.environmentId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
  * Conversations where the Host's copy was kept over a Dev copy that changed after the Host
  * imported it, one line each, for the summary and for the question asked before a cutover.
  */

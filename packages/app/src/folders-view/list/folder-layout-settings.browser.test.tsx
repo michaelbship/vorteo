@@ -46,8 +46,10 @@ vi.mock("@/runtime/host-runtime", () => {
   const statuses = new Map([["host", "online"]]);
   const mutations = {};
   const unsubscribe = () => undefined;
+  const retired = new Set<string>();
   const runtime = {
     getHosts: () => hosts,
+    getRetiredServerIds: () => retired,
     getSnapshot: () => snapshot,
     subscribe: () => unsubscribe,
     subscribeAll: () => unsubscribe,

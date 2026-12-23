@@ -51,6 +51,17 @@ export function findInstallationEnvironment(
   );
 }
 
+// COMPAT(retiredEnvironmentIdGlobal): added 2026-12-22; read alongside the strict descriptor
+// until retiredEnvironmentId moves into ExecutionInstallationSchema after 2027-06-22.
+export function readRetiredExecutionEnvironmentId(): string | null {
+  if (isDemoSession() || isIsolatedDemoPreview) return null;
+  if (!isWeb || typeof window === "undefined") return null;
+  const value: unknown = Reflect.get(globalThis, "__VORTEO_RETIRED_ENVIRONMENT_ID__");
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
  * True when the installation has a Dev container beside the Host. Host-only installations
  * hide Dev rows, choices and copy; outside an installation there is no Dev to show.
