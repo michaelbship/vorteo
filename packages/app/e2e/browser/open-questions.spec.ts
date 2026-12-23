@@ -239,22 +239,19 @@ for (const [label, width, height] of [
       await expect(
         page.locator('[data-testid="sidebar-footer-quota"]:visible').first(),
       ).toBeVisible();
+      // Each waiting question is one sidebar row.
       for (const ask of asks) {
-        const group = page.getByTestId(`global-open-questions-thread-${ask.agent.agentId}`);
-        await expect(group.getByText(ask.question)).toBeVisible();
+        const row = page.getByTestId(`global-open-question-row-${ask.id}`);
+        await expect(row.getByText(ask.question)).toBeVisible();
       }
-      await expect(
-        page
-          .getByTestId(`global-open-questions-thread-${second.agentId}`)
-          .getByText("Pricing page", { exact: true }),
-      ).toBeVisible();
       await page.screenshot({ path: info.outputPath(`global-open-questions-${label}.png`) });
 
-      // Answering from the sidebar reaches the thread that asked, not the open one.
-      await page.getByTestId(`global-open-question-send-${asks[1]!.id}`).click();
-      await expect(
-        page.getByTestId(`global-open-questions-thread-${second.agentId}`),
-      ).not.toBeAttached();
+      // A row opens the full view on its question; answering there reaches the thread that
+      // asked, not the open one.
+      await page.getByTestId(`global-open-question-answer-${asks[1]!.id}`).click();
+      await page.getByTestId(`modal-open-question-send-${asks[1]!.id}`).click();
+      await expect(page.getByTestId(`global-open-question-row-${asks[1]!.id}`)).not.toBeAttached();
+      await page.keyboard.press("Escape");
       await expect(page.getByTestId("global-open-questions-card-count")).toHaveText("1");
       await expect
         .poll(async () => {
@@ -269,15 +266,16 @@ for (const [label, width, height] of [
 
       // The card collapses to its heading and remembers that across a reload.
       await page.getByTestId("global-open-questions-card-toggle").click();
-      await expect(page.getByTestId(`global-open-question-${asks[0]!.id}`)).not.toBeAttached();
+      await expect(page.getByTestId(`global-open-question-row-${asks[0]!.id}`)).not.toBeAttached();
       await page.reload();
       await expectComposerVisible(page, { timeout: 30_000 });
       if (width < 768) await openMobileAgentSidebar(page);
       await expect(page.getByTestId("global-open-questions-card")).toBeVisible();
-      await expect(page.getByTestId(`global-open-question-${asks[0]!.id}`)).not.toBeAttached();
+      await expect(page.getByTestId(`global-open-question-row-${asks[0]!.id}`)).not.toBeAttached();
       await page.getByTestId("global-open-questions-card-toggle").click();
 
-      await page.getByTestId(`global-open-question-send-${asks[0]!.id}`).click();
+      await page.getByTestId(`global-open-question-answer-${asks[0]!.id}`).click();
+      await page.getByTestId(`modal-open-question-send-${asks[0]!.id}`).click();
       await expect(page.getByTestId("global-open-questions-card")).not.toBeAttached();
     } finally {
       for (const mcp of tools) await mcp.close();
