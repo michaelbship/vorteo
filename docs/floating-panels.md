@@ -398,6 +398,10 @@ sheet rests above the bottom edge, with a gap under its buttons. Do not work aro
 screen with a delay or `preventScroll`: the container covers every sheet and every focus call,
 `autoFocus` included.
 
+Below its tallest height a sheet holds its list: a finger drags the sheet, not the list. When the
+finger lifts, Gorhom's web scroll handler used to send the held list to its top, so a tap landed on
+another row. The patch keeps the list where the touch found it, as Gorhom does on native.
+
 A sheet whose owner may veto the close (unsaved work) passes `enableDismissOnClose={false}`. Every
 close path then parks the sheet at index -1 with its content mounted; the owner hears
 `onChange(-1)`, runs its guard, and either snaps back to 0 or drops its state, which unmounts the

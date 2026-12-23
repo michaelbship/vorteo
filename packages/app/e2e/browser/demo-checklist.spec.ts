@@ -105,4 +105,26 @@ test.describe("compact theme surfaces", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await page.screenshot({ path: info.outputPath(`${theme}-compact-file.png`) });
   });
+
+  test("a finger tap picks the row it touched in a scrolled sheet list", async ({ page }) => {
+    await page.addInitScript(() => sessionStorage.setItem("vorteo:demo:owner-unlocked", "1"));
+    await page.goto("/settings/system?demo=1&setting=general.installation.timeZone");
+    const select = page.getByTestId("settings-time-zone-select");
+    await select.tap();
+    const firstZone = page.getByRole("button", { name: "Africa/Abidjan", exact: true });
+    await firstZone.hover();
+    await page.mouse.wheel(0, 2000);
+    await expect(firstZone).not.toBeInViewport();
+    // The sheet is at its first height, where it holds the list while a finger is down.
+    const point = { x: 120, y: 640 };
+    const touched = await page.evaluate(
+      ({ x, y }) =>
+        document.elementFromPoint(x, y)?.closest('[role="button"]')?.getAttribute("aria-label"),
+      point,
+    );
+    expect(touched).toContain("/");
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(firstZone).toBeHidden();
+    await expect(select).toContainText(touched!);
+  });
 });
