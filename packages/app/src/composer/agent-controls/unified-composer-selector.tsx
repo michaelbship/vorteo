@@ -2360,6 +2360,7 @@ export function UnifiedComposerSelector(props: UnifiedComposerSelectorProps) {
       <View ref={anchorRef} collapsable={false} style={styles.triggerWrap}>
         <ComboboxTrigger
           style={triggerStyle}
+          touchMinHeight={36}
           accessibilityRole="button"
           accessibilityState={triggerAccessibilityState}
           accessibilityLabel={accessibilityLabel}
@@ -2488,15 +2489,15 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   pillProfile: {
-    backgroundColor: theme.colors.surface2,
-    borderColor: theme.colors.controlBorderAccent,
+    backgroundColor: "transparent",
+    borderColor: "transparent",
   },
   pillManual: {
-    backgroundColor: theme.colors.surface2,
-    borderColor: theme.colors.controlBorder,
+    backgroundColor: "transparent",
+    borderColor: "transparent",
   },
   triggerPillHoverable: hoverStyle({
-    backgroundImage: `linear-gradient(${theme.colors.interactionHighlight}, ${theme.colors.interactionHighlight})`,
+    backgroundColor: theme.colors.interactionHighlight,
   }),
   faceRow: {
     flexDirection: "row",
