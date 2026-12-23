@@ -24,6 +24,12 @@ export interface SidebarStateReconcileInput {
   serverId: string;
   projects: readonly PersistedProjectRecord[];
   workspaces: readonly PersistedWorkspaceRecord[];
+  /**
+   * Servers whose installation connection is retired, such as a Dev container this installation
+   * has removed. Their saved state is pruned: unlike a paired host that is merely offline, a
+   * retired server never comes back to claim it.
+   */
+  retiredServerIds?: readonly string[];
 }
 
 function parseLegacyPlacementTuple(key: string): [string, string] | null {
@@ -49,6 +55,22 @@ function parseLocalWorkspaceId(key: string, serverId: string): string | null {
   return key.startsWith(prefix) ? key.slice(prefix.length) : null;
 }
 
+/** True for a `<serverId>:<workspaceId>` key belonging to a retired server. */
+function isRetiredWorkspaceKey(key: string, retiredServerIds: ReadonlySet<string>): boolean {
+  for (const retired of retiredServerIds) {
+    if (parseLocalWorkspaceId(key, retired) !== null) return true;
+  }
+  return false;
+}
+
+/** True for a `host:<serverId>:<path>` project key belonging to a retired server. */
+function isRetiredProjectKey(key: string, retiredServerIds: ReadonlySet<string>): boolean {
+  for (const retired of retiredServerIds) {
+    if (key.startsWith(`host:${retired}:`) || key === `system:${retired}`) return true;
+  }
+  return false;
+}
+
 function compactTrueFlags(flags: Record<string, boolean>): Record<string, boolean> {
   const compact: Record<string, boolean> = {};
   for (const [key, value] of Object.entries(flags)) {
@@ -70,10 +92,15 @@ interface RegistryHygieneIndex {
   activeProjectKeyById: Map<string, string>;
   activeWorkspaceIds: Set<string>;
   pinnedWorkspaceIds: Set<string>;
+  retiredServerIds: ReadonlySet<string>;
 }
 
 function buildRegistryHygieneIndex(input: SidebarStateReconcileInput): RegistryHygieneIndex {
   const { serverId, projects, workspaces } = input;
+  // A retired server's own id must never count as retired: that would prune this host's state.
+  const retiredServerIds = new Set(
+    (input.retiredServerIds ?? []).filter((retired) => retired !== serverId),
+  );
   const activeProjectKeys = new Set<string>();
   const activeProjectKeyById = new Map<string, string>();
 
@@ -102,6 +129,7 @@ function buildRegistryHygieneIndex(input: SidebarStateReconcileInput): RegistryH
     activeProjectKeyById,
     activeWorkspaceIds,
     pinnedWorkspaceIds,
+    retiredServerIds,
   };
 }
 
@@ -211,17 +239,22 @@ function createSidebarHygienePredicates(
     if (key === localSystemKey) {
       return !index.activeProjectKeys.has(key);
     }
+    // A retired installation connection, such as a removed Dev container, is never coming back
+    // to claim its keys, so its state is dropped rather than preserved as a paired host's.
+    if (isRetiredProjectKey(key, index.retiredServerIds)) return true;
     // Never prune remote:* or foreign host:* project-level keys from one host's local projects.json:
     // the same repo may still be active on Dev or another paired host.
     return false;
   };
 
   const isStaleLocalWorkspaceKey = (key: string): boolean => {
+    if (isRetiredWorkspaceKey(key, index.retiredServerIds)) return true;
     const workspaceId = parseLocalWorkspaceId(key, index.serverId);
     return workspaceId !== null && !index.activeWorkspaceIds.has(workspaceId);
   };
 
   const isKeptPinnedWorkspaceKey = (key: string): boolean => {
+    if (isRetiredWorkspaceKey(key, index.retiredServerIds)) return false;
     const workspaceId = parseLocalWorkspaceId(key, index.serverId);
     return workspaceId === null || index.pinnedWorkspaceIds.has(workspaceId);
   };

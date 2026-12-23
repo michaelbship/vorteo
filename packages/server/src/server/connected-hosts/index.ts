@@ -73,6 +73,16 @@ export class ConnectedHosts {
     this.ready = this.load();
     void this.ready.catch(() => {});
   }
+  /**
+   * Server ids of retired installation connections. They are kept on disk for rollback but never
+   * connect again, so other registries can safely drop state saved against them.
+   */
+  async retiredServerIds(): Promise<string[]> {
+    await this.ready.catch(() => {});
+    // A row that never connected has no serverId yet and nothing saved against it.
+    return this.retired.flatMap((row) => (row.serverId ? [row.serverId] : []));
+  }
+
   private async load(): Promise<void> {
     try {
       this.rows = z
