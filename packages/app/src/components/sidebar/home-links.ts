@@ -61,6 +61,8 @@ export interface HomeBarInput {
   buttonGap: number;
   /** Settings sits in the trailing group when it fits. */
   showSettings: boolean;
+  /** Floating built-in themes keep a single-row toolbar instead of dropping page icons below. */
+  allowMultiRow?: boolean;
 }
 
 export interface HomeBarLayout {
@@ -91,6 +93,7 @@ function groupWidth(count: number, buttonSize: number, gap: number): number {
  */
 export function resolveHomeBarLayout(input: HomeBarInput): HomeBarLayout {
   if (input.rail) return { placement: "rail", centerMark: false };
+  if (input.allowMultiRow === false) return { placement: "inline", centerMark: false };
   const trailing = groupWidth(2 + Number(input.showSettings), input.buttonSize, input.buttonGap);
   const toggleOnly = groupWidth(1, input.buttonSize, input.buttonGap);
   const centerMark =

@@ -93,7 +93,7 @@ const MutedChevronUp = withUnistyles(ChevronUp, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const SuccessCheck = withUnistyles(Check, (theme) => ({
-  color: theme.colors.statusDotSuccess,
+  color: theme.colors.accentText,
 }));
 const MutedArrowRight = withUnistyles(ArrowRight, (theme) => ({
   color: theme.colors.foregroundMuted,
@@ -2217,12 +2217,12 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   pillProfile: {
-    backgroundColor: theme.colors.statusSuccessTint,
-    borderColor: theme.colors.statusSuccess,
+    backgroundColor: theme.colors.surface2,
+    borderColor: theme.colors.borderAccent,
   },
   pillManual: {
-    backgroundColor: theme.colors.accentSubtle,
-    borderColor: theme.colors.accentBorder,
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.border,
   },
   faceRow: {
     flexDirection: "row",
@@ -2433,8 +2433,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   toggleTrackActive: {
-    backgroundColor: theme.colors.statusDotSuccess,
-    borderColor: theme.colors.statusDotSuccess,
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
   },
   toggleThumb: {
     width: 14,
