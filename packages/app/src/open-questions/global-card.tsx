@@ -454,9 +454,12 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   const openModal = useCallback(() => setModalOpen(true), []);
   const closeModal = useCallback(() => setModalOpen(false), []);
   // The oldest waiting question across threads, or else the first waiting approval.
+  const openQuestions = useMemo(() => collectGlobalOpenQuestions(threads), [threads]);
+  // The full view is for answering questions, so it is offered only while one is waiting.
+  const hasQuestions = openQuestions.length > 0;
   const nextTarget = useMemo(
-    () => selectNextGlobalQuestionTarget(collectGlobalOpenQuestions(threads), approvals),
-    [threads, approvals],
+    () => selectNextGlobalQuestionTarget(openQuestions, approvals),
+    [openQuestions, approvals],
   );
   const openNextQuestion = useCallback(() => {
     if (!nextTarget) return;
@@ -480,10 +483,10 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
         {nextTarget ? (
           <SidebarNextQuestionPill target={nextTarget} onPress={openNextQuestion} />
         ) : null}
-        <SidebarExpandQuestionsButton onPress={openModal} />
+        {hasQuestions ? <SidebarExpandQuestionsButton onPress={openModal} /> : null}
       </>
     ),
-    [nextTarget, openNextQuestion, openModal],
+    [hasQuestions, nextTarget, openNextQuestion, openModal],
   );
   if (count === 0 && !update) return null;
   return (

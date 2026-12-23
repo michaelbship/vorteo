@@ -419,7 +419,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.popover,
     padding: theme.spacing[1],
     borderRadius: theme.borderRadius.lg,
-    borderColor: theme.colors.border,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.border,
     borderWidth: 1,
   },
   top: { top: theme.spacing[2] },

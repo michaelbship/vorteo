@@ -4,13 +4,14 @@ import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "reac
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 
-type EdgeFadeBackdrop = "surface0" | "surfaceWorkspace" | "surface3" | "accent";
+type EdgeFadeBackdrop = "surface0" | "surfaceWorkspace" | "surface3" | "accent" | "userMessage";
 
 const backdropColorMappings: Record<EdgeFadeBackdrop, (theme: Theme) => { color: string }> = {
   surface3: (theme) => ({ color: theme.colors.surface3 }),
   surface0: (theme) => ({ color: theme.colors.surface0 }),
   surfaceWorkspace: (theme) => ({ color: theme.colors.surfaceWorkspace }),
   accent: (theme) => ({ color: theme.colors.accent }),
+  userMessage: (theme) => ({ color: theme.colors.userMessageBackground }),
 };
 
 interface EdgeFadeSvgProps {

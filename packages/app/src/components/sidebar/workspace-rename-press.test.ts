@@ -1,6 +1,6 @@
 import { JSDOM } from "jsdom";
 import { afterEach, expect, test, vi } from "vitest";
-import { isWorkspaceRenamePress } from "./workspace-rename-press";
+import { isRowRenamePress, isWorkspaceRenamePress } from "./workspace-rename-press";
 vi.mock("@/constants/platform", () => ({ isWeb: true }));
 afterEach(() => vi.unstubAllGlobals());
 function fixture() {
@@ -50,4 +50,18 @@ test("a keyboard drag handle around the row does not block rename", () => {
   const nativeEvent = new dom.window.MouseEvent("dblclick", { detail: 2, bubbles: true });
   dom.window.document.getElementById("title")?.dispatchEvent(nativeEvent);
   expect(isWorkspaceRenamePress({ nativeEvent, currentTarget: row }, true)).toBe(true);
+});
+test("a folder sidebar line renames on double click, except on its fold arrow", () => {
+  const dom = new JSDOM(
+    '<div id="row"><div role="button"><span role="switch" id="fold"></span><span id="title">T</span></div></div>',
+  );
+  vi.stubGlobal("Element", dom.window.Element);
+  const row = dom.window.document.getElementById("row") as unknown as Element;
+  function press(id: string) {
+    const event = new dom.window.MouseEvent("dblclick", { bubbles: true });
+    dom.window.document.getElementById(id)?.dispatchEvent(event);
+    return event as unknown as MouseEvent;
+  }
+  expect(isRowRenamePress(press("title"), row)).toBe(true);
+  expect(isRowRenamePress(press("fold"), row)).toBe(false);
 });

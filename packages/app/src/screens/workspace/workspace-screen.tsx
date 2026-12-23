@@ -3418,7 +3418,7 @@ function WorkspaceScreenContent({
     let headerContent: ReactNode = null;
     if (!isMobile && !supportsDesktopPaneSplits()) {
       headerContent = (
-        <View style={styles.headerRight}>
+        <View style={styles.headerRightButtons}>
           {collapsedExplorerToggle}
           {workspaceMenu}
         </View>
@@ -3998,7 +3998,12 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface3,
     opacity: 0.25,
   },
-  sharedToolbarScroll: { flexShrink: 1, minWidth: 0 },
+  // The toolbar's own buttons touch, so the workspace actions between them keep their distance.
+  sharedToolbarScroll: {
+    flexShrink: 1,
+    minWidth: 0,
+    marginHorizontal: theme.affordance === "hairline" ? 0 : 8,
+  },
   sharedToolbarContents: { flexDirection: "row", alignItems: "center", gap: 12 },
   headerRight: {
     flexDirection: "row",
@@ -4007,6 +4012,12 @@ const styles = StyleSheet.create((theme) => ({
       xs: theme.spacing[1],
       md: theme.spacing[2],
     },
+  },
+  // The sidebar toggle and the ⋮ menu touch, as the buttons atop the left sidebar do.
+  headerRightButtons: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.affordance === "hairline" ? theme.spacing[2] : 0,
   },
   compactHeaderActionButton: {
     marginRight: {
