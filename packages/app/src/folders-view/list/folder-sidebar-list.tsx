@@ -151,7 +151,6 @@ function FolderSidebarRows({
     [renderRow],
   );
   const reach = useSidebarListReachReporter();
-  const newButton = renderNewButton?.(null) ?? null;
   // The focused folder's own row gives way to the breadcrumb, so its controls trail the crumbs.
   const breadcrumb =
     trail === null ? null : (
@@ -162,13 +161,9 @@ function FolderSidebarRows({
       />
     );
   const header =
-    listTopComponent == null &&
-    newButton === null &&
-    headerNotices == null &&
-    breadcrumb === null ? null : (
+    listTopComponent == null && headerNotices == null && breadcrumb === null ? null : (
       <>
         {listTopComponent}
-        {newButton}
         {headerNotices}
         {breadcrumb}
       </>

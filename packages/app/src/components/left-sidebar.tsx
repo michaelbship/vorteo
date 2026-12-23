@@ -170,6 +170,7 @@ import {
   FolderSidebarSwitch,
   useSidebarNewFolderAction,
 } from "@/folders-view/list/folder-sidebar-mount";
+import { NEW_FOLDER_LABEL, NEW_LABEL, NEW_THREAD_LABEL } from "@/folders-view/dialogs/words";
 import type { SidebarStructure } from "@/folders-view/model/structure";
 import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
 import { focusSidebarProject } from "@/sidebar-focus/context";
@@ -414,14 +415,14 @@ function ToolbarOrder({
   search,
   history,
   schedules,
-  settings,
+  newButton,
   homePages,
 }: {
   rail: boolean;
   search: ReactNode;
   history: ReactNode;
   schedules: ReactNode;
-  settings: ReactNode;
+  newButton: ReactNode;
   /** The Home bar's page icons, when Home links are icons; the rail stacks them after search. */
   homePages?: ReactNode;
 }) {
@@ -430,7 +431,7 @@ function ToolbarOrder({
       <>
         {search}
         {homePages}
-        {settings}
+        {newButton}
       </>
     );
   if (rail)
@@ -439,7 +440,7 @@ function ToolbarOrder({
         {search}
         {schedules}
         {history}
-        {settings}
+        {newButton}
       </>
     );
   return (
@@ -448,7 +449,7 @@ function ToolbarOrder({
       {schedules}
       <View style={styles.footerGap} />
       {search}
-      {settings}
+      {newButton}
     </>
   );
 }
@@ -557,22 +558,19 @@ function IconTooltipContent({
 function sidebarNavigationVisibility(fit: number, rail: boolean, allowMultiRow = true) {
   const showSchedules = !rail && fit >= 1;
   const showHistory = !rail && fit >= 2;
-  const showSettings = !rail && fit >= 3;
+  const showNew = !rail && fit >= 3;
   // Below the width for even one optional button, docked themes fall back to labeled rows;
   // floating themes keep a single-row toolbar and move hidden items into the overflow menu.
   const navigationRows = !rail && allowMultiRow && fit === 0;
-  const settingsOutside = showSettings || navigationRows;
   const menuSchedules = !showSchedules && !rail && !navigationRows;
   const menuHistory = !showHistory && !rail && !navigationRows;
   return {
     showHistory,
     showSchedules,
-    showSettings,
+    showNew,
     navigationRows,
-    settingsOutside,
     menuSchedules,
     menuHistory,
-    hasMenuNavigation: !settingsOutside || menuSchedules || menuHistory,
   };
 }
 
@@ -608,7 +606,6 @@ function homeBarNavigationVisibility(
     showSchedules: false,
     menuSchedules: false,
     menuHistory: false,
-    hasMenuNavigation: !visibility.settingsOutside,
   };
 }
 
@@ -754,46 +751,29 @@ function HomePagesBelow({
 
 /** Labelled rows for a toolbar too narrow for any optional button. */
 function NarrowNavigation({
-  pages,
   openSchedules,
   openHistory,
-  handleSettings,
 }: {
-  /** False while the Home bar draws the pages itself. */
-  pages: boolean;
   openSchedules: () => void;
   openHistory: () => void;
-  handleSettings: () => void;
 }) {
   return (
     <View style={styles.narrowNavigation}>
-      {pages ? (
-        <Button
-          variant="ghost"
-          leftIcon={CalendarClock}
-          onPress={openSchedules}
-          style={styles.narrowNavigationRow}
-        >
-          Schedules
-        </Button>
-      ) : null}
-      {pages ? (
-        <Button
-          variant="ghost"
-          leftIcon={History}
-          onPress={openHistory}
-          style={styles.narrowNavigationRow}
-        >
-          History
-        </Button>
-      ) : null}
       <Button
         variant="ghost"
-        leftIcon={Settings}
-        onPress={handleSettings}
+        leftIcon={CalendarClock}
+        onPress={openSchedules}
         style={styles.narrowNavigationRow}
       >
-        Settings
+        Schedules
+      </Button>
+      <Button
+        variant="ghost"
+        leftIcon={History}
+        onPress={openHistory}
+        style={styles.narrowNavigationRow}
+      >
+        History
       </Button>
     </View>
   );
@@ -876,9 +856,9 @@ function SidebarToolbar({
     setCommandCenterOpen(true);
   }, [setCommandCenterOpen]);
 
-  const settingsKeys = useShortcutKeys("toggle-settings");
   const searchKeys = useShortcutKeys("toggle-command-center");
   const alternateSearchKeys = useShortcutKeys("toggle-command-center-alternate");
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
   const { t } = useTranslation();
 
   // View preferences live in this menu, under Appearance, so one visit changes several.
@@ -952,19 +932,11 @@ function SidebarToolbar({
       sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
     );
   }, [toolbarButtonSize]);
-  const {
-    showHistory,
-    showSchedules,
-    showSettings,
-    navigationRows,
-    settingsOutside,
-    menuSchedules,
-    menuHistory,
-    hasMenuNavigation,
-  } = homeBarNavigationVisibility(
-    sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail, docked),
-    homePanel,
-  );
+  const { showHistory, showSchedules, showNew, navigationRows, menuSchedules, menuHistory } =
+    homeBarNavigationVisibility(
+      sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail, docked),
+      homePanel,
+    );
   const moreStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.footerIconButton,
@@ -1001,11 +973,13 @@ function SidebarToolbar({
             width={360}
             pages={display.pages}
           >
-            {!settingsOutside ? (
-              <DropdownMenuItem onSelect={handleSettings} leading={menuIcons.settings}>
-                Settings
-              </DropdownMenuItem>
-            ) : null}
+            <DropdownMenuItem
+              testID="sidebar-settings"
+              onSelect={handleSettings}
+              leading={menuIcons.settings}
+            >
+              {labels.settings}
+            </DropdownMenuItem>
             {menuSchedules ? (
               <DropdownMenuItem onSelect={openSchedules} leading={menuIcons.schedules}>
                 Schedules
@@ -1016,7 +990,7 @@ function SidebarToolbar({
                 History
               </DropdownMenuItem>
             ) : null}
-            {hasMenuNavigation ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuSeparator />
             <DropdownMenuLabel>Workspace</DropdownMenuLabel>
             <DropdownMenuItem
               testID="sidebar-add-project"
@@ -1078,8 +1052,6 @@ function SidebarToolbar({
       menuSchedules,
       openSchedules,
       menuHistory,
-      settingsOutside,
-      hasMenuNavigation,
       openHistory,
       handleOpenProject,
       openAddHost,
@@ -1087,6 +1059,7 @@ function SidebarToolbar({
       handleNewWorkspace,
       handleNewFolder,
       labels.addProject,
+      labels.settings,
       t,
       menuIcons,
     ],
@@ -1126,19 +1099,68 @@ function SidebarToolbar({
     [alternateSearchKeys, handleSearch, searchKeys, t, theme],
   );
 
-  const settingsButton = useMemo(
-    () => (
-      <FooterIconButton
-        onPress={handleSettings}
-        testID="sidebar-settings"
-        label={labels.settings}
-        icon={Settings}
-        shortcutKeys={settingsKeys}
-        theme={theme}
-      />
-    ),
-    [handleSettings, labels.settings, settingsKeys, theme],
-  );
+  const newButton = useMemo(() => {
+    if (!handleNewFolder) {
+      return (
+        <FooterIconButton
+          onPress={handleNewWorkspace}
+          testID="folder-sidebar-new-top"
+          label={NEW_THREAD_LABEL}
+          icon={Plus}
+          theme={theme}
+        />
+      );
+    }
+    return (
+      <DropdownMenu compactMode="sheet" open={newMenuOpen} onOpenChange={setNewMenuOpen}>
+        <Tooltip delayDuration={300} enabledOnDesktop={!newMenuOpen} enabledOnMobile={false}>
+          <TooltipTrigger asChild passive>
+            <DropdownMenuTrigger
+              style={moreStyle}
+              accessibilityLabel={NEW_LABEL}
+              accessibilityRole="button"
+              testID="folder-sidebar-new-top"
+            >
+              <Plus size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent side={rail ? "right" : "bottom"}>
+            <IconTooltipContent label={NEW_LABEL} />
+          </TooltipContent>
+        </Tooltip>
+        <DropdownMenuContent
+          side={rail ? "right" : "bottom"}
+          align="end"
+          width={220}
+          sheetTitle={NEW_LABEL}
+        >
+          <DropdownMenuItem
+            onSelect={handleNewWorkspace}
+            leading={menuIcons.workspace}
+            testID="folder-sidebar-new-top-thread"
+          >
+            {NEW_THREAD_LABEL}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={handleNewFolder}
+            leading={menuIcons.folder}
+            testID="folder-sidebar-new-top-folder"
+          >
+            {NEW_FOLDER_LABEL}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }, [
+    handleNewFolder,
+    handleNewWorkspace,
+    menuIcons.folder,
+    menuIcons.workspace,
+    moreStyle,
+    newMenuOpen,
+    rail,
+    theme,
+  ]);
 
   const homePages = useMemo(
     () =>
@@ -1195,7 +1217,7 @@ function SidebarToolbar({
             search={search}
             history={showHistory || rail ? history : null}
             schedules={showSchedules || rail ? schedules : null}
-            settings={showSettings ? settingsButton : null}
+            newButton={showNew ? newButton : null}
             homePages={homePages}
           />
           {!rail ? more : null}
@@ -1203,13 +1225,8 @@ function SidebarToolbar({
         {!rail ? <SidebarSeparator edge="bottom" testID="sidebar-toolbar-divider" /> : null}
       </View>
       <HomePagesBelow homePages={homePages} layout={homeBar} />
-      {navigationRows ? (
-        <NarrowNavigation
-          pages={!homePanel}
-          openSchedules={openSchedules}
-          openHistory={openHistory}
-          handleSettings={handleSettings}
-        />
+      {navigationRows && !homePanel ? (
+        <NarrowNavigation openSchedules={openSchedules} openHistory={openHistory} />
       ) : null}
     </>
   );
