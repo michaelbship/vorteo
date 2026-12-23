@@ -15,9 +15,11 @@ import {
   buildLightTheme,
   coloredSignalColors,
   darkTheme,
+  finishTheme,
   lightTheme,
   statusFamilyColors,
   VORTON_SHAPE,
+  type BaseTheme,
   type Theme,
   type ThemeShape,
 } from "@/styles/theme";
@@ -26,6 +28,7 @@ import {
   rememberPluginContributionHost,
 } from "../contribution-host";
 import { useAppSettings } from "@/hooks/use-settings";
+import { parseLayoutSuggestions } from "@/layout-settings/registry";
 import type { PluginThemeSnapshot } from "@/hooks/use-settings/storage";
 import { useInstalledPlugins, type PluginCatalogStatus } from "../registry";
 import type { InstalledPlugin } from "../types";
@@ -33,6 +36,15 @@ import type { InstalledPlugin } from "../types";
 const hexColorSchema = z
   .string()
   .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
+
+// Depth shades are surfaces that text sits on, so they must be opaque: an eight-digit colour is
+// accepted only with a full `ff` alpha.
+const opaqueHexColorSchema = z
+  .string()
+  .regex(
+    /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{6}[fF]{2})$/,
+    "Must be an opaque hex color",
+  );
 
 // Shapes may only shrink the default chrome: heights stay between 24px, the smallest pointer
 // target, and the default; the header stays at least 28px, so the fixed 26px header controls fit,
@@ -95,6 +107,10 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
     terminalBrightBlack: hexColorSchema.optional(),
     selection: hexColorSchema.optional(),
     panel: hexColorSchema.optional(),
+    accentText: hexColorSchema.optional(),
+    sidebarHover: hexColorSchema.optional(),
+    selectedTab: hexColorSchema.optional(),
+    destructiveForeground: hexColorSchema.optional(),
   }),
   status: z
     .object({
@@ -102,12 +118,31 @@ const contributionSchema: z.ZodType<PluginThemeContribution> = z.object({
       danger: hexColorSchema,
       warning: hexColorSchema,
       merged: hexColorSchema,
+      held: hexColorSchema.optional(),
     })
     .optional(),
   signalMarks: z.enum(["muted", "colored"]).optional(),
   projectIcons: z.enum(["monochrome", "color"]).optional(),
   font: z.enum(["app", "system"]).optional(),
   shape: shapeSchema.optional(),
+  chrome: z.enum(["floating", "docked"]).optional(),
+  affordance: z.enum(["stock", "hairline"]).optional(),
+  // All five shades or none: a partial set would leave levels the theme never chose.
+  depth: z
+    .object({
+      install: opaqueHexColorSchema,
+      workspace: opaqueHexColorSchema,
+      thread: opaqueHexColorSchema,
+      card: opaqueHexColorSchema,
+      subagent: opaqueHexColorSchema,
+    })
+    .optional(),
+  // Suggestions, not paint: an unknown setting or word drops that one suggestion and the theme
+  // still loads, so the list of words can grow without failing themes on older apps.
+  layout: z
+    .unknown()
+    .transform((value) => (value === undefined ? undefined : parseLayoutSuggestions(value)))
+    .optional(),
 });
 
 export interface PluginThemeOption {
@@ -138,7 +173,7 @@ function resolveShape(shape: PluginThemeContribution["shape"]): ThemeShape {
   return { ...VORTON_SHAPE, ...authored };
 }
 
-function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
+function buildDarkPluginTheme(contribution: PluginThemeContribution): BaseTheme {
   const colors = contribution.colors;
   const accent = colors.accent ?? colors.foreground;
   return withAppearanceStatus(
@@ -160,6 +195,7 @@ function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
         accent,
         accentBright: colors.accentBright ?? accent,
         accentHover: colors.accentHover,
+        accentText: colors.accentText,
         accentForeground: colors.accentForeground ?? colors.background,
         destructive: colors.destructive ?? darkTheme.colors.destructive,
         terminalBlack: colors.terminalBlack ?? colors.control,
@@ -171,11 +207,11 @@ function buildDarkPluginTheme(contribution: PluginThemeContribution): Theme {
 }
 
 /** Plugin themes share the built-in appearances' status family. */
-function withAppearanceStatus(light: boolean, theme: Theme): Theme {
+function withAppearanceStatus(light: boolean, theme: BaseTheme): BaseTheme {
   return { ...theme, colors: { ...theme.colors, ...appearanceStatusColors(light) } };
 }
 
-function buildLightPluginTheme(contribution: PluginThemeContribution): Theme {
+function buildLightPluginTheme(contribution: PluginThemeContribution): BaseTheme {
   const colors = contribution.colors;
   const accent = colors.accent ?? colors.foreground;
   return buildLightTheme(
@@ -195,6 +231,7 @@ function buildLightPluginTheme(contribution: PluginThemeContribution): Theme {
       accent,
       accentBright: colors.accentBright ?? accent,
       accentHover: colors.accentHover,
+      accentText: colors.accentText,
       accentForeground: colors.accentForeground ?? colors.background,
       primary: colors.foreground,
       primaryForeground: colors.background,
@@ -208,9 +245,10 @@ function buildLightPluginTheme(contribution: PluginThemeContribution): Theme {
 
 /**
  * The optional refinements over the expanded palette: a status family, colored status marks,
- * project icon color, typeface and desktop sizes. Each defaults to what the palette had before.
+ * project icon color, typeface, desktop sizes, frame and control style. Each defaults to what the
+ * palette had before.
  */
-function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): Theme {
+function refinePluginTheme(base: BaseTheme, contribution: PluginThemeContribution): BaseTheme {
   const light = contribution.appearance === "light";
   const status = contribution.status;
   let colors = status
@@ -230,10 +268,15 @@ function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): 
   if (contribution.signalMarks === "colored")
     colors = { ...colors, ...coloredSignalColors(colors) };
   if (contribution.projectIcons === "color") colors = { ...colors, artworkFilter: "none" };
-  const { selection, panel } = contribution.colors;
+  const { selection, panel, sidebarHover, selectedTab, destructiveForeground } =
+    contribution.colors;
   if (selection)
     colors = { ...colors, surfaceSidebarSelected: selection, surfaceSelectedTab: selection };
   if (panel) colors = { ...colors, surfacePanel: panel };
+  if (sidebarHover) colors = { ...colors, surfaceSidebarHover: sidebarHover };
+  if (selectedTab) colors = { ...colors, surfaceSelectedTab: selectedTab };
+  if (destructiveForeground) colors = { ...colors, destructiveForeground };
+  if (status?.held) colors = { ...colors, statusDotHeld: status.held };
   // Plugin themes have always rendered in the app's typeface, which the appearance updater read
   // from the slot's registered Starship theme; `system` opts into the platform's interface font.
   const appFont = (light ? lightTheme : darkTheme).fontFamily;
@@ -245,6 +288,8 @@ function refinePluginTheme(base: Theme, contribution: PluginThemeContribution): 
         ? base.fontFamily
         : { ...base.fontFamily, ui: appFont.ui, display: appFont.display },
     shape: resolveShape(contribution.shape),
+    chrome: contribution.chrome ?? base.chrome,
+    affordance: contribution.affordance ?? base.affordance,
   };
 }
 
@@ -253,7 +298,7 @@ function buildPluginTheme(contribution: PluginThemeContribution): Theme {
     contribution.appearance === "light"
       ? buildLightPluginTheme(contribution)
       : buildDarkPluginTheme(contribution);
-  return refinePluginTheme(base, contribution);
+  return finishTheme(refinePluginTheme(base, contribution), contribution.depth);
 }
 
 /**

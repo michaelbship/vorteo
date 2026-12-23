@@ -445,6 +445,8 @@ export const ptBR: TranslationResources = {
     actions: {
       copyCode: "Copiar código",
       copyTurn: "Copiar turno",
+      selectionStart: "Início da seleção",
+      selectionEnd: "Fim da seleção",
       copyMessage: "Copiar mensagem",
       forkMenu: "Bifurcar a conversa a partir daqui",
       forkInNewTab: "Bifurcar em uma nova aba",
@@ -1268,6 +1270,7 @@ export const ptBR: TranslationResources = {
         reloadAgent: "Recarregar agente",
         reloadAgentTooltip: "Recarregue o agente para atualizar skills, MCPs ou status de login.",
         close: "Fechar",
+        closeKeepsThread: "Fecha a aba. A conversa continua na barra lateral.",
         renameTerminal: "Renomear terminal",
         renameAgent: "Renomear conversa",
       },
@@ -1792,6 +1795,7 @@ export const ptBR: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "Grupo {{label}}",
     statusBucket: {
+      unfinished: "Inacabado",
       needsInput: "Precisa de resposta",
       failed: "Com falha",
       readyToReview: "Para revisar",
@@ -1813,6 +1817,15 @@ export const ptBR: TranslationResources = {
       openQuestions: "{{count}} perguntas abertas",
       migratedFromDevBadge: "Importada",
       migratedFromDevTooltip: "Conversa importada",
+      pin: "Fixar conversa",
+      unpin: "Desafixar conversa",
+      archive: "Arquivar conversa",
+      archivedTitled: "“{{title}}” arquivada",
+      archived: "Conversa arquivada",
+      archivedCount: "{{count}} conversas arquivadas",
+      notArchived: "“{{title}}” não foi arquivada: {{reason}}",
+      undo: "Desfazer",
+      undoArchive: "Desfazer arquivamento",
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",
@@ -2871,6 +2884,11 @@ export const ptBR: TranslationResources = {
       one: "executou {{count}} comando",
       other: "executou {{count}} comandos",
     },
+    failedCommands: {
+      one: "{{count}} falhou",
+      other: "{{count}} falharam",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "leu {{count}} arquivo",
       other: "leu {{count}} arquivos",
@@ -3101,7 +3119,10 @@ export const ptBR: TranslationResources = {
     title: "Configurações",
     loading: "Carregando configurações...",
     groups: {
+      ai: "IA",
+      work: "Trabalho",
       thisDevice: "Este dispositivo",
+      system: "Sistema",
       vorteo: "Vorteo",
       app: "App",
       host: "Host",
@@ -3421,6 +3442,7 @@ export const ptBR: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "Tema",
         accessibilityLabel: "Tema: {{value}}",
@@ -3491,7 +3513,15 @@ export const ptBR: TranslationResources = {
         browserTitleBar: "Barra de título do navegador",
         browserTitleBarHidden: "Oculta",
         browserTitleBarShown: "Visível",
-        browserTitleBarUnavailable: "Indisponível",
+        browserTitleBarFullscreen: "Tela cheia",
+        browserTitleBarFullscreenHint:
+          "Saia da tela cheia para usar a seta da barra de título na janela do aplicativo instalado.",
+        browserTitleBarMinimal: "Recarregue e reabra o Vorteo",
+        browserTitleBarMinimalHint:
+          "Recarregue esta janela, feche-a e abra o Vorteo pelo ícone do aplicativo. Use a seta na barra de título para ocultá-la sem entrar em tela cheia.",
+        browserTitleBarTab: "Abra na janela do aplicativo",
+        browserTitleBarUnsupported: "Use um navegador compatível",
+        browserTitleBarDesktopApp: "Controlada pelo Vorteo",
         browserTitleBarHiddenHint:
           "A linha superior do Vorteo é o topo desta janela. Para mostrar a barra de título de novo, clique na seta no canto superior direito.",
         browserTitleBarShownHint:
@@ -3989,6 +4019,9 @@ export const ptBR: TranslationResources = {
         title: "Editar projeto",
         name: "Nome",
         nameLabel: "Nome do projeto",
+        color: "Cor",
+        colorAutomatic: "Automático",
+        colorNone: "Nenhuma (cinza)",
         icon: "Ícone",
         chooseImage: "Escolher imagem",
         useAutomatic: "Usar automático",

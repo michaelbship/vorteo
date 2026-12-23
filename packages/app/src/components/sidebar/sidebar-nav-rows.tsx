@@ -1,4 +1,6 @@
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
+import { resolveHomeLinksParts } from "@/components/sidebar/home-links";
 import { router, usePathname } from "expo-router";
 import { CalendarClock, History, Plus, Search } from "lucide-react-native";
 import { memo, useCallback, useMemo, useRef, type ComponentType, type ReactNode } from "react";
@@ -40,6 +42,8 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
  */
 export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
   const { items } = useSidebarNavItems("header");
+  // With Home links as icons, Dashboard is an icon in the Home bar and has no row here.
+  const { dashboardRow } = resolveHomeLinksParts({ homeLinks: useLayoutSetting("homeLinks") });
 
   const visibleItems = useMemo(
     () => items.filter((item) => item.visible && !(item.kind === "builtin")),
@@ -62,7 +66,10 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
     const Row = BUILTIN_ROWS[item.id];
     return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
   });
-  rows.push(<DashboardSidebarRow key="dashboard" onBeforeNavigate={onBeforeNavigate} />);
+  if (dashboardRow) {
+    rows.push(<DashboardSidebarRow key="dashboard" onBeforeNavigate={onBeforeNavigate} />);
+  }
+  if (rows.length === 0) return null;
   const [firstRow, ...restRows] = rows;
 
   return (

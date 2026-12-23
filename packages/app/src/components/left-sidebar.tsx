@@ -5,10 +5,13 @@ import { useAddHost } from "@/hosts/add-host";
 import {
   SidebarWidthContext,
   sidebarPresentationWidth,
+  SIDEBAR_EXPAND_NEEDS_ROOM,
+  SidebarCanExpandContext,
   useSidebarWidth,
 } from "./sidebar/sidebar-width";
 import {
   SidebarWorkspaceMetricsContext,
+  sidebarListWidth,
   sidebarWidthDuringResize,
   useWorkspaceRowMode,
 } from "./sidebar/workspace-row-budget";
@@ -25,7 +28,11 @@ import { ThemePreviewGrid } from "@/screens/settings/appearance/theme-preview-gr
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useOpenNewWorkspace } from "@/hooks/use-open-new-workspace";
 import { useVortonTouch } from "@/vorton-touch";
-import { SIDEBAR_TOUCH_CONTROL_HEIGHT } from "@/appearance/shape";
+import {
+  SIDEBAR_TOUCH_CONTROL_HEIGHT,
+  useIsDockedChrome,
+  useIsHairlineAffordance,
+} from "@/appearance/shape";
 
 import { router, usePathname } from "expo-router";
 import { useVortonCompatibilityCallout } from "./vorton-compatibility-callout";
@@ -41,6 +48,7 @@ import {
   Settings,
   MoreVertical,
   PanelLeftOpen,
+  LayoutDashboard,
 } from "lucide-react-native";
 import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import {
@@ -85,13 +93,21 @@ import { CompactProjectRail } from "./sidebar/compact-project-rail";
 import {
   resolveSidebarToolbarBesideWindow,
   SIDEBAR_TOOLBAR_GROUP_GAP,
+  SIDEBAR_TOOLBAR_HAIRLINE_GAP,
+  SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS,
+  sidebarToolbarButtonSize,
   sidebarToolbarFit,
 } from "./sidebar/sidebar-toolbar-fit";
-import { floatingPanelStyles } from "@/styles/floating-panel";
+import { DOCKED_SIDEBAR_GAP, floatingPanelStyles } from "@/styles/floating-panel";
 import { COMPACT_RAIL_MARGIN, SIDEBAR_OUTER_GAP } from "@/stores/panel-store/state";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 
-import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
+import {
+  desktopSidebarHasRoomToExpand,
+  resolveDesktopSidebarCompact,
+  resolveDesktopSidebarPanels,
+  resolveDesktopSidebarWidth,
+} from "@/components/desktop-sidebar-layout";
 import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
   SIDEBAR_RESIZE_FAIL_OFFSET,
@@ -99,7 +115,18 @@ import {
 
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
+import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
+import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
+import {
+  resolveHomeBarLayout,
+  resolveHomeLinksParts,
+  type HomeBarLayout,
+  type HomePage,
+} from "@/components/sidebar/home-links";
+import { VorteoMarkIcon } from "@/components/ui/vorteo-mark-icon";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
+import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
 
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 
@@ -137,8 +164,14 @@ import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
 import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
-import { useCreateSidebarFolderAction } from "@/sidebar-folders/actions";
-import { ROOT_FOLDER_SCOPE } from "@/sidebar-folders/tree";
+import {
+  FolderRailSwitch,
+  FolderSidebarDialogs,
+  FolderSidebarSwitch,
+  useSidebarNewFolderAction,
+} from "@/folders-view/list/folder-sidebar-mount";
+import type { SidebarStructure } from "@/folders-view/model/structure";
+import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
 import { focusSidebarProject } from "@/sidebar-focus/context";
 
 type SidebarTheme = Theme;
@@ -161,6 +194,7 @@ interface SidebarSharedProps {
   isRevalidating: boolean;
   isManualRefresh: boolean;
   groupMode: SidebarGroupMode;
+  sidebarStructure: SidebarStructure;
   collapsedProjectKeys: ReadonlySet<string>;
   shortcutIndexByWorkspaceKey: Map<string, number>;
   toggleProjectCollapsed: (projectViewKey: string) => void;
@@ -227,6 +261,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
     shortcutModel,
   } = useSidebarModel();
   const { shortcutIndexByWorkspaceKey } = shortcutModel;
+  const sidebarStructure = useSidebarStructure();
 
   const [isManualRefresh, setIsManualRefresh] = useState(false);
 
@@ -307,6 +342,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
     isRevalidating,
     isManualRefresh,
     groupMode,
+    sidebarStructure,
     collapsedProjectKeys,
     shortcutIndexByWorkspaceKey,
     toggleProjectCollapsed,
@@ -332,6 +368,10 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
           />
         </RetainedPanelActivity>
         {importSessionSheet}
+        <FolderSidebarDialogs
+          structure={sidebarStructure}
+          workspaceEntries={workspaceEntriesByKey}
+        />
       </>
     );
   }
@@ -351,6 +391,7 @@ const LeftSidebarBase = memo(function LeftSidebarBase({
         />
       </RetainedPanelActivity>
       {importSessionSheet}
+      <FolderSidebarDialogs structure={sidebarStructure} workspaceEntries={workspaceEntriesByKey} />
     </>
   );
 });
@@ -374,13 +415,24 @@ function ToolbarOrder({
   history,
   schedules,
   settings,
+  homePages,
 }: {
   rail: boolean;
   search: ReactNode;
   history: ReactNode;
   schedules: ReactNode;
   settings: ReactNode;
+  /** The Home bar's page icons, when Home links are icons; the rail stacks them after search. */
+  homePages?: ReactNode;
 }) {
+  if (rail && homePages)
+    return (
+      <>
+        {search}
+        {homePages}
+        {settings}
+      </>
+    );
   if (rail)
     return (
       <>
@@ -429,6 +481,7 @@ function FooterIconButton({
 }) {
   const touch = useVortonTouch();
   const rail = useSidebarWidth() <= 96;
+  const hairline = useIsHairlineAffordance();
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   const isCompact = useIsCompactFormFactor();
   const iconSize = isCompact ? theme.iconSize.lg : theme.iconSize.md;
@@ -438,12 +491,13 @@ function FooterIconButton({
   const buttonStyle = useMemo(
     () => [
       styles.footerIconButton,
+      hairline && !rail && styles.footerIconButtonHairline,
       (touch || rail) && styles.touchIconButton,
       hoverable && styles.footerIconHoverable,
       hoverable && styles.footerIconTint,
       active && styles.activeIconButton,
     ],
-    [touch, rail, active, hoverable],
+    [touch, rail, hairline, active, hoverable],
   );
   // On web an idle glyph strokes with the button's CSS color, which brightens on hover.
   let iconColor = theme.colors.foregroundMuted;
@@ -521,10 +575,262 @@ function sidebarNavigationVisibility(fit: number, rail: boolean) {
   };
 }
 
+/**
+ * Home links as icons: the three pages are icons beside the toggle instead of optional toolbar
+ * buttons, and a page hidden in the sidebar items setting shows no icon.
+ */
+function useHomeLinkPages() {
+  const homeLinks = useLayoutSetting("homeLinks");
+  const { items: headerItems } = useSidebarNavItems("header");
+  return useMemo(() => {
+    const hiddenPages = new Set<HomePage>();
+    for (const item of headerItems) {
+      if (item.kind !== "builtin" || item.visible) continue;
+      if (item.id === "history" || item.id === "schedules") hiddenPages.add(item.id);
+    }
+    return resolveHomeLinksParts({ homeLinks, hiddenPages });
+  }, [headerItems, homeLinks]);
+}
+
+/**
+ * The Home bar always draws its pages, beside the toggle or on a row of their own, so with Home
+ * links as a panel they are neither optional toolbar buttons nor menu entries.
+ */
+function homeBarNavigationVisibility(
+  visibility: ReturnType<typeof sidebarNavigationVisibility>,
+  homePanel: boolean,
+) {
+  if (!homePanel) return visibility;
+  return {
+    ...visibility,
+    showHistory: false,
+    showSchedules: false,
+    menuSchedules: false,
+    menuHistory: false,
+    hasMenuNavigation: !visibility.settingsOutside,
+  };
+}
+
+/**
+ * Where the Home bar places its page icons, from the toolbar's measured width. It follows every
+ * pixel of a resize; the stock toolbar only needs its button count, so nothing is stored for it.
+ */
+function useHomeBarLayout(input: {
+  panel: boolean;
+  rail: boolean;
+  pageCount: number;
+  initialWidth: number;
+  windowInset: number;
+  controlHeight: number;
+  /** How many optional toolbar buttons fit; Settings is the third. */
+  optionalFit: number;
+}): { layout: HomeBarLayout | null; measure: (width: number) => void } {
+  const { panel, initialWidth } = input;
+  const touch = useVortonTouch();
+  const spaced = useHomePagesSpaced();
+  const latest = useRef(initialWidth);
+  const [width, setWidth] = useState(() => Math.round(initialWidth));
+  const measure = useCallback(
+    (measured: number) => {
+      latest.current = measured;
+      if (panel) setWidth(Math.round(measured));
+    },
+    [panel],
+  );
+  useEffect(() => {
+    if (panel) setWidth(Math.round(latest.current));
+  }, [panel]);
+  if (!panel) return { layout: null, measure };
+  const layout = resolveHomeBarLayout({
+    rail: input.rail,
+    touch,
+    pageCount: input.pageCount,
+    width,
+    windowInset: input.windowInset,
+    buttonSize: touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : input.controlHeight,
+    buttonGap: spaced ? SIDEBAR_TOOLBAR_HAIRLINE_GAP : 0,
+    showSettings: !input.rail && input.optionalFit >= SIDEBAR_TOOLBAR_OPTIONAL_BUTTONS,
+  });
+  return { layout, measure };
+}
+
+/** Framed hairline buttons are spaced apart on pointer layouts; touch targets need no gap. */
+function useHomePagesSpaced(): boolean {
+  const touch = useVortonTouch();
+  return useIsHairlineAffordance() && !touch;
+}
+
+/** The Home bar's page icons, in order: Dashboard, History, Schedules. */
+function HomePageIcons({
+  pages,
+  openHistory,
+  openSchedules,
+  theme,
+  onBeforeNavigate,
+}: {
+  pages: readonly HomePage[];
+  openHistory: () => void;
+  openSchedules: () => void;
+  theme: SidebarTheme;
+  onBeforeNavigate?: () => void;
+}) {
+  const { t } = useTranslation();
+  const pathname = usePathname();
+  const openDashboard = useCallback(() => {
+    onBeforeNavigate?.();
+    router.navigate("/dashboard");
+  }, [onBeforeNavigate]);
+  const buttons = {
+    dashboard: {
+      testID: "sidebar-dashboard",
+      icon: LayoutDashboard,
+      onPress: openDashboard,
+      active: pathname === "/dashboard",
+      label: "Dashboard",
+    },
+    history: {
+      testID: "sidebar-sessions",
+      icon: History,
+      onPress: openHistory,
+      active: pathname.includes("/sessions"),
+      label: t(builtinSidebarNavLabelKey("history")),
+    },
+    schedules: {
+      testID: "sidebar-schedules",
+      icon: CalendarClock,
+      onPress: openSchedules,
+      active: pathname.includes("/schedules"),
+      label: t(builtinSidebarNavLabelKey("schedules")),
+    },
+  } satisfies Record<HomePage, object>;
+  return (
+    <>
+      {pages.map((page) => (
+        <FooterIconButton key={page} theme={theme} {...buttons[page]} />
+      ))}
+    </>
+  );
+}
+
+/** The toggle, with the Home bar's page icons beside it while they fit there. */
+function ToolbarLeading({
+  toggle,
+  homePages,
+  layout,
+}: {
+  toggle: ReactNode;
+  homePages: ReactNode;
+  layout: HomeBarLayout | null;
+}) {
+  const spaced = useHomePagesSpaced();
+  if (layout?.placement !== "inline") return toggle;
+  return (
+    <View style={spaced ? styles.homePagesSpaced : styles.homePages} testID="home-pages-inline">
+      {toggle}
+      {homePages}
+    </View>
+  );
+}
+
+/** The Home bar's page icons on a row of their own, where they do not fit beside the toggle. */
+function HomePagesBelow({
+  homePages,
+  layout,
+}: {
+  homePages: ReactNode;
+  layout: HomeBarLayout | null;
+}) {
+  const spaced = useHomePagesSpaced();
+  if (layout?.placement !== "below") return null;
+  return (
+    <View style={spaced ? styles.homePagesSpaced : styles.homePages} testID="home-pages-below">
+      {homePages}
+    </View>
+  );
+}
+
+/** Labelled rows for a toolbar too narrow for any optional button. */
+function NarrowNavigation({
+  pages,
+  openSchedules,
+  openHistory,
+  handleSettings,
+}: {
+  /** False while the Home bar draws the pages itself. */
+  pages: boolean;
+  openSchedules: () => void;
+  openHistory: () => void;
+  handleSettings: () => void;
+}) {
+  return (
+    <View style={styles.narrowNavigation}>
+      {pages ? (
+        <Button
+          variant="ghost"
+          leftIcon={CalendarClock}
+          onPress={openSchedules}
+          style={styles.narrowNavigationRow}
+        >
+          Schedules
+        </Button>
+      ) : null}
+      {pages ? (
+        <Button
+          variant="ghost"
+          leftIcon={History}
+          onPress={openHistory}
+          style={styles.narrowNavigationRow}
+        >
+          History
+        </Button>
+      ) : null}
+      <Button
+        variant="ghost"
+        leftIcon={Settings}
+        onPress={handleSettings}
+        style={styles.narrowNavigationRow}
+      >
+        Settings
+      </Button>
+    </View>
+  );
+}
+
+/** The quiet mark at the centre of the Home bar; it takes no pointer events and no reading order. */
+function HomeBarCenterMark({ layout, color }: { layout: HomeBarLayout | null; color: string }) {
+  if (!layout?.centerMark) return null;
+  return (
+    <View
+      pointerEvents="none"
+      style={styles.homeCenterMark}
+      testID="home-bar-center-mark"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <VorteoMarkIcon size={17} color={color} opacity={0.72} />
+    </View>
+  );
+}
+
 /** Room the toolbar leaves for the window's traffic lights when it sits beside them, and how many
  * optional buttons fit in what remains. */
 const NOT_BESIDE_WINDOW = { inset: 0, fit: Infinity };
 const SidebarToolbarBesideWindow = createContext<{ inset: number; fit: number }>(NOT_BESIDE_WINDOW);
+
+/** The rail's Expand button; disabled, saying why, where the window forces the rail. */
+function RailExpandButton({ onExpand, theme }: { onExpand: () => void; theme: SidebarTheme }) {
+  const canExpand = useContext(SidebarCanExpandContext);
+  return (
+    <FooterIconButton
+      icon={PanelLeftOpen}
+      onPress={onExpand}
+      disabled={!canExpand}
+      label={canExpand ? "Expand sidebar" : SIDEBAR_EXPAND_NEEDS_ROOM}
+      testID="sidebar-expand"
+      theme={theme}
+    />
+  );
+}
 
 function SidebarToolbar({
   handleAddHost,
@@ -559,7 +865,7 @@ function SidebarToolbar({
   const handleNewWorkspace = useOpenNewWorkspace(onBeforeNavigate);
   // Beside the traffic lights the toolbar loses their width, so fewer optional buttons fit.
   const besideWindow = useContext(SidebarToolbarBesideWindow);
-  const handleNewFolder = useCreateSidebarFolderAction(ROOT_FOLDER_SCOPE, null);
+  const handleNewFolder = useSidebarNewFolderAction();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   // Search opens above the compact sidebar and leaves it in place, so canceling returns to it
   // (upstream #7693). Choosing a result reveals its destination when navigation commits.
@@ -577,6 +883,8 @@ function SidebarToolbar({
 
   const pathname = usePathname();
   const touch = useVortonTouch();
+  const home = useHomeLinkPages();
+  const homePanel = home.globals === "panel";
   const openHistory = useCallback(() => {
     onBeforeNavigate?.();
     router.push(buildSessionsRoute());
@@ -603,21 +911,36 @@ function SidebarToolbar({
     [theme.iconSize.sm, theme.colors.foregroundMuted],
   );
   const width = useSidebarWidth();
+  const hairline = useIsHairlineAffordance();
   // Start from the panel width so the first frame is close, then follow the toolbar's real width.
   // Only the fitting button count is stored, so dragging rerenders when a button appears or hides.
-  const toolbarButtonSize = touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : theme.shape.sidebarControlHeight;
+  const toolbarButtonSize = sidebarToolbarButtonSize({
+    touch,
+    controlHeight: theme.shape.sidebarControlHeight,
+    hairline,
+  });
   const toolbarWidth = useRef(width - SIDEBAR_TOOLBAR_GROUP_GAP * 2);
   const [fit, setFit] = useState(() =>
     sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
   );
+  const { layout: homeBar, measure: measureHomeBar } = useHomeBarLayout({
+    panel: homePanel,
+    rail,
+    pageCount: home.pageIcons.length,
+    initialWidth: toolbarWidth.current,
+    windowInset: besideWindow.inset,
+    controlHeight: theme.shape.sidebarControlHeight,
+    optionalFit: Math.min(fit, besideWindow.fit),
+  });
   const measureToolbar = useCallback(
     (event: LayoutChangeEvent) => {
       toolbarWidth.current = event.nativeEvent.layout.width;
       setFit(
         sidebarToolbarFit({ availableWidth: toolbarWidth.current, buttonSize: toolbarButtonSize }),
       );
+      measureHomeBar(toolbarWidth.current);
     },
-    [toolbarButtonSize],
+    [measureHomeBar, toolbarButtonSize],
   );
   // An appearance change resizes the buttons without resizing the toolbar.
   useEffect(() => {
@@ -634,15 +957,19 @@ function SidebarToolbar({
     menuSchedules,
     menuHistory,
     hasMenuNavigation,
-  } = sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail);
+  } = homeBarNavigationVisibility(
+    sidebarNavigationVisibility(Math.min(fit, besideWindow.fit), rail),
+    homePanel,
+  );
   const moreStyle = useCallback(
     ({ pressed }: { pressed: boolean }) => [
       styles.footerIconButton,
+      hairline && !rail && styles.footerIconButtonHairline,
       (touch || rail) && styles.touchIconButton,
       styles.footerIconHoverable,
       pressed && styles.hoveredIconButton,
     ],
-    [touch, rail],
+    [touch, rail, hairline],
   );
   const more = useMemo(
     () => (
@@ -809,6 +1136,31 @@ function SidebarToolbar({
     [handleSettings, labels.settings, settingsKeys, theme],
   );
 
+  const homePages = useMemo(
+    () =>
+      homePanel ? (
+        <HomePageIcons
+          pages={home.pageIcons}
+          openHistory={openHistory}
+          openSchedules={openSchedules}
+          theme={theme}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      ) : null,
+    [home.pageIcons, homePanel, onBeforeNavigate, openHistory, openSchedules, theme],
+  );
+  const toggleStyle = useMemo(
+    () => [
+      styles.footerIconButton,
+      hairline && styles.footerIconButtonHairline,
+      touch && styles.touchIconButton,
+    ],
+    [hairline, touch],
+  );
+  const toggle = useMemo(
+    () => <SidebarMenuToggle insideSidebar testID="sidebar-collapse" style={toggleStyle} />,
+    [toggleStyle],
+  );
   if (railFooter) return more;
   return (
     <>
@@ -819,6 +1171,7 @@ function SidebarToolbar({
             : [
                 styles.sidebarFooter,
                 styles.sidebarToolbar,
+                hairlineToolbarStyle(hairline, touch),
                 touch && styles.touchToolbar,
                 inlineUnistylesStyle({ paddingLeft: besideWindow.inset }),
               ]
@@ -826,21 +1179,12 @@ function SidebarToolbar({
         testID="sidebar-toolbar"
         onLayout={rail ? undefined : measureToolbar}
       >
+        <HomeBarCenterMark layout={homeBar} color={theme.colors.foregroundExtraMuted} />
         <IconButtonChromeProvider value={rail ? "default" : "sidebar"}>
           {rail && onExpand ? (
-            <FooterIconButton
-              icon={PanelLeftOpen}
-              onPress={onExpand}
-              label="Expand sidebar"
-              testID="sidebar-expand"
-              theme={theme}
-            />
+            <RailExpandButton onExpand={onExpand} theme={theme} />
           ) : (
-            <SidebarMenuToggle
-              insideSidebar
-              testID="sidebar-collapse"
-              style={[styles.footerIconButton, touch && styles.touchIconButton]}
-            />
+            <ToolbarLeading toggle={toggle} homePages={homePages} layout={homeBar} />
           )}
           <ToolbarOrder
             rail={rail}
@@ -848,38 +1192,20 @@ function SidebarToolbar({
             history={showHistory || rail ? history : null}
             schedules={showSchedules || rail ? schedules : null}
             settings={showSettings ? settingsButton : null}
+            homePages={homePages}
           />
           {!rail ? more : null}
         </IconButtonChromeProvider>
         {!rail ? <SidebarSeparator edge="bottom" testID="sidebar-toolbar-divider" /> : null}
       </View>
+      <HomePagesBelow homePages={homePages} layout={homeBar} />
       {navigationRows ? (
-        <View style={styles.narrowNavigation}>
-          <Button
-            variant="ghost"
-            leftIcon={CalendarClock}
-            onPress={openSchedules}
-            style={styles.narrowNavigationRow}
-          >
-            Schedules
-          </Button>
-          <Button
-            variant="ghost"
-            leftIcon={History}
-            onPress={openHistory}
-            style={styles.narrowNavigationRow}
-          >
-            History
-          </Button>
-          <Button
-            variant="ghost"
-            leftIcon={Settings}
-            onPress={handleSettings}
-            style={styles.narrowNavigationRow}
-          >
-            Settings
-          </Button>
-        </View>
+        <NarrowNavigation
+          pages={!homePanel}
+          openSchedules={openSchedules}
+          openHistory={openHistory}
+          handleSettings={handleSettings}
+        />
       ) : null}
     </>
   );
@@ -900,6 +1226,7 @@ function MobileSidebar({
   isRevalidating,
   isManualRefresh,
   groupMode,
+  sidebarStructure,
   collapsedProjectKeys,
   shortcutIndexByWorkspaceKey,
   toggleProjectCollapsed,
@@ -954,9 +1281,19 @@ function MobileSidebar({
     [insetsTop, spacingInset, touch, theme.spacing, theme.shape.sidebarControlHeight],
   );
 
+  const homePanel = useLayoutSetting("homeLinks") === "icons";
   const navigation = useMemo(
-    () => <SidebarNavRows style={styles.scrollingNavGroup} onBeforeNavigate={closeSidebar} />,
-    [closeSidebar],
+    () =>
+      homePanel ? (
+        <View style={styles.scrollingNavGroup} testID="home-globals-panel">
+          <SidebarNavRows onBeforeNavigate={closeSidebar} />
+          <SidebarGlobalCards onBeforeNavigate={closeSidebar} />
+          {/* The Build queue row joins the panel here once its page exists. */}
+        </View>
+      ) : (
+        <SidebarNavRows style={styles.scrollingNavGroup} onBeforeNavigate={closeSidebar} />
+      ),
+    [closeSidebar, homePanel],
   );
   const [mobileSidebarHeight, setMobileSidebarHeight] = useState<number | null>(null);
   const { width: mobileWindowWidth } = useWindowDimensions();
@@ -1015,32 +1352,41 @@ function MobileSidebar({
                 <SidebarAgentListSkeleton />
               </>
             ) : (
-              <SidebarWorkspaceList
-                collapsedProjectKeys={collapsedProjectKeys}
-                onToggleProjectCollapsed={toggleProjectCollapsed}
-                shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+              <FolderSidebarSwitch
+                structure={sidebarStructure}
                 groupMode={groupMode}
-                workspaceGroups={workspaceGroups}
-                projectIconTargets={projectIconTargets}
-                pinnedGroups={pinnedGroups}
+                workspaceEntries={workspaceEntriesByKey}
                 projects={projects}
-                hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-                hasActiveProjectFilter={hasActiveProjectFilter}
-                workspaceEntriesByKey={workspaceEntriesByKey}
-                isRefreshing={isManualRefresh && isRevalidating}
-                onRefresh={handleRefresh}
-                onWorkspacePress={handleWorkspacePress}
-                onAddProject={handleOpenProject}
-                onImportSession={handleImportSession}
-                parentGestureRef={closeGestureRef}
-                dragGestureHostActive={active}
                 listTopComponent={navigation}
-                listHeaderComponent={undefined}
-              />
+                onBeforeNavigate={closeSidebar}
+              >
+                <SidebarWorkspaceList
+                  collapsedProjectKeys={collapsedProjectKeys}
+                  onToggleProjectCollapsed={toggleProjectCollapsed}
+                  shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+                  groupMode={groupMode}
+                  workspaceGroups={workspaceGroups}
+                  projectIconTargets={projectIconTargets}
+                  pinnedGroups={pinnedGroups}
+                  projects={projects}
+                  hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+                  hasActiveProjectFilter={hasActiveProjectFilter}
+                  workspaceEntriesByKey={workspaceEntriesByKey}
+                  isRefreshing={isManualRefresh && isRevalidating}
+                  onRefresh={handleRefresh}
+                  onWorkspacePress={handleWorkspacePress}
+                  onAddProject={handleOpenProject}
+                  onImportSession={handleImportSession}
+                  parentGestureRef={closeGestureRef}
+                  dragGestureHostActive={active}
+                  listTopComponent={navigation}
+                  listHeaderComponent={undefined}
+                />
+              </FolderSidebarSwitch>
             )}
           </View>
 
-          <SidebarBottomFooter onBeforeNavigate={closeSidebar} />
+          <SidebarBottomFooter includeGlobalCards={!homePanel} onBeforeNavigate={closeSidebar} />
         </SidebarPresentation>
       </View>
     </MobilePanelOverlay>
@@ -1094,7 +1440,9 @@ function DesktopSidebarTopRow({
   children: ReactNode;
 }) {
   const touch = useVortonTouch();
-  const buttonSize = touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : controlHeight;
+  const hairline = useIsHairlineAffordance();
+  // The same size the full-width fit uses, so both leave room for the hairline gaps.
+  const buttonSize = sidebarToolbarButtonSize({ touch, controlHeight, hairline });
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const windowButtons = useOwnedWindowChromeObstruction("top-left");
   const browserButtons = useWindowChromeSource() === "browser" ? windowButtons : null;
@@ -1155,6 +1503,7 @@ function DesktopSidebar({
   isRevalidating,
   isManualRefresh,
   groupMode,
+  sidebarStructure,
   collapsedProjectKeys,
   shortcutIndexByWorkspaceKey,
   toggleProjectCollapsed,
@@ -1169,6 +1518,7 @@ function DesktopSidebar({
   active,
 }: DesktopSidebarProps) {
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
+  const docked = useIsDockedChrome();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
   const rowMode = useWorkspaceRowMode();
@@ -1180,7 +1530,6 @@ function DesktopSidebar({
   const { sidebarCompact: savedCompact, sidebarNarrow: narrow } = useResponsiveSidebar();
   const [measuredWidth, setMeasuredWidth] = useState(() => resizePresentationWidth(sidebarWidth));
   const [resizePressed, setResizePressed] = useState(false);
-  const compact = resizePressed ? measuredWidth <= 96 : savedCompact;
   const setCompact = usePanelStore((state) => state.setSidebarCompact);
   const expandSidebar = useCallback(() => {
     setCompact(false);
@@ -1199,13 +1548,37 @@ function DesktopSidebar({
   const { width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const viewportWidth = windowWidth - insets.left - insets.right;
-  const visibleSidebarWidth = resolveDesktopSidebarWidth({
+  const expandedSidebarWidth = resolveDesktopSidebarWidth({
     requestedWidth: sidebarWidth,
     viewportWidth,
     compact: savedCompact,
     narrow,
     hasTopLeftWindowControls: ownsTopLeft,
   });
+  // A narrow window can leave an expanded sidebar no room for its controls; it shows the rail.
+  const railForWidth = resolveDesktopSidebarCompact({
+    savedCompact,
+    expandedWidth: expandedSidebarWidth,
+  });
+  const visibleSidebarWidth =
+    railForWidth && !savedCompact
+      ? resolveDesktopSidebarWidth({
+          requestedWidth: sidebarWidth,
+          viewportWidth,
+          compact: true,
+          hasTopLeftWindowControls: ownsTopLeft,
+        })
+      : expandedSidebarWidth;
+  const compact = resizePressed ? measuredWidth <= 96 : railForWidth;
+  const canExpand = desktopSidebarHasRoomToExpand({
+    requestedWidth: sidebarWidth,
+    viewportWidth,
+    narrow,
+    hasTopLeftWindowControls: ownsTopLeft,
+  });
+  // The footer moves into the docked lower box; the parts and their order stay the same.
+  const homePanel = useLayoutSetting("homeLinks") === "icons";
+  const twoPanel = resolveDesktopSidebarPanels({ docked, compact, homePanel }).length === 2;
 
   const startWidthRef = useRef(visibleSidebarWidth);
   const resizeWidth = useSharedValue(visibleSidebarWidth);
@@ -1284,10 +1657,11 @@ function DesktopSidebar({
   const desktopSidebarStyle = useMemo(
     () => [
       staticStyles.desktopSidebar,
+      docked && staticStyles.desktopSidebarDocked,
       !active && staticStyles.desktopSidebarHidden,
       resizeAnimatedStyle,
     ],
-    [active, resizeAnimatedStyle],
+    [active, docked, resizeAnimatedStyle],
   );
   const {
     inset: spacingInset,
@@ -1305,18 +1679,31 @@ function DesktopSidebar({
   );
   useLayoutEffect(() => reportCompact(compact), [compact, reportCompact]);
   const desktopSidebarBorderStyle = useMemo(
-    () => [
-      floatingPanelStyles.surface,
-      inlineUnistylesStyle({
-        flex: 1,
-        padding: compact ? 0 : spacingInset,
-        paddingTop: insetsTop + (compact ? 0 : panelHeaderInset(spacingInset)),
-      }),
-    ],
-    [insetsTop, compact, spacingInset],
+    () =>
+      // Docked: a flush column closed by a 1px line. Expanded, it holds two boxes on the thread
+      // shade; the collapsed rail is one panel in the sidebar tone.
+      docked
+        ? [
+            compact ? styles.dockedRail : styles.dockedColumn,
+            inlineUnistylesStyle({ paddingTop: insetsTop + (compact ? 0 : DOCKED_SIDEBAR_GAP) }),
+          ]
+        : [
+            floatingPanelStyles.surface,
+            inlineUnistylesStyle({
+              flex: 1,
+              padding: compact ? 0 : spacingInset,
+              paddingTop: insetsTop + (compact ? 0 : panelHeaderInset(spacingInset)),
+            }),
+          ],
+    [docked, insetsTop, compact, spacingInset],
   );
 
-  const navigation = useMemo(() => <SidebarNavRows style={styles.scrollingNavGroup} />, []);
+  // Stock: Dashboard and plugin rows scroll at the top of the list. As a panel they sit above the
+  // list with the global lists, in the upper box of a docked frame.
+  const navigation = useMemo(
+    () => (homePanel ? undefined : <SidebarNavRows style={styles.scrollingNavGroup} />),
+    [homePanel],
+  );
   const toolbar = useMemo(
     () => (
       <SidebarToolbar
@@ -1365,6 +1752,28 @@ function DesktopSidebar({
       </Text>
     </View>
   ) : null;
+  const sidebarTop = (
+    <View style={styles.sidebarDragArea}>
+      <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
+        {devBadge}
+      </DesktopSidebarTopRow>
+      {homePanel ? (
+        <View style={styles.homePanel} testID="home-globals-panel">
+          <SidebarNavRows />
+          <SidebarGlobalCards />
+          {/* The Build queue row joins the panel here once its page exists. */}
+          {twoPanel ? null : <SidebarSeparator edge="bottom" testID="home-globals-divider" />}
+        </View>
+      ) : null}
+      {hasActiveProjectFilter ? (
+        <View style={styles.sidebarModeRow}>
+          <Button variant="ghost" size="sm" onPress={showAllProjects}>
+            All projects
+          </Button>
+        </View>
+      ) : null}
+    </View>
+  );
   const desktopWorkspaceContent =
     isInitialLoad && !hasActiveHostFilter ? (
       <>
@@ -1372,98 +1781,111 @@ function DesktopSidebar({
         <SidebarAgentListSkeleton />
       </>
     ) : (
-      <SidebarWorkspaceList
-        collapsedProjectKeys={collapsedProjectKeys}
-        onToggleProjectCollapsed={toggleProjectCollapsed}
-        shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+      <FolderSidebarSwitch
+        structure={sidebarStructure}
         groupMode={groupMode}
-        workspaceGroups={workspaceGroups}
-        projectIconTargets={projectIconTargets}
-        pinnedGroups={pinnedGroups}
+        workspaceEntries={workspaceEntriesByKey}
         projects={projects}
-        hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-        hasActiveProjectFilter={hasActiveProjectFilter}
-        workspaceEntriesByKey={workspaceEntriesByKey}
-        isRefreshing={isManualRefresh && isRevalidating}
-        onRefresh={handleRefresh}
-        onAddProject={handleOpenProject}
-        onImportSession={handleImportSession}
         listTopComponent={navigation}
-        listHeaderComponent={undefined}
-      />
+      >
+        <SidebarWorkspaceList
+          collapsedProjectKeys={collapsedProjectKeys}
+          onToggleProjectCollapsed={toggleProjectCollapsed}
+          shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+          groupMode={groupMode}
+          workspaceGroups={workspaceGroups}
+          projectIconTargets={projectIconTargets}
+          pinnedGroups={pinnedGroups}
+          projects={projects}
+          hasProjectsBeforeFilter={hasProjectsBeforeFilter}
+          hasActiveProjectFilter={hasActiveProjectFilter}
+          workspaceEntriesByKey={workspaceEntriesByKey}
+          isRefreshing={isManualRefresh && isRevalidating}
+          onRefresh={handleRefresh}
+          onAddProject={handleOpenProject}
+          onImportSession={handleImportSession}
+          listTopComponent={navigation}
+          listHeaderComponent={undefined}
+        />
+      </FolderSidebarSwitch>
     );
   return (
     <SidebarPresentation
-      width={resizePressed ? measuredWidth : sidebarPresentationWidth(visibleSidebarWidth)}
+      width={sidebarListWidth(
+        resizePressed ? measuredWidth : sidebarPresentationWidth(visibleSidebarWidth),
+        twoPanel,
+      )}
       inset={compact ? 0 : spacingInset}
       height={desktopSidebarHeight}
       fontSize={titleFontSize}
       statusWidth={statusWidth}
     >
-      <Animated.View
-        accessibilityElementsHidden={!active}
-        importantForAccessibility={active ? "auto" : "no-hide-descendants"}
-        pointerEvents={active ? "auto" : "none"}
-        style={desktopSidebarStyle}
-        onLayout={measureSidebar}
-      >
-        <View
-          style={desktopSidebarBorderStyle}
-          onLayout={handleDesktopPanelLayout}
-          testID="floating-sidebar"
+      <SidebarCanExpandContext.Provider value={canExpand}>
+        <Animated.View
+          accessibilityElementsHidden={!active}
+          importantForAccessibility={active ? "auto" : "no-hide-descendants"}
+          pointerEvents={active ? "auto" : "none"}
+          style={desktopSidebarStyle}
+          onLayout={measureSidebar}
         >
-          {compact ? (
-            <>
-              {ownsTopLeft ? (
-                <View style={styles.desktopChromeRow}>
-                  <TitlebarDragRegion />
-                </View>
-              ) : null}
-              <CompactProjectRail
-                header={toolbar}
-                footer={railFooter}
-                workspaceEntries={workspaceEntriesByKey}
-                projects={projects}
-                onSelectProject={selectRailProject}
-                onFocused={expandSidebar}
-              />
-            </>
-          ) : (
-            <>
-              <View style={styles.sidebarDragArea}>
-                <DesktopSidebarTopRow
-                  toolbar={toolbar}
-                  controlHeight={theme.shape.sidebarControlHeight}
-                >
-                  {devBadge}
-                </DesktopSidebarTopRow>
-                {hasActiveProjectFilter ? (
-                  <View style={styles.sidebarModeRow}>
-                    <Button variant="ghost" size="sm" onPress={showAllProjects}>
-                      All projects
-                    </Button>
+          <View
+            style={desktopSidebarBorderStyle}
+            onLayout={handleDesktopPanelLayout}
+            testID="floating-sidebar"
+          >
+            {compact ? (
+              <>
+                {ownsTopLeft ? (
+                  <View style={styles.desktopChromeRow}>
+                    <TitlebarDragRegion />
                   </View>
                 ) : null}
-              </View>
+                <FolderRailSwitch
+                  structure={sidebarStructure}
+                  groupMode={groupMode}
+                  header={toolbar}
+                  footer={railFooter}
+                  workspaceEntries={workspaceEntriesByKey}
+                  onExpand={expandSidebar}
+                >
+                  <CompactProjectRail
+                    header={toolbar}
+                    footer={railFooter}
+                    workspaceEntries={workspaceEntriesByKey}
+                    projects={projects}
+                    onSelectProject={selectRailProject}
+                    onFocused={expandSidebar}
+                  />
+                </FolderRailSwitch>
+              </>
+            ) : (
+              <DesktopSidebarSections twoPanel={twoPanel}>
+                {sidebarTop}
+                <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
+                <SidebarBottomFooter surface="sidebar" includeGlobalCards={!homePanel} />
+              </DesktopSidebarSections>
+            )}
 
-              <View style={styles.workspaceSection}>{desktopWorkspaceContent}</View>
-            </>
-          )}
+            {compact ? <SidebarBottomFooter surface="rail" /> : null}
 
-          <SidebarBottomFooter surface={compact ? "rail" : "sidebar"} />
-
-          <SidebarResizeHandle
-            edge="right"
-            floating
-            onPointerDown={handlePointerResize}
-            gesture={resizeGesture}
-            pressed={resizePressed}
-            testID="left-sidebar-resize-handle"
-          />
-        </View>
-      </Animated.View>
+            <SidebarResizeHandle
+              edge="right"
+              floating={!docked}
+              onPointerDown={handlePointerResize}
+              gesture={resizeGesture}
+              pressed={resizePressed}
+              testID="left-sidebar-resize-handle"
+            />
+          </View>
+        </Animated.View>
+      </SidebarCanExpandContext.Provider>
     </SidebarPresentation>
   );
+}
+
+/** Hairline toolbars space their framed buttons apart on pointer layouts; touch targets need no gap. */
+function hairlineToolbarStyle(hairline: boolean, touch: boolean) {
+  return hairline && !touch ? styles.sidebarToolbarHairline : null;
 }
 
 // Stable element so the sidebar list's listHeaderComponent prop keeps identity across
@@ -1479,12 +1901,32 @@ const staticStyles = RNStyleSheet.create({
     // Keep the gutter grip above the adjacent composited scroller for touch hit-testing.
     zIndex: 10,
   },
+  desktopSidebarDocked: {
+    margin: 0,
+  },
   desktopSidebarHidden: {
     display: "none",
   },
 });
 
 const styles = StyleSheet.create((theme) => ({
+  // The docked sidebar: two framed boxes, DOCKED_SIDEBAR_GAP apart, on the thread shade.
+  dockedColumn: {
+    flex: 1,
+    minHeight: 0,
+    backgroundColor: theme.colors.depthThread,
+    padding: DOCKED_SIDEBAR_GAP,
+    gap: DOCKED_SIDEBAR_GAP,
+    borderRightWidth: theme.borderWidth[1],
+    borderRightColor: theme.colors.border,
+  },
+  dockedRail: {
+    flex: 1,
+    minHeight: 0,
+    backgroundColor: theme.colors.depthWorkspace,
+    borderRightWidth: theme.borderWidth[1],
+    borderRightColor: theme.colors.border,
+  },
   narrowNavigation: { gap: 2, padding: 2 },
   narrowNavigationRow: { justifyContent: "flex-start", minHeight: 36 },
   // The same margin sits above the first button as on either side of it.
@@ -1553,6 +1995,27 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomColor: "transparent",
   },
   touchToolbar: { height: SIDEBAR_TOUCH_CONTROL_HEIGHT + theme.spacing[1] },
+  homeCenterMark: {
+    position: "absolute",
+    top: 0,
+    bottom: theme.spacing[1],
+    left: 0,
+    right: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  homePages: { flexDirection: "row", alignItems: "center" },
+  homePagesSpaced: { flexDirection: "row", alignItems: "center", gap: 4 },
+  // The Home panel: header rows of plugins and the global lists, above the list and never
+  // scrolling with it. It may shrink so the list keeps its share of a short sidebar.
+  homePanel: {
+    position: "relative",
+    gap: 2,
+    paddingTop: 4,
+    paddingBottom: 6,
+    flexShrink: 1,
+    minHeight: 0,
+  },
   scrollingNavGroup: {
     gap: 2,
     paddingBottom: theme.spacing[1.5],
@@ -1585,6 +2048,13 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1.5],
+  },
+  footerIconButtonHairline: {
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+  },
+  sidebarToolbarHairline: {
+    gap: SIDEBAR_TOOLBAR_HAIRLINE_GAP,
   },
   footerIconButton: {
     borderRadius: theme.shape.controlRadius,

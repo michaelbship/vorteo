@@ -2,6 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { SidebarStateSchema } from "@getpaseo/protocol/sidebar-state";
 import { SidebarStateStore } from "./store.js";
 
 const directories: string[] = [];
@@ -597,4 +598,259 @@ test("reconcileWithRegistries leaves keys it does not know untouched", async () 
   ]);
   expect(cleaned.state?.childOrder?.["folder:fld_a"]).toEqual(["thread:thr_1"]);
   expect(cleaned.state?.childOrder?.["tree:thr_2"]).toEqual(["thread:thr_3"]);
+});
+
+// Every stored key that the folder sidebar added. The guard below fails when the protocol gains a
+// key that is in neither list, so a new key is sorted before the clean-up meets it.
+const SIDEBAR_KEYS_BEFORE_FOLDER_TREE = new Set([
+  "projectOrder",
+  "pinnedWorkspaceOrder",
+  "workspaceOrderByProject",
+  "collapsedProjects",
+  "collapsedWorkspaceGroups",
+  "collapsedPinned",
+  "groupMode",
+  "hostFilters",
+  "projectFilters",
+  "labelFilters",
+  "sidebarFolders",
+  "itemFolder",
+  "childOrder",
+  "collapsedFolders",
+]);
+const FOLDER_TREE_KEYS = [
+  "folderPlaces",
+  "startingPlaces",
+  "folderForward",
+  "treeFolders",
+  "treeOrder",
+  "treeCollapsed",
+  "treePinned",
+  "treeArchived",
+  "treeSpots",
+  "treeSetup",
+  "sidebarViewMode",
+  "appliedEdits",
+] as const;
+
+test("the startup clean-up keeps every folder-tree key as stored", async () => {
+  expect(
+    Object.keys(SidebarStateSchema.shape).filter(
+      (key) => !SIDEBAR_KEYS_BEFORE_FOLDER_TREE.has(key),
+    ),
+  ).toEqual([...FOLDER_TREE_KEYS]);
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-tree-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const serverId = "srv_host";
+  const liveProjectKey = `host:${serverId}:/projects/app`;
+  const deletedProjectKey = `host:${serverId}:/projects/gone`;
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const tree = {
+    folderPlaces: {
+      "p:app": { serverId, path: "/projects/app" },
+      fld_gone: { serverId, path: "/projects/gone" },
+    },
+    startingPlaces: { [serverId]: { path: "/projects" }, srv_other: { path: "/work" } },
+    folderForward: { fld_old: "p:app", fld_older: null },
+    treeFolders: {
+      "p:app": { id: "p:app", name: "app", parentId: null, createdAt },
+      "p:gone": { id: "p:gone", name: "gone", parentId: null, createdAt },
+      fld_kitchen: { id: "fld_kitchen", name: "Kitchen", parentId: "p:app", createdAt },
+    },
+    treeOrder: {
+      root: ["folder:p:app", "folder:p:gone", `thread:${serverId}:thr_top`],
+      "folder:p:app": ["folder:fld_kitchen", `thread:${serverId}:thr_app`],
+      "folder:p:gone": [`thread:${serverId}:thr_gone`],
+      "folder:fld_kitchen": ["thread:srv_other:thr_remote"],
+    },
+    treeCollapsed: { "p:gone": true, fld_kitchen: false },
+    treePinned: { fld_kitchen: true },
+    treeArchived: { "p:gone": { at: createdAt, threads: [`thread:${serverId}:thr_gone`] } },
+    treeSpots: {
+      [`thread:${serverId}:thr_app`]: {
+        container: "folder:p:app",
+        below: "fld_kitchen",
+        at: 0,
+      },
+    },
+    treeSetup: { [serverId]: { at: createdAt }, srv_other: { at: createdAt } },
+    sidebarViewMode: "folders",
+    appliedEdits: ["edit-create-kitchen", "edit-remove-old"],
+  };
+  await writeFile(
+    file,
+    JSON.stringify({
+      revision: 3,
+      state: {
+        projectOrder: [liveProjectKey, deletedProjectKey],
+        pinnedWorkspaceOrder: [],
+        workspaceOrderByProject: { [deletedProjectKey]: [`${serverId}:wks_gone`] },
+        collapsedProjects: { [deletedProjectKey]: true },
+        collapsedWorkspaceGroups: {},
+        collapsedPinned: false,
+        groupMode: "project" as const,
+        hostFilters: [],
+        projectFilters: [],
+        labelFilters: [],
+        ...tree,
+      },
+    }),
+  );
+  const store = new SidebarStateStore(file, { now: () => new Date("2026-12-20T00:00:00.000Z") });
+  const cleaned = await store.reconcileWithRegistries({
+    serverId,
+    projects: [
+      {
+        projectId: "prj_app",
+        rootPath: "/projects/app",
+        kind: "directory",
+        displayName: "app",
+        projectKey: liveProjectKey,
+        createdAt,
+        updatedAt: createdAt,
+        archivedAt: null,
+      },
+    ],
+    workspaces: [],
+  });
+
+  // The clean-up ran: it pruned the deleted project from today's lists.
+  expect(cleaned.revision).toBe(4);
+  expect(cleaned.state?.projectOrder).toEqual([liveProjectKey]);
+  for (const key of FOLDER_TREE_KEYS) expect(cleaned.state?.[key]).toEqual(tree[key]);
+  expect((await new SidebarStateStore(file).read()).state).toEqual(cleaned.state);
+});
+
+test("a file written with places and forwards is read back whole", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const store = new SidebarStateStore(file);
+  const createdAt = "2026-12-19T00:00:00.000Z";
+  const root = { kind: "root" } as const;
+  await store.change({
+    type: "initialize",
+    state: {
+      sidebarFolders: {
+        kept: { id: "kept", name: "Kept", parentId: null, scope: root, createdAt },
+        gone: { id: "gone", name: "Gone", parentId: "kept", scope: root, createdAt },
+      },
+      childOrder: { "folder:gone": ["thread:srv:t1"] },
+      folderPlaces: { kept: { serverId: "srv", path: "/work/site" } },
+      startingPlaces: { srv: { path: "/work" } },
+    },
+  });
+  await store.change({ type: "patch", patch: { sidebarFolders: { gone: null } } });
+  const saved = await new SidebarStateStore(file).read();
+  expect(saved.state?.folderPlaces).toEqual({ kept: { serverId: "srv", path: "/work/site" } });
+  expect(saved.state?.startingPlaces).toEqual({ srv: { path: "/work" } });
+  expect(saved.state?.folderForward).toEqual({ gone: "kept" });
+  expect(saved.state?.childOrder).toEqual({ "folder:kept": ["thread:srv:t1"] });
+  expect(JSON.parse(await readFile(file, "utf8"))).toEqual(saved);
+});
+
+test("the first set-up of the folder sidebar keeps a dated copy of the file", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const store = new SidebarStateStore(file, { now: () => new Date("2026-12-19T10:20:30.000Z") });
+  const at = "2026-12-19T00:00:00.000Z";
+  const setup = (id: string) => ({
+    at,
+    treeFolders: { [id]: { id, name: id, parentId: null, createdAt: at } },
+  });
+  const copies = async () =>
+    (await readdir(directory)).filter((name) => name.includes(".before-folders-"));
+
+  await store.change({ type: "initialize", state: { projectOrder: ["a", "b"] } });
+  const before = await readFile(file, "utf8");
+  const hostSetup = { editId: "set-up-host", createIfAbsent: { host: setup("p:a") } };
+  await store.change({ type: "patch", patch: hostSetup });
+  expect(await copies()).toEqual(["sidebar.json.before-folders-2026-12-19T10-20-30-000Z"]);
+  expect(await readFile(path.join(directory, (await copies())[0]!), "utf8")).toBe(before);
+  // The same set-up again writes nothing, and a second daemon's set-up is not the first.
+  await store.change({ type: "patch", patch: hostSetup });
+  await store.change({
+    type: "patch",
+    patch: { editId: "set-up-dev", createIfAbsent: { dev: setup("p:b") } },
+  });
+  expect(await copies()).toHaveLength(1);
+  const saved = await store.read();
+  expect(Object.keys(saved.state?.treeFolders ?? {}).sort()).toEqual(["p:a", "p:b"]);
+  expect(Object.keys(saved.state?.treeSetup ?? {}).sort()).toEqual(["dev", "host"]);
+
+  // An initialize never carries the tree (settled point 4), so a new file has nothing to copy.
+  const fresh = path.join(directory, "fresh.json");
+  const initialized = await new SidebarStateStore(fresh).change({
+    type: "initialize",
+    state: {
+      projectOrder: ["a"],
+      editId: "set-up-fresh",
+      createIfAbsent: { host: setup("p:a") },
+      treeFolders: { "p:b": setup("p:b").treeFolders["p:b"] },
+      treeOrder: { root: ["folder:p:b"] },
+      appliedEdits: ["forged"],
+    },
+  });
+  expect(initialized.state?.projectOrder).toEqual(["a"]);
+  for (const key of ["treeFolders", "treeOrder", "treeSetup", "appliedEdits"] as const)
+    expect(initialized.state?.[key]).toBeUndefined();
+  expect((await readdir(directory)).filter((name) => name.startsWith("fresh.json"))).toEqual([
+    "fresh.json",
+  ]);
+});
+
+test("O5: a stored file with an order list over the limit is still read and can be changed", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const store = new SidebarStateStore(file);
+  await store.change({ type: "initialize", state: { projectOrder: ["a"] } });
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  stored.state.treeFolders = {
+    f: { id: "f", name: "Site", parentId: null, createdAt: "2026-12-19T00:00:00.000Z" },
+  };
+  stored.state.treeOrder = {
+    root: Array.from({ length: 10_005 }, (_, index) => `thread:srv:${index}`),
+  };
+  await writeFile(file, JSON.stringify(stored));
+
+  const read = await new SidebarStateStore(file).read();
+  expect(read.state?.treeOrder?.root).toHaveLength(10_000);
+  expect(read.state?.treeFolders?.f?.name).toBe("Site");
+  const changed = await new SidebarStateStore(file).change({
+    type: "patch",
+    patch: { projectOrder: ["b", "a"] },
+  });
+  expect(changed.state?.projectOrder).toEqual(["b", "a"]);
+  expect((await new SidebarStateStore(file).read()).state?.treeFolders?.f?.name).toBe("Site");
+});
+
+test("L1: sending the same set-up again writes nothing", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "sidebar-state-"));
+  directories.push(directory);
+  const file = path.join(directory, "sidebar.json");
+  const events: number[] = [];
+  const store = new SidebarStateStore(file, {
+    onChanged: (snapshot) => events.push(snapshot.revision),
+  });
+  const at = "2026-12-19T00:00:00.000Z";
+  const patch = {
+    editId: "set-up-host",
+    createIfAbsent: {
+      host: {
+        at,
+        treeFolders: { f: { id: "f", name: "Site", parentId: null, createdAt: at } },
+        folderPlaces: { f: { serverId: "host", path: "/work" } },
+      },
+    },
+  };
+  const first = await store.change({ type: "patch", patch });
+  const second = await new SidebarStateStore(file, {
+    onChanged: (snapshot) => events.push(snapshot.revision),
+  }).change({ type: "patch", patch });
+  expect(second.revision).toBe(first.revision);
+  expect(events).toEqual([first.revision]);
 });

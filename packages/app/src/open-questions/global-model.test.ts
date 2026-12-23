@@ -4,12 +4,18 @@ import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { expect, test } from "vitest";
 import {
   MAX_ACCEPT_LINES,
-  visibleText,
+  SHORT_COMMAND_MAX_CHARS,
+  SHORT_COMMAND_MAX_LINES,
+  classifyApprovalCommand,
   collectGlobalOpenQuestions,
   collectThreadApprovals,
   collectThreadQuestions,
+  extractSafetyDetails,
   globalOpenQuestionCount,
   selectNextGlobalQuestionTarget,
+  hasOwnerVisibleSafetyStop,
+  isBypassSafetyStop,
+  visibleText,
   type QuestionHostInput,
 } from "./global-model";
 
@@ -524,5 +530,297 @@ test("selectNextGlobalQuestionTarget picks the oldest FIFO open question first, 
     epoch: "ep-9",
     threadTitle: "Oak St Kitchen Remodel",
     summary: "Safety check stopped this command.",
+  });
+});
+
+test("isBypassSafetyStop matches genuine safety stops and rejects ordinary Claude decisionReason", () => {
+  expect(
+    isBypassSafetyStop({
+      id: "p1",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason: "Dangerous rmdir operation on statically-unresolvable target: $DIR",
+      },
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p1b",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason: "\u001b[33mDangerous rm operation on critical path /etc\u001b[0m",
+      },
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p1c",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason: "This shell -c script runs rm and could not be checked",
+      },
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p2",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: { deleteFinding: "rm -rf build" },
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p3",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      description: "A safety check stopped this command before it ran.",
+    }),
+  ).toBe(true);
+  expect(
+    isBypassSafetyStop({
+      id: "p4",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      description: "Bypass mode does not skip destructive command checks.",
+    }),
+  ).toBe(true);
+  // Non-tool approvals, ordinary Claude decisionReason values, matchedAskRule, and blank deleteFinding do not match.
+  expect(
+    isBypassSafetyStop({
+      id: "p5",
+      provider: "claude",
+      name: "ExitPlanMode",
+      kind: "plan",
+      metadata: { decisionReason: "Dangerous rm operation on critical path /" },
+    }),
+  ).toBe(false);
+  expect(
+    isBypassSafetyStop({
+      id: "p6",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      description: "One of your permission rules denies a command inside this script.",
+      metadata: { decisionReason: "A permission rule denies a command in this shell -c script" },
+    }),
+  ).toBe(false);
+  expect(
+    isBypassSafetyStop({
+      id: "p7",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: { decisionReason: "Path is outside allowed working directories" },
+    }),
+  ).toBe(false);
+  expect(
+    isBypassSafetyStop({
+      id: "p8",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      description: "One of your permission rules asks before this command runs.",
+      metadata: {
+        matchedAskRule: { toolName: "Bash" },
+        decisionReason: "Dangerous rm operation on critical path /",
+      },
+    }),
+  ).toBe(false);
+  expect(
+    isBypassSafetyStop({
+      id: "p9",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: { deleteFinding: "   " },
+    }),
+  ).toBe(false);
+});
+
+test("supervised subagent bypass safety stops surface immediately while ordinary decisionReason stays behind creator-watch", () => {
+  const safetyStop = {
+    id: "perm-safety",
+    provider: "claude" as const,
+    name: "Bash",
+    kind: "tool" as const,
+    input: { command: "rm -rf build/cache" },
+    description: "A safety check stopped this command.",
+    metadata: { deleteFinding: "build/cache" },
+  };
+  const ordinaryWithDecisionReason = {
+    id: "perm-ordinary-reason",
+    provider: "claude" as const,
+    name: "Bash",
+    kind: "tool" as const,
+    input: { command: "git status" },
+    metadata: { decisionReason: "Path is outside allowed working directories" },
+  };
+  const matchedAskRulePrompt = {
+    id: "perm-ask-rule",
+    provider: "claude" as const,
+    name: "Bash",
+    kind: "tool" as const,
+    input: { command: "npm publish" },
+    metadata: {
+      matchedAskRule: { toolName: "Bash" },
+      decisionReason: "Matched user ask rule",
+    },
+  };
+  const agents = [
+    {
+      id: "worker",
+      title: "Worker",
+      workspaceId: "w1",
+      archivedAt: null,
+      questions: [],
+      status: "running" as const,
+      createdByAgentId: "lead",
+      permissionWatchedByCreator: true,
+      pendingPermissions: [safetyStop, ordinaryWithDecisionReason, matchedAskRulePrompt],
+    },
+    {
+      id: "lead",
+      title: "Lead",
+      workspaceId: "w1",
+      archivedAt: null,
+      questions: [],
+      status: "running" as const,
+      createdByAgentId: null,
+      pendingPermissions: [],
+    },
+  ];
+  const hosts = [{ ...host("host", agents as never), approvalsSupported: true }];
+  const approvals = collectThreadApprovals(hosts);
+  expect(approvals.map((item) => item.request.id)).toEqual(["perm-safety"]);
+  expect(hasOwnerVisibleSafetyStop(hosts)).toBe(true);
+
+  // Without a genuine safety stop, closed-drawer safety dot stays off.
+  const ordinaryOnlyHosts = [
+    {
+      ...host("host", [
+        { ...agents[0], pendingPermissions: [ordinaryWithDecisionReason, matchedAskRulePrompt] },
+        agents[1],
+      ] as never),
+      approvalsSupported: true,
+    },
+  ];
+  expect(collectThreadApprovals(ordinaryOnlyHosts)).toEqual([]);
+  expect(hasOwnerVisibleSafetyStop(ordinaryOnlyHosts)).toBe(false);
+
+  // Pending-archive threads do not trigger the safety dot.
+  const archivedHosts = [{ ...hosts[0], pendingArchive: new Set(["worker"]) }];
+  expect(hasOwnerVisibleSafetyStop(archivedHosts)).toBe(false);
+});
+
+function classifyTool(command: string) {
+  return classifyApprovalCommand(command, "tool", { command });
+}
+
+test("classifyApprovalCommand enforces short-command security boundaries", () => {
+  expect(SHORT_COMMAND_MAX_LINES).toBe(4);
+  expect(SHORT_COMMAND_MAX_CHARS).toBe(220);
+
+  // Clean short commands (1-4 lines, <= 220 chars) show in full immediately.
+  const fourLines = "line 1\nline 2\nline 3\nline 4";
+  expect(classifyTool(fourLines)).toMatchObject({
+    escaped: false,
+    tooLong: false,
+    answerableHere: true,
+    isShortCommand: true,
+    showFullImmediately: true,
+  });
+  expect(classifyTool("x".repeat(220)).showFullImmediately).toBe(true);
+
+  // 5 lines or 221 chars require expanding and reading to the end.
+  expect(classifyTool(`${fourLines}\nline 5`)).toMatchObject({
+    isShortCommand: false,
+    showFullImmediately: false,
+  });
+  expect(classifyTool("x".repeat(221))).toMatchObject({
+    isShortCommand: false,
+    showFullImmediately: false,
+  });
+
+  // Hidden/control/bidi characters never allow immediate Accept.
+  for (const sneaky of ["ls\rrm -rf /", "echo \u202Eevil", "r\u200Bm -rf /", "ls\r\npwd"]) {
+    expect(classifyTool(sneaky)).toMatchObject({
+      escaped: true,
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+  }
+  // Tabs and unusual spaces can keep a long run from wrapping, hiding its end.
+  for (const unbroken of ["echo a\u00A0b", "ls\t-la", "echo\u3000x"]) {
+    expect(classifyTool(unbroken)).toMatchObject({
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+  }
+
+  // A blank command, or a command beside other input the card does not show, is not short.
+  for (const blank of ["", "   ", "\n"])
+    expect(classifyTool(blank)).toMatchObject({ isShortCommand: false });
+  for (const input of [undefined, {}, { command: "ls", cwd: "/" }, { file_path: "a.txt" }])
+    expect(classifyApprovalCommand("ls", "tool", input)).toMatchObject({
+      isShortCommand: false,
+      showFullImmediately: false,
+    });
+
+  // >200 lines stays tooLong and non-tool approvals stay non-answerable here.
+  expect(classifyTool(Array.from({ length: 201 }, () => "echo hi").join("\n"))).toMatchObject({
+    tooLong: true,
+    showFullImmediately: false,
+  });
+  expect(classifyApprovalCommand("rm -rf tmp", "plan", { command: "rm -rf tmp" })).toMatchObject({
+    answerableHere: false,
+    showFullImmediately: false,
+  });
+});
+
+test("extractSafetyDetails trims deleteFinding and sanitizes raw ANSI/bidi decisionReason fallback", () => {
+  expect(
+    extractSafetyDetails({
+      id: "s1",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason:
+          "\u001b[31mDangerous rm operation on statically-unresolvable target: a\u202Eb\r\u001b[0m",
+        deleteFinding: "  build/\u200Btmp  ",
+      },
+    }),
+  ).toEqual({
+    isSafetyStop: true,
+    safetyReason: "Dangerous rm operation on statically-unresolvable target: a⟨U+202E⟩b⟨U+000D⟩",
+    deleteFinding: "build/⟨U+200B⟩tmp",
+  });
+
+  // Blank/whitespace deleteFinding is omitted, and ordinary decisionReason does not surface as safetyReason.
+  expect(
+    extractSafetyDetails({
+      id: "s2",
+      provider: "claude",
+      name: "Bash",
+      kind: "tool",
+      metadata: {
+        decisionReason: "Path is outside allowed working directories",
+        deleteFinding: "   ",
+      },
+    }),
+  ).toEqual({
+    isSafetyStop: false,
+    safetyReason: "",
+    deleteFinding: null,
   });
 });

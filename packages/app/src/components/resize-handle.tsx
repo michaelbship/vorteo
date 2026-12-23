@@ -15,6 +15,8 @@ export interface ResizeHandleProps {
   testID?: string;
   showDivider?: boolean;
   sidebar?: boolean;
+  /** A sidebar edge on a floating panel; false on a docked frame, where the edge is a 1px line. */
+  floating?: boolean;
   direction: "horizontal" | "vertical";
   hitAreaAlignment?: "center" | "end";
   groupId: string;
@@ -29,6 +31,7 @@ export function ResizeHandle({
   testID,
   showDivider = true,
   sidebar,
+  floating = true,
   direction,
   hitAreaAlignment = "center",
   groupId,
@@ -177,7 +180,7 @@ export function ResizeHandle({
     return (
       <SidebarResizeHandle
         edge="left"
-        floating
+        floating={floating}
         gesture={touchGesture}
         pressed={dragging}
         testID={testID ?? "sidebar-resize-handle"}

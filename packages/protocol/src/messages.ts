@@ -1552,6 +1552,13 @@ export const ArchiveAgentRequestMessageSchema = z.object({
   agentId: z.string(),
   requestId: z.string(),
   ifFinishedWorkerOf: z.object({ serverId: z.string(), agentId: z.string() }).optional(),
+  // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19. Refuse
+  // (`working` or `subagents`) when the thread or a worker below it is running or starting.
+  refuseIfBusy: z.boolean().optional(),
+  // COMPAT(bulkWorkerArchive): added 2026-12-19, remove after 2027-06-19. With
+  // ifFinishedWorkerOf only: "failed" archives a failed worker, "stopped" a finished or failed
+  // one; the host keeps any that something will wake or that has unfinished work below.
+  workerArchiveMode: z.enum(["failed", "stopped"]).optional(),
 });
 
 export const CloseItemsRequestMessageSchema = z.object({
@@ -1595,6 +1602,21 @@ export const ProjectIconSetRequestSchema = z.object({
   type: z.literal("project.icon.set.request"),
   projectId: z.string(),
   source: ProjectIconSourceSchema,
+  requestId: z.string(),
+});
+
+// COMPAT(projectColors): added 2026-12-19, remove optional gate after 2027-06-19.
+// Plain string colour token so older/newer versions never reject future palette tokens.
+export const ProjectColorSchema = z.object({
+  name: z.string().min(1).max(32).nullable(),
+  chosen: z.boolean(),
+});
+
+export const ProjectColorSetRequestSchema = z.object({
+  type: z.literal("project.color.set.request"),
+  projectId: z.string(),
+  // Null clears manual override and reverts to automatic ring assignment; "neutral" opts into grey.
+  color: z.string().min(1).max(32).nullable(),
   requestId: z.string(),
 });
 
@@ -1770,6 +1792,8 @@ export const ProjectSyncEntrySchema = z.object({
   factory: z.boolean(),
   /** Keys synchronization replaced, so memberships still under them can follow. */
   previousKeys: z.array(z.string()).optional(),
+  // COMPAT(projectColors): added 2026-12-19; older daemons omit color on sync entries.
+  color: ProjectColorSchema.nullable().optional(),
   createdAt: z.string(),
 });
 
@@ -1803,6 +1827,14 @@ export const ProjectSyncChangeSchema = z.discriminatedUnion("kind", [
     projectKey: z.string().min(1).max(2048),
     displayName: z.string().min(1).max(256),
     customName: z.string().min(1).max(256).nullable(),
+    // COMPAT(projectColors): added 2026-12-19; omitted when syncing with older daemons.
+    color: ProjectColorSchema.nullable().optional(),
+  }),
+  /** Synchronize a project's persisted colour across hosts that advertise projectColors. */
+  z.object({
+    kind: z.literal("set_color"),
+    projectId: z.string().min(1),
+    color: ProjectColorSchema.nullable(),
   }),
 ]);
 
@@ -2788,6 +2820,10 @@ export const CreateAgentRequestMessageSchema = z.object({
   internal: z.boolean().optional(),
   // Workspace creation intent, rejected when selecting an existing workspace.
   background: z.boolean().optional(),
+  // COMPAT(threadFolders): added 2026-12-19. When no workspace is named and one must be made,
+  // use the live workspace at the same directory instead. Older daemons ignore it and make one;
+  // send it only when `features.threadFolders` is advertised.
+  reuseDirectoryRecord: z.boolean().optional(),
   // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
@@ -3460,6 +3496,19 @@ export const ProjectIconSetResponseSchema = z.object({
   }),
 });
 
+export const ProjectColorSetResponsePayloadSchema = z.object({
+  requestId: z.string(),
+  projectId: z.string(),
+  accepted: z.boolean(),
+  color: ProjectColorSchema.nullable(),
+  error: z.string().nullable(),
+});
+
+export const ProjectColorSetResponseSchema = z.object({
+  type: z.literal("project.color.set.response"),
+  payload: ProjectColorSetResponsePayloadSchema,
+});
+
 export const ProjectRemoveResponsePayloadSchema = z.object({
   requestId: z.string(),
   projectId: z.string(),
@@ -4028,6 +4077,9 @@ export const ArchiveWorkspaceRequestSchema = z.object({
   type: z.literal("archive_workspace_request"),
   workspaceId: z.string(),
   requestId: z.string(),
+  // COMPAT(threadFolders): added 2026-12-20; older daemons ignore it and archive.
+  // Refuse with `record_not_empty` when an unarchived thread is filed in the record.
+  requireEmpty: z.boolean().optional(),
 });
 
 // Create a new workspace record. Unlike open_project, this never deduplicates by
@@ -4729,6 +4781,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   UpdateAgentRequestMessageSchema,
   ProjectRenameRequestSchema,
   ProjectIconSetRequestSchema,
+  ProjectColorSetRequestSchema,
   ProjectRemoveRequestSchema,
   WorkspaceTitleSuggestRequestSchema,
   WorkspaceMatchSuggestRequestSchema,
@@ -5469,6 +5522,10 @@ export const ServerInfoStatusPayloadSchema = z
         // judges workers by the shared finish rule (`worker-finish.ts`), released (`closed`) ones
         // included. Without it, clients group workers as main does and use main's plain archive.
         finishedWorkerArchive: z.boolean().optional(),
+        // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19.
+        archiveRefuseIfBusy: z.boolean().optional(),
+        // COMPAT(bulkWorkerArchive): added 2026-12-19, remove after 2027-06-19.
+        bulkWorkerArchive: z.boolean().optional(),
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: z.boolean().optional(),
         agentGoals: z.boolean().optional(),
@@ -5540,6 +5597,10 @@ export const ServerInfoStatusPayloadSchema = z
         sidebarFolders: z.boolean().optional(),
         // COMPAT(sidebarPlacement): added 2026-11-03; gate placeFirst writes until the daemon floor includes them.
         sidebarPlacement: z.boolean().optional(),
+        // COMPAT(threadFolders): added 2026-12-19; gate filing a thread in a folder and the place writes until the daemon floor includes them.
+        threadFolders: z.boolean().optional(),
+        // COMPAT(threadSpots): added 2026-12-22; gate the spots of dragged threads until the daemon floor includes them.
+        threadSpots: z.boolean().optional(),
         // COMPAT(scheduleEvents): added 2026-11-30; remove 15s polling fallback after 2027-05-30 once daemon floor includes schedule push events.
         scheduleEvents: z.boolean().optional(),
         checklistReviewStatus: z.boolean().optional(),
@@ -5654,6 +5715,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceScriptManagement: z.boolean().optional(),
         // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
         projectCustomIcon: z.boolean().optional(),
+        // COMPAT(projectColors): added 2026-12-19, remove after 2027-06-19.
+        projectColors: z.boolean().optional(),
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
         fsEntryOps: z.boolean().optional(),
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
@@ -6116,6 +6179,9 @@ export const WorkspaceDescriptorPayloadSchema = z
     // Identifies the project's stored custom icon; null means automatic.
     // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
     projectCustomIconRevision: z.string().nullable().optional(),
+    // Persisted project badge colour and whether it was explicitly chosen by the owner.
+    // COMPAT(projectColors): added 2026-12-19, remove after 2027-06-19.
+    projectColor: ProjectColorSchema.nullable().optional(),
     projectRootPath: z.string(),
     workspaceDirectory: z.string().optional(),
     // COMPAT(workspaceSetupObservation): added in v0.12.0, remove optional after 2027-04-19.
@@ -6596,6 +6662,8 @@ export const WorkspaceProjectDescriptorPayloadSchema = z.object({
   projectCustomName: z.string().nullable().optional(),
   // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
   projectCustomIconRevision: z.string().nullable().optional(),
+  // COMPAT(projectColors): added 2026-12-19, remove after 2027-06-19.
+  projectColor: ProjectColorSchema.nullable().optional(),
   // Fingerprints the effective icon, including automatic discovery and the
   // absence of an icon. Clients may persist icon results against this value.
   // COMPAT(projectIconCache): added in v0.2.7, remove optional after 2027-02-12.
@@ -7083,6 +7151,9 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     workspaceId: z.string(),
     archivedAt: z.string().nullable(),
     error: z.string().nullable(),
+    // COMPAT(threadFolders): added 2026-12-20; older daemons never send it.
+    // Unknown codes from newer daemons degrade to null; clients fall back to `error`.
+    errorCode: z.enum(["record_not_empty"]).nullish().catch(null),
   }),
 });
 
@@ -9779,6 +9850,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
   ProjectIconSetResponseSchema,
+  ProjectColorSetResponseSchema,
   ProjectRemoveResponseSchema,
   WorkspaceTitleSuggestResponseSchema,
   WorkspaceMatchSuggestResponseSchema,
@@ -10073,6 +10145,8 @@ export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessa
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
 export type ProjectIconSetResponse = z.infer<typeof ProjectIconSetResponseSchema>;
+export type ProjectColor = z.infer<typeof ProjectColorSchema>;
+export type ProjectColorSetResponse = z.infer<typeof ProjectColorSetResponseSchema>;
 export type ProjectRemoveResponse = z.infer<typeof ProjectRemoveResponseSchema>;
 export type WorkspaceTitleSetResponse = z.infer<typeof WorkspaceTitleSetResponseSchema>;
 export type WorkspaceTitleSetResponsePayload = z.infer<
@@ -10267,6 +10341,7 @@ export type UpdateAgentRequestMessage = z.infer<typeof UpdateAgentRequestMessage
 export type ProjectIconSource = z.infer<typeof ProjectIconSourceSchema>;
 export type ProjectRenameRequest = z.infer<typeof ProjectRenameRequestSchema>;
 export type ProjectIconSetRequest = z.infer<typeof ProjectIconSetRequestSchema>;
+export type ProjectColorSetRequest = z.infer<typeof ProjectColorSetRequestSchema>;
 export type ProjectRemoveRequest = z.infer<typeof ProjectRemoveRequestSchema>;
 export type WorkspaceTitleSetRequest = z.infer<typeof WorkspaceTitleSetRequestSchema>;
 export type WorkspacePinSetRequest = z.infer<typeof WorkspacePinSetRequestSchema>;

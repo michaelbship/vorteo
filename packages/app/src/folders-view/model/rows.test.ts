@@ -1,0 +1,346 @@
+import { describe, expect, test } from "vitest";
+import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { markDirectories } from "./directory-mark";
+import { threadLocation } from "./location";
+import { folderRailEntries } from "./rail";
+import { foldersToReveal } from "./reveal";
+import { rollUpFolders } from "./rollup";
+import {
+  buildFolderTree,
+  flattenFolderTree,
+  folderViewThreadKey,
+  threadsBelow,
+  type FolderViewThread,
+} from "./rows";
+import {
+  EMPTY_TREE_STATE,
+  readTreeState,
+  treeFolderIdForProject,
+  treeFolderIdForSpace,
+  type TreeFolder,
+  type TreeState,
+} from "./tree-wire";
+
+type State = "needs_input" | "running" | "done";
+type TestThread = FolderViewThread & { state: State };
+
+function thread(id: string, overrides: Partial<TestThread> = {}): TestThread {
+  return {
+    serverId: "host",
+    id,
+    title: id,
+    labels: {},
+    spaceId: null,
+    projectKey: null,
+    directoryKey: "kitchen",
+    worktree: false,
+    starterId: null,
+    archived: false,
+    state: "done",
+    ...overrides,
+  };
+}
+
+function filed(id: string, folderId: string, overrides: Partial<TestThread> = {}): TestThread {
+  return thread(id, { labels: { [THREAD_FOLDER_ID_LABEL]: folderId }, ...overrides });
+}
+
+function folder(id: string, parentId: string | null = null): TreeFolder {
+  return { id, name: id, parentId, createdAt: `2026-12-01T00:00:00.000Z` };
+}
+
+function treeOf(folders: TreeFolder[], rest: Partial<TreeState> = {}): TreeState {
+  return {
+    ...EMPTY_TREE_STATE,
+    treeFolders: Object.fromEntries(folders.map((entry) => [entry.id, entry])),
+    ...rest,
+  };
+}
+
+const RULE = {
+  stateOf: (entry: TestThread) => entry.state,
+  rollUp: (states: Iterable<State>): State => {
+    const all = new Set(states);
+    if (all.has("needs_input")) return "needs_input";
+    return all.has("running") ? "running" : "done";
+  },
+};
+
+function key(id: string): string {
+  return folderViewThreadKey({ serverId: "host", id });
+}
+
+function outline(tree: TreeState, threads: TestThread[]): string[] {
+  return flattenFolderTree(buildFolderTree({ tree, threads })).map(
+    (row) =>
+      `${"  ".repeat(row.depth)}${row.kind === "folder" ? row.node.folder.id : row.node.thread.id}`,
+  );
+}
+
+describe("the folder sidebar's rows", () => {
+  test("600 threads on two daemons are each drawn once, filed by label, Space, Project or the top", () => {
+    const servers = ["host", "dev"];
+    const tree = treeOf([
+      folder("labelled"),
+      folder(treeFolderIdForProject("proj")),
+      folder(treeFolderIdForSpace("dev", "space-1"), treeFolderIdForProject("proj")),
+    ]);
+    const threads = Array.from({ length: 600 }, (_, index) => {
+      const serverId = servers[index % 2]!;
+      const base = { serverId, spaceId: `space-${index % 3}`, projectKey: "proj" };
+      if (index % 4 === 0) return filed(`t${index}`, "labelled", base);
+      if (index % 4 === 1) return thread(`t${index}`, { serverId });
+      return thread(`t${index}`, base);
+    });
+    const built = buildFolderTree({ tree, threads });
+    const rows = flattenFolderTree(built);
+
+    expect(rows.filter((row) => row.kind === "thread")).toHaveLength(600);
+    expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+    function count(folderId: string): number {
+      return threadsBelow(built.folders.get(folderId)!).length;
+    }
+    expect(count("labelled")).toBe(150);
+    // Space `space-1` has a folder only on `dev`; the same Space id on `host` is another Space.
+    expect(count(treeFolderIdForSpace("dev", "space-1"))).toBe(
+      threads.filter(
+        (entry) =>
+          entry.serverId === "dev" &&
+          entry.spaceId === "space-1" &&
+          !Object.hasOwn(entry.labels ?? {}, THREAD_FOLDER_ID_LABEL),
+      ).length,
+    );
+    expect(count(treeFolderIdForProject("proj"))).toBe(300);
+    expect(built.children.filter((child) => child.kind === "thread")).toHaveLength(150);
+    // The same id on two daemons is two threads.
+    expect(built.folderOfThread.has(folderViewThreadKey({ serverId: "dev", id: "t1" }))).toBe(true);
+  });
+
+  test("a label for a folder that is gone follows its forward, and an unknown one files by rule", () => {
+    const tree = treeOf([folder("kept"), folder(treeFolderIdForSpace("host", "space"))], {
+      folderForward: { tidied: "kept", "removed-at-top": null },
+    });
+    expect(
+      outline(tree, [
+        filed("forwarded", "tidied"),
+        filed("to-top", "removed-at-top", { spaceId: "space" }),
+        filed("never-heard-of", "nobody-knows", { spaceId: "space" }),
+        thread("put-at-top", { labels: { [THREAD_FOLDER_ID_LABEL]: "" }, spaceId: "space" }),
+      ]),
+    ).toEqual([
+      "to-top",
+      "put-at-top",
+      "kept",
+      "  forwarded",
+      treeFolderIdForSpace("host", "space"),
+      "  never-heard-of",
+    ]);
+  });
+
+  test("a Space with no folder shows its threads under the Project's folder, or at the top", () => {
+    const tree = treeOf([folder(treeFolderIdForProject("proj"))]);
+    expect(
+      outline(tree, [
+        thread("in-project", { spaceId: "new-space", projectKey: "proj" }),
+        thread("no-project", { spaceId: "other-space", projectKey: "unknown" }),
+      ]),
+    ).toEqual(["no-project", treeFolderIdForProject("proj"), "  in-project"]);
+  });
+
+  test("a forward loop and a folder loop both end: the thread at the top, each folder drawn once", () => {
+    const tree = treeOf([folder("a", "b"), folder("b", "a"), folder("c", "missing")], {
+      folderForward: { x: "y", y: "x" },
+    });
+    expect(outline(tree, [filed("looped", "x"), filed("inside", "a")])).toEqual([
+      "looped",
+      "a",
+      "  inside",
+      "  b",
+      "c",
+    ]);
+  });
+
+  test("a folder whose threads are all archived stays, empty, with no state and a count of zero", () => {
+    const tree = treeOf([folder("quiet"), folder("busy")]);
+    const threads = [
+      filed("gone-1", "quiet", { archived: true }),
+      filed("gone-2", "quiet", { archived: true, state: "needs_input" }),
+      filed("working", "busy", { state: "running" }),
+      filed("asking", "busy", { state: "needs_input", starterId: "working" }),
+    ];
+    const built = buildFolderTree({ tree, threads });
+    const rollups = rollUpFolders(built, RULE);
+    expect(rollups.get("quiet")).toEqual({ state: null, threadCount: 0 });
+    // A subagent under its starter still counts, and its state reaches the folder.
+    expect(rollups.get("busy")).toEqual({ state: "needs_input", threadCount: 2 });
+    expect(outline(tree, threads)).toEqual(["busy", "  working", "    asking", "quiet"]);
+  });
+
+  test("a subagent sits under its starter in the same folder and gets its own row elsewhere", () => {
+    const tree = treeOf([folder("lead"), folder("theme")]);
+    const built = buildFolderTree({
+      tree,
+      threads: [
+        filed("coordinator", "lead"),
+        filed("same-folder", "lead", { starterId: "coordinator" }),
+        filed("other-folder", "theme", { starterId: "coordinator" }),
+        filed("orphan", "theme", { starterId: "archived-or-unknown" }),
+      ],
+    });
+    const rows = flattenFolderTree(built).filter((row) => row.kind === "thread");
+    const byId = new Map(rows.map((row) => [row.node.thread.id, row]));
+    expect(byId.get("same-folder")?.under).toBe(
+      folderViewThreadKey({ serverId: "host", id: "coordinator" }),
+    );
+    expect(byId.get("other-folder")?.under).toBeNull();
+    expect(byId.get("other-folder")?.node.reportsTo).toBe(
+      folderViewThreadKey({ serverId: "host", id: "coordinator" }),
+    );
+    expect(byId.get("orphan")?.node.reportsTo).toBeNull();
+  });
+
+  test("one order for folders and threads: saved order, pinned first, an archived folder left out", () => {
+    const tree = treeOf([folder("a"), folder("b"), folder("put-away")], {
+      treeOrder: { root: ["folder:b", "thread:host:t1", "folder:a", "thread:host:t2"] },
+      treePinned: { a: true },
+      treeCollapsed: { b: true },
+      treeArchived: { "put-away": { at: "2026-12-19T00:00:00.000Z", threads: [] } },
+    });
+    const threads = [thread("t1"), thread("t2"), thread("new"), filed("hidden", "b")];
+    const pinnedThreads = new Set([folderViewThreadKey({ serverId: "host", id: "t2" })]);
+    const rows = flattenFolderTree(buildFolderTree({ tree, threads, pinnedThreads }));
+    expect(rows.map((row) => row.key)).toEqual([
+      "folder:a",
+      "thread:host:t2",
+      "thread:host:new",
+      "folder:b",
+      "thread:host:t1",
+    ]);
+    // The thread-order setting sorts every thread nobody dragged; pins and folders stay.
+    const sorted = flattenFolderTree(
+      buildFolderTree({
+        tree,
+        threads: [thread("a-new"), ...threads],
+        pinnedThreads,
+        threadOrder: (left, right) => right.id.localeCompare(left.id),
+      }),
+    );
+    expect(sorted.map((row) => row.key)).toEqual([
+      "folder:a",
+      "thread:host:t2",
+      "folder:b",
+      "thread:host:t1",
+      "thread:host:new",
+      "thread:host:a-new",
+    ]);
+  });
+
+  test("a folder leads with its place's icon, a folder inside does not repeat it, and only the odd thread out carries one", () => {
+    const tree = treeOf([folder("homes"), folder("kitchen-jobs", "homes"), folder("mixed")]);
+    const built = buildFolderTree({
+      tree,
+      threads: [
+        filed("cabinets", "kitchen-jobs"),
+        filed("grout", "homes", { worktree: true }),
+        filed("permit", "homes", { directoryKey: "city" }),
+        filed("one", "mixed", { directoryKey: "city" }),
+        filed("two", "mixed", { directoryKey: "kitchen" }),
+        thread("loose"),
+      ],
+    });
+    // `homes` holds two places, so its preferred place decides; `mixed` has none and shows no icon.
+    const marks = markDirectories(built, (folderId) => (folderId === "homes" ? "kitchen" : null));
+    expect([...marks.folders]).toEqual([["homes", "kitchen"]]);
+    expect([...marks.threads].sort()).toEqual(
+      [key("permit"), key("one"), key("two"), key("loose")].sort(),
+    );
+    // Without a preferred place a folder of two places shows the plain folder icon.
+    expect([...markDirectories(built).folders]).toEqual([["kitchen-jobs", "kitchen"]]);
+    // The rail shows the top-level folders with the same icons.
+    expect(folderRailEntries(built, marks).map((entry) => [entry.name, entry.placeKey])).toEqual([
+      ["homes", "kitchen"],
+      ["mixed", null],
+    ]);
+    // A thread's location and the folders to open for it come from the same filing rule.
+    const collapsed = { ...tree, treeCollapsed: { homes: true, mixed: true } };
+    const cabinets = filed("cabinets", "kitchen-jobs");
+    expect(threadLocation(cabinets, tree).folderPath.map((entry) => entry.id)).toEqual([
+      "homes",
+      "kitchen-jobs",
+    ]);
+    expect(foldersToReveal(cabinets, collapsed)).toEqual(["homes"]);
+    expect(foldersToReveal(thread("loose"), collapsed)).toEqual([]);
+  });
+
+  test("D2: a thread restored by hand from an archived folder is at the top for the header and the reveal too", () => {
+    const tree = treeOf([folder("put-away"), folder("inner", "put-away"), folder("open")], {
+      treeArchived: { "put-away": { at: "2026-12-19T00:00:00.000Z", threads: [] } },
+      treeCollapsed: { "put-away": true, inner: true, open: true },
+    });
+    const restored = filed("restored", "put-away");
+    const inInner = filed("in-inner", "inner");
+    // The list draws the restored thread at the top, and `inner` at the top with its thread.
+    expect(outline(tree, [restored, inInner])).toEqual(["restored", "inner", "open"]);
+    // The header and the reveal say the same: no path through a folder that is not drawn.
+    expect(threadLocation(restored, tree).folderPath).toEqual([]);
+    expect(foldersToReveal(restored, tree)).toEqual([]);
+    expect(threadLocation(inInner, tree).folderPath.map((entry) => entry.id)).toEqual(["inner"]);
+    expect(foldersToReveal(inInner, tree)).toEqual(["inner"]);
+  });
+
+  test("M11: a cached folder stored under a key that is not its id is left out, and the rest is drawn", () => {
+    const tree = readTreeState({
+      treeFolders: { bad: folder("other"), good: folder("good"), child: folder("child", "other") },
+    });
+    expect(Object.keys(tree.treeFolders)).toEqual(["good", "child"]);
+    expect(outline(tree, [filed("kept", "good"), filed("lost-folder", "other")])).toEqual([
+      "lost-folder",
+      "child",
+      "good",
+      "  kept",
+    ]);
+  });
+
+  test("M10: a very deep chain of folders, or of subagents, is built, flattened, rolled up and marked", () => {
+    const depth = 6000;
+    const chain = Array.from({ length: depth }, (_, index) =>
+      folder(`f${index}`, index === 0 ? null : `f${index - 1}`),
+    );
+    const helpers = Array.from({ length: depth }, (_, index) =>
+      filed(`h${index}`, `f${depth - 1}`, {
+        starterId: index === 0 ? null : `h${index - 1}`,
+        state: index === depth - 1 ? "needs_input" : "done",
+      }),
+    );
+    const built = buildFolderTree({ tree: treeOf(chain), threads: helpers });
+    expect(flattenFolderTree(built)).toHaveLength(depth * 2);
+    expect(threadsBelow(built)).toHaveLength(depth);
+    expect(rollUpFolders(built, RULE).get("f0")).toEqual({
+      state: "needs_input",
+      threadCount: depth,
+    });
+    expect([...markDirectories(built).folders]).toEqual([["f0", "kitchen"]]);
+  });
+
+  test("N1, L3: a thread whose place is not known yet does not cost its folder the icon, and a pinned subagent comes first", () => {
+    const tree = treeOf([folder("homes")]);
+    const built = buildFolderTree({
+      tree,
+      threads: [
+        filed("lead", "homes"),
+        filed("loading", "homes", { directoryKey: null }),
+        filed("plain-helper", "homes", { starterId: "lead" }),
+        filed("pinned-helper", "homes", { starterId: "lead" }),
+      ],
+      pinnedThreads: new Set([key("pinned-helper")]),
+    });
+    expect([...markDirectories(built).folders]).toEqual([["homes", "kitchen"]]);
+    expect(flattenFolderTree(built).map((row) => row.key)).toEqual([
+      "folder:homes",
+      key("lead"),
+      key("pinned-helper"),
+      key("plain-helper"),
+      key("loading"),
+    ]);
+  });
+});

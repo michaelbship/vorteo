@@ -11,9 +11,9 @@ import Animated, {
 } from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 
-function SparkShape({ color }: { color: string }) {
+function SparkShape({ color, size = 14 }: { color: string; size?: number }) {
   return (
-    <Svg width={14} height={14} viewBox="0 0 24 24">
+    <Svg width={size} height={size} viewBox="0 0 24 24">
       <Path
         d="M12 0C13.7 7.6 16.4 10.3 24 12C16.4 13.7 13.7 16.4 12 24C10.3 16.4 7.6 13.7 0 12C7.6 10.3 10.3 7.6 12 0Z"
         fill={color}
@@ -22,6 +22,11 @@ function SparkShape({ color }: { color: string }) {
   );
 }
 const ThemedSpark = withUnistyles(SparkShape, (theme) => ({ color: theme.colors.statusDanger }));
+
+/** Compact static Spark glyph for the Journal card header & collapsed tile when unread > 0. */
+export function JournalHeaderSpark() {
+  return <ThemedSpark size={10} />;
+}
 
 export function JournalSpark({
   seen,

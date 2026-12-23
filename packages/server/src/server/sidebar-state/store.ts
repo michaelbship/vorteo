@@ -1,15 +1,17 @@
 import { copyFile, readFile } from "node:fs/promises";
 import type { Logger } from "pino";
 import {
-  SidebarStateSnapshotSchema,
   applySidebarStatePatch,
+  parseStoredSidebarSnapshot,
   emptySidebarState,
   SidebarStateSchema,
   type SidebarState,
   type SidebarStateChange,
+  type SidebarStatePatch,
   type SidebarStateSnapshot,
 } from "@getpaseo/protocol/sidebar-state";
 import { normalizeSidebarFolders } from "@getpaseo/protocol/sidebar-folders";
+import { sidebarPatchRunsTreeSetup, withoutSidebarTreeKeys } from "@getpaseo/protocol/sidebar-tree";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 import { toLogicalProjectKey, type ProjectsFolderConfig } from "../projects-folder.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -386,6 +388,11 @@ export interface SidebarStateStoreOptions {
   onChanged?: (snapshot: SidebarStateChangedSnapshot) => void;
 }
 
+/** True when no daemon's set-up has run yet and this patch would run one. */
+function isFirstTreeSetup(state: SidebarState, patch: SidebarStatePatch): boolean {
+  return Object.keys(state.treeSetup ?? {}).length === 0 && sidebarPatchRunsTreeSetup(state, patch);
+}
+
 /** One daemon-owned writer serializes edits from every authenticated client. */
 export class SidebarStateStore {
   private pending: Promise<unknown> = Promise.resolve();
@@ -411,7 +418,7 @@ export class SidebarStateStore {
 
   private async load(): Promise<SidebarStateSnapshot> {
     try {
-      return SidebarStateSnapshotSchema.parse(JSON.parse(await readFile(this.file, "utf8")));
+      return parseStoredSidebarSnapshot(JSON.parse(await readFile(this.file, "utf8")));
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT")
         return { revision: 0, state: null };
@@ -480,9 +487,14 @@ export class SidebarStateStore {
   private async commitChange(change: SidebarStateChange): Promise<SidebarStateSnapshot> {
     const previous = await this.load();
     if (change.type === "initialize" && previous.state !== null) return previous;
-    const patch = change.type === "initialize" ? change.state : change.patch;
+    // An initialize carries a device's whole sidebar to a Host that has none. The folder tree is
+    // made only by a set-up and structural patches, so it is not taken from a device.
+    const patch =
+      change.type === "initialize" ? withoutSidebarTreeKeys(change.state) : change.patch;
     const state = applySidebarStatePatch(previous.state ?? emptySidebarState(), patch);
     if (JSON.stringify(state) === JSON.stringify(previous.state)) return previous;
+    if (previous.state !== null && isFirstTreeSetup(previous.state, patch))
+      await this.copyBeforeFolders();
     const next = { revision: previous.revision + 1, state };
     await writeJsonFileAtomic(this.file, next);
     this.notifyChanged(next);
@@ -518,6 +530,17 @@ export class SidebarStateStore {
       "Reconciled sidebar state against active project and workspace registries",
     );
     return next;
+  }
+
+  /**
+   * The folder sidebar's first set-up adds its tree to a file that has only ever held the
+   * earlier sidebar. The copy, `*.before-folders-<time>`, is that file as it stood.
+   */
+  private async copyBeforeFolders(): Promise<void> {
+    const stamp = (this.options.now?.() ?? new Date()).toISOString().replace(/[:.]/gu, "-");
+    const backup = `${this.file}.before-folders-${stamp}`;
+    await copyFile(this.file, backup);
+    this.options.logger?.info({ backup }, "Copied sidebar state before the first folder set-up");
   }
 
   change(change: SidebarStateChange): Promise<SidebarStateSnapshot> {

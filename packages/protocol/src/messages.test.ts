@@ -76,6 +76,19 @@ describe("project icon revision compatibility", () => {
       }),
     ).toEqual({ ...project, projectIconRevision: "automatic:none:v1" });
   });
+
+  // COMPAT(projectColors): old daemons omit the colour and old clients ignore it.
+  test("accepts a project colour, a cleared colour, and an old snapshot without one", () => {
+    const projectColor = { name: "teal", chosen: true };
+    expect(WorkspaceProjectDescriptorPayloadSchema.parse({ ...project, projectColor })).toEqual({
+      ...project,
+      projectColor,
+    });
+    expect(
+      WorkspaceProjectDescriptorPayloadSchema.parse({ ...project, projectColor: null }),
+    ).toEqual({ ...project, projectColor: null });
+    expect(WorkspaceProjectDescriptorPayloadSchema.parse(project).projectColor).toBeUndefined();
+  });
 });
 
 describe("workspace descriptor message compatibility", () => {

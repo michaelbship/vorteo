@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSessionStore } from "@/stores/session-store";
+import { forgetArchivedThread } from "@/sidebar-folders/actions";
 import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "./agent-history-query-key";
 
 export const ARCHIVE_AGENT_PENDING_QUERY_KEY = ["archive-agent-pending"] as const;
@@ -17,6 +18,8 @@ const EMPTY_PENDING_ARCHIVE_AGENT_IDS = new Set<string>();
 export interface ArchiveAgentInput {
   serverId: string;
   agentId: string;
+  /** Ask the host to refuse rather than interrupt work that started since the request. */
+  refuseIfBusy?: boolean;
 }
 
 export type ArchiveAgentPendingState = Record<string, true>;
@@ -399,7 +402,10 @@ export function useArchiveAgent() {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      return await client.archiveAgent(input.agentId);
+      return await client.archiveAgent(
+        input.agentId,
+        input.refuseIfBusy ? { refuseIfBusy: true } : undefined,
+      );
     },
     onMutate: (input) => {
       const context: ArchiveAgentMutationContext = {
@@ -428,6 +434,7 @@ export function useArchiveAgent() {
         agentId: input.agentId,
         archivedAt: result.archivedAt,
       });
+      forgetArchivedThread({ serverId: input.serverId, threadId: input.agentId });
     },
     onError: (_error, input, context) => {
       if (!context) {

@@ -2,6 +2,8 @@ import type { ReactElement, MutableRefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 
+import type { DragPickup } from "./drag-reorder/pointer-activation";
+
 export interface DraggableListDragHandleProps {
   /**
    * Web-only drag handle props (from dnd-kit). Spread these onto the element
@@ -101,6 +103,8 @@ export interface DraggableListProps<T, P extends DraggableTreePlacement = Dragga
    * passed to `renderItem` (prevents nested lists from fighting).
    */
   useDragHandle?: boolean;
+  /** Sidebar lists may opt into a uniform press-and-hold pickup. */
+  pickup?: DragPickup;
   /** Dedicated handles can start touch drags on movement without a hold. */
   touchActivation?: "hold" | "movement";
   refreshing?: boolean;

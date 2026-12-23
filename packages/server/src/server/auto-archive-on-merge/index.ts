@@ -3,6 +3,7 @@ import { LRUCache } from "lru-cache";
 import type { Logger } from "pino";
 
 import { archiveIfSafe, type AutoArchiveArchiveOptions } from "./archive-if-safe.js";
+import { archiveThreadsIfSafe } from "./archive-threads-if-safe.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
   WorkspaceGitSubscription,
@@ -14,6 +15,7 @@ export interface AutoArchiveOnMergeOptions extends AutoArchiveArchiveOptions {
 
 export interface AutoArchiveOnMergeDependencies {
   archiveIfSafe: typeof archiveIfSafe;
+  archiveThreadsIfSafe: typeof archiveThreadsIfSafe;
   resolvePath: typeof resolve;
 }
 
@@ -21,6 +23,7 @@ const OPEN_PULL_REQUEST_LATCH_MAX = 1_024;
 
 const defaultDependencies: AutoArchiveOnMergeDependencies = {
   archiveIfSafe,
+  archiveThreadsIfSafe,
   resolvePath: resolve,
 };
 
@@ -89,14 +92,27 @@ export function setupAutoArchiveOnMerge(
       const attachedWorkspaces = (await options.listActiveWorkspaces()).filter(
         (workspace) => deps.resolvePath(workspace.cwd) === snapshotCwd,
       );
+      let archivedThreads = false;
       for (const workspace of attachedWorkspaces) {
-        await deps.archiveIfSafe({
-          workspaceId: workspace.workspaceId,
-          snapshot: freshSnapshot,
-          options,
-          log,
-        });
+        if (options.threadFoldersEnabled?.() === true) {
+          const outcome = await deps.archiveThreadsIfSafe({
+            workspaceId: workspace.workspaceId,
+            snapshot: freshSnapshot,
+            options,
+            log,
+          });
+          if (outcome.kind === "archived") archivedThreads = true;
+        } else {
+          await deps.archiveIfSafe({
+            workspaceId: workspace.workspaceId,
+            snapshot: freshSnapshot,
+            options,
+            log,
+          });
+        }
       }
+      // A merged pull request acts once: a thread brought back at the merged head stays.
+      if (archivedThreads) openPullRequestUrlsByCwd.delete(snapshotCwd);
     })()
       .catch((error) => {
         log.warn({ err: error, cwd: snapshot.cwd }, "Failed to auto-archive attached workspaces");

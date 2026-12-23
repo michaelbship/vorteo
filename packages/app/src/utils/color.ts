@@ -46,8 +46,17 @@ function oklabToLinearRgb({ L, a, b }: Oklab): [number, number, number] {
   ];
 }
 
-/** Parses `#rgb` and `#rrggbb` into 0–1 sRGB channels. Anything else is not a colour we own. */
+// A CSS variable has no channels until the browser resolves it. Reading one here means a colour
+// was computed inside a web stylesheet; name the fix instead of failing as an unknown literal.
+function requireResolvedColor(value: string): void {
+  if (value.startsWith("var(")) {
+    throw new TypeError("Compute hex colors in finishTheme before Unistyles creates CSS variables");
+  }
+}
+
+/** Parses `#rgb` and `#rrggbb` into 0–1 sRGB channels. Other literals return null; CSS variables throw. */
 export function parseHexColor(hex: string): [number, number, number] | null {
+  requireResolvedColor(hex);
   const body = hex.startsWith("#") ? hex.slice(1) : hex;
   if (!/^[0-9a-fA-F]+$/.test(body)) return null;
 
@@ -72,6 +81,7 @@ export function parseHexColor(hex: string): [number, number, number] | null {
  * 8-digit color's alpha is dropped. A 6-digit color comes back unchanged.
  */
 export function opaqueHexColor(hex: string): string {
+  requireResolvedColor(hex);
   const body = hex.startsWith("#") ? hex.slice(1) : hex;
   if (/^[0-9a-fA-F]{6}$/.test(body)) return `#${body}`;
   if (/^[0-9a-fA-F]{8}$/.test(body)) return `#${body.slice(0, 6)}`;
@@ -103,9 +113,8 @@ function toHexChannel(channel: number): string {
 /**
  * Scales a colour's chroma toward neutral while holding its perceived lightness.
  *
- * `amount` is the fraction of the original chroma to keep: `1` is unchanged, `0` is grey. Input
- * that is not a hex colour comes back untouched, so this is safe to run over strings that mix
- * colours with things like `none` or `currentColor`.
+ * `amount` is the fraction of the original chroma to keep: `1` is unchanged, `0` is grey. Other
+ * non-hex values such as `none` and `currentColor` come back untouched; CSS variables throw.
  */
 export function desaturateHexColor(hex: string, amount: number): string {
   const rgb = parseHexColor(hex);

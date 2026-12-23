@@ -23,6 +23,7 @@ function agent(input: {
   requiresAttention?: boolean;
   attentionReason?: Agent["attentionReason"];
   pendingPermissionCount?: number;
+  pendingPermissions?: Agent["pendingPermissions"];
   archivedAt?: string | null;
   parentAgentId?: string | null;
   title?: string | null;
@@ -58,13 +59,15 @@ function agent(input: {
     },
     currentModeId: null,
     availableModes: [],
-    pendingPermissions: Array.from({ length: input.pendingPermissionCount ?? 0 }, (_, index) => ({
-      id: `permission-${index}`,
-      provider: "codex",
-      name: "shell",
-      kind: "tool",
-      input: {},
-    })),
+    pendingPermissions:
+      input.pendingPermissions ??
+      Array.from({ length: input.pendingPermissionCount ?? 0 }, (_, index) => ({
+        id: `permission-${index}`,
+        provider: "codex",
+        name: "shell",
+        kind: "tool",
+        input: {},
+      })),
     persistence: null,
     title: null,
     cwd: "/repo",
@@ -336,6 +339,73 @@ describe("workspace agent activity index", () => {
       enteredAt: new Date("2026-06-01T10:05:00.000Z"),
     });
   });
+
+  it("elevates workspace activity to needs_input when a subagent hits a safety stop or a root thread needs input", () => {
+    const safetyPermission: Agent["pendingPermissions"] = [
+      {
+        id: "perm-safety",
+        provider: "codex",
+        name: "shell",
+        kind: "tool",
+        input: { command: "rm -rf dist" },
+        metadata: { deleteFinding: "dist" },
+      },
+    ];
+    const index = buildWorkspaceAgentActivityIndex(
+      new Map([
+        [
+          "root-running",
+          agent({
+            id: "root-running",
+            workspaceId: "workspace-subagent-stop",
+            status: "running",
+            updatedAt: "2026-06-01T10:10:00.000Z",
+          }),
+        ],
+        [
+          "child-safety-stop",
+          agent({
+            id: "child-safety-stop",
+            workspaceId: "workspace-subagent-stop",
+            status: "running",
+            updatedAt: "2026-06-01T10:05:00.000Z",
+            parentAgentId: "root-running",
+            pendingPermissions: safetyPermission,
+          }),
+        ],
+        [
+          "root-waiting",
+          agent({
+            id: "root-waiting",
+            workspaceId: "workspace-sibling-priority",
+            status: "idle",
+            updatedAt: "2026-06-01T10:01:00.000Z",
+            pendingPermissionCount: 1,
+          }),
+        ],
+        [
+          "root-newer-running",
+          agent({
+            id: "root-newer-running",
+            workspaceId: "workspace-sibling-priority",
+            status: "running",
+            updatedAt: "2026-06-01T10:20:00.000Z",
+          }),
+        ],
+      ]),
+    );
+
+    expect(index.get("workspace-subagent-stop")).toEqual({
+      agentId: "child-safety-stop",
+      status: "needs_input",
+      enteredAt: new Date("2026-06-01T10:05:00.000Z"),
+    });
+    expect(index.get("workspace-sibling-priority")).toEqual({
+      agentId: "root-waiting",
+      status: "needs_input",
+      enteredAt: new Date("2026-06-01T10:01:00.000Z"),
+    });
+  });
 });
 
 describe("workspace thread rows", () => {
@@ -392,6 +462,90 @@ describe("workspace thread rows", () => {
       ["on-review", "waiting"],
       ["seen", "done"],
     ]);
+  });
+
+  describe("keeps confirmed waits apart from unfinished tasks, in priority order", () => {
+    const openTask = { id: "t1", text: "Ship", status: "pending", completed: false } as const;
+    const blockedTask = { ...openTask, status: "blocked", source: "vorteo" } as const;
+    const ownerQuestion = (audience?: "supervisor") =>
+      ({
+        id: "q1",
+        status: "open",
+        prompt: "Which way?",
+        blocks: ["t1"],
+        ...(audience ? { audience } : {}),
+      }) as unknown as NonNullable<Agent["questions"]>[number];
+    const idle = { id: "t", workspaceId: "w", updatedAt: "2026-01-01T00:01:00.000Z" };
+    it.each<{ name: string; thread: Agent; child?: Partial<Agent>; state: string }>([
+      { name: "idle with no tasks", thread: agent(idle), state: "done" },
+      {
+        name: "idle with an open task",
+        thread: agent({ ...idle, tasks: [openTask] }),
+        state: "unfinished",
+      },
+      {
+        name: "a blocked task alone is not a wait",
+        thread: agent({ ...idle, tasks: [blockedTask] }),
+        state: "unfinished",
+      },
+      {
+        name: "an owner question blocking the task is a wait",
+        thread: agent({ ...idle, tasks: [blockedTask], questions: [ownerQuestion()] }),
+        state: "waiting",
+      },
+      {
+        name: "a supervisor question is not an owner wait",
+        thread: agent({ ...idle, tasks: [blockedTask], questions: [ownerQuestion("supervisor")] }),
+        state: "unfinished",
+      },
+      {
+        name: "a watched child confirms its creator waits",
+        thread: agent({ ...idle, tasks: [openTask] }),
+        child: { permissionWatchedByCreator: true, createdByAgentId: "t" },
+        state: "waiting",
+      },
+      {
+        name: "an unread result outranks open tasks",
+        thread: agent({
+          ...idle,
+          tasks: [openTask],
+          requiresAttention: true,
+          attentionReason: "finished",
+        }),
+        state: "attention",
+      },
+      {
+        name: "a usage hold outranks open tasks",
+        thread: {
+          ...agent({ ...idle, tasks: [openTask] }),
+          usageLimitHold: { stoppedAt: "2026-01-01T00:00:00.000Z", attempts: 0 },
+        } as Agent,
+        state: "quota_held",
+      },
+      {
+        name: "work in progress outranks open tasks",
+        thread: agent({ ...idle, status: "running", tasks: [openTask] }),
+        state: "running",
+      },
+      {
+        name: "a failure outranks open tasks",
+        thread: agent({ ...idle, status: "error", tasks: [openTask] }),
+        state: "failed",
+      },
+    ])("$name", ({ thread, child, state }) => {
+      const agents = new Map<string, Agent>([[thread.id, thread]]);
+      if (child) {
+        // The watched child runs elsewhere, so it is not one of this workspace's threads.
+        const watched = {
+          ...agent({ id: "c", workspaceId: "x", updatedAt: idle.updatedAt }),
+          ...child,
+        };
+        agents.set(watched.id, watched);
+      }
+      const rows = buildWorkspaceThreadRows(agents, "w");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.state).toBe(state);
+    });
   });
 
   it("shows a thread held at a usage limit as held, never as failed, with its reset", () => {
@@ -527,6 +681,74 @@ describe("workspace thread rows", () => {
           }),
         ],
         lines: [["lead", "done"]],
+      },
+      {
+        name: "a sub-agent stopped on a bypass safety stop elevates its root thread to needs_input",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", status: "running", turn: open, updatedAt: at(1) }),
+          agent({
+            id: "helper",
+            workspaceId: "w",
+            status: "running",
+            turn: open,
+            updatedAt: at(5),
+            parentAgentId: "lead",
+            pendingPermissions: [
+              {
+                id: "perm-safety",
+                provider: "claude",
+                name: "Bash",
+                kind: "tool",
+                input: { command: "rm -rf tmp" },
+                metadata: {
+                  decisionReason: "Dangerous rm operation on statically-unresolvable target: $TMP",
+                },
+              },
+            ],
+          }),
+        ],
+        lines: [["lead", "needs_input"]],
+      },
+      {
+        name: "a sub-agent with an ordinary Claude decisionReason does not elevate its root thread to needs_input",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", status: "running", turn: open, updatedAt: at(1) }),
+          agent({
+            id: "helper",
+            workspaceId: "w",
+            status: "running",
+            turn: open,
+            updatedAt: at(5),
+            parentAgentId: "lead",
+            pendingPermissions: [
+              {
+                id: "perm-ordinary-reason",
+                provider: "claude",
+                name: "Bash",
+                kind: "tool",
+                input: { command: "git status" },
+                metadata: {
+                  decisionReason: "A permission rule denies a command in this shell -c script",
+                },
+              },
+            ],
+          }),
+        ],
+        lines: [["lead", "running"]],
+      },
+      {
+        name: "an ordinary non-safety-stop sub-agent permission still reports its idle root thread as running",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", updatedAt: at(1) }),
+          agent({
+            id: "helper",
+            workspaceId: "w",
+            updatedAt: at(5),
+            parentAgentId: "lead",
+            pendingPermissionCount: 1,
+          }),
+        ],
+        lines: [["lead", "running"]],
       },
     ];
     for (const testCase of cases) {

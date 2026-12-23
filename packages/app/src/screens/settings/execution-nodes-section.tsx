@@ -33,11 +33,11 @@ const PROFILE_LABELS: Record<NodeExecutionProfile, string> = {
 
 const PROFILE_DESCRIPTIONS: Record<NodeExecutionProfile, string> = {
   "full-user":
-    "Best for your own Macs and Linux servers. Agents can run shell commands, builds, renders, and file transfers under this Node's user account.",
+    "Best for your own Macs and Linux servers. Agents can run shell commands, builds, renders, and file transfers under this node's user account.",
   "scoped-user":
     "File transfers and inspection only (remote shell commands are disabled). Access is jailed to the exact folder(s) configured with --roots when installing vorteo-node on that machine.",
   "multi-tenant-system":
-    "Legacy multi-tenant profile. For shared hardware, run one unprivileged Full access Node per OS user account.",
+    "Legacy multi-tenant profile. For shared hardware, run one unprivileged Full access node per OS user account.",
 };
 
 const ENDPOINT_EXAMPLE_HINT = "e.g. studio.tailnet.ts.net:9443 or 100.x.y.z:9443";
@@ -333,7 +333,7 @@ function RegisterNodePanel({
           disabled={submitting}
           testID="settings-nodes-save-btn"
         >
-          {submitting ? "Connecting..." : "Connect node"}
+          {submitting ? "Linking..." : "Link node"}
         </Button>
         <Button variant="ghost" size="sm" onPress={onCancel}>
           Cancel
@@ -661,7 +661,7 @@ export function ExecutionNodesSection({
         const confirmed = await confirmDialog({
           title: `Update ${node.label}?`,
           message:
-            "This asks the Node to verify the latest signed release on its configured channel, drain active jobs (aborting if jobs remain after 60 seconds), restart its background service, and roll back automatically if live health verification fails.",
+            "This asks the node to verify the latest signed release on its configured channel, drain active jobs (aborting if jobs remain after 60 seconds), restart its background service, and roll back automatically if live health verification fails.",
           confirmLabel: "Check & update",
         });
         if (!confirmed || serverEpochRef.current !== epoch) return;
@@ -776,7 +776,7 @@ export function ExecutionNodesSection({
           onPress={handleCreateOffer}
           testID="settings-nodes-link-btn"
         >
-          Add node
+          + Link node
         </Button>
         <Button
           variant="ghost"
@@ -816,8 +816,8 @@ export function ExecutionNodesSection({
       {nodes.length === 0 ? (
         <View style={styles.emptyRow}>
           <Text style={settingsStyles.rowHint}>
-            No remote nodes connected yet. Click “Add node” to attach another Mac, Linux
-            workstation, or shared compute server.
+            No linked nodes yet. Click “+ Link node” to attach another Mac, Linux workstation, or
+            shared compute server.
           </Text>
         </View>
       ) : (

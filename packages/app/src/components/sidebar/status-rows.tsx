@@ -8,10 +8,13 @@ import { SidebarGlobalCards } from "./global-cards";
 /** Status and decisions that stay available when Settings replaces workspace navigation. */
 export function SidebarStatusRows({
   surface = "sidebar",
+  includeGlobalCards = true,
   onBeforeNavigate,
   children,
 }: {
   surface?: "sidebar" | "rail" | "phone-settings";
+  /** False while the sidebar lists the global cards in its Home panel instead. */
+  includeGlobalCards?: boolean;
   onBeforeNavigate?: () => void;
   children?: ReactNode;
 }) {
@@ -22,7 +25,9 @@ export function SidebarStatusRows({
         placement={rail ? "rail" : "sidebar"}
         onBeforeNavigate={onBeforeNavigate}
       />
-      {rail ? null : <SidebarGlobalCards onBeforeNavigate={onBeforeNavigate} />}
+      {rail || !includeGlobalCards ? null : (
+        <SidebarGlobalCards onBeforeNavigate={onBeforeNavigate} />
+      )}
       {rail ? null : <ModelReleaseNotices />}
       <SidebarSyncNotice compact={rail} />
       {children}

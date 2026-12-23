@@ -1,5 +1,6 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { getParentAddressFromLabels, hasOpenAgentTab } from "@getpaseo/protocol/agent-labels";
+import { hasActiveUsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import { countOpenQuestions, hasRecordedWait } from "@getpaseo/protocol/worker-finish";
 import { useEffect, useMemo } from "react";
 import { toArchiveKey, usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
@@ -7,8 +8,9 @@ import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
-import { managedWorkerGroup, type ManagedWorkerFacts } from "./row-group";
+import { managedWorkerGroup, managedWorkerHold, type ManagedWorkerFacts } from "./row-group";
 import type { ManagedSubagentLookup } from "./archive-finished";
+import { taskState, type TaskState } from "@/task-checklist/review-wait";
 import type { AgentProfile, ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { presetNickname } from "@/agent-profiles/nickname";
 import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
@@ -36,8 +38,15 @@ export interface PaseoSubagentRow {
   openQuestionCount?: number;
   /** Something on its record will wake it: a blocked or review item, a usage hold, a goal. */
   recordedWait?: boolean;
+  /** Its checklist's state, by the thread rule (`taskState`). */
+  taskState?: TaskState;
+  /** Concise reason why this worker is waiting (shown in the row tooltip). */
+  waitReason?: string | null;
+  usageLimitHeld?: boolean;
   /** A worker it started, which archiving it would take along, is not finished. */
   unfinishedBelow?: boolean;
+  /** A worker it started, which archiving it would take along, is still running or needs input. */
+  hasRunningBelow?: boolean;
   /** Set when its host does not advertise `finishedWorkerArchive`: main's rule judges it. */
   mainFinishRule?: boolean;
   createdAt: Agent["createdAt"];
@@ -124,38 +133,70 @@ function buildChildIndex(
   };
 }
 
+function describeOwnWaitReason(agent: Agent): string | null {
+  if (agent.triageQuestions?.some((question) => question.status === "open")) {
+    return "supervisor review";
+  }
+  const blocked = (agent.tasks ?? []).some((task) => !task.completed && task.status === "blocked");
+  if (blocked) return "blocked task";
+  const inReview = (agent.tasks ?? []).some((task) => !task.completed && task.status === "review");
+  if (inReview) return "waiting for review";
+  const undeliveredAnswer = !agent.isSummary
+    ? (agent.questions ?? []).some(
+        (question) => question.status === "answered" && !question.answerDeliveredAt,
+      )
+    : false;
+  if (undeliveredAnswer) return "delivering answer";
+  if (hasActiveUsageLimitHold(agent)) return "usage limit";
+  const goal = agent.goalState?.goal?.status;
+  if (goal === "usageLimited") return "usage limit";
+  if (goal === "active") return "active goal";
+  return null;
+}
+
 function ownWorkerFacts(agent: Agent): ManagedWorkerFacts {
+  const usageLimitHeld = hasActiveUsageLimitHold(agent);
+  const recordedWait = hasRecordedWait({
+    status: agent.status,
+    turnOpen: agent.turn.phase === "open",
+    pendingPermissionCount: agent.pendingPermissions.length,
+    // A summary leaves answered questions out and the merge keeps an older copy, so an
+    // answer's delivery is read only from a full snapshot. The daemon checks it on archive.
+    questions: agent.isSummary ? undefined : agent.questions,
+    triageQuestions: agent.triageQuestions,
+    tasks: agent.tasks,
+    usageLimitHold: agent.usageLimitHold,
+    quotaPausedAt: agent.quotaPausedAt,
+    goalState: agent.goalState,
+  });
+  const tasks = taskState(agent);
   return {
     status: agent.status,
     turn: agent.turn,
     lastError: agent.lastError,
     pendingPermissionCount: agent.pendingPermissions.length,
     openQuestionCount: countOpenQuestions(agent.questions),
-    recordedWait: hasRecordedWait({
-      status: agent.status,
-      turnOpen: agent.turn.phase === "open",
-      pendingPermissionCount: agent.pendingPermissions.length,
-      // A summary leaves answered questions out and the merge keeps an older copy, so an
-      // answer's delivery is read only from a full snapshot. The daemon checks it on archive.
-      questions: agent.isSummary ? undefined : agent.questions,
-      triageQuestions: agent.triageQuestions,
-      tasks: agent.tasks,
-      usageLimitHold: agent.usageLimitHold,
-      quotaPausedAt: agent.quotaPausedAt,
-      goalState: agent.goalState,
-    }),
+    recordedWait,
+    ...(tasks ? { taskState: tasks } : {}),
+    ...(usageLimitHeld ? { usageLimitHeld } : {}),
+    waitReason: recordedWait ? describeOwnWaitReason(agent) : null,
   };
 }
 
+interface DescendantWorkerState {
+  unfinishedBelow: boolean;
+  hasRunningBelow: boolean;
+}
+
 /**
- * True when a worker that an archive of `root` would take, at any depth, is not finished. The
- * daemon's cascade detaches, rather than archives, a child in another workspace or with an open
- * tab, so such a child and the workers below it are not part of the archive.
+ * Inspects workers that an archive of `root` would take, at any depth. The daemon's cascade
+ * detaches, rather than archives, a child in another workspace or with an open tab, so such a
+ * child and the workers below it are not part of the archive.
  */
-function hasUnfinishedWorkerBelow(
+function inspectWorkersBelow(
   index: ChildIndex,
   root: Pick<Agent, "serverId" | "id" | "workspaceId">,
-): boolean {
+): DescendantWorkerState {
   const seen = new Set<string>([parentKey(root.serverId, root.id)]);
   const childrenOf = (parent: Pick<Agent, "serverId" | "id" | "workspaceId">) =>
     index(parent.serverId, parent.id).filter(
@@ -166,15 +207,33 @@ function hasUnfinishedWorkerBelow(
           parent.workspaceId === child.workspaceId),
     );
   const pending = childrenOf(root);
+  let unfinishedBelow = false;
+  let hasRunningBelow = false;
   while (pending.length > 0) {
     const agent = pending.shift()!;
     const key = parentKey(agent.serverId, agent.id);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (managedWorkerGroup(ownWorkerFacts(agent)) !== "finished") return true;
+    const facts = ownWorkerFacts(agent);
+    if (managedWorkerGroup(facts) !== "finished") unfinishedBelow = true;
+    const hold = managedWorkerHold(facts);
+    if (hold === "working" || hold === "needs_you") {
+      hasRunningBelow = true;
+      return { unfinishedBelow: true, hasRunningBelow: true };
+    }
     pending.push(...childrenOf(agent));
   }
-  return false;
+  return { unfinishedBelow, hasRunningBelow };
+}
+
+function resolveWaitReason(
+  ownReason: string | null | undefined,
+  below: DescendantWorkerState,
+): string | null {
+  if (ownReason) return ownReason;
+  if (below.hasRunningBelow) return "active sub-agents";
+  if (below.unfinishedBelow) return "unfinished sub-agents";
+  return null;
 }
 
 // COMPAT(finishedWorkerArchive): added in Unreleased after 26.12.1006. A host without it keeps
@@ -214,9 +273,12 @@ export function selectManagedWorkerFacts(
   state: SessionStoreSnapshot,
   agent: Agent,
 ): ManagedWorkerFacts {
+  const own = ownWorkerFacts(agent);
+  const below = inspectWorkersBelow(buildChildIndex(state, new Set()), agent);
   return {
-    ...ownWorkerFacts(agent),
-    unfinishedBelow: hasUnfinishedWorkerBelow(buildChildIndex(state, new Set()), agent),
+    ...own,
+    ...below,
+    waitReason: resolveWaitReason(own.waitReason, below),
     ...finishRuleMark(state, agent.serverId),
   };
 }
@@ -234,6 +296,8 @@ function toSubagentRow(
   const model = agent.runtimeInfo?.model ?? agent.model ?? "Model not reported";
   const effort = agent.runtimeInfo?.thinkingOptionId ?? agent.thinkingOptionId;
   const subtitle = [profileCode, model, effort].filter(Boolean).join(" · ");
+  const own = ownWorkerFacts(agent);
+  const below = inspectWorkersBelow(index, agent);
   return {
     kind: "paseo",
     address: { serverId: agent.serverId, agentId: agent.id },
@@ -244,9 +308,10 @@ function toSubagentRow(
     subtitle,
     usage: agent.lastUsage ?? null,
     requiresAttention: agent.requiresAttention,
-    ...ownWorkerFacts(agent),
+    ...own,
     lastError: agent.lastError ?? null,
-    unfinishedBelow: hasUnfinishedWorkerBelow(index, agent),
+    ...below,
+    waitReason: resolveWaitReason(own.waitReason, below),
     ...finishRuleMark(state, agent.serverId),
     createdAt: agent.createdAt,
     lastActivityAt: agent.lastActivityAt,

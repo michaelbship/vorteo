@@ -6,6 +6,11 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
+import {
+  CardTriageStrip,
+  type CardHeaderSummary,
+  type CardTriagePill,
+} from "@/agent-stream/card-triage-strip";
 import { useBandChangeTints } from "@/card-list/band-change";
 import { CardRowTint } from "@/card-list/row-tint";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -15,7 +20,6 @@ import { TaskCardRow, TaskCardRowIcon } from "@/agent-stream/task-card-row";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { StatusIcon } from "@/components/status-icon";
-import { CountBadge } from "@/components/ui/count-badge";
 import { ComposerTrackRow } from "@/composer/tracks";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSessionStore } from "@/stores/session-store";
@@ -83,18 +87,51 @@ function BackgroundWorkContent({ items }: { items: AgentBackgroundWorkItem[] }) 
   const panelActive = useRetainedPanelActive();
   const list = useBackgroundWorkList(items, expanded && panelActive);
   const running = countRunningBackgroundWork(items);
+  const failed = list.groups.needsYou.length;
   const now = useClock(expanded && running > 0);
   const title = t("backgroundWork.title");
-  const status = running > 0 ? t("backgroundWork.runningCount", { count: running }) : undefined;
-  const badge = useMemo(
-    () => (
-      <CountBadge
-        label={String(items.length)}
-        accessibilityLabel={title}
-        testID="background-work-count"
-      />
-    ),
-    [items.length, title],
+  const summary = useMemo<CardHeaderSummary>(() => {
+    const pills: CardTriagePill[] = [];
+    const parts: string[] = [];
+    if (failed > 0) {
+      pills.push({
+        tone: "failed",
+        mark: "failed",
+        label: String(failed),
+        accessibilityLabel: `${failed} failed`,
+        testID: "background-work-failed-count",
+      });
+      parts.push(`${failed} failed`);
+    }
+    if (running > 0) {
+      const runningLabel = t("backgroundWork.runningCount", { count: running });
+      pills.push({
+        tone: "running",
+        mark: "running",
+        label: String(running),
+        accessibilityLabel: runningLabel,
+        testID: "background-work-running-count",
+      });
+      parts.push(runningLabel);
+    }
+    if (pills.length === 0) {
+      pills.push({
+        tone: "quiet",
+        mark: null,
+        label: String(items.length),
+        accessibilityLabel: `${items.length} ${title}`,
+        testID: "background-work-count",
+      });
+      parts.push(`${items.length} ${title}`);
+    }
+    return {
+      pills,
+      accessibilityLabel: parts.join(", "),
+    };
+  }, [failed, items.length, running, t, title]);
+  const triage = useMemo(
+    () => <CardTriageStrip summary={summary} testID="background-work-triage" />,
+    [summary],
   );
   return (
     <TaskCard flushBody testID="background-work-card" bodyVisible={expanded}>
@@ -102,10 +139,9 @@ function BackgroundWorkContent({ items }: { items: AgentBackgroundWorkItem[] }) 
         <CardDisclosure
           icon={HEADING_ICON}
           title={title}
-          status={status}
           expanded={expanded}
           onPress={toggle}
-          count={badge}
+          triage={triage}
           testID="background-work-toggle"
         />
         <TaskCardActions>

@@ -1,3 +1,4 @@
+import { findClusterBreak } from "@marijn/find-cluster-break";
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
 import {
@@ -20,9 +21,12 @@ import {
 } from "./markup";
 
 const ASSISTANT_MESSAGE_SELECTOR = '[data-testid="assistant-message"]';
-const MESSAGE_ROW_SELECTOR = "[data-message-id]";
 const CHAT_SCROLL_SELECTOR = '[data-testid="agent-chat-scroll"]';
-const messageRowSelector = (messageId: string) => `[data-message-id="${CSS.escape(messageId)}"]`;
+const BODY_SELECTOR = [
+  ASSISTANT_MESSAGE_SELECTOR,
+  '[data-testid="user-message"] [data-message-text]',
+  "[data-thread-detail] [data-detail-text]",
+].join(",");
 const CODE_BLOCK_SELECTOR = `pre, [${MARKDOWN_COPY_TAG_ATTRIBUTE}="pre"]`;
 const CODE_REGION_SELECTOR = `${CODE_BLOCK_SELECTOR}, code, [${MARKDOWN_COPY_TAG_ATTRIBUTE}="code"]`;
 const IMAGE_FRAME_SELECTOR = `img, [${MARKDOWN_COPY_TAG_ATTRIBUTE}="img"]`;
@@ -103,17 +107,37 @@ export function createAssistantSelectionClipboardContent(
     return null;
   }
 
-  if (parts.length === 1) {
-    const partialCode = createPartialCodeContent(range, parts[0]!.message);
-    if (partialCode) {
-      return partialCode;
-    }
-  }
-
-  const container = document.createElement("div");
+  const chunks: MarkdownClipboardContent[] = [];
   for (const part of parts) {
-    container.append(cloneMarkdownSelection(part.range, part.message));
+    if (part.message.matches(ASSISTANT_MESSAGE_SELECTOR)) {
+      const content = assistantContent(part);
+      if (content) chunks.push(content);
+      continue;
+    }
+    // A user or tool can quote literal HTML and Markdown. Never interpret it as markup.
+    const plainText = literalContent(part);
+    if (!plainText) continue;
+    const body = document.createElement("div");
+    body.style.whiteSpace = "pre-wrap";
+    body.textContent = plainText;
+    chunks.push({ plainText, html: body.outerHTML });
   }
+  if (chunks.length === 0) return null;
+  if (chunks.length === 1) return chunks[0]!;
+  return {
+    plainText: chunks.map((chunk) => chunk.plainText).join("\n\n"),
+    html: chunks.map((chunk) => chunk.html).join("\n"),
+  };
+}
+
+function assistantContent({
+  range,
+  message,
+}: SelectedMessagePart): MarkdownClipboardContent | null {
+  const partialCode = createPartialCodeContent(range, message);
+  if (partialCode) return partialCode;
+  const container = document.createElement("div");
+  container.append(cloneMarkdownSelection(range, message));
   restoreMarkdownElements(container);
 
   const markdown = turndown.turndown(container.innerHTML).trim();
@@ -518,9 +542,8 @@ function isTableStructure(tag: string | null): boolean {
   return ["table", "thead", "tbody", "tr", "th", "td"].includes(tag ?? "");
 }
 
-function closestAssistantMessage(node: Node): Element | null {
-  const element = node instanceof Element ? node : node.parentElement;
-  return element?.closest(ASSISTANT_MESSAGE_SELECTOR) ?? null;
+function elementOf(node: Node) {
+  return node instanceof Element ? node : node.parentElement;
 }
 
 interface SelectedMessagePart {
@@ -528,63 +551,82 @@ interface SelectedMessagePart {
   range: Range;
 }
 
-function messageIdOf(node: Element): string | undefined {
-  return node.closest<HTMLElement>(MESSAGE_ROW_SELECTOR)?.dataset.messageId;
-}
-
-/**
- * A retained inactive panel keeps rendering its chat, so the same agent — and the same
- * message id — can exist twice in the document. The selection's own transcript is the
- * only one that can answer for it.
- */
-function assistantMessagesOfGroup(node: Element, messageId: string): Element[] {
-  const transcript = node.closest(CHAT_SCROLL_SELECTOR);
-  if (!transcript) {
-    return [];
+// Clipped user messages still contain the entire prompt in the DOM. Only include
+// lines that the preview reveals, even when both endpoints lie in other rows.
+function literalContent({ range, message }: SelectedMessagePart) {
+  if (message.getAttribute("data-detail-text") !== "lines") return range.toString();
+  const lines: string[] = [];
+  for (const line of message.querySelectorAll("[data-detail-line]")) {
+    if (!range.intersectsNode(line)) continue;
+    const part = clipRange(range, line);
+    if (!part.collapsed) lines.push(part.toString().replaceAll("\u200B", ""));
   }
-  const rows = transcript.querySelectorAll<HTMLElement>(messageRowSelector(messageId));
-  return Array.from(rows).flatMap((row) => {
-    const message = row.querySelector(ASSISTANT_MESSAGE_SELECTOR);
-    return message ? [message] : [];
-  });
+  return lines.join("\n");
 }
 
-/**
- * The selection cut into one range per assistant message element it covers.
- *
- * An assistant message renders one row per Markdown block, so a selection that runs
- * past a paragraph ends in a different element of the same message. Each block is
- * serialized against its own element, exactly as a selection inside one block is, and
- * the results are concatenated — Turndown never sees the row wrappers between them.
- * A selection reaching a second message, or anything that is not assistant Markdown,
- * copies as plain text.
- */
+function clipRange(range: Range, message: Element) {
+  const part = message.ownerDocument.createRange();
+  part.selectNodeContents(message);
+  if (message.contains(range.startContainer))
+    part.setStart(range.startContainer, range.startOffset);
+  if (message.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+  return part;
+}
+
+function limitPreview(range: Range, message: Element) {
+  const preview = message.closest("[data-clipped-preview]");
+  const text = message.firstChild;
+  if (!preview || !(text instanceof Text)) return;
+  const bottom = preview.getBoundingClientRect().bottom;
+  const probe = text.ownerDocument.createRange();
+  probe.setStart(text, 0);
+  // Measure prefixes so a blank line cannot make a hidden line appear visible
+  // again. Grow in clusters and stop once the first hidden prefix is found.
+  const offsets = [0];
+  let low = 0;
+  let high = 1;
+  while (low < high) {
+    while (offsets.length <= high && offsets.at(-1)! < text.length) {
+      offsets.push(findClusterBreak(text.data, offsets.at(-1)!));
+    }
+    high = Math.min(high, offsets.length - 1);
+    probe.setEnd(text, offsets[high]!);
+    if (probe.getBoundingClientRect().bottom > bottom) break;
+    low = high;
+    if (offsets[low] === text.length) return;
+    high *= 2;
+  }
+  while (low + 1 < high) {
+    const mid = Math.floor((low + high) / 2);
+    probe.setEnd(text, offsets[mid]!);
+    if (probe.getBoundingClientRect().bottom <= bottom) low = mid;
+    else high = mid;
+  }
+  let end = offsets[low]!;
+  while (end > 0 && /[\r\n]/.test(text.data[end - 1]!)) end--;
+  if (range.comparePoint(text, end) <= 0) range.setEnd(text, end);
+}
+
+// Resolve against the selection's own scroll container. Retained tabs can render
+// duplicate message ids. Gap endpoints and backwards drags use the normalized range.
 function selectedMessageParts(range: Range): SelectedMessagePart[] | null {
-  const start = closestAssistantMessage(range.startContainer);
-  const end = closestAssistantMessage(range.endContainer);
-  if (!start || !end) {
-    return null;
+  const start = elementOf(range.startContainer);
+  const end = elementOf(range.endContainer);
+  const single = start?.closest(ASSISTANT_MESSAGE_SELECTOR);
+  if (single && single.contains(range.endContainer)) return [{ message: single, range }];
+  const transcript = start?.closest(CHAT_SCROLL_SELECTOR);
+  if (!transcript || end?.closest(CHAT_SCROLL_SELECTOR) !== transcript) return null;
+  const parts: SelectedMessagePart[] = [];
+  for (const message of transcript.querySelectorAll(BODY_SELECTOR)) {
+    if (!range.intersectsNode(message)) continue;
+    if (message.closest('[hidden],[aria-hidden="true"]') || !message.getClientRects().length)
+      continue;
+    if (message.closest(CHAT_SCROLL_SELECTOR) !== transcript) continue;
+    const part = clipRange(range, message);
+    limitPreview(part, message);
+    if (!part.collapsed) parts.push({ message, range: part });
   }
-  if (start === end) {
-    return [{ message: start, range }];
-  }
-  const messageId = messageIdOf(start);
-  if (!messageId || messageId !== messageIdOf(end)) {
-    return null;
-  }
-  const messages = assistantMessagesOfGroup(start, messageId);
-  const first = messages.indexOf(start);
-  const last = messages.indexOf(end);
-  if (first < 0 || last < first) {
-    return null;
-  }
-  return messages.slice(first, last + 1).map((message) => {
-    const part = message.ownerDocument.createRange();
-    part.selectNodeContents(message);
-    if (message === start) part.setStart(range.startContainer, range.startOffset);
-    if (message === end) part.setEnd(range.endContainer, range.endOffset);
-    return { message, range: part };
-  });
+  return parts;
 }
 
 function restoreMarkdownElements(container: HTMLElement): void {

@@ -417,6 +417,8 @@ export const ru: TranslationResources = {
     actions: {
       copyCode: "Скопировать код",
       copyTurn: "Скопировать ответ",
+      selectionStart: "Начало выделения",
+      selectionEnd: "Конец выделения",
       copyMessage: "Копировать сообщение",
       forkMenu: "Форкнуть беседу отсюда",
       forkInNewTab: "Создать форк в новой вкладке",
@@ -1264,6 +1266,7 @@ export const ru: TranslationResources = {
         reloadAgent: "Перезагрузить агента",
         reloadAgentTooltip: "Перезагрузите агента, чтобы обновить навыки, MCP или статус входа.",
         close: "Закрыть",
+        closeKeepsThread: "Закрывает вкладку. Поток остаётся на боковой панели.",
         renameTerminal: "Переименовать терминал",
         renameAgent: "Переименовать беседу",
       },
@@ -1780,6 +1783,7 @@ export const ru: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "Группа «{{label}}»",
     statusBucket: {
+      unfinished: "Не завершено",
       needsInput: "Ожидает ввода",
       failed: "Ошибка",
       readyToReview: "На проверку",
@@ -1802,6 +1806,15 @@ export const ru: TranslationResources = {
       openQuestions: "Открытых вопросов: {{count}}",
       migratedFromDevBadge: "Импортировано",
       migratedFromDevTooltip: "Импортированный диалог",
+      pin: "Закрепить поток",
+      unpin: "Открепить поток",
+      archive: "Архивировать поток",
+      archivedTitled: "«{{title}}» в архиве",
+      archived: "Поток в архиве",
+      archivedCount: "В архиве потоков: {{count}}",
+      notArchived: "«{{title}}» не помещён в архив: {{reason}}",
+      undo: "Отменить",
+      undoArchive: "Отменить архивацию",
     },
     display: {
       showBackground: "Показать фоновые пространства",
@@ -2874,6 +2887,11 @@ export const ru: TranslationResources = {
       one: "выполнена {{count}} команда",
       other: "выполнены команды ({{count}})",
     },
+    failedCommands: {
+      one: "{{count}} с ошибкой",
+      other: "{{count}} с ошибкой",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "прочитан {{count}} файл",
       other: "прочитаны файлы ({{count}})",
@@ -3104,7 +3122,10 @@ export const ru: TranslationResources = {
     title: "Настройки",
     loading: "Загрузка настроек...",
     groups: {
+      ai: "ИИ",
+      work: "Работа",
       thisDevice: "Это устройство",
+      system: "Система",
       vorteo: "Vorteo",
       app: "Приложение",
       host: "Хост",
@@ -3428,6 +3449,7 @@ export const ru: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "Тема",
         accessibilityLabel: "Тема: {{value}}",
@@ -3500,7 +3522,15 @@ export const ru: TranslationResources = {
         browserTitleBar: "Строка заголовка браузера",
         browserTitleBarHidden: "Скрыта",
         browserTitleBarShown: "Показана",
-        browserTitleBarUnavailable: "Недоступно",
+        browserTitleBarFullscreen: "Во весь экран",
+        browserTitleBarFullscreenHint:
+          "Выйдите из полноэкранного режима, чтобы воспользоваться стрелкой в заголовке окна установленного приложения.",
+        browserTitleBarMinimal: "Обновите и снова откройте Vorteo",
+        browserTitleBarMinimalHint:
+          "Обновите страницу, закройте окно и запустите Vorteo с помощью значка приложения. Нажмите стрелку в заголовке окна, чтобы скрыть его без перехода в полноэкранный режим.",
+        browserTitleBarTab: "Откройте в окне приложения",
+        browserTitleBarUnsupported: "Выберите совместимый браузер",
+        browserTitleBarDesktopApp: "Управляет Vorteo",
         browserTitleBarHiddenHint:
           "Верхняя строка Vorteo находится в самом верху этого окна. Чтобы снова показать строку заголовка, нажмите стрелку в правом верхнем углу.",
         browserTitleBarShownHint:
@@ -4002,6 +4032,9 @@ export const ru: TranslationResources = {
         title: "Изменить проект",
         name: "Название",
         nameLabel: "Название проекта",
+        color: "Цвет",
+        colorAutomatic: "Автоматически",
+        colorNone: "Без цвета (серый)",
         icon: "Значок",
         chooseImage: "Выбрать изображение",
         useAutomatic: "Использовать автоматический значок",

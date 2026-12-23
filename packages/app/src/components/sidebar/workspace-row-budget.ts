@@ -6,6 +6,7 @@ import {
   LIST_ROW_ICON_TEXT_GAP,
   LIST_ROW_TOUCH_ACTION_SIZE,
 } from "@/styles/list-row-metrics";
+import { DOCKED_SIDEBAR_LIST_INSETS } from "@/styles/floating-panel";
 import { FONT_SIZE } from "@/styles/theme";
 import type { ChecklistProgress } from "@/task-checklist/progress";
 import { useVortonTouch } from "@/vorton-touch";
@@ -44,6 +45,16 @@ interface WorkspaceRowBudgetInput {
 function panelInsets(width: number) {
   if (width < 340) return 6;
   return width < 400 ? 8 : 10;
+}
+
+/**
+ * The width the list rows budget against. The row budget already counts the floating panel's
+ * insets (`panelInsets`); a docked sidebar's two boxes take more, so its rows see the outer width
+ * less the difference. Rail snapping keeps using the outer width.
+ */
+export function sidebarListWidth(width: number, docked: boolean): number {
+  if (!docked) return width;
+  return width - Math.max(0, DOCKED_SIDEBAR_LIST_INSETS - panelInsets(width));
 }
 
 function scheduleSlotWidth(mode: WorkspaceRowMode) {

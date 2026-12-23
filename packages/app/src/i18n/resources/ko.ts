@@ -409,6 +409,8 @@ export const ko: TranslationResources = {
     actions: {
       copyCode: "코드 복사",
       copyTurn: "턴 복사",
+      selectionStart: "선택 영역 시작",
+      selectionEnd: "선택 영역 끝",
       copyMessage: "메시지 복사",
       forkMenu: "여기에서 스레드 분기",
       forkInNewTab: "새 탭으로 분기",
@@ -1213,6 +1215,7 @@ export const ko: TranslationResources = {
         reloadAgentTooltip:
           "스킬, MCP 또는 로그인 상태를 업데이트하려면 에이전트를 다시 로드하세요.",
         close: "닫기",
+        closeKeepsThread: "탭을 닫습니다. 스레드는 사이드바에 남습니다.",
         renameTerminal: "터미널 이름 변경",
         renameAgent: "스레드 이름 변경",
       },
@@ -1724,6 +1727,7 @@ export const ko: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "{{label}} 그룹",
     statusBucket: {
+      unfinished: "미완료",
       needsInput: "입력 필요",
       failed: "실패",
       readyToReview: "검토 대기",
@@ -1746,6 +1750,15 @@ export const ko: TranslationResources = {
       openQuestions: "열린 질문 {{count}}개",
       migratedFromDevBadge: "가져옴",
       migratedFromDevTooltip: "가져온 대화",
+      pin: "스레드 고정",
+      unpin: "스레드 고정 해제",
+      archive: "스레드 보관",
+      archivedTitled: "“{{title}}” 보관됨",
+      archived: "스레드 보관됨",
+      archivedCount: "스레드 {{count}}개 보관됨",
+      notArchived: "“{{title}}”이(가) 보관되지 않았습니다: {{reason}}",
+      undo: "실행 취소",
+      undoArchive: "보관 취소",
     },
     display: {
       showBackground: "백그라운드 표시",
@@ -2792,13 +2805,18 @@ export const ko: TranslationResources = {
   toolCallGroup: {
     thought: "생각함",
     editedFiles: {
-      one: "{{count}} 파일을 편집했습니다.",
-      other: "{{count}} 파일을 편집했습니다.",
+      one: "{{count}} 파일을 편집했습니다",
+      other: "{{count}} 파일을 편집했습니다",
     },
     commands: {
-      one: "{{count}} 명령을 실행했습니다.",
-      other: "{{count}} 명령을 실행했습니다.",
+      one: "{{count}} 명령을 실행했습니다",
+      other: "{{count}} 명령을 실행했습니다",
     },
+    failedCommands: {
+      one: "{{count}}개 실패",
+      other: "{{count}}개 실패",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "파일 {{count}}개 읽음",
       other: "파일 {{count}}개 읽음",
@@ -3029,7 +3047,10 @@ export const ko: TranslationResources = {
     title: "설정",
     loading: "설정 불러오는 중...",
     groups: {
+      ai: "AI",
+      work: "작업",
       thisDevice: "이 기기",
+      system: "시스템",
       vorteo: "Vorteo",
       app: "앱",
       host: "호스트",
@@ -3347,6 +3368,7 @@ export const ko: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "테마",
         accessibilityLabel: "테마: {{value}}",
@@ -3417,7 +3439,15 @@ export const ko: TranslationResources = {
         browserTitleBar: "브라우저 제목 표시줄",
         browserTitleBarHidden: "숨김",
         browserTitleBarShown: "표시",
-        browserTitleBarUnavailable: "사용할 수 없음",
+        browserTitleBarFullscreen: "전체 화면",
+        browserTitleBarFullscreenHint:
+          "설치된 앱 창에서 제목 표시줄의 화살표를 사용하려면 전체 화면을 종료하세요.",
+        browserTitleBarMinimal: "새로고침 후 Vorteo 다시 열기",
+        browserTitleBarMinimalHint:
+          "이 창을 새로고침하고 닫은 다음 앱 아이콘으로 Vorteo를 실행하세요. 일반 창에서 제목 표시줄의 화살표를 누르면 제목 표시줄을 숨길 수 있습니다.",
+        browserTitleBarTab: "앱 창에서 열기",
+        browserTitleBarUnsupported: "지원되는 브라우저 사용",
+        browserTitleBarDesktopApp: "Vorteo에서 관리",
         browserTitleBarHiddenHint:
           "Vorteo의 상단 행이 이 창의 맨 위입니다. 제목 표시줄을 다시 표시하려면 오른쪽 위의 화살표를 클릭하세요.",
         browserTitleBarShownHint:
@@ -3911,6 +3941,9 @@ export const ko: TranslationResources = {
         title: "프로젝트 편집",
         name: "이름",
         nameLabel: "프로젝트 이름",
+        color: "색상",
+        colorAutomatic: "자동",
+        colorNone: "없음(회색)",
         icon: "아이콘",
         chooseImage: "이미지 선택",
         useAutomatic: "자동 사용",

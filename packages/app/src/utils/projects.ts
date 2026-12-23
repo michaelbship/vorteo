@@ -30,6 +30,7 @@ export interface ProjectHostEntry {
   githubRuntime?: WorkspaceDescriptor["githubRuntime"];
   customIconRevision?: string | null;
   iconRevision?: string;
+  projectColor?: WorkspaceDescriptor["projectColor"];
 }
 
 export interface ProjectSummary {
@@ -94,6 +95,7 @@ interface HostGroup {
   workspaces: WorkspaceDescriptor[];
   customIconRevision?: string | null;
   iconRevision?: string;
+  projectColor?: WorkspaceDescriptor["projectColor"];
   // The project record exists before its first workspace. Keep its editable
   // root at the project boundary instead of deriving it from child rows.
   projectRoot: string;
@@ -109,12 +111,17 @@ interface ProjectGroup {
 function findProjectMetadata(
   host: ProjectHost,
   projectId: string,
-): { customName: string | null; displayName: string } | null {
+): {
+  customName: string | null;
+  displayName: string;
+  projectColor: WorkspaceDescriptor["projectColor"];
+} | null {
   for (const project of host.projects) {
     if (project.projectId === projectId) {
       return {
         customName: project.projectCustomName ?? null,
         displayName: project.projectDisplayName,
+        projectColor: project.projectColor ?? null,
       };
     }
   }
@@ -187,6 +194,7 @@ function toHostEntry(group: HostGroup): ProjectHostEntry {
     githubRuntime: canonical?.githubRuntime,
     customIconRevision: canonical?.projectCustomIconRevision ?? group.customIconRevision,
     iconRevision: group.iconRevision,
+    projectColor: canonical?.projectColor ?? group.projectColor ?? null,
   };
 }
 
@@ -252,6 +260,7 @@ function addHostProjects(
         workspaces: [],
         customIconRevision: placement.customIconRevision,
         iconRevision: placement.iconRevision,
+        projectColor: customName?.projectColor ?? null,
         projectRoot: repoRootByProjectId.get(projectId) ?? "",
       });
     }

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { reduceStreamUpdate, type StreamItem } from "@/types/stream";
 import type { StreamRenderInput, StreamSegmentRenderers, StreamViewportHandle } from "./strategy";
+import { useSelectionWindow } from "./selection-window";
 import { createWebStreamStrategy } from "./strategy-web";
 
 vi.hoisted(() => {
@@ -609,6 +610,45 @@ describe("createWebStreamStrategy", () => {
     expect(onReadingPositionChange).toHaveBeenLastCalledWith("message-2");
   });
 
+  it("ends a missed mouse release on hover or a new control press", () => {
+    const ref = React.createRef<HTMLDivElement>();
+    function Thread() {
+      const { endpoints } = useSelectionWindow(ref, true);
+      return (
+        <div ref={ref}>
+          <div data-history-row-id="a">Message</div>
+          <button type="button" disabled={endpoints?.dragging}>
+            Jump
+          </button>
+        </div>
+      );
+    }
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => root?.render(<Thread />));
+    const row = ref.current!.firstElementChild!;
+    const button = ref.current!.querySelector("button")!;
+    const send = (element: Element, type: string, buttons: number) => {
+      act(() => {
+        element.dispatchEvent(
+          Object.assign(new MouseEvent(type, { bubbles: true, buttons }), {
+            isPrimary: true,
+            pointerType: "mouse",
+            pointerId: 1,
+          }),
+        );
+      });
+    };
+    send(row, "pointerdown", 1);
+    expect(button.disabled).toBe(true);
+    send(row, "pointermove", 0);
+    expect(button.disabled).toBe(false);
+    send(row, "pointerdown", 1);
+    send(button, "pointerdown", 1);
+    expect(button.disabled).toBe(false);
+  });
+
   it("keeps bottom anchoring through subpixel browser rounding", () => {
     const scrollTo = vi.fn();
     HTMLElement.prototype.scrollTo = scrollTo;
@@ -658,6 +698,12 @@ describe("createWebStreamStrategy", () => {
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 766 });
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 5725 });
     scrollContainer.scrollTop = 4959.1708984375;
+    // Explicit navigation should resume following even after selecting a row.
+    const selection = document.getSelection()!;
+    act(() => {
+      selection.selectAllChildren(scrollContainer.querySelector("[data-history-row-id]")!);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
     scrollTo.mockClear();
 
     act(() => {
@@ -667,6 +713,7 @@ describe("createWebStreamStrategy", () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 5725, behavior: "auto" });
 
     scrollTo.mockClear();
+    expect(selection.isCollapsed).toBe(true);
     scrollContainer.scrollTop = 4960.5;
 
     act(() => {

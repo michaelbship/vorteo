@@ -579,6 +579,94 @@ test("resolveOrCreateWorkspaceIdForCreateAgent creates a titled workspace when n
   expect(created?.title).toBe("My Title");
 });
 
+// One record for each directory, for new threads started from a folder. Rows S6 to S9.
+async function startThreadAt(cwd: string, reuseDirectoryRecord?: boolean): Promise<string> {
+  return provisioning.resolveOrCreateWorkspaceIdForCreateAgent({
+    createdWorktree: null,
+    cwd,
+    initialTitle: null,
+    ...(reuseDirectoryRecord === undefined ? {} : { reuseDirectoryRecord }),
+  });
+}
+
+test("reuseDirectoryRecord returns a live record at the directory and makes none", async () => {
+  const dir = path.join(tmpDir, "site");
+  const first = await provisioning.createWorkspaceForDirectory(dir);
+  const second = await provisioning.createWorkspaceForDirectory(dir);
+
+  // The oldest wins; two made in the same millisecond are told apart by id, so either may win
+  // here, but the same one every time.
+  const chosen = await startThreadAt(dir, true);
+  expect([first.workspaceId, second.workspaceId]).toContain(chosen);
+  expect(await startThreadAt(dir, true)).toBe(chosen);
+  expect(await workspaceRegistry.list()).toHaveLength(2);
+});
+
+test("S6: reuseDirectoryRecord with no live record for the directory makes one", async () => {
+  const dir = path.join(tmpDir, "site");
+
+  const id = await startThreadAt(dir, true);
+
+  expect((await workspaceRegistry.get(id))?.cwd).toBe(dir);
+  expect(await workspaceRegistry.list()).toHaveLength(1);
+});
+
+// A system workspace is left out by the same listing that leaves out a hidden one; only daemon
+// startup can write one, so this test cannot make it.
+test("S7: reuseDirectoryRecord never reuses an archived, hidden or Factory record", async () => {
+  const dir = path.join(tmpDir, "site");
+  const archived = await provisioning.createWorkspaceForDirectory(dir);
+  await workspaceRegistry.archive(archived.workspaceId, ARCHIVED_AT);
+  const hidden = await provisioning.createWorkspaceForDirectory(dir, undefined, undefined, {
+    background: true,
+  });
+  const factory = await provisioning.createWorkspaceForDirectory(dir);
+  const installationId = "project-factory:test";
+  await workspaceRegistry.setProjectFactoryMember(
+    factory.workspaceId,
+    { installationId, projectId: factory.projectId, serverId: "srv", role: "worker" },
+    installationId,
+  );
+  const unusable = [archived, hidden, factory].map((record) => record.workspaceId);
+
+  const id = await startThreadAt(dir, true);
+
+  expect(unusable).not.toContain(id);
+  expect(await workspaceRegistry.list()).toHaveLength(4);
+});
+
+test("S8: reuseDirectoryRecord never reuses a record across directories, worktrees included", async () => {
+  const repo = path.join(tmpDir, "repo");
+  const worktree = path.join(tmpDir, "repo-worktrees", "fix");
+  const main = await provisioning.createWorkspaceForDirectory(repo);
+
+  const inWorktree = await startThreadAt(worktree, true);
+  expect(inWorktree).not.toBe(main.workspaceId);
+  expect((await workspaceRegistry.get(inWorktree))?.cwd).toBe(worktree);
+  // A worktree made for this thread keeps its own record whatever the directory holds.
+  const createdWorktree = {
+    workspace: { workspaceId: "ws-from-worktree" },
+  } as unknown as CreatePaseoWorktreeWorkflowResult;
+  expect(
+    await provisioning.resolveOrCreateWorkspaceIdForCreateAgent({
+      createdWorktree,
+      cwd: repo,
+      initialTitle: null,
+      reuseDirectoryRecord: true,
+    }),
+  ).toBe("ws-from-worktree");
+});
+
+test("S9: a create without reuseDirectoryRecord makes a record, exactly as before", async () => {
+  const dir = path.join(tmpDir, "site");
+  const first = await provisioning.createWorkspaceForDirectory(dir);
+
+  for (const reuse of [undefined, false]) {
+    expect(await startThreadAt(dir, reuse)).not.toBe(first.workspaceId);
+  }
+  expect(await workspaceRegistry.list()).toHaveLength(3);
+});
+
 test("createWorkspaceForDirectory always mints a fresh workspace even when one already occupies the cwd", async () => {
   const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);

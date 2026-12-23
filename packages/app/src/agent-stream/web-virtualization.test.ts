@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { selectedRowIndexes } from "./selection-window";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
 import {
@@ -68,6 +69,25 @@ function thought(id: string, seed: number): StreamItem {
 function indexEntries(items: StreamItem[]): IndexedStreamItem[] {
   return items.map((item, index) => ({ item, index }));
 }
+
+it("keeps a browser selection contiguous across history prepends and into the mounted tail", () => {
+  const rows = ["prepended", "anchor", "middle", "focus", "next"].map((id) => ({ id }));
+  const viewport = { startIndex: 4, endIndex: 4 };
+  const selection = { first: "anchor", last: "focus", dragging: true };
+  expect(selectedRowIndexes(rows, selection, viewport)).toEqual([1, 2, 3, 4]);
+  expect(selectedRowIndexes(rows, { ...selection, dragging: false }, viewport)).toEqual([1, 2, 3]);
+  expect(
+    selectedRowIndexes(rows, { ...selection, last: "tail", dragging: false }, viewport),
+  ).toEqual([1, 2, 3, 4]);
+  expect(
+    selectedRowIndexes(
+      rows,
+      { ...selection, last: "", dragging: false },
+      { startIndex: 1, endIndex: 2 },
+    ),
+  ).toEqual([1, 2]);
+  expect(selectedRowIndexes(rows, null, viewport)).toEqual([]);
+});
 
 describe("findMountedWindowStart", () => {
   it("mounts complete autonomous runs and keeps same-run steers together", () => {

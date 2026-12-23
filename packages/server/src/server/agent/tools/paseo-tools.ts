@@ -80,6 +80,7 @@ import {
   type LeadLaunchOption,
   type LeadLaunchRecord,
 } from "../lead-launch/model.js";
+import { assertFolderIdStaysLocal } from "../thread-folder-filing.js";
 import {
   assertNoReservedLabels,
   checkPresetFence,
@@ -1089,6 +1090,7 @@ function createToolCatalog(
     input: Record<string, unknown>,
   ): Promise<void> => {
     if (name !== "create_agent" || destination === options.serverId) return;
+    assertFolderIdStaysLocal(input.folderId);
     if (callerAgentId) assertNoReservedLabels(input.labels as Record<string, unknown> | undefined);
     await presetFence("remote_create_agent", {
       kind: "launch",
@@ -1740,6 +1742,9 @@ function createToolCatalog(
       "Required provider/model pair, for example codex/gpt-5.4.",
     ),
     labels: z.record(z.string(), z.string()).optional(),
+    // No description and no schema limit: the tool catalog's size limit leaves no room. The
+    // filing table (thread-folder-filing.ts) checks the value.
+    folderId: z.string().optional(),
     settings: CreateAgentSettingsInputSchema.optional(),
     initialPrompt: z.string().trim().min(1, "initialPrompt is required"),
   };
@@ -2628,6 +2633,7 @@ function createToolCatalog(
               ? { "paseo.parent-server-id": options.serverId }
               : {}),
           },
+          folderId: parsedArgs.folderId,
           mode: parsedArgs.settings?.modeId,
           promptFailure: "throw",
           notifyOnFinish,

@@ -50,6 +50,7 @@ import { clearDataSaverOverride, useDataSaver, useDataSaverOverride } from "@/ne
 import { ThemePreviewGrid } from "./theme-preview-grid";
 import { AppearancePreview } from "./appearance-preview";
 import { ResetGroupButton } from "./reset-group-button";
+import { LayoutSettingRows } from "./layout-setting-rows";
 import { BrowserTitleBarRow } from "./browser-title-bar-row";
 
 // ---------------------------------------------------------------------------
@@ -616,6 +617,23 @@ export function AppearanceSection() {
           />
         </View>
       </SettingsSection>
+      <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
+        <View style={settingsStyles.card}>
+          <ContentWidthRow
+            value={settings.contentMaxWidth}
+            onChange={handleContentMaxWidthChange}
+          />
+          {isWeb ? (
+            <View style={settingsStyles.rowBorder}>
+              <BrowserTitleBarRow />
+            </View>
+          ) : null}
+          <LayoutSettingRows />
+          <View style={settingsStyles.rowBorder}>
+            <ProviderMarkRow value={settings.providerMark} onChange={handleProviderMarkChange} />
+          </View>
+        </View>
+      </SettingsSection>
       <SettingsSection title={t("settings.appearance.fonts.title")} trailing={fontsReset}>
         <View style={settingsStyles.card}>
           {showInterfaceFontFamilyRow ? (
@@ -679,22 +697,6 @@ export function AppearanceSection() {
             onCommit={commitCodeSize}
           />
           <DataSaverOverrideRow />
-        </View>
-      </SettingsSection>
-      <SettingsSection title={t("settings.appearance.layout.title")} trailing={layoutReset}>
-        <View style={settingsStyles.card}>
-          <ContentWidthRow
-            value={settings.contentMaxWidth}
-            onChange={handleContentMaxWidthChange}
-          />
-          {isWeb ? (
-            <View style={settingsStyles.rowBorder}>
-              <BrowserTitleBarRow />
-            </View>
-          ) : null}
-          <View style={settingsStyles.rowBorder}>
-            <ProviderMarkRow value={settings.providerMark} onChange={handleProviderMarkChange} />
-          </View>
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.statusLine.title")} trailing={statusLineReset}>

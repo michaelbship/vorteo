@@ -434,6 +434,8 @@ export const ar: TranslationResources = {
     actions: {
       copyCode: "نسخ الرمز",
       copyTurn: "نسخ بدوره",
+      selectionStart: "بداية التحديد",
+      selectionEnd: "نهاية التحديد",
       copyMessage: "انسخ الرسالة",
       forkMenu: "تفريع المحادثة من هنا",
       forkInNewTab: "تفريع في تبويب جديد",
@@ -1243,6 +1245,7 @@ export const ar: TranslationResources = {
         reloadAgent: "إعادة تحميل الوكيل",
         reloadAgentTooltip: "قم بإعادة تحميل الوكيل لتحديث المهارات أو MCPs أو حالة تسجيل الدخول.",
         close: "يغلق",
+        closeKeepsThread: "يغلق علامة التبويب. تبقى المحادثة في الشريط الجانبي.",
         renameTerminal: "إعادة تسمية المحطة",
         renameAgent: "إعادة تسمية المحادثة",
       },
@@ -1746,6 +1749,7 @@ export const ar: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "مجموعة {{label}}",
     statusBucket: {
+      unfinished: "غير مكتمل",
       needsInput: "تحتاج إدخالاً",
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",
@@ -1766,6 +1770,15 @@ export const ar: TranslationResources = {
       openQuestions: "{{count}} من الأسئلة المفتوحة",
       migratedFromDevBadge: "مستوردة",
       migratedFromDevTooltip: "محادثة مستوردة",
+      pin: "تثبيت المحادثة",
+      unpin: "إلغاء تثبيت المحادثة",
+      archive: "أرشفة المحادثة",
+      archivedTitled: "تمت أرشفة “{{title}}”",
+      archived: "تمت أرشفة المحادثة",
+      archivedCount: "تمت أرشفة {{count}} محادثات",
+      notArchived: "لم تتم أرشفة “{{title}}”: {{reason}}",
+      undo: "تراجع",
+      undoArchive: "التراجع عن الأرشفة",
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",
@@ -2813,6 +2826,11 @@ export const ar: TranslationResources = {
       one: "شغّل {{count}} أمرًا",
       other: "شغّل {{count}} أوامر",
     },
+    failedCommands: {
+      one: "فشل {{count}}",
+      other: "فشل {{count}}",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "قرأ {{count}} ملفًا",
       other: "قرأ {{count}} ملفات",
@@ -3077,7 +3095,10 @@ export const ar: TranslationResources = {
     title: "إعدادات",
     loading: "جارٍ تحميل الإعدادات...",
     groups: {
+      ai: "الذكاء الاصطناعي",
+      work: "العمل",
       thisDevice: "هذا الجهاز",
+      system: "النظام",
       vorteo: "Vorteo",
       app: "برنامج",
       host: "Host",
@@ -3392,6 +3413,7 @@ export const ar: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "سمة",
         accessibilityLabel: "الموضوع:{{value}}",
@@ -3462,7 +3484,15 @@ export const ar: TranslationResources = {
         browserTitleBar: "شريط عنوان المتصفح",
         browserTitleBarHidden: "مخفي",
         browserTitleBarShown: "ظاهر",
-        browserTitleBarUnavailable: "غير متاح",
+        browserTitleBarFullscreen: "ملء الشاشة",
+        browserTitleBarFullscreenHint:
+          "اخرج من وضع ملء الشاشة لاستخدام سهم شريط العنوان في نافذة التطبيق المثبّت.",
+        browserTitleBarMinimal: "أعد تحميل Vorteo ثم افتحه مجددًا",
+        browserTitleBarMinimalHint:
+          "أعد تحميل هذه النافذة وأغلقها، ثم شغّل Vorteo من أيقونة التطبيق. استخدم السهم في شريط العنوان لإخفائه مع إبقاء النافذة في الوضع العادي.",
+        browserTitleBarTab: "افتح في نافذة التطبيق",
+        browserTitleBarUnsupported: "استخدم متصفحًا متوافقًا",
+        browserTitleBarDesktopApp: "يديره Vorteo",
         browserTitleBarHiddenHint:
           "الصف العلوي في Vorteo هو أعلى هذه النافذة. لإظهار شريط العنوان مرة أخرى، انقر على السهم في أعلى اليمين.",
         browserTitleBarShownHint:
@@ -3952,6 +3982,9 @@ export const ar: TranslationResources = {
         title: "تعديل المشروع",
         name: "الاسم",
         nameLabel: "اسم المشروع",
+        color: "اللون",
+        colorAutomatic: "تلقائي",
+        colorNone: "بدون لون (رمادي)",
         icon: "الأيقونة",
         chooseImage: "اختيار صورة",
         useAutomatic: "استخدام التلقائي",

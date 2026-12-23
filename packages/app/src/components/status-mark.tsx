@@ -137,6 +137,8 @@ export function StatusMark({
           />
         </View>
       );
+    case "list":
+      return <UnfinishedListMark testID={id} />;
     case "dot":
       return (
         <View
@@ -144,11 +146,30 @@ export function StatusMark({
           style={[
             halo ? styles.haloDot : styles.dot,
             halo && styles.halo(surface),
-            styles.dotTone(calm && mark.tone !== "faint" ? "calm" : mark.tone),
+            styles.dotTone(dotToneFor(mark.tone, calm)),
           ]}
         />
       );
   }
+}
+
+/** A calm row greys every dot except Idle, which is already the faintest. */
+function dotToneFor(tone: StatusMarkTone, calm: boolean): StatusMarkTone | "calm" {
+  return calm && tone !== "faint" ? "calm" : tone;
+}
+
+/** Unfinished: three short grey lines, a list with work left on it. */
+function UnfinishedListMark({ testID }: { testID: string }) {
+  return (
+    <View testID={testID} style={[styles.glyph, styles.list]}>
+      {[0, 1, 2].map((index) => (
+        <View key={index} style={styles.line}>
+          <View style={styles.bullet} />
+          <View style={[styles.stroke, index === 2 && styles.short]} />
+        </View>
+      ))}
+    </View>
+  );
 }
 
 /** A border that knocks out of the nearest row's published surface on web, else `fallback`. */
@@ -163,6 +184,16 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  list: { gap: 2, borderRadius: 2 },
+  line: { width: 10, flexDirection: "row", alignItems: "center", gap: 1.5 },
+  bullet: {
+    width: 1.5,
+    height: 1.5,
+    borderRadius: 1,
+    backgroundColor: theme.colors.foregroundMuted,
+  },
+  stroke: { width: 7, height: 1.5, borderRadius: 1, backgroundColor: theme.colors.foregroundMuted },
+  short: { width: 4 },
   dot: {
     width: STATUS_INDICATOR_FILLED_DOT_SIZE,
     height: STATUS_INDICATOR_FILLED_DOT_SIZE,

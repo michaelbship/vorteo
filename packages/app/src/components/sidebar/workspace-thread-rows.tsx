@@ -1,29 +1,75 @@
 import { useCallback, useMemo } from "react";
+import { useThreadRowsInOrder } from "./thread-order";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronDown, ChevronRight, MessageCircleQuestion } from "lucide-react-native";
+import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  MessageCircleQuestion,
+  Pin,
+  PinOff,
+} from "lucide-react-native";
 import { StatusMark } from "@/components/status-mark";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+  useContextMenu,
+} from "@/components/ui/context-menu";
+import { isWeb } from "@/constants/platform";
+import {
+  useSidebarThreadPinController,
+  useThreadPinState,
+  type PinnedSidebarThread,
+} from "@/hooks/use-sidebar-thread-pins";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolveAgentLabel } from "@/agent-presentation";
-import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
+import { useQueryClient } from "@tanstack/react-query";
+import { useOptionalToast } from "@/contexts/toast-context";
+import {
+  setAgentArchiving,
+  useArchiveAgent,
+  usePendingArchiveAgentIds,
+} from "@/hooks/use-archive-agent";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import {
+  commitSidebarArchive,
+  pendingUndoArchiveTitles,
+  scheduleUndoableArchive,
+  undoAllPendingArchives,
+  UndoArchiveToastContent,
+  UNDO_ARCHIVE_TOAST_DURATION_MS,
+} from "./undoable-archive";
+import { toErrorMessage } from "@/utils/error-messages";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useSessionStore } from "@/stores/session-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { agentStateWord } from "@/utils/sidebar-agent-state";
+import { STATUS_EXPLANATION } from "./explanations";
 import {
   buildWorkspaceThreadRows,
   sameWorkspaceThreadRows,
   type WorkspaceThreadRow,
 } from "@/utils/workspace-agent-activity";
 import { useVortonTouch } from "@/vorton-touch";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { sidebarIndentStyle } from "./indent";
 import { useQuotaHoldSummary } from "@/usage-limit/use-quota-hold-summary";
+import {
+  ThreadOutlineRow,
+  threadOutlineLineStyles,
+  threadWantsYou,
+  useOpenThread,
+} from "./thread-outline";
 
 /** A workspace folds its threads out only when it has more than one; one thread is its own row. */
 export const MIN_FOLDABLE_THREADS = 2;
@@ -66,8 +112,14 @@ export function useWorkspaceThreadCount(serverId: string, workspaceId: string): 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedQuestion = withUnistyles(MessageCircleQuestion);
+const ThemedPin = withUnistyles(Pin);
+const ThemedPinOff = withUnistyles(PinOff);
+const ThemedArchive = withUnistyles(Archive);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const warningColor = (theme: Theme) => ({ color: theme.colors.statusWarning });
+const PIN_THREAD_ICON = <ThemedPin size={14} uniProps={mutedColor} />;
+const UNPIN_THREAD_ICON = <ThemedPinOff size={14} uniProps={mutedColor} />;
+const ARCHIVE_THREAD_ICON = <ThemedArchive size={14} uniProps={mutedColor} />;
 
 /**
  * The thread count with a caret on a workspace row ("3 ⌄"). Pressing it folds the threads out
@@ -132,47 +184,319 @@ export function WorkspaceThreadLines({
    */
   onBeforeNavigate?: () => void;
 }) {
-  const rows = useWorkspaceThreadRows(workspace.serverId, workspace.workspaceId);
+  const threadRows = useWorkspaceThreadRows(workspace.serverId, workspace.workspaceId);
+  const rows = useThreadRowsInOrder(workspace.serverId, threadRows);
   const open = useSidebarThreadFoldStore((state) =>
     state.openWorkspaceKeys.has(workspace.workspaceKey),
   );
+  // Thread rows as marks: each line sits on a tree line, lit for the thread on screen, with its
+  // state as a mark alone and its helpers as an outline below.
+  const glyphs = useLayoutSetting("sidebarRows") === "mark";
   if (rows.length < MIN_FOLDABLE_THREADS) return null;
+  const Lines = glyphs ? OutlinedThreadLines : StockThreadLines;
   return (
     <SidebarDisclosureBody expanded={open}>
       <View testID={`sidebar-workspace-threads-${workspace.workspaceKey}`}>
-        {rows.map((row) => (
-          <WorkspaceThreadLine
-            key={row.agentId}
-            serverId={workspace.serverId}
-            row={row}
-            indentLevel={indentLevel + 1}
-            onBeforeNavigate={onBeforeNavigate}
-          />
-        ))}
+        <Lines
+          workspace={workspace}
+          rows={rows}
+          indentLevel={indentLevel + 1}
+          onBeforeNavigate={onBeforeNavigate}
+        />
       </View>
     </SidebarDisclosureBody>
   );
 }
 
-function WorkspaceThreadLine({
+interface ThreadLinesProps {
+  workspace: SidebarWorkspaceEntry;
+  rows: readonly WorkspaceThreadRow[];
+  indentLevel: number;
+  onBeforeNavigate?: () => void;
+}
+
+/** The stock lines. They mark no thread as open, so they read nothing about the open thread. */
+function StockThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }: ThreadLinesProps) {
+  return rows.map((row) => (
+    <WorkspaceThreadLine
+      key={row.agentId}
+      serverId={workspace.serverId}
+      row={row}
+      indentLevel={indentLevel}
+      onBeforeNavigate={onBeforeNavigate}
+    />
+  ));
+}
+
+/** The lines as an outline; only these follow which thread is on screen. */
+function OutlinedThreadLines({ workspace, rows, indentLevel, onBeforeNavigate }: ThreadLinesProps) {
+  const openThread = useOpenThread(workspace);
+  return rows.map((row) => (
+    <ThreadOutlineRow
+      key={row.agentId}
+      serverId={workspace.serverId}
+      workspaceId={workspace.workspaceId}
+      agentId={row.agentId}
+      indentLevel={indentLevel}
+      open={openThread}
+      onBeforeNavigate={onBeforeNavigate}
+    >
+      {({ lit }) => (
+        <WorkspaceThreadLine
+          serverId={workspace.serverId}
+          row={row}
+          indentLevel={indentLevel}
+          lit={lit}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      )}
+    </ThreadOutlineRow>
+  ));
+}
+
+/**
+ * Archives a thread from its sidebar menu after a five-second Undo. The line leaves the sidebar at
+ * once; nothing is sent to the daemon until the Undo window ends. A running thread asks first.
+ */
+export function useSidebarArchiveThreadAction({
+  serverId,
+  agentId,
+  title,
+}: {
+  serverId: string;
+  agentId: string;
+  title: string;
+}): () => void {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const toast = useOptionalToast();
+  const { archiveAgent } = useArchiveAgent();
+
+  return useCallback(() => {
+    const isRunning = () =>
+      useSessionStore.getState().sessions[serverId]?.agents.get(agentId)?.status === "running";
+    const confirmInterrupt = () =>
+      confirmDialog({
+        title: t("workspace.tabs.confirmations.archiveRunningAgentTitle"),
+        message: t("workspace.tabs.confirmations.archiveRunningAgentMessage"),
+        confirmLabel: t("workspace.tabs.confirmations.archive"),
+        cancelLabel: t("workspace.tabs.confirmations.cancel"),
+        destructive: true,
+      });
+    const restore = () => setAgentArchiving({ queryClient, serverId, agentId, isArchiving: false });
+    void (async () => {
+      // Interrupting work needs the owner's yes.
+      const interruptConfirmed = isRunning();
+      if (interruptConfirmed && !(await confirmInterrupt())) return;
+
+      setAgentArchiving({ queryClient, serverId, agentId, isArchiving: true });
+      const commitArchive = () =>
+        commitSidebarArchive(
+          {
+            isRunning,
+            confirmInterrupt,
+            archive: (refuseIfBusy) => archiveAgent({ serverId, agentId, refuseIfBusy }),
+            restore,
+            showError: (error) =>
+              toast?.error(
+                t("sidebar.threads.notArchived", { title, reason: toErrorMessage(error) }),
+              ),
+          },
+          interruptConfirmed,
+        );
+      if (!toast) {
+        void commitArchive();
+        return;
+      }
+      let dismissToast: (() => void) | undefined;
+      scheduleUndoableArchive({
+        key: `${serverId}:${agentId}`,
+        title,
+        dismissToast: () => dismissToast?.(),
+        onCommit: () => void commitArchive(),
+        onUndo: restore,
+      });
+      const pending = pendingUndoArchiveTitles();
+      dismissToast = toast.show(
+        <UndoArchiveToastContent
+          title={title}
+          count={pending.length}
+          onUndo={undoAllPendingArchives}
+        />,
+        { durationMs: UNDO_ARCHIVE_TOAST_DURATION_MS, testID: "sidebar-archive-undo-toast" },
+      );
+    })();
+  }, [agentId, archiveAgent, queryClient, serverId, t, title, toast]);
+}
+
+/**
+ * Pinned threads, listed in the Pinned section beside pinned workspaces. Each keeps its own state
+ * and names its project in its tooltip, since it is shown away from its project.
+ */
+export function PinnedThreadLines({
+  threads,
+  pinnedFocused,
+  onBeforeNavigate,
+}: {
+  threads: readonly PinnedSidebarThread[];
+  /** Focused on Pinned, the lines sit at the top level; under the Pinned row, one level in. */
+  pinnedFocused: boolean;
+  onBeforeNavigate?: () => void;
+}) {
+  if (threads.length === 0) return null;
+  const indentLevel = pinnedFocused ? 0 : 1;
+  return (
+    <View testID="sidebar-pinned-threads">
+      {threads.map((thread) => (
+        <PinnedThreadLine
+          key={thread.key}
+          thread={thread}
+          indentLevel={indentLevel}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+      ))}
+    </View>
+  );
+}
+
+function PinnedThreadLine({
+  thread,
+  indentLevel,
+  onBeforeNavigate,
+}: {
+  thread: PinnedSidebarThread;
+  indentLevel: number;
+  onBeforeNavigate?: () => void;
+}) {
+  const row = useMemo<WorkspaceThreadRow>(
+    () => ({
+      agentId: thread.agentId,
+      title: thread.title,
+      state: thread.state,
+      openQuestions: thread.openQuestions,
+      enteredAt: new Date(thread.pinnedAt),
+    }),
+    [thread.agentId, thread.openQuestions, thread.pinnedAt, thread.state, thread.title],
+  );
+  return (
+    <WorkspaceThreadLine
+      serverId={thread.serverId}
+      row={row}
+      indentLevel={indentLevel}
+      onBeforeNavigate={onBeforeNavigate}
+      projectName={thread.projectName}
+    />
+  );
+}
+
+const SELECTED_LINE = { selected: true } as const;
+
+/** The stock line's styles, or the outline's when `lit` says the line is part of one. */
+function threadLineStyles(lit: boolean | null, wantsYou: boolean, touch: boolean, indent: number) {
+  if (lit === null) {
+    return {
+      line: [styles.line, touch && styles.lineTouch, sidebarIndentStyle(indent)],
+      title: [styles.title, wantsYou && styles.titleLit],
+    };
+  }
+  return {
+    line: [
+      styles.line,
+      touch && styles.lineTouch,
+      threadOutlineLineStyles.line,
+      lit && threadOutlineLineStyles.lineLit,
+    ],
+    title: [styles.title, wantsYou && styles.titleLit, lit && threadOutlineLineStyles.titleOpen],
+  };
+}
+
+/**
+ * One thread line with its menu. As part of an outline (sidebar rows as marks) the tree line beside
+ * it carries the indent, the line lights for the open thread, and the state word leaves the line
+ * for the hover text and the accessibility label.
+ */
+export function WorkspaceThreadLine({
   serverId,
   row,
   indentLevel,
+  lit = null,
   onBeforeNavigate,
+  projectName,
 }: {
   serverId: string;
   row: WorkspaceThreadRow;
   indentLevel: number;
+  /** null: the stock line. Otherwise the line is part of an outline, lit when its thread is open. */
+  lit?: boolean | null;
   onBeforeNavigate?: () => void;
+  /** Set where the line is listed away from its project, as under Pinned. */
+  projectName?: string;
 }) {
   const { t } = useTranslation();
-  const touch = useVortonTouch();
-  const word = agentStateWord(row.state, t);
-  const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
-  const wantsYou =
-    row.state === "needs_input" || row.state === "failed" || row.state === "attention";
-  const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
-  const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
+  const { canPin, isPinned } = useThreadPinState(serverId, row.agentId);
+  const toggleThreadPin = useSidebarThreadPinController();
+  const handleTogglePin = useCallback(() => {
+    toggleThreadPin({ serverId, agentId: row.agentId });
+  }, [row.agentId, serverId, toggleThreadPin]);
+  const handleArchive = useSidebarArchiveThreadAction({
+    serverId,
+    agentId: row.agentId,
+    title: resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled"),
+  });
+  return (
+    <ContextMenu>
+      <WorkspaceThreadLineBody
+        serverId={serverId}
+        row={row}
+        indentLevel={indentLevel}
+        lit={lit}
+        onBeforeNavigate={onBeforeNavigate}
+        projectName={projectName}
+        showPinMarker={isPinned && !projectName}
+      />
+      <ContextMenuContent
+        align="start"
+        width={200}
+        testID={`sidebar-thread-context-${row.agentId}`}
+      >
+        {canPin ? (
+          <ContextMenuItem
+            leading={isPinned ? UNPIN_THREAD_ICON : PIN_THREAD_ICON}
+            onSelect={handleTogglePin}
+            testID={`sidebar-thread-context-pin-${row.agentId}`}
+          >
+            {isPinned ? t("sidebar.threads.unpin") : t("sidebar.threads.pin")}
+          </ContextMenuItem>
+        ) : null}
+        <ContextMenuItem
+          destructive
+          leading={ARCHIVE_THREAD_ICON}
+          onSelect={handleArchive}
+          testID={`sidebar-thread-context-archive-${row.agentId}`}
+        >
+          {t("sidebar.threads.archive")}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+function useThreadLineDescription({
+  serverId,
+  row,
+  title,
+  word,
+  migratedTooltip,
+  projectName,
+}: {
+  serverId: string;
+  row: WorkspaceThreadRow;
+  title: string;
+  word: string;
+  migratedTooltip: string;
+  projectName?: string;
+}) {
+  const { t } = useTranslation();
   // A thread held at a usage limit names its account and when it continues.
   const held = row.state === "quota_held";
   const quotaSummary = useQuotaHoldSummary({
@@ -187,67 +511,135 @@ function WorkspaceThreadLine({
     ? `${title}, ${migratedTooltip}, ${tooltipLabel}`
     : `${title}, ${tooltipLabel}`;
   const tipParts: string[] = [];
+  if (projectName) tipParts.push(projectName);
   if (quotaSummary?.description) tipParts.push(quotaSummary.description);
+  // Waiting and Unfinished look alike at a glance; the tooltip says which one it is.
+  else if (row.state === "unfinished" || row.state === "waiting") {
+    tipParts.push(STATUS_EXPLANATION[row.state]);
+  }
   if (row.migratedFromDev) tipParts.push(migratedTooltip);
   if (row.openQuestions > 0) {
     tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
   }
+  const description = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
+  return { tooltipLabel, a11yLabel, description };
+}
+
+function WorkspaceThreadLineBody({
+  serverId,
+  row,
+  indentLevel,
+  lit,
+  onBeforeNavigate,
+  projectName,
+  showPinMarker,
+}: {
+  serverId: string;
+  row: WorkspaceThreadRow;
+  indentLevel: number;
+  lit: boolean | null;
+  onBeforeNavigate?: () => void;
+  projectName?: string;
+  showPinMarker: boolean;
+}) {
+  // Right click on the web and a long press on touch open the line's menu.
+  const menu = useContextMenu();
+  const { t } = useTranslation();
+  const touch = useVortonTouch();
+  const word = agentStateWord(row.state, t);
+  const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
+  const wantsYou = threadWantsYou(row.state);
+  const outlined = lit !== null;
+  const lineStyles = threadLineStyles(lit, wantsYou, touch, indentLevel);
+  const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
+  const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
+  const { tooltipLabel, a11yLabel, description } = useThreadLineDescription({
+    serverId,
+    row,
+    title,
+    word,
+    migratedTooltip,
+    projectName,
+  });
   const handlePress = useCallback(() => {
     onBeforeNavigate?.();
     navigateToAgent({ serverId, agentId: row.agentId });
   }, [onBeforeNavigate, row.agentId, serverId]);
+  const handleLongPress = useCallback(() => {
+    if (!isWeb) menu.setOpen(true);
+  }, [menu]);
   return (
-    <Tooltip enabledOnMobile={false}>
-      <TooltipTrigger asChild>
-        <PressHighlight
-          accessibilityRole="button"
-          accessibilityLabel={a11yLabel}
-          onPress={handlePress}
-          style={[styles.line, touch && styles.lineTouch, sidebarIndentStyle(indentLevel)]}
-          highlightStyle={styles.linePressed}
-          testID={`sidebar-workspace-thread-${row.agentId}`}
-        >
-          <View style={styles.markSlot}>
-            <StatusMark
-              state={row.state}
-              surface="surfaceSidebar"
-              tone={wantsYou ? "lit" : "calm"}
-              testID={`sidebar-workspace-thread-mark-${row.state}`}
-            />
+    <ContextMenuTrigger contextOnly style={outlined ? styles.outlinedTrigger : undefined}>
+      <Tooltip enabledOnMobile={false}>
+        <TooltipTrigger asChild>
+          <PressHighlight
+            accessibilityRole="button"
+            accessibilityLabel={a11yLabel}
+            accessibilityState={lit ? SELECTED_LINE : undefined}
+            onPress={handlePress}
+            onLongPress={handleLongPress}
+            style={lineStyles.line}
+            highlightStyle={styles.linePressed}
+            testID={`sidebar-workspace-thread-${row.agentId}`}
+          >
+            <View style={styles.markSlot}>
+              <StatusMark
+                state={row.state}
+                surface={lit ? "surfaceSidebarSelected" : "surfaceSidebar"}
+                tone={wantsYou || lit ? "lit" : "calm"}
+                testID={`sidebar-workspace-thread-mark-${row.state}`}
+              />
+            </View>
+            {outlined ? (
+              <FadingSingleLineText
+                containerStyle={styles.titleClip}
+                style={lineStyles.title}
+                testID={`sidebar-workspace-thread-title-${row.agentId}`}
+              >
+                {title}
+              </FadingSingleLineText>
+            ) : (
+              <Text style={lineStyles.title} numberOfLines={1}>
+                {title}
+              </Text>
+            )}
+            {row.migratedFromDev ? (
+              <View
+                style={styles.migratedBadge}
+                testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
+              >
+                <Text style={styles.migratedText}>{migratedBadge}</Text>
+              </View>
+            ) : null}
+            {row.openQuestions > 0 ? (
+              <View style={styles.questionBadge}>
+                <ThemedQuestion size={12} uniProps={warningColor} />
+                <Text style={styles.questionText}>{row.openQuestions}</Text>
+              </View>
+            ) : null}
+            {showPinMarker ? (
+              <ThemedPin
+                size={12}
+                uniProps={mutedColor}
+                testID={`sidebar-workspace-thread-pinned-${row.agentId}`}
+              />
+            ) : null}
+            {outlined ? null : (
+              <Text style={styles.word} numberOfLines={1}>
+                {word}
+              </Text>
+            )}
+          </PressHighlight>
+        </TooltipTrigger>
+        {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
+        <TooltipContent>
+          <View style={styles.tip}>
+            <StatusMark state={row.state} surface="popover" />
+            <TooltipText label={tooltipLabel} description={description} />
           </View>
-          <Text style={[styles.title, wantsYou && styles.titleLit]} numberOfLines={1}>
-            {title}
-          </Text>
-          {row.migratedFromDev ? (
-            <View
-              style={styles.migratedBadge}
-              testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
-            >
-              <Text style={styles.migratedText}>{migratedBadge}</Text>
-            </View>
-          ) : null}
-          {row.openQuestions > 0 ? (
-            <View style={styles.questionBadge}>
-              <ThemedQuestion size={12} uniProps={warningColor} />
-              <Text style={styles.questionText}>{row.openQuestions}</Text>
-            </View>
-          ) : null}
-          <Text style={styles.word} numberOfLines={1}>
-            {word}
-          </Text>
-        </PressHighlight>
-      </TooltipTrigger>
-      {/* Explains the line's mark with the same mark, as every sidebar icon is explained. */}
-      <TooltipContent>
-        <View style={styles.tip}>
-          <StatusMark state={row.state} surface="popover" />
-          <TooltipText
-            label={tooltipLabel}
-            description={tipParts.length > 0 ? tipParts.join(" · ") : undefined}
-          />
-        </View>
-      </TooltipContent>
-    </Tooltip>
+        </TooltipContent>
+      </Tooltip>
+    </ContextMenuTrigger>
   );
 }
 
@@ -299,6 +691,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   titleLit: {
     color: theme.colors.foreground,
+  },
+  outlinedTrigger: { flex: 1, minWidth: 0 },
+  titleClip: {
+    flex: 1,
+    minWidth: 0,
   },
   questionBadge: {
     flexDirection: "row",

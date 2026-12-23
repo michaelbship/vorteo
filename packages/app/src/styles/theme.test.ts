@@ -12,6 +12,17 @@ import {
 } from "./theme";
 import { APPEARANCE_DEFINITIONS } from "./appearance-catalog";
 import { resolveAppearanceFont } from "./appearance-font";
+import { createMarkdownStyles } from "@/components/markdown/styles";
+import { createDiffPalette } from "@/git/diff-document/palette";
+
+// Unistyles' web build hands stylesheets `var(--path)` for every string leaf of the theme.
+function asCssVariables(value: unknown, path: string): unknown {
+  if (typeof value === "string") return `var(--${path})`;
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [key, asCssVariables(child, `${path}-${key}`)]),
+  );
+}
 
 describe("Theme catalog", () => {
   it("selects bundled body fonts and native display fonts in authored order", () => {
@@ -194,6 +205,41 @@ describe("Theme catalog", () => {
     expect(darkTheme.appearance.id).toBe("starship-dark");
     expect(darkTheme.colors.surface0).toBe("#222222");
     expect(lightTheme.colors.surface0).toBe("#e2e2ee");
+  });
+
+  // Translucent colours are derived from the final palette, so a web stylesheet never has to
+  // parse a CSS variable or append alpha digits to one.
+  it("derives translucent colours before stylesheets see CSS variables", () => {
+    for (const option of THEME_OPTIONS) {
+      if (!("theme" in option)) continue;
+      const { colors } = option.theme;
+      expect(colors.markdownQuote).toBe(`${colors.foreground}cc`);
+      expect(colors.diffAdditionBackground).toMatch(/^rgba\(/);
+      expect(colors.diffAddition).toMatch(/^#[0-9a-f]{6}$/i);
+      const web = asCssVariables(option.theme, "theme") as Theme;
+      expect(createMarkdownStyles(web, { blockGap: 8 }).markdownStyle.blockquote?.color).toBe(
+        web.colors.markdownQuote,
+      );
+      expect(createDiffPalette(web).additionBackground).toBe(web.colors.diffAdditionBackground);
+    }
+  });
+
+  // The theme fields a plugin may set leave every built-in theme on its own look.
+  it("keeps every built-in theme floating, stock, without depth and with grey project icons", () => {
+    for (const option of THEME_OPTIONS) {
+      if (!("theme" in option)) continue;
+      const { theme } = option;
+      expect([theme.chrome, theme.affordance, theme.depth.declared], option.name).toEqual([
+        "floating",
+        "stock",
+        false,
+      ]);
+      // Project icons stay grey: the artwork filter is never switched off.
+      expect(theme.colors.artworkFilter).not.toBe("none");
+      expect(theme.colors.surfacePanel).toBe(theme.colors.surfaceSidebar);
+    }
+    // Starship Light's sidebar is its lighter tone, not the window's.
+    expect(lightTheme.colors.surfaceSidebar).toBe(lightTheme.colors.surface2);
   });
 
   it("keeps working surfaces opaque and sidebar selection distinct", () => {

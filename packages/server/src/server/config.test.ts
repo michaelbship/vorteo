@@ -341,6 +341,24 @@ test.each([
   },
 );
 
+test("the Host files threads unless daemon.threadFolders is false", async () => {
+  const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-thread-folders-"));
+  roots.push(paseoHome);
+  const persisted = loadPersistedConfig(paseoHome);
+  const resolved = (daemon: Record<string, unknown>) =>
+    resolveConfigFromPersisted(
+      paseoHome,
+      { ...persisted, daemon: { ...persisted.daemon, ...daemon } },
+      { env: { PASEO_PASSWORD: "synthetic-audit-password" } },
+    ).threadFolders;
+  expect(resolved({})).toBe(true);
+  expect(resolved({ threadFolders: true })).toBe(true);
+  expect(resolved({ threadFolders: false })).toBe(false);
+  expect(
+    PersistedConfigSchema.parse({ daemon: { threadFolders: false } }).daemon?.threadFolders,
+  ).toBe(false);
+});
+
 test("plugin registry opt-in accepts only a persisted boolean", () => {
   expect(PersistedConfigSchema.parse({ pluginRegistryEnabled: true }).pluginRegistryEnabled).toBe(
     true,

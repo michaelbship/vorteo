@@ -11,10 +11,12 @@ import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { MaintenancePhoneBar } from "@/execution-installation/maintenance-status";
 import {
   IconButtonChromeProvider,
+  compactHeaderChromeScope,
   iconButtonChromeGlyphSize,
   mutedIconColorMapping,
 } from "@/components/ui/icon-button-chrome";
 import { HEADER_INNER_HEIGHT_MOBILE, HEADER_TOP_PADDING_MOBILE } from "@/constants/layout";
+import { useIsDockedChrome } from "@/appearance/shape";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { useWindowChromeSource, WindowChromeSafeArea } from "@/utils/desktop-window";
@@ -60,6 +62,7 @@ export function CompactHeader({
 }: CompactHeaderProps) {
   const insets = useSafeAreaInsets();
   const floating = useIsFloatingHeader();
+  const chrome = compactHeaderChromeScope(useIsDockedChrome());
   const rootStyle = useMemo(
     () => [
       styles.root,
@@ -79,7 +82,7 @@ export function CompactHeader({
   );
 
   return (
-    <IconButtonChromeProvider value="header-island">
+    <IconButtonChromeProvider value={chrome}>
       <View>
         <View style={rootStyle}>
           <CompactHeaderRow>

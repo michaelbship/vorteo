@@ -43,6 +43,7 @@ import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
+import { retainedThreadLabels } from "@/folders-view/start/folder-start";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
 import { useAgentControlCommandCenterActions } from "@/command-center/agent-control-registration";
 import { encodeImages } from "@/utils/encode-images";
@@ -89,6 +90,7 @@ interface AutoSubmitConfig {
   model: string | null;
   thinkingOptionId: string | null;
   featureValues: Record<string, unknown>;
+  labels?: Record<string, string>;
 }
 
 function resolveAutoSubmitConfig(
@@ -99,6 +101,7 @@ function resolveAutoSubmitConfig(
     model?: string | null;
     thinkingOptionId?: string | null;
     featureValues?: Record<string, unknown>;
+    labels?: Record<string, string>;
   } | null,
 ): AutoSubmitConfig | null {
   if (!pending) return null;
@@ -109,6 +112,7 @@ function resolveAutoSubmitConfig(
     model: pending.model ?? null,
     thinkingOptionId: pending.thinkingOptionId ?? null,
     featureValues: pending.featureValues ?? {},
+    ...(pending.labels ? { labels: pending.labels } : {}),
   };
 }
 
@@ -172,6 +176,7 @@ function buildDraftCreateAgentOptions(input: {
   imagesData: Awaited<ReturnType<typeof encodeImages>>;
   attachmentsArray: Parameters<DaemonClient["createAgent"]>[0]["attachments"];
   sendingClient: DaemonClient;
+  labels?: Record<string, string>;
 }): Parameters<DaemonClient["createAgent"]>[0] {
   return {
     idempotencyKey: input.draftId,
@@ -185,6 +190,7 @@ function buildDraftCreateAgentOptions(input: {
       ? { attachments: input.attachmentsArray }
       : {}),
     ...buildAttachedNodeOptions(input.serverId, input.sendingClient),
+    ...(input.labels ? { labels: input.labels } : {}),
   };
 }
 
@@ -202,6 +208,8 @@ export async function submitDraftCreateRequest(input: {
   workspaceDirectory: string | null;
   workspaceId: string | null;
   autoSubmitConfig: AutoSubmitConfig | null;
+  /** Labels kept for this draft's thread across retries; absent sends the pending ones. */
+  labels?: Record<string, string>;
   composerState: {
     selectedProvider: string | null;
     selectedProfileId?: string;
@@ -278,6 +286,7 @@ export async function submitDraftCreateRequest(input: {
     imagesData,
     attachmentsArray,
     sendingClient,
+    labels: input.labels ?? autoSubmitConfig?.labels,
   });
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation
@@ -451,6 +460,7 @@ export function WorkspaceDraftAgentTab({
   const clearDraftInput = draftInput.clear;
   const replaceDraftText = draftInput.replaceText;
   const setDraftAttachments = draftInput.setAttachments;
+  const retainedLabels = useRef<Record<string, string> | undefined>(undefined);
   const pendingAutoSubmit = useWorkspaceDraftSubmissionStore((state) => {
     const pending = state.pendingByDraftId[draftId] ?? null;
     return pending?.serverId === serverId && pending.workspaceId === workspaceId ? pending : null;
@@ -613,6 +623,7 @@ export function WorkspaceDraftAgentTab({
         workspaceDirectory: draftWorkingDirectory,
         workspaceId: destination.workspaceId,
         autoSubmitConfig,
+        labels: retainedThreadLabels(autoSubmitConfig?.labels, retainedLabels.current),
         composerState,
         hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
         selectModelMessage: t("workspaceSetup.errors.selectModel"),
@@ -620,6 +631,7 @@ export function WorkspaceDraftAgentTab({
     },
     onCreateError: reportActionError,
     onCreateSuccess: ({ result }) => {
+      retainedLabels.current = undefined;
       clearDraftInput("sent");
       clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
       useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
@@ -679,6 +691,8 @@ export function WorkspaceDraftAgentTab({
     if (!submission) {
       return;
     }
+    // Consuming removes the pending entry; a retried create still files the thread.
+    retainedLabels.current = submission.labels;
     autoSubmitKeyRef.current = submitKey;
     replaceDraftText("");
     setDraftAttachments([]);

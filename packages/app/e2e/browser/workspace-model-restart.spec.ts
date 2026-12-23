@@ -11,6 +11,7 @@ import { metroTest as test } from "../support/fixtures";
 import { E2E_MOCK_PROFILE, seedAgentProfiles } from "../support/helpers/agent-profiles";
 import { chooseProfile } from "../support/helpers/model-profile";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
+import { defaultThreadFoldersOff } from "../support/helpers/isolated-host-daemon";
 import { loadDaemonClientConstructor } from "../support/helpers/daemon-client-loader";
 import {
   createNodeWebSocketFactory,
@@ -239,6 +240,8 @@ async function startRestartDaemon(input: {
     return startRestartDaemon(input);
   }
 
+  // This spec starts its own daemon; like the harness's, it keeps today's sidebar.
+  await defaultThreadFoldersOff(input.paseoHome);
   const serverDir = path.resolve(__dirname, "../../../server");
   const child = spawnTsx("scripts/supervisor-entrypoint.ts", ["--dev"], {
     cwd: serverDir,

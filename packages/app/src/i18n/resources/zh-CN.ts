@@ -504,6 +504,8 @@ export const zhCN: TranslationResources = {
     actions: {
       copyCode: "复制代码",
       copyTurn: "复制回合",
+      selectionStart: "选区起点",
+      selectionEnd: "选区终点",
       copyMessage: "复制消息",
       forkMenu: "从这里分叉对话",
       forkInNewTab: "分叉到新标签页",
@@ -1282,6 +1284,7 @@ export const zhCN: TranslationResources = {
         reloadAgent: "重新加载 Agent",
         reloadAgentTooltip: "重新加载 Agent 以更新 skills、MCPs 或登录状态。",
         close: "关闭",
+        closeKeepsThread: "关闭标签页。线程仍保留在侧边栏中。",
         renameTerminal: "重命名 Terminal",
         renameAgent: "重命名对话",
       },
@@ -1778,6 +1781,7 @@ export const zhCN: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "{{label}} 分组",
     statusBucket: {
+      unfinished: "未完成",
       needsInput: "需要输入",
       failed: "失败",
       readyToReview: "待查看",
@@ -1798,6 +1802,15 @@ export const zhCN: TranslationResources = {
       openQuestions: "{{count}} 个待回答问题",
       migratedFromDevBadge: "已导入",
       migratedFromDevTooltip: "已导入的对话",
+      pin: "固定线程",
+      unpin: "取消固定线程",
+      archive: "归档线程",
+      archivedTitled: "已归档“{{title}}”",
+      archived: "线程已归档",
+      archivedCount: "已归档 {{count}} 个线程",
+      notArchived: "“{{title}}”未归档：{{reason}}",
+      undo: "撤销",
+      undoArchive: "撤销归档",
     },
     display: {
       showBackground: "显示后台工作区",
@@ -2818,6 +2831,11 @@ export const zhCN: TranslationResources = {
       one: "运行了 {{count}} 个命令",
       other: "运行了 {{count}} 个命令",
     },
+    failedCommands: {
+      one: "{{count}} 个失败",
+      other: "{{count}} 个失败",
+    },
+    commandsWithFailed: "{{commands}}（{{failed}}）",
     readFiles: {
       one: "读取了 {{count}} 个文件",
       other: "读取了 {{count}} 个文件",
@@ -3044,7 +3062,10 @@ export const zhCN: TranslationResources = {
     title: "设置",
     loading: "正在加载设置...",
     groups: {
+      ai: "AI",
+      work: "工作",
       thisDevice: "此设备",
+      system: "系统",
       vorteo: "Vorteo",
       app: "应用",
       host: "主机",
@@ -3356,6 +3377,7 @@ export const zhCN: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "主题",
         accessibilityLabel: "主题：{{value}}",
@@ -3424,7 +3446,14 @@ export const zhCN: TranslationResources = {
         browserTitleBar: "浏览器标题栏",
         browserTitleBarHidden: "已隐藏",
         browserTitleBarShown: "已显示",
-        browserTitleBarUnavailable: "不可用",
+        browserTitleBarFullscreen: "全屏",
+        browserTitleBarFullscreenHint: "退出全屏模式后，即可使用已安装应用窗口标题栏上的箭头。",
+        browserTitleBarMinimal: "刷新并重新打开 Vorteo",
+        browserTitleBarMinimalHint:
+          "刷新并关闭此窗口，然后通过应用图标启动 Vorteo。点击标题栏上的箭头即可隐藏标题栏，无需进入全屏模式。",
+        browserTitleBarTab: "在应用窗口中打开",
+        browserTitleBarUnsupported: "使用支持的浏览器",
+        browserTitleBarDesktopApp: "由 Vorteo 管理",
         browserTitleBarHiddenHint:
           "Vorteo 的顶部行位于此窗口的最上方。要重新显示标题栏，请点击右上角的箭头。",
         browserTitleBarShownHint:
@@ -3908,6 +3937,9 @@ export const zhCN: TranslationResources = {
         title: "编辑 Project",
         name: "名称",
         nameLabel: "Project 名称",
+        color: "颜色",
+        colorAutomatic: "自动",
+        colorNone: "无（灰色）",
         icon: "图标",
         chooseImage: "选择图片",
         useAutomatic: "使用自动",

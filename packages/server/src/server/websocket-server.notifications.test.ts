@@ -55,7 +55,11 @@ interface WebSocketServerInternals {
     session: unknown,
     socket: unknown,
   ): {
-    features: { coordinatorBootstrapSourceUpdateTooling: boolean };
+    features: {
+      coordinatorBootstrapSourceUpdateTooling: boolean;
+      threadFolders?: boolean;
+      threadSpots?: boolean;
+    };
   };
   broadcastAgentAttention(params: {
     agentId: string;
@@ -96,6 +100,7 @@ class RecordingPushNotificationSender implements PushNotificationSender {
 function createServer(
   agentManagerOverrides?: Record<string, unknown>,
   coordinatorBootstrap?: BootstrapReviewService,
+  hostConfiguration: { threadFolders?: boolean } = {},
 ) {
   const pushNotifications = new RecordingPushNotificationSender();
   const agentManager = {
@@ -137,7 +142,7 @@ function createServer(
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(), coordinatorBootstrap },
+    { allowedOrigins: new Set(), coordinatorBootstrap, ...hostConfiguration },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     undefined,
@@ -437,6 +442,34 @@ it("advertises the quota pace forecast", async () => {
   });
   await server.close();
 });
+
+// The way back for one installation: with the line set to false, clients are told the Host does
+// not file threads, and draw the earlier sidebar from its own records.
+it.each([
+  ["absent", {}, true],
+  ["true", { threadFolders: true }, true],
+  ["false", { threadFolders: false }, false],
+] as const)(
+  "advertises thread folders unless daemon.threadFolders is false: %s",
+  async (_line, hostConfiguration, advertised) => {
+    const { server } = createServer(undefined, undefined, hostConfiguration);
+    const internals = asInternals<WebSocketServerInternals>(server);
+    // Every session method the server-info payload reads, answered as a plain client would.
+    const session = {
+      getPermissions: () => [],
+      getHostSourceId: () => "owner",
+      allowsPermission: () => false,
+      ownerCommandRefusal: () => "not offered",
+      canMutateExecutionNodes: () => false,
+      canManageWebPush: () => false,
+      canRunHostDeviceLogin: () => false,
+    };
+    const { features } = internals.buildServerInfoStatusPayload(session, createOpenSocket());
+    expect(features.threadFolders).toBe(advertised);
+    expect(features.threadSpots).toBe(advertised);
+    await server.close();
+  },
+);
 
 it.each(["ready", "failed", "absent"] as const)(
   "broadcasts tooling capability only after validated bootstrap readiness: %s",

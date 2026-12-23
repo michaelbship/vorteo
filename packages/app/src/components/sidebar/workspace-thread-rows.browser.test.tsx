@@ -10,7 +10,10 @@ import { WorkspaceRowInner } from "@/components/sidebar-workspace-list";
 import { SIDEBAR_WORKSPACE_HOVER_GROUP } from "@/components/sidebar/row-tone";
 import { SidebarWidthContext } from "@/components/sidebar/sidebar-width";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
+import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
+import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store";
 import { useSidebarThreadFoldStore } from "@/stores/sidebar-thread-fold-store";
 import {
   WorkspaceThreadFoldToggle,
@@ -246,6 +249,11 @@ function countCommit(id: string): void {
   commits[id] = (commits[id] ?? 0) + 1;
 }
 
+/** A thread line archives through the app's query client, which root-app.tsx provides. */
+function mountRows(node: ReactElement): HTMLDivElement {
+  return mount(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
+}
+
 describe("folding a workspace's threads out in the sidebar", () => {
   it("shows the thread count, folds the threads out in order of need, and opens one", () => {
     seed([
@@ -257,7 +265,7 @@ describe("folding a workspace's threads out in the sidebar", () => {
       } as Partial<Agent>),
       thread("quiet", "w"),
     ]);
-    const container = mount(<Row entry={workspace("w")} />);
+    const container = mountRows(<Row entry={workspace("w")} />);
     const toggle = container.querySelector(
       '[data-testid="sidebar-workspace-threads-toggle-srv:w"]',
     ) as HTMLElement | null;
@@ -293,12 +301,60 @@ describe("folding a workspace's threads out in the sidebar", () => {
     expect(navigation.opened).toEqual(["sidebar hidden", "asking"]);
   });
 
+  it("keeps threads in creation order through a turn and can switch to recent activity", async () => {
+    const client = new QueryClient();
+    client.setQueryData(APP_SETTINGS_QUERY_KEY, {
+      ...DEFAULT_CLIENT_SETTINGS,
+      threadOrder: "newest",
+    });
+    const order = useSidebarThreadOrderStore.getState();
+    const older = thread("older", "w", { createdAt: new Date("2025-12-01T00:00:00.000Z") });
+    const newer = thread("newer", "w", { createdAt: new Date("2025-12-02T00:00:00.000Z") });
+    const working = {
+      ...older,
+      turn: OPEN_TURN as Agent["turn"],
+      status: "running",
+      lastActivityAt: new Date("2026-01-02T00:00:00.000Z"),
+    } satisfies Agent;
+    try {
+      order.setMode("created");
+      seed([working, newer]);
+      useSidebarThreadFoldStore.setState({ openWorkspaceKeys: new Set(["srv:w"]) });
+      const container = mount(
+        <QueryClientProvider client={client}>
+          <Row entry={workspace("w")} />
+        </QueryClientProvider>,
+      );
+      const threadIds = () =>
+        Array.from(
+          container.querySelectorAll(
+            '[data-testid="sidebar-workspace-thread-older"], [data-testid="sidebar-workspace-thread-newer"]',
+          ),
+          (line) => line.getAttribute("data-testid"),
+        );
+      const expected = ["sidebar-workspace-thread-newer", "sidebar-workspace-thread-older"];
+      expect(threadIds()).toEqual(expected);
+      await act(async () => {
+        seed([{ ...working, turn: older.turn, status: "idle" }, newer]);
+      });
+      expect(threadIds()).toEqual(expected);
+      await act(async () => {
+        order.toggleMode();
+      });
+      expect(threadIds()).toEqual(expected.toReversed());
+    } finally {
+      await act(async () => {
+        order.setMode(order.mode);
+      });
+    }
+  });
+
   // Rows for every workspace are rebuilt when any agent on the host changes. A row must keep
   // its previous list while it shows the same thing, or one title edit re-renders the sidebar.
   it("re-renders only the workspace whose thread changed", () => {
     const threads = [thread("a1", "a"), thread("a2", "a"), thread("b1", "b"), thread("b2", "b")];
     seed(threads);
-    mount(
+    mountRows(
       <>
         <Profiler id="a" onRender={countCommit}>
           <Row entry={workspace("a")} />
@@ -319,8 +375,54 @@ describe("folding a workspace's threads out in the sidebar", () => {
 
   it("offers nothing to fold for a workspace with one thread", () => {
     seed([thread("only", "solo")]);
-    const container = mount(<Row entry={workspace("solo")} />);
+    const container = mountRows(<Row entry={workspace("solo")} />);
     expect(container.querySelector('[data-testid^="sidebar-workspace-threads-"]')).toBeNull();
+  });
+});
+
+describe("sidebar rows as glyphs", () => {
+  function mountWithSettings(settings: Partial<AppSettings>): HTMLDivElement {
+    const client = new QueryClient();
+    client.setQueryData(APP_SETTINGS_QUERY_KEY, { ...DEFAULT_CLIENT_SETTINGS, ...settings });
+    seed([
+      thread("working", "w", { status: "running", turn: OPEN_TURN as Agent["turn"] }),
+      thread("quiet", "w"),
+    ]);
+    useSidebarThreadFoldStore.setState({ openWorkspaceKeys: new Set(["srv:w"]) });
+    return mount(
+      <QueryClientProvider client={client}>
+        <Row entry={workspace("w")} />
+      </QueryClientProvider>,
+    );
+  }
+  function line(container: HTMLDivElement): HTMLElement {
+    const found = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-workspace-thread-working"]',
+    );
+    if (!found) throw new Error("The working thread's line is not rendered");
+    return found;
+  }
+
+  it("keeps the state word on the line until the setting asks for glyphs", () => {
+    const container = mountWithSettings({});
+    expect(line(container).textContent).toContain("Working");
+    expect(container.querySelector('[data-testid^="sidebar-guide-"]')).toBeNull();
+  });
+
+  it("draws the state as a mark alone, on a tree line, and still says it to a reader", () => {
+    const container = mountWithSettings({ sidebarRows: "mark" });
+    expect(line(container).textContent).not.toContain("Working");
+    expect(line(container).getAttribute("aria-label")).toContain("Working");
+    expect(
+      line(container).querySelector('[data-testid="sidebar-workspace-thread-mark-running"]'),
+    ).not.toBeNull();
+    // Every line hangs off the tree line; none is lit while no thread of this workspace is open.
+    expect(container.querySelector('[data-testid="sidebar-guide-working"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-guide-quiet"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid^="sidebar-selected-guide-"]')).toBeNull();
+    // The line still opens its thread.
+    act(() => line(container).click());
+    expect(navigation.opened).toEqual(["sidebar hidden", "working"]);
   });
 });
 

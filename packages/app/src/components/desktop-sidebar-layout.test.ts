@@ -9,6 +9,9 @@ import {
   canDesktopAppSidebarShare,
   resolveDesktopAppChromeLayout,
   resolveDesktopAppContentMinimum,
+  desktopSidebarHasRoomToExpand,
+  resolveDesktopSidebarCompact,
+  resolveDesktopSidebarPanels,
   resolveDesktopSidebarVisibility,
   resolveDesktopSidebarWidth,
 } from "@/components/desktop-sidebar-layout";
@@ -159,6 +162,56 @@ describe("desktop sidebar layout", () => {
         viewportWidth: 751,
       }),
     ).toBe(true);
+  });
+
+  // An explicit expansion in a narrow window must not draw an expanded sidebar too narrow for its
+  // fixed controls: with no room past the snap width it shows the rail, one decision for all.
+  it("shows the rail when an explicitly expanded sidebar has no room past the snap width", () => {
+    const expandedWidth = resolveDesktopSidebarWidth({ requestedWidth: 320, viewportWidth: 520 });
+    expect(expandedWidth).toBeLessThanOrEqual(160);
+    expect(resolveDesktopSidebarCompact({ savedCompact: false, expandedWidth })).toBe(true);
+    const roomy = resolveDesktopSidebarWidth({ requestedWidth: 320, viewportWidth: 600 });
+    expect(resolveDesktopSidebarCompact({ savedCompact: false, expandedWidth: roomy })).toBe(false);
+    expect(resolveDesktopSidebarCompact({ savedCompact: true, expandedWidth: roomy })).toBe(true);
+  });
+
+  // Where the window forces the rail, Expand and "Show project in sidebar" cannot do what they
+  // say, so they are offered disabled with the reason.
+  it("reports no room to expand the sidebar where the window forces the rail", () => {
+    expect(desktopSidebarHasRoomToExpand({ requestedWidth: 320, viewportWidth: 520 })).toBe(false);
+    expect(desktopSidebarHasRoomToExpand({ requestedWidth: 320, viewportWidth: 600 })).toBe(true);
+  });
+
+  // A docked frame splits the expanded sidebar into two boxes without adding, dropping or
+  // reordering anything; the rail and every floating sidebar stay one panel.
+  it("groups the same sidebar parts, in the same order, into one panel or two docked boxes", () => {
+    const floating = resolveDesktopSidebarPanels({ docked: false, compact: false });
+    const docked = resolveDesktopSidebarPanels({ docked: true, compact: false });
+    expect(floating).toHaveLength(1);
+    expect(docked).toEqual([["toolbar"], ["list", "footer"]]);
+    expect(docked.flat()).toEqual(floating.flat());
+    expect(resolveDesktopSidebarPanels({ docked: true, compact: true })).toHaveLength(1);
+    expect(resolveDesktopSidebarPanels({ docked: false, compact: true })).toHaveLength(1);
+    // Home links as icons: the Home panel follows the toolbar, in the upper box when docked.
+    const panelFloating = resolveDesktopSidebarPanels({
+      docked: false,
+      compact: false,
+      homePanel: true,
+    });
+    const panelDocked = resolveDesktopSidebarPanels({
+      docked: true,
+      compact: false,
+      homePanel: true,
+    });
+    expect(panelDocked).toEqual([
+      ["toolbar", "homePanel"],
+      ["list", "footer"],
+    ]);
+    expect(panelDocked.flat()).toEqual(panelFloating.flat());
+    expect(panelFloating).toHaveLength(1);
+    expect(resolveDesktopSidebarPanels({ docked: true, compact: true, homePanel: true })).toEqual([
+      ["toolbar", "list", "footer"],
+    ]);
   });
 });
 

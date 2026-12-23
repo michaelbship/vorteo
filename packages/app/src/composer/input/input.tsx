@@ -1,5 +1,6 @@
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useMobileComposerLayout, COMPOSER_CORNER_INSET } from "../mobile-layout";
+import { usePhoneComposerCapsule, usePhoneComposerRow } from "@/phone-layout/hooks";
 import { useKeyboardFocusSurface } from "@/keyboard";
 import type { SendShortcut } from "@/hooks/use-settings";
 import {
@@ -9,6 +10,7 @@ import {
 } from "@/composer/editing-session";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useVortonTouch } from "@/vorton-touch";
+import { useIsDockedChrome } from "@/appearance/shape";
 import {
   View,
   Text,
@@ -47,6 +49,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
+import { startRealtimeVoiceIfAvailable } from "../realtime-voice-start";
 import {
   collectImageFilesFromClipboardData,
   filesToImageAttachments,
@@ -1040,6 +1043,7 @@ interface ToggleRealtimeVoiceContext {
   isConnected: boolean;
   disabled: boolean;
   isAgentRunning: boolean;
+  voiceUnavailableMessage?: string | null;
   handleStopRealtimeVoice: () => Promise<unknown> | void;
   toast: { error: (msg: string) => void };
   interruptBeforeVoiceMessage: string;
@@ -1055,17 +1059,23 @@ function toggleRealtimeVoiceImpl(ctx: ToggleRealtimeVoiceContext): void {
     void ctx.handleStopRealtimeVoice();
     return;
   }
+  if (ctx.voiceUnavailableMessage) {
+    ctx.toast.error(ctx.voiceUnavailableMessage);
+    return;
+  }
   if (ctx.isAgentRunning) {
     ctx.toast.error(ctx.interruptBeforeVoiceMessage);
     return;
   }
-  ctx.exitFullscreen();
-  void ctx.voice.startVoice(ctx.voiceServerId, ctx.voiceAgentId).catch((error) => {
-    console.error("[MessageInput] Failed to start realtime voice", error);
-    const message = extractErrorMessage(error);
-    if (message && message.trim().length > 0) {
-      ctx.toast.error(message);
-    }
+  startRealtimeVoiceIfAvailable({
+    voice: ctx.voice,
+    serverId: ctx.voiceServerId,
+    agentId: ctx.voiceAgentId,
+    unavailableMessage: ctx.voiceUnavailableMessage,
+    logPrefix: "[MessageInput] Failed to start realtime voice",
+    formatError: extractErrorMessage,
+    onErrorToast: (message) => ctx.toast.error(message),
+    beforeStart: ctx.exitFullscreen,
   });
 }
 
@@ -1445,12 +1455,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const isCompact = useIsCompactFormFactor();
 
     const touch = useVortonTouch();
-    const mobileComposer = useMobileComposerLayout();
     const editingSession = useComposerEditingSession(inputMode, props.editingSession);
     const isFullscreen = useComposerFullscreen(editingSession);
+    const capsule = usePhoneComposerCapsule(inputMode, isFullscreen);
+    const mobileComposer = useMobileComposerLayout(capsule);
     const showMobileQueue = useMemo(
-      () => (touch || isFullscreen) && Boolean(onQueue) && !readOnly,
-      [touch, isFullscreen, onQueue, readOnly],
+      () => (touch || isFullscreen || capsule) && Boolean(onQueue) && !readOnly,
+      [touch, isFullscreen, capsule, onQueue, readOnly],
     );
     const showSubmitModifiers = supportsSubmitModifiers({
       isWeb,
@@ -1703,6 +1714,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       serverInfo,
       mode: "dictation",
     });
+    const voiceUnavailableMessage = resolveVoiceUnavailableMessage({
+      serverInfo,
+      mode: "voice",
+    });
 
     const canStartDictation = useCallback(
       () =>
@@ -1889,6 +1904,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isConnected,
         disabled,
         isAgentRunning,
+        voiceUnavailableMessage,
         handleStopRealtimeVoice,
         toast,
         interruptBeforeVoiceMessage: t("composer.voice.interruptBeforeVoice"),
@@ -1905,6 +1921,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voice,
       voiceAgentId,
       voiceServerId,
+      voiceUnavailableMessage,
     ]);
 
     const minimizeInputHeight = useCallback(() => {
@@ -2034,12 +2051,21 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const shouldSubmitOnEnter = isWeb && !isCompact;
 
     const rewinding = props.rewinding;
+    const hasSendableContent = hasSendableComposerContent({
+      hasText: hasLiveText,
+      attachments,
+      hasExternalContent,
+    });
+    const phoneRow = usePhoneComposerRow({
+      enabled: capsule,
+      fullscreen: isFullscreen,
+      hasSendableContent,
+      allowEmptySubmit,
+      canQueue: showMobileQueue,
+      isSubmitLoading,
+    });
     const primaryAction = resolvePrimaryAction({
-      hasSendableContent: hasSendableComposerContent({
-        hasText: hasLiveText,
-        attachments,
-        hasExternalContent,
-      }),
+      hasSendableContent,
       allowEmptySubmit,
       isAgentRunning,
       isSubmitLoading,
@@ -2245,6 +2271,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       void handleStopRealtimeVoice();
     }, [handleStopRealtimeVoice]);
 
+    const docked = useIsDockedChrome();
     const showFullscreenButton = shouldShowFullscreenControl(
       touch,
       readOnly,
@@ -2257,6 +2284,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         styles.inputWrapper,
         taskCardStyles.surface,
         isWeb && !touch && !isFullscreen && styles.desktopInputSurface,
+        docked && !isFullscreen && !mobileComposer.enabled && styles.dockedInputSurface,
         touch && !mobileComposer.enabled && styles.touchInputSurface,
         mobileComposer.enabled && { paddingBottom: mobileComposer.bottomPadding },
         // The mobile surface is transparent, so a shadow would only draw a stray edge line.
@@ -2264,15 +2292,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         readOnly && styles.inputWrapperReadOnly,
         inputWrapperStyle,
         mobileComposer.enabled && styles.mobileInputSurface,
+        phoneRow.floating && styles.phoneDockSurface,
         { opacity: surfacePresentation.input.opacity },
       ],
       [
         inputWrapperStyle,
+        docked,
         touch,
         readOnly,
         surfacePresentation.input.opacity,
         mobileComposer.enabled,
         mobileComposer.bottomPadding,
+        phoneRow.floating,
         isFullscreen,
         isCompact,
       ],
@@ -2291,6 +2322,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         styles.textInput,
         mode.isMonospace && styles.textInputMonospace,
         mobileComposer.enabled && !isFullscreen && styles.mobileTextInput,
+        phoneRow.floating && styles.phoneDockDraft,
         dictationDraftClearanceStyle,
         isFullscreen ? styles.fullscreenTextInput : composerHeightStyle,
         showFullscreenButton && !isFullscreen && styles.fullscreenTriggerInset,
@@ -2300,6 +2332,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         dictationDraftClearanceStyle,
         mode.isMonospace,
         mobileComposer.enabled,
+        phoneRow.floating,
         isFullscreen,
         showFullscreenButton,
       ],
@@ -2387,7 +2420,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const mobileQueueButton = useMemo(
       () =>
-        showMobileQueue ? (
+        phoneRow.showQueue ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Queue message"
@@ -2408,7 +2441,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             />
           </Pressable>
         ) : null,
-      [showMobileQueue, isSendButtonDisabled, handleQueueMessage, buttonIconSize, highlightQueue],
+      [
+        phoneRow.showQueue,
+        isSendButtonDisabled,
+        handleQueueMessage,
+        buttonIconSize,
+        highlightQueue,
+      ],
     );
     const queueRecordingAction = useMemo(
       () => (onQueue && !readOnly ? handleAcceptAndQueueRecording : undefined),
@@ -2420,7 +2459,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         <PrimaryAction
           kind={resolveComposerActionKind(rewinding, isFullscreen, buttonKind)}
           activeActionContent={activeActionContent}
-          shouldShow
+          shouldShow={phoneRow.showSend}
           canPressLoadingButton={canPressLoadingButton}
           onSubmitLoadingPress={onSubmitLoadingPress}
           onDefaultSendAction={isFullscreen ? handleSendMessage : handleButtonAction}
@@ -2456,6 +2495,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleButtonAction,
         props.submitDisabledReason,
         activeActionContent,
+        phoneRow.showSend,
         canPressLoadingButton,
         onSubmitLoadingPress,
         handleLongPressSend,
@@ -2763,6 +2803,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
     },
     gap: theme.spacing[2] - DESKTOP_TEXT_OFFSET,
   },
+  // A docked frame's composer: the card shade, tighter corners and padding.
+  dockedInputSurface: {
+    backgroundColor: theme.colors.depthCard,
+    borderColor: theme.colors.depthCardBorder,
+    borderRadius: theme.borderRadius.xl,
+    paddingTop: { xs: theme.spacing[2], md: 10 },
+    paddingBottom: { xs: theme.spacing[2], md: 8 },
+    paddingHorizontal: { xs: theme.spacing[3], md: 12 },
+  },
   // Lifts the composer off the chat it sits under on phones.
   inputWrapperCompact: {
     ...theme.shadow.sm,
@@ -2784,6 +2833,17 @@ const styles = StyleSheet.create((theme: Theme) => ({
     borderRadius: 0,
     paddingTop: 10,
     gap: theme.spacing[1],
+  },
+  phoneDockSurface: {
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.borderAccent,
+    borderRadius: 26,
+    paddingHorizontal: theme.spacing[2],
+    ...theme.shadow.md,
+  },
+  // The draft owns its tap area between the cards and the action row.
+  phoneDockDraft: {
+    paddingVertical: theme.spacing[3],
   },
   // Aligns the placeholder's left edge with the visual left edge of the 44px touch attach "+" icon.
   mobileTextInput: {

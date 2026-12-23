@@ -13,6 +13,14 @@ import type {
 
 import { useOptimisticReorder } from "./drag-reorder/use-optimistic-reorder";
 
+import { LiftedDragCard } from "./drag-reorder/wobble-overlay";
+import { DAMPED_AUTO_SCROLL_EDGE_BAND_PX } from "./drag-reorder/damped-auto-scroll";
+
+const FOCUSED_AUTOSCROLL = {
+  autoscrollThreshold: DAMPED_AUTO_SCROLL_EDGE_BAND_PX,
+  autoscrollSpeed: 60,
+};
+
 export type { DraggableListProps, DraggableRenderItemInfo };
 
 const SCROLL_ENABLED_FLEX_STYLE = { flex: 1 };
@@ -32,6 +40,7 @@ export function DraggableList<T, P extends DraggableTreePlacement = DraggableTre
   showsVerticalScrollIndicator = true,
   scrollEnabled = true,
   useDragHandle: _useDragHandle = false,
+  pickup = "atOnce",
   refreshing,
   onRefresh,
   extraData,
@@ -67,9 +76,11 @@ export function DraggableList<T, P extends DraggableTreePlacement = DraggableTre
         drag,
         isActive,
       };
-      return renderItem(info);
+      const row = renderItem(info);
+      if (pickup === "atOnce") return row;
+      return <LiftedDragCard active={isActive}>{row}</LiftedDragCard>;
     },
-    [renderItem],
+    [pickup, renderItem],
   );
 
   const handleDragEnd = useCallback(
@@ -132,6 +143,7 @@ export function DraggableList<T, P extends DraggableTreePlacement = DraggableTre
       // Higher activation distance reduces accidental drag capture while nested
       // lists are inside a scroll container.
       activationDistance={20}
+      {...(pickup === "pressAndHold" ? FOCUSED_AUTOSCROLL : undefined)}
       onDragBegin={handleDragBegin}
       onRelease={handleRelease}
       // @ts-ignore - waitFor is supported by RNGH FlatList but missing from DraggableFlatList types

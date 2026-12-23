@@ -40,9 +40,9 @@ function item(id: string, status: string, startedMinute: number, endedMinute?: n
 }
 
 describe("groupBackgroundWork", () => {
-  // Need decides the group and the newest is first inside it, by when the row entered its state:
-  // a running row by its start, an ended row by its end.
-  it("puts what did not finish first, then what runs, then what ended, newest first in each", () => {
+  // Need decides the group; failures sort oldest first (waiting longest) and running/ended
+  // sort newest first by when the row entered its state.
+  it("puts what did not finish first (oldest first), then what runs, then what ended (newest first)", () => {
     const groups = groupBackgroundWork([
       item("old-dev-server", "running", 1),
       item("typecheck", "completed", 2, 3),
@@ -53,7 +53,7 @@ describe("groupBackgroundWork", () => {
       item("unknown", "paused", 11),
     ]);
     const ids = (rows: readonly AgentBackgroundWorkItem[]) => rows.map((row) => row.id);
-    expect(ids(groups.needsYou)).toEqual(["preview", "tests"]);
+    expect(ids(groups.needsYou)).toEqual(["tests", "preview"]);
     expect(ids(groups.running)).toEqual(["ci-checks", "old-dev-server"]);
     expect(ids(groups.ended)).toEqual(["unknown", "old-watch", "typecheck"]);
   });

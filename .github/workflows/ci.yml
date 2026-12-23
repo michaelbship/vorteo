@@ -496,7 +496,6 @@ jobs:
           packages/protocol/dist
           packages/protocol/src/generated/validation/ws-outbound.aot.ts
           packages/protocol/src/generated/validation/ws-outbound-schema-metadata.ts
-          packages/protocol/codegen/generated
           packages/relay/dist
           packages/client/dist
           packages/highlight/dist

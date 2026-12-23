@@ -216,7 +216,11 @@ vi.mock("lucide-react-native", () => ({
   BrushCleaning: () => null,
   ChartGantt: () => null,
   ChartPie: () => null,
+  CircleAlert: () => null,
+  CircleX: () => null,
+  Clock: () => null,
   Globe: () => null,
+  Hourglass: () => null,
   Images: () => null,
   FileText: () => null,
   MessageCircleQuestion: () => null,
@@ -262,10 +266,15 @@ vi.mock("react-native-reanimated", () => ({
   useAnimatedStyle: () => ({}),
   withTiming: (value: unknown) => value,
 }));
-vi.mock("react-native-unistyles", () => ({
-  StyleSheet: { create: () => ({}) },
-  withUnistyles: (component: unknown) => component,
-}));
+vi.mock("react-native-unistyles", async (importOriginal) => {
+  const { StyleSheet, UnistylesRuntime } =
+    await importOriginal<typeof import("react-native-unistyles")>();
+  return {
+    StyleSheet: { create: () => ({}), addChangeListener: StyleSheet.addChangeListener },
+    UnistylesRuntime,
+    withUnistyles: (component: unknown) => component,
+  };
+});
 vi.mock("@/storage/app-storage", () => ({
   readItemSync: () => null,
   default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
@@ -371,7 +380,9 @@ it("marks a locally saved image before host acknowledgement without counting its
   expect(container.querySelectorAll('[aria-label="1 attachment"]')).toHaveLength(2);
   expect(container.textContent).toContain("Local image");
   const card = container.querySelector('[data-testid="shared-message-queue"]');
-  expect(card?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe("3");
+  expect(card?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe(
+    "3 queued",
+  );
   // Capabilities may disappear during reconnect while the cached queue is still valid.
   state.pending = false;
   state.reconnecting = true;
@@ -391,7 +402,9 @@ it("labels the queue and keeps goal recovery within the goal card", async () => 
   const queue = container.querySelector('[data-testid="shared-message-queue"]');
   const goal = container.querySelector('[data-testid="agent-goal-bar"]');
   expect(queue?.textContent).toContain("Queue");
-  expect(queue?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe("2");
+  expect(queue?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe(
+    "2 queued",
+  );
   expect(queue?.textContent).not.toContain("goal change");
   expect(container.textContent).not.toContain("Retry delivery");
   expect(goal?.textContent).toContain("Message delivery is blocked");

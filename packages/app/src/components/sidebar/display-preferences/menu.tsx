@@ -32,6 +32,7 @@ import {
   MenuSubTrigger,
   type MenuPageDefinition,
 } from "@/components/ui/menu";
+import { ThreadOrderToggle } from "../thread-order-toggle";
 import { HostStatusDot } from "@/components/host-status-dot";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
@@ -310,6 +311,7 @@ export function useSidebarDisplayPreferenceSection(): {
           {t("sidebar.display.sort.label")}
         </MenuSubTrigger>
       ) : null}
+      <ThreadOrderToggle grouping={preferences.grouping} />
       <MenuSubTrigger
         id="titleSource"
         value={t(TITLE_SOURCE_LABEL_KEYS[preferences.titleSource])}

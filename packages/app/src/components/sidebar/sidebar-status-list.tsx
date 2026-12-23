@@ -1,4 +1,5 @@
 import { sidebarIndentStyle } from "./indent";
+import { useSidebarDragPickup } from "@/components/sidebar/use-sidebar-drag-pickup";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { useScrollReporter } from "../use-scroll-divider";
 import { AllFactoriesSection } from "./factory-all-section";
@@ -81,7 +82,8 @@ import { PinnedSectionRow } from "@/components/sidebar/pinned-section-row";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
-import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import type { DraggableRenderItemInfo } from "@/components/draggable-list";
+import { SidebarDraggableList } from "./sidebar-draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 
@@ -221,7 +223,7 @@ export function SidebarStatusWorkspaceList({
           />
           <SidebarDisclosureBody expanded={!pinnedCollapsed}>
             {leadingPinnedWorkspace ? renderPinnedWorkspaceRow(leadingPinnedWorkspace) : null}
-            <DraggableList
+            <SidebarDraggableList
               testID="sidebar-pinned-list"
               data={visiblePinnedWorkspaces}
               keyExtractor={statusWorkspaceKeyExtractor}
@@ -783,6 +785,7 @@ function DraggableStatusWorkspaceRowInner(
   props: StatusWorkspaceRowInnerProps & { drag: () => void },
 ) {
   const dragInteraction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag: props.drag,
     menuController: null,
   });

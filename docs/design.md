@@ -15,7 +15,7 @@ Theme identity includes surfaces and shell textures. The appearance catalog reco
 semantic adapters in `packages/app/src/styles/theme.ts` keep working text,
 status signals and terminal output readable.
 
-Two token groups beyond the palette describe how the chrome looks, so an appearance can change it
+Token groups beyond the palette describe how the chrome looks, so an appearance can change it
 without a mode switch: every component renders the same tree and reads tokens.
 
 - **Shape tokens** (`theme.shape`): panel and control radii, sidebar control, header, split-button
@@ -25,11 +25,19 @@ without a mode switch: every component renders the same tree and reads tokens.
   targets stay 44px, and compact heights grow with the interface text size up to the default.
   Layout math that cannot live in a stylesheet reads active values with `useThemeDimension()`.
   Toolbar fit uses the same button size as the rendered controls, including the fixed touch target.
+- **Frame, control style and depth** (`theme.chrome`, `theme.affordance`, `theme.depth`): whether
+  panels float or dock flush with 1px lines, whether clickable controls show a resting hairline
+  frame, and whether the theme declared five depth shades. Every built-in appearance floats, uses
+  stock controls and declares no depth; a plugin theme may set each. Code asks
+  `useIsDockedChrome()`, `useIsHairlineAffordance()` and `useIsDepthDeclared()`, never which theme
+  is on, and the answer changes paint and spacing only: the same controls exist in the same order.
+  Docked sizes are the `DOCKED_*` constants beside `FLOATING_PANEL_INSET`; header heights still
+  come from `theme.shape`.
 - **Signal tokens** (`footnote*`, `glyph*`, `artworkFilter`): how loudly diff stats, CI and
   service footnotes, the merged pull-request glyph, the context meter and project icons speak.
   Built-in appearances keep them in the text tones and show project icons in grayscale; a
   [plugin theme](plugins.md#contribute-a-theme) may map them to its status family and show project
-  icons in color. Agent-state marks are not signal tokens: they keep the built-in status mark colours (`statusDot*`), which a plugin theme cannot set yet.
+  icons in color. Agent-state marks are not signal tokens: they keep the built-in status mark colours (`statusDot*`); a plugin theme can set only the held mark (`statusDotHeld`, through `status.held`), which defaults to the warning mark.
 - **Selection and panel surfaces** (`surfaceSidebarSelected`, `surfaceSelectedTab`,
   `surfacePanel`): the selected sidebar row, the active workspace tab and the cards in the card
   column. Built-in appearances paint the tab with `surface2` and the cards with `surfaceSidebar`; a
@@ -178,6 +186,50 @@ Controls come in two sizes, defined once in `control-geometry.ts`. The default i
 Buttons are pills (`borderRadius.full`) with medium-weight labels; an icon-only button is a circle. `<Switch>` follows the same two sizes: a 34×20 track by default and in `sm`, 44×26 in the compact layout, and it reserves its size's control height so a row holding one lines up with a row holding a button. Buttons, text fields, dropdown triggers, and `<SegmentedControl>` (`packages/app/src/components/ui/segmented-control.tsx`) share the size contract — the same size name means the same height and label size on every control kind, so controls in one row line up. Segments run tighter than a button, because the gap between segments already reads as padding. The selected segment is a `surface3` fill with `foreground` text, not an inverted one — inverting it inside thin chrome puts a white slab in the toolbar. A settings row sizes the controls in its trailing slot itself, default in a card and `sm` when nested (`packages/app/src/components/ui/control-size.tsx`), so don't pass a size to a button, dropdown or field placed in a row. Code that computes with a control's height outside a stylesheet uses `controlHeightForLayout`. Never shrink a control's font or padding locally to fit a context — if the context needs a smaller control, the size tier is missing or the wrong one is in use.
 
 A `<Pressable>` wrapping a `<Text>` is a sixth variant. It is wrong. `<Button>` accepts `style`, `textStyle`, `leftIcon`, `disabled`, `size`, and `variant`.
+
+### Honest chevrons and split buttons
+
+A down chevron (`⌄`) inside a control promises a second, separate action. When the whole control opens one menu and has no primary action of its own, such as a Scripts button with several scripts, draw one button with no chevron. Use a split button (`Commit | ⌄`, `Open | ⌄`) only when the left half runs a distinct primary action and the chevron opens a separate menu.
+
+Chevron direction means one thing everywhere:
+
+- A down chevron (`⌄`) opens a separate dropdown menu, such as the menu half of a split button.
+- A side chevron (`▸`, turning down when open) folds a whole row or control open and closed in place.
+
+### One control grammar per surface
+
+Use one toggle mechanism per kind of surface, and never mix two on the same bar. A segmented switch on one side of a header and an on/off icon button on the other read as two different kinds of choice.
+
+- Compact headers and toolbars: icon toggle buttons of one size, with the same active fill for On.
+- Settings and preference forms: `<Switch>`.
+- An explicit choice between three or more options: `<SegmentedControl>`.
+
+### Settings controls
+
+**What we use in one place, we use everywhere.** Start with the job a person wants to do. Use the platform standard that already solves it. Reuse the same control, wording and behavior wherever that job appears in Settings. Screen size changes where the detail opens. It does not change what a row does.
+
+| Job                          | iOS and macOS                    | Android and Material                 | Vorteo Settings                                                                                                                                                                         |
+| ---------------------------- | -------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browse a list                | Grouped list, sidebar and detail | Preference category, list and detail | Group related rows under one heading. Show the current value or a short summary. Keep the selection visible when both panes fit.                                                        |
+| Open an item                 | Navigation link, split view      | Preference screen, list detail       | Tap or click the row. A trailing right chevron opens a page. On a wide screen select the row and update the adjacent detail.                                                            |
+| Show more in place           | Disclosure group                 | Expandable list                      | Use the shared disclosure. Down and up carets only open and close the group.                                                                                                            |
+| Add an item                  | Add row or plus control          | Add action, list item                | Put **Add** and the item name in the last row. Open one focused task. For a model, choose provider, choose model, adjust its settings and select **Done**. Return to the new row.       |
+| Edit a list                  | Edit and Done, table editing     | Contextual action mode               | Open a row to edit its details. Keep the drag handle and Delete visible on lists that support those actions. Do not require an extra Edit step.                                         |
+| Change order                 | Reorder handle, drag in a table  | Drag handle and drag to move         | Put the drag handle on the far left of every row. Tap the handle or press Enter for **Move up** and **Move down**. Announce the new position. Keep selection and default with the item. |
+| Delete an item               | Delete control, swipe actions    | Delete action, swipe gesture         | Put **Delete** on the far right. Every delete asks first by name and offers **Cancel**. There is no Undo. A swipe alone never deletes. Explain restrictions at the row.                 |
+| Confirm a destructive change | Alert, confirmation dialog       | Alert dialog                         | For every delete, name the item and explain the consequences first. Offer **Cancel** and the named destructive action. Cancel keeps the item and restores focus. There is no Undo.      |
+| Turn a preference on or off  | Toggle                           | Switch preference                    | Use one labeled switch. Tapping its label also toggles it. Keep navigation separate.                                                                                                    |
+| Pick one                     | Picker, checked menu             | Radio list                           | Open a list from the value row. Mark one selection. Return on selection unless the next step is configuration.                                                                          |
+| Pick several                 | Multiple selection, checkmarks   | Checkbox list                        | Toggle each row independently. **Done** returns to the summary with all choices intact.                                                                                                 |
+| Enter text or a number       | Text field, text editor          | Text field with supporting text      | Keep the label visible. Use the appropriate keyboard and show validation beside the field.                                                                                              |
+| Adjust a range               | Slider, stepper                  | Slider                               | Show the value and unit. Provide a way to change it without dragging.                                                                                                                   |
+| Find a setting               | Search field                     | Search bar                           | Search all sections, then open the matching page and focus the result.                                                                                                                  |
+| Return or cancel             | Back, Cancel                     | Navigate up, system Back, Cancel     | Back goes one level and retains the draft. Cancel abandons the current task. Confirm before losing edits. Restore focus to the originating row.                                         |
+| Finish and save              | Done, Save                       | Confirmation action, Save            | Done finishes the current task. When a parent form has a draft, show the pending change and use its single Save action. Otherwise persist on completion and report failures in place.   |
+
+Apply the same list rules to profiles and to the models inside each profile. Profile order changes the display order. Model order changes which model is tried first. Only a deliberate default selection or deletion of the default changes the default. When a list is read-only or its order is fixed, omit unavailable editing actions.
+
+Use the [iPhone keyboard list](https://support.apple.com/guide/iphone/add-or-change-keyboards-iph73b71eb/ios) and [Mac language list](https://support.apple.com/guide/mac-help/change-the-language-your-mac-uses-mh26684/mac) as examples of editing ordered lists. Android provides [preference controls](https://developer.android.com/develop/ui/views/components/settings/components-and-attributes), [drag and swipe](https://developer.android.com/reference/androidx/recyclerview/widget/ItemTouchHelper) and [swipe actions](https://developer.android.com/develop/ui/compose/touch-input/user-interactions/swipe-to-dismiss). The visible controls and grip menu give [a single-pointer alternative to dragging](https://www.w3.org/WAI/WCAG22/Understanding/dragging-movements.html).
 
 ---
 
@@ -363,9 +415,10 @@ In the project list, a workspace with two or more threads shows its thread count
 | Ready to review | Green dot                    |
 | Working         | Grey turning ring            |
 | Waiting         | Grey hourglass, draining     |
+| Unfinished      | Grey short list              |
 | Idle            | Faint grey dot               |
 
-- **Colour reports an outcome or a request.** Green went well, amber needs the owner or soon will, red failed. Working, Waiting and Idle ask nothing of the owner, so they are grey. The accent is never a status: it means selected, the primary action or a link.
+- **Colour reports an outcome or a request.** Green went well, amber needs the owner or soon will, red failed. Working, Waiting, Unfinished and Idle ask nothing of the owner, so they are grey. The accent is never a status: it means selected, the primary action or a link.
 - **A turning ring means live work right now, and nothing else.** A ring that stands still shows an amount, such as quota left or checklist progress. No ring stands for a state by itself.
 - **Shape tells the states that want the owner apart**, so Failed and Ready to review never differ by colour alone.
 - **Idle on an icon's corner draws nothing** (`cornerStateMark`), because the icon already holds the place. Where a mark has a slot of its own, such as a sidebar row, Idle keeps the faint dot so the rail has an edge.

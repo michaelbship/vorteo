@@ -416,6 +416,8 @@ export const ja: TranslationResources = {
     actions: {
       copyCode: "コードをコピー",
       copyTurn: "ターンをコピー",
+      selectionStart: "選択範囲の開始位置",
+      selectionEnd: "選択範囲の終了位置",
       copyMessage: "メッセージをコピー",
       forkMenu: "ここからスレッドをフォーク",
       forkInNewTab: "新しいタブにフォーク",
@@ -1228,6 +1230,7 @@ export const ja: TranslationResources = {
         reloadAgentTooltip:
           "スキル、MCP、ログイン状態を更新するためにエージェントを再読み込みします。",
         close: "閉じる",
+        closeKeepsThread: "タブを閉じます。スレッドはサイドバーに残ります。",
         renameTerminal: "ターミナルの名前を変更",
         renameAgent: "スレッドの名前を変更",
       },
@@ -1740,6 +1743,7 @@ export const ja: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "{{label}} グループ",
     statusBucket: {
+      unfinished: "未完了",
       needsInput: "入力待ち",
       failed: "失敗",
       readyToReview: "レビュー待ち",
@@ -1760,6 +1764,15 @@ export const ja: TranslationResources = {
       openQuestions: "未回答の質問 {{count}} 件",
       migratedFromDevBadge: "インポート済み",
       migratedFromDevTooltip: "インポートした会話",
+      pin: "スレッドをピン留め",
+      unpin: "スレッドのピン留めを解除",
+      archive: "スレッドをアーカイブ",
+      archivedTitled: "「{{title}}」をアーカイブしました",
+      archived: "スレッドをアーカイブしました",
+      archivedCount: "{{count}} 件のスレッドをアーカイブしました",
+      notArchived: "「{{title}}」はアーカイブされませんでした: {{reason}}",
+      undo: "元に戻す",
+      undoArchive: "アーカイブを取り消す",
     },
     display: {
       showBackground: "バックグラウンドを表示",
@@ -2819,6 +2832,11 @@ export const ja: TranslationResources = {
       one: "{{count}}個のコマンドを実行",
       other: "{{count}}個のコマンドを実行",
     },
+    failedCommands: {
+      one: "{{count}}個が失敗",
+      other: "{{count}}個が失敗",
+    },
+    commandsWithFailed: "{{commands}}（{{failed}}）",
     readFiles: {
       one: "{{count}}個のファイルを読み取り",
       other: "{{count}}個のファイルを読み取り",
@@ -3049,7 +3067,10 @@ export const ja: TranslationResources = {
     title: "設定",
     loading: "設定を読み込み中...",
     groups: {
+      ai: "AI",
+      work: "作業",
       thisDevice: "このデバイス",
+      system: "システム",
       vorteo: "Vorteo",
       app: "アプリ",
       host: "ホスト",
@@ -3364,6 +3385,7 @@ export const ja: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "テーマ",
         accessibilityLabel: "テーマ: {{value}}",
@@ -3434,7 +3456,15 @@ export const ja: TranslationResources = {
         browserTitleBar: "ブラウザのタイトルバー",
         browserTitleBarHidden: "非表示",
         browserTitleBarShown: "表示",
-        browserTitleBarUnavailable: "利用不可",
+        browserTitleBarFullscreen: "全画面表示",
+        browserTitleBarFullscreenHint:
+          "全画面表示を終了すると、インストールしたアプリのウィンドウでタイトルバーの矢印を使えます。",
+        browserTitleBarMinimal: "再読み込みしてVorteoを開き直す",
+        browserTitleBarMinimalHint:
+          "このウィンドウを再読み込みして閉じ、アプリアイコンからVorteoを起動します。タイトルバーの矢印を押すと、通常のウィンドウのままタイトルバーを隠せます。",
+        browserTitleBarTab: "アプリのウィンドウで開く",
+        browserTitleBarUnsupported: "対応ブラウザーを使用",
+        browserTitleBarDesktopApp: "Vorteo が管理",
         browserTitleBarHiddenHint:
           "Vorteo の上部の行がこのウィンドウの最上部になっています。タイトルバーを再表示するには、右上の矢印をクリックしてください。",
         browserTitleBarShownHint:
@@ -3933,6 +3963,9 @@ export const ja: TranslationResources = {
         title: "プロジェクトを編集",
         name: "名前",
         nameLabel: "プロジェクト名",
+        color: "カラー",
+        colorAutomatic: "自動",
+        colorNone: "なし（グレー）",
         icon: "アイコン",
         chooseImage: "画像を選択",
         useAutomatic: "自動を使う",

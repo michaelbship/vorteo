@@ -262,6 +262,8 @@ interface WebSocketServerConfig {
   ownerCommandLedger?: OwnerCommandLedger;
   workspaceLock?: WorkspaceLifecycleLock;
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
+  /** The Host's `daemon.threadFolders` line. `false` withholds the capability; absent means on. */
+  threadFolders?: boolean;
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   allowedOrigins?: Set<string>;
   hostnames?: HostnamesConfig;
@@ -782,6 +784,7 @@ export class VoiceAssistantWebSocketServer {
   private serverCapabilities: ServerCapabilities | undefined;
   private readonly coordinatorBootstrap: SessionOptions["coordinatorBootstrap"];
   private readonly maintenanceRestart: SessionOptions["maintenanceRestart"];
+  private readonly threadFoldersConfigured: boolean;
   private readonly readAccountOrderStatus:
     | ((model?: string) => Promise<AccountOrderStatus>)
     | undefined;
@@ -887,6 +890,7 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceLock = wsConfig.workspaceLock;
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
+    this.threadFoldersConfigured = wsConfig.threadFolders !== false;
     this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
     this.readProfileRouteFacts = wsConfig.readProfileRouteFacts;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
@@ -2324,6 +2328,10 @@ export class VoiceAssistantWebSocketServer {
     return connection;
   }
 
+  private filesThreadsInFolders(): boolean {
+    return this.supportsSidebarState() && this.threadFoldersConfigured;
+  }
+
   private supportsSidebarState(): boolean {
     return (
       this.daemonConfigStore.get().sharedProviderPreferences?.installation?.environment !==
@@ -3131,6 +3139,10 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         guardedWorkerArchive: true,
         finishedWorkerArchive: true,
+        // COMPAT(archiveRefuseIfBusy): added 2026-12-19, remove after 2027-06-19.
+        archiveRefuseIfBusy: true,
+        // COMPAT(bulkWorkerArchive): added 2026-12-19, remove after 2027-06-19.
+        bulkWorkerArchive: true,
         // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
         agentMove: true,
         agentGoals: true,
@@ -3175,6 +3187,10 @@ export class VoiceAssistantWebSocketServer {
         sidebarFolders: this.supportsSidebarState(),
         // COMPAT(sidebarPlacement): added 2026-11-03; retain until the client floor includes it.
         sidebarPlacement: this.supportsSidebarState(),
+        // COMPAT(threadFolders): added 2026-12-19; retain until the client floor includes it.
+        threadFolders: this.filesThreadsInFolders(),
+        // COMPAT(threadSpots): added 2026-12-22; retain until the client floor includes it.
+        threadSpots: this.filesThreadsInFolders(),
         // COMPAT(scheduleEvents): added 2026-11-30; retain until the client floor includes it.
         scheduleEvents: true,
         checklistReviewStatus: true,
@@ -3262,6 +3278,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceScriptManagement: true,
         // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
         projectCustomIcon: true,
+        // COMPAT(projectColors): added 2026-12-19, remove after 2027-06-19.
+        projectColors: true,
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
         fsEntryOps: true,
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.

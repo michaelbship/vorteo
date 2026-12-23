@@ -890,6 +890,8 @@ export const en = {
     actions: {
       copyCode: "Copy code",
       copyTurn: "Copy turn",
+      selectionStart: "Selection start",
+      selectionEnd: "Selection end",
       copyMessage: "Copy message",
       forkMenu: "Fork thread from here",
       forkInNewTab: "Fork in a new tab",
@@ -1751,6 +1753,7 @@ export const en = {
         reloadAgent: "Reload agent",
         reloadAgentTooltip: "Reload agent to update skills, MCPs or login status.",
         close: "Close",
+        closeKeepsThread: "Closes the tab. The thread stays in the sidebar.",
         renameTerminal: "Rename terminal",
         renameAgent: "Rename thread",
       },
@@ -2327,6 +2330,7 @@ export const en = {
     },
     statusGroupAccessibility: "{{label}} group",
     statusBucket: {
+      unfinished: "Unfinished",
       needsInput: "Needs input",
       failed: "Failed",
       readyToReview: "Ready to review",
@@ -2347,6 +2351,15 @@ export const en = {
       openQuestions: "{{count}} open questions",
       migratedFromDevBadge: "Imported",
       migratedFromDevTooltip: "Imported conversation",
+      pin: "Pin thread",
+      unpin: "Unpin thread",
+      archive: "Archive thread",
+      archivedTitled: "Archived “{{title}}”",
+      archived: "Thread archived",
+      archivedCount: "Archived {{count}} threads",
+      notArchived: "“{{title}}” was not archived: {{reason}}",
+      undo: "Undo",
+      undoArchive: "Undo archive",
     },
     display: {
       showBackground: "Show background",
@@ -3426,6 +3439,11 @@ export const en = {
       one: "ran {{count}} command",
       other: "ran {{count}} commands",
     },
+    failedCommands: {
+      one: "{{count}} failed",
+      other: "{{count}} failed",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "read {{count}} file",
       other: "read {{count}} files",
@@ -3656,8 +3674,11 @@ export const en = {
     title: "Settings",
     loading: "Loading settings...",
     groups: {
-      /** Top-level settings groups: settings stored on this device, and installation-wide. */
+      /** Top-level settings groups: AI, Work, This device (local), and System. */
+      ai: "AI",
+      work: "Work",
       thisDevice: "This device",
+      system: "System",
       vorteo: "Vorteo",
       app: "App",
       host: "Host",
@@ -4173,6 +4194,49 @@ export const en = {
         codeSizeHint: "Used for code, diffs, and terminal output",
         codeSizeAccessibility: "Code font size",
       },
+      layoutSettings: {
+        setByTheme: "Following the theme.",
+        resetSetting: "Reset {{label}}",
+        resetFailed: "Could not reset this setting. Try again.",
+        homeLinks: {
+          label: "Dashboard, History and Schedules",
+          hint: "As rows in the sidebar, or as icons at the top with a panel of app-wide lists.",
+          rows: "As rows",
+          icons: "As icons",
+        },
+        sidebarRows: {
+          label: "Thread rows",
+          hint: "A thread's status as a word, or as a mark with its subagents listed under it.",
+          word: "Status word",
+          mark: "Status mark",
+          showSubagents_one: "Show {{count}} subagent",
+          showSubagents_other: "Show {{count}} subagents",
+          hideSubagents_one: "Hide {{count}} subagent",
+          hideSubagents_other: "Hide {{count}} subagents",
+        },
+        threadOrder: {
+          label: "Thread order",
+          hint: "Most urgent first, or newest first so a thread keeps its place.",
+          urgency: "Most urgent first",
+          newest: "Newest first",
+          recent: "Recent activity",
+          switchToNewest: "Sort threads by newest first",
+          switchToRecent: "Sort threads by recent activity",
+        },
+        rowDrag: {
+          label: "Dragging rows",
+          hint: "Pick a row up as soon as you drag, or after a short press and hold.",
+          atOnce: "Drag at once",
+          pressAndHold: "Press and hold",
+        },
+        composer: {
+          label: "Composer on small screens",
+          hint: "Docked at the bottom with card tiles above, or floating with a row of cards.",
+          docked: "Docked",
+          floating: "Floating",
+          cards: "Thread cards",
+        },
+      },
       layout: {
         title: "Layout",
         contentWidth: "Content width",
@@ -4188,7 +4252,15 @@ export const en = {
         browserTitleBar: "Browser title bar",
         browserTitleBarHidden: "Hidden",
         browserTitleBarShown: "Shown",
-        browserTitleBarUnavailable: "Not available",
+        browserTitleBarFullscreen: "Full screen",
+        browserTitleBarFullscreenHint:
+          "Exit full screen to use the title bar arrow in the installed app window.",
+        browserTitleBarMinimal: "Reload and reopen Vorteo",
+        browserTitleBarMinimalHint:
+          "Reload this window, close it, then launch Vorteo from its app icon. Use the arrow in the title bar to hide it while staying in a normal window.",
+        browserTitleBarTab: "Open in an app window",
+        browserTitleBarUnsupported: "Use a supported browser",
+        browserTitleBarDesktopApp: "Managed by Vorteo",
         browserTitleBarHiddenHint:
           "Vorteo's top row is the top of this window. To show the title bar again, click the arrow at the top right (Show title bar).",
         browserTitleBarShownHint:
@@ -4682,6 +4754,9 @@ export const en = {
         title: "Edit project",
         name: "Name",
         nameLabel: "Project name",
+        color: "Colour",
+        colorAutomatic: "Automatic",
+        colorNone: "None (grey)",
         icon: "Icon",
         chooseImage: "Choose image",
         useAutomatic: "Use automatic",

@@ -333,6 +333,10 @@ That brief transition is expected with the current storage model. It makes track
 
 If we ever need to avoid the transition entirely, store at least the theme preference in synchronous storage and configure Unistyles with `initialTheme`.
 
+## Color calculations
+
+On web, `StyleSheet.create` factories receive CSS variables for string tokens, nested colors included. Pass those values through unchanged. Hex parsing, contrast calculations and appended alpha digits need real channels, so derive such tokens in `finishTheme` (`styles/theme.ts`), after built-in or plugin overrides, and read them by name in stylesheets. The color helpers in `utils/color.ts` throw on a CSS variable to point at this rule.
+
 ## Runtime Theme Patching For User Preferences
 
 Appearance settings (theme, UI/mono font family, font sizes, syntax-highlight theme) are owned by `packages/app/src/appearance`. Its provider subscribes once and synchronizes Unistyles when settings or plugin contributions change. `applyAppearance` patches every key in `REGISTERED_THEMES`, returning `{ ...theme, fontFamily, fontSize, shape, lineHeight, colors.syntax }`; `shape` is the theme's own on pointer layouts and the default on touch, from `resolveThemeShape`.

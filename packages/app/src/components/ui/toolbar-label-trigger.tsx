@@ -13,6 +13,7 @@ import { ChevronDown } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { groupHoverStyle, hoverGroup, hoverStyle } from "@/styles/hover";
+import { readThemeAffordance } from "@/appearance/shape";
 
 /** Hover is browser-owned CSS on this group, so a trigger never keeps a stale highlight. */
 const TRIGGER_HOVER_GROUP = "toolbar-label-trigger";
@@ -29,8 +30,10 @@ export function isToolbarLabelTriggerHighlighted(state: ToolbarLabelTriggerState
 }
 
 export function toolbarLabelTriggerStyle(state: ToolbarLabelTriggerState): StyleProp<ViewStyle> {
+  const hairline = readThemeAffordance() === "hairline";
   return [
     toolbarLabelTriggerFrameStyle(),
+    hairline ? styles.hairlineResting : null,
     styles.group,
     isToolbarLabelTriggerHighlighted(state) ? styles.highlighted : styles.hoverable,
   ];
@@ -38,7 +41,10 @@ export function toolbarLabelTriggerStyle(state: ToolbarLabelTriggerState): Style
 
 /** Shared spacing for interactive triggers and visually aligned passive context. */
 export function toolbarLabelTriggerFrameStyle(): StyleProp<ViewStyle> {
-  return styles.trigger;
+  // Hairline themes frame interactive triggers with 1px; passive context keeps the same geometry.
+  return readThemeAffordance() === "hairline"
+    ? [styles.trigger, styles.hairlineFrame]
+    : styles.trigger;
 }
 
 export function toolbarLabelTriggerTextStyle(highlighted: boolean): StyleProp<TextStyle> {
@@ -94,6 +100,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[1],
     borderRadius: theme.borderRadius.md,
     flexShrink: 1,
+  },
+  hairlineFrame: {
+    borderWidth: theme.borderWidth[1],
+    borderColor: "transparent",
+  },
+  hairlineResting: {
+    backgroundColor: theme.colors.toolbarTriggerRestingBackground,
+    borderColor: theme.colors.toolbarTriggerRestingBorder,
   },
   group: hoverGroup(TRIGGER_HOVER_GROUP),
   highlighted: {

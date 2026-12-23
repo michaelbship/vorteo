@@ -338,6 +338,11 @@ const WorkspaceGitRuntimeSchema = z
   .nullable()
   .optional();
 
+const StoredProjectColorSchema = z.strictObject({
+  name: z.string().nullable(),
+  chosen: z.boolean(),
+});
+
 const StoredWorkspaceSchema = z.strictObject({
   // Require both keys: a cursor without these values would preserve the wrong sort on reconnect.
   createdAt: IsoDateSchema.nullable(),
@@ -354,6 +359,9 @@ const StoredWorkspaceSchema = z.strictObject({
   projectDisplayName: z.string(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
+  // Require persisted badge colour so older lossy rows that dropped it invalidate only the
+  // workspace cursor once and refetch daemon colours instead of staying stuck on fallback hashes.
+  projectColor: StoredProjectColorSchema.nullable(),
   projectRootPath: z.string(),
   workspaceDirectory: z.string(),
   worktreeSlug: z.string().optional(),
@@ -385,6 +393,8 @@ const StoredProjectSchema = z.strictObject({
   projectDisplayName: z.string(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
+  // Require persisted badge colour so older lossy project rows invalidate only the project cursor.
+  projectColor: StoredProjectColorSchema.nullable(),
   projectIconRevision: z.string().optional(),
   projectRootPath: z.string(),
   projectKind: z.enum(["git", "non_git", "directory"]),
@@ -854,6 +864,9 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     projectDisplayName: workspace.projectDisplayName,
     projectCustomName: workspace.projectCustomName ?? null,
     projectCustomIconRevision: workspace.projectCustomIconRevision ?? null,
+    projectColor: workspace.projectColor
+      ? { name: workspace.projectColor.name ?? null, chosen: workspace.projectColor.chosen }
+      : null,
     projectRootPath: workspace.projectRootPath,
     workspaceDirectory: workspace.workspaceDirectory,
     worktreeSlug: workspace.worktreeSlug,
@@ -895,6 +908,9 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
     projectDisplayName: project.projectDisplayName,
     projectCustomName: project.projectCustomName,
     projectCustomIconRevision: project.projectCustomIconRevision ?? null,
+    projectColor: project.projectColor
+      ? { name: project.projectColor.name ?? null, chosen: project.projectColor.chosen }
+      : null,
     projectIconRevision: project.projectIconRevision,
     projectRootPath: project.projectRootPath,
     projectKind: project.projectKind,

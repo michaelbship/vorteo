@@ -1,4 +1,5 @@
 import { accountPlaces, rankedOrder } from "./account-order-model";
+import { AccountOrderMovesCard } from "./account-order-settings";
 import { ManagedGatewaySettings } from "@/provider-gateway/managed-gateway-settings";
 import type { GatewayAwareInstallationSettings } from "@/execution-installation/settings";
 import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
@@ -53,7 +54,6 @@ import { useReportActionError } from "@/hooks/use-action-error";
 import * as Clipboard from "expo-clipboard";
 import { Button } from "@/components/ui/button";
 import { FadeText } from "@/components/ui/fade-text";
-import { AccountOrderMovesCard } from "./account-order-settings";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import {

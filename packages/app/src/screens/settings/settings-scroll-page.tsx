@@ -83,6 +83,7 @@ export interface SettingsScrollRequest {
 }
 
 interface SettingsScrollPageProps {
+  hidden?: boolean;
   sections: readonly SettingsPageSection[];
   renderPane: (paneId: string) => ReactNode;
   request: SettingsScrollRequest;
@@ -334,6 +335,7 @@ interface Box {
  * Native scroll anchoring preserves the reader's position as content loads.
  */
 export function SettingsScrollPage({
+  hidden: pageHidden = false,
   sections,
   renderPane,
   request,
@@ -779,7 +781,7 @@ export function SettingsScrollPage({
       <ScrollView
         innerViewRef={isWeb ? undefined : innerViewRef}
         ref={scrollRef}
-        style={styles.scroll}
+        style={pageHidden ? styles.hidden : styles.scroll}
         contentContainerStyle={contentStyle}
         onScroll={handleScroll}
         onScrollBeginDrag={cancelPending}

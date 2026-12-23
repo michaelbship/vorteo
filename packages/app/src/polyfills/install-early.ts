@@ -6,10 +6,12 @@
 // and the imports below reach React.
 // oxlint-disable-next-line import/no-unassigned-import -- Turns React's render logging off on import.
 import "./react-render-logging";
+import { suppressBenignResizeObserverErrors } from "../development/console-errors";
 import { polyfillCrypto } from "./crypto";
 import { polyfillNavigator } from "./navigator";
 import { polyfillScreenOrientation } from "./screen-orientation";
 
+suppressBenignResizeObserverErrors();
 polyfillCrypto();
 polyfillNavigator();
 // Polyfill screen.orientation for WebKitGTK desktop runtimes that lack the API.

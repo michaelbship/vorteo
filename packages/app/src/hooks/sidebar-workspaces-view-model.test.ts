@@ -823,12 +823,28 @@ function sessionWith(input: {
   workspaces: WorkspaceDescriptor[];
   agents?: Agent[];
 }): ProjectStatusSession {
+  const agents = new Map((input.agents ?? []).map((entry) => [entry.id, entry]));
   return {
     workspaces: new Map(input.workspaces.map((entry) => [entry.id, entry])),
-    workspaceAgentActivity: buildWorkspaceAgentActivityIndex(
-      new Map((input.agents ?? []).map((entry) => [entry.id, entry])),
-    ),
+    workspaceAgentActivity: buildWorkspaceAgentActivityIndex(agents),
+    ...(input.agents ? { agents } : {}),
   };
+}
+
+/** A thread that finished and is ready to review, or, with a review item, waits on someone else. */
+function finishedThread(id: string, workspaceId: string, waitsOnReview: boolean): Agent {
+  return {
+    ...agent({ id, workspaceId, status: "idle" }),
+    requiresAttention: true,
+    attentionReason: "finished",
+    ...(waitsOnReview
+      ? {
+          tasks: [
+            { id: `${id}-review`, text: "Wait for review", status: "review", completed: false },
+          ],
+        }
+      : {}),
+  } as Agent;
 }
 
 function projectWorkspace(id: string, status: WorkspaceDescriptor["status"]): WorkspaceDescriptor {
@@ -842,6 +858,61 @@ function projectWorkspace(id: string, status: WorkspaceDescriptor["status"]): Wo
 }
 
 describe("deriveProjectStatusBucket", () => {
+  // A folded project once showed Ready to review over workspaces whose finished threads only
+  // waited on someone else's review, while each workspace row showed the Waiting hourglass.
+  it("shows Waiting, not Ready to review, when its workspaces only wait or are idle", () => {
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [
+          workspacePlacement({ workspaceId: "ws-1" }),
+          workspacePlacement({ workspaceId: "ws-2" }),
+        ],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "attention"), projectWorkspace("ws-2", "done")],
+            agents: [finishedThread("waiting", "ws-1", true)],
+          }),
+        },
+      }),
+    ).toBe("waiting");
+  });
+
+  it("keeps Ready to review when one thread is ready beside a thread that waits", () => {
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "attention")],
+            agents: [
+              finishedThread("ready", "ws-1", false),
+              finishedThread("waiting", "ws-1", true),
+            ],
+          }),
+        },
+      }),
+    ).toBe("attention");
+  });
+
+  // The workspace's own status follows its newest thread, so an idle newest thread once hid an
+  // older thread that was still working.
+  it("shows Working when a thread works while the workspace's status reads idle", () => {
+    expect(
+      deriveProjectStatusBucket({
+        workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
+        sessions: {
+          srv: sessionWith({
+            workspaces: [projectWorkspace("ws-1", "done")],
+            agents: [
+              finishedThread("waiting", "ws-1", true),
+              agent({ id: "builder", workspaceId: "ws-1", status: "running" }),
+            ],
+          }),
+        },
+      }),
+    ).toBe("running");
+  });
+
   it("is done when the project has no workspaces", () => {
     expect(deriveProjectStatusBucket({ workspaces: [], sessions: {} })).toBe("done");
   });
@@ -1000,7 +1071,16 @@ describe("deriveProjectStatusBucket", () => {
     ).toBe("running");
   });
 
-  it("ignores archived agents and subagents", () => {
+  it.each([
+    { label: "ignores an archived running thread", subagents: [], expected: "done" },
+    {
+      label: "shows work underway in a same-workspace subagent",
+      subagents: [
+        agent({ id: "subagent", workspaceId: "ws-1", status: "running", parentAgentId: "a1" }),
+      ],
+      expected: "running",
+    },
+  ])("$label", ({ subagents, expected }) => {
     expect(
       deriveProjectStatusBucket({
         workspaces: [workspacePlacement({ workspaceId: "ws-1" })],
@@ -1008,28 +1088,19 @@ describe("deriveProjectStatusBucket", () => {
           srv: sessionWith({
             workspaces: [projectWorkspace("ws-1", "done")],
             agents: [
-              agent({
-                id: "a1",
-                workspaceId: "ws-1",
-                status: "idle",
-              }),
+              agent({ id: "a1", workspaceId: "ws-1", status: "idle" }),
               agent({
                 id: "archived",
                 workspaceId: "ws-1",
                 status: "running",
                 archivedAt: new Date(2_000),
               }),
-              agent({
-                id: "subagent",
-                workspaceId: "ws-1",
-                status: "running",
-                parentAgentId: "a1",
-              }),
+              ...subagents,
             ],
           }),
         },
       }),
-    ).toBe("done");
+    ).toBe(expected);
   });
 
   it("treats a running child whose parent is missing or archived as a root agent", () => {

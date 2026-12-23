@@ -418,6 +418,8 @@ export const fr: TranslationResources = {
     actions: {
       copyCode: "Copier le code",
       copyTurn: "Copier l’échange",
+      selectionStart: "Début de la sélection",
+      selectionEnd: "Fin de la sélection",
       copyMessage: "Copier le message",
       forkMenu: "Forker le fil à partir d’ici",
       forkInNewTab: "Forker dans un nouvel onglet",
@@ -1247,6 +1249,7 @@ export const fr: TranslationResources = {
         reloadAgentTooltip:
           "Rechargez l’agent pour mettre à jour les skills, les MCP ou l’état de connexion.",
         close: "Fermer",
+        closeKeepsThread: "Ferme l’onglet. Le fil reste dans la barre latérale.",
         renameTerminal: "Renommer le terminal",
         renameAgent: "Renommer le fil",
       },
@@ -1771,6 +1774,7 @@ export const fr: TranslationResources = {
     factoryCard: en.sidebar.factoryCard,
     statusGroupAccessibility: "Groupe {{label}}",
     statusBucket: {
+      unfinished: "Inachevé",
       needsInput: "Attend une réponse",
       failed: "Échec",
       readyToReview: "À relire",
@@ -1793,6 +1797,15 @@ export const fr: TranslationResources = {
       openQuestions: "{{count}} questions ouvertes",
       migratedFromDevBadge: "Importée",
       migratedFromDevTooltip: "Conversation importée",
+      pin: "Épingler le fil",
+      unpin: "Désépingler le fil",
+      archive: "Archiver le fil",
+      archivedTitled: "« {{title}} » archivé",
+      archived: "Fil archivé",
+      archivedCount: "{{count}} fils archivés",
+      notArchived: "« {{title}} » n’a pas été archivé : {{reason}}",
+      undo: "Annuler",
+      undoArchive: "Annuler l’archivage",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
@@ -2866,6 +2879,11 @@ export const fr: TranslationResources = {
       one: "{{count}} commande exécutée",
       other: "{{count}} commandes exécutées",
     },
+    failedCommands: {
+      one: "{{count}} en échec",
+      other: "{{count}} en échec",
+    },
+    commandsWithFailed: "{{commands}} ({{failed}})",
     readFiles: {
       one: "{{count}} fichier lu",
       other: "{{count}} fichiers lus",
@@ -3097,7 +3115,10 @@ export const fr: TranslationResources = {
     title: "Paramètres",
     loading: "Chargement des paramètres…",
     groups: {
+      ai: "IA",
+      work: "Travail",
       thisDevice: "Cet appareil",
+      system: "Système",
       vorteo: "Vorteo",
       app: "Application",
       host: "Hôte",
@@ -3420,6 +3441,7 @@ export const fr: TranslationResources = {
     },
     appearance: {
       statusLine: en.settings.appearance.statusLine,
+      layoutSettings: en.settings.appearance.layoutSettings,
       theme: {
         title: "Thème",
         accessibilityLabel: "Thème : {{value}}",
@@ -3493,7 +3515,15 @@ export const fr: TranslationResources = {
         browserTitleBar: "Barre de titre du navigateur",
         browserTitleBarHidden: "Masquée",
         browserTitleBarShown: "Affichée",
-        browserTitleBarUnavailable: "Non disponible",
+        browserTitleBarFullscreen: "Plein écran",
+        browserTitleBarFullscreenHint:
+          "Quittez le plein écran pour utiliser la flèche de la barre de titre dans la fenêtre de l’application installée.",
+        browserTitleBarMinimal: "Rechargez et rouvrez Vorteo",
+        browserTitleBarMinimalHint:
+          "Rechargez cette fenêtre, fermez-la, puis lancez Vorteo depuis son icône. La flèche de la barre de titre permet de la masquer sans passer en plein écran.",
+        browserTitleBarTab: "Ouvrir dans la fenêtre de l’application",
+        browserTitleBarUnsupported: "Utiliser un navigateur compatible",
+        browserTitleBarDesktopApp: "Gérée par Vorteo",
         browserTitleBarHiddenHint:
           "La rangée supérieure de Vorteo est le haut de cette fenêtre. Pour réafficher la barre de titre, cliquez sur la flèche en haut à droite.",
         browserTitleBarShownHint:
@@ -3996,6 +4026,9 @@ export const fr: TranslationResources = {
         title: "Modifier le projet",
         name: "Nom",
         nameLabel: "Nom du projet",
+        color: "Couleur",
+        colorAutomatic: "Automatique",
+        colorNone: "Aucune (gris)",
         icon: "Icône",
         chooseImage: "Choisir une image",
         useAutomatic: "Icône automatique",

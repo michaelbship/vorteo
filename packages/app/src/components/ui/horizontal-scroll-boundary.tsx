@@ -37,6 +37,13 @@ function ScrollBoundaryShadeSvg({ side, color }: { side: "left" | "right"; color
 const ThemedScrollBoundaryShadeSvg = withUnistyles(ScrollBoundaryShadeSvg);
 const surfaceColorMapping = (theme: Theme) => ({ color: theme.colors.surface0 });
 const sidebarColorMapping = (theme: Theme) => ({ color: theme.colors.surfaceSidebar });
+// A docked tab row sits in the workspace depth shade.
+const workspaceColorMapping = (theme: Theme) => ({ color: theme.colors.depthWorkspace });
+const backdropColorMappings = {
+  surface: surfaceColorMapping,
+  sidebar: sidebarColorMapping,
+  workspace: workspaceColorMapping,
+};
 
 export function useHorizontalScrollBoundary() {
   const offset = useSharedValue(0);
@@ -76,13 +83,13 @@ export function HorizontalScrollBoundaryShades({
   testIDPrefix = "horizontal-scroll-boundary",
 }: {
   visible: boolean;
-  backdrop: "surface" | "sidebar";
+  backdrop: "surface" | "sidebar" | "workspace";
   leftStyle: AnimatedStyle<{ opacity: number }>;
   rightStyle: AnimatedStyle<{ opacity: number }>;
   testIDPrefix?: string;
 }) {
   if (!visible) return null;
-  const colorMapping = backdrop === "sidebar" ? sidebarColorMapping : surfaceColorMapping;
+  const colorMapping = backdropColorMappings[backdrop];
   return (
     <>
       <Animated.View

@@ -117,7 +117,8 @@ for (const width of [1400, 390]) {
       await expect(card.getByTestId("journal-unread-count")).toBeVisible();
       await expect(async () => {
         const read = await card.getByLabel("Seen journal entry", { exact: true }).count();
-        await expect(card.getByTestId("journal-unread-count")).toHaveText(`${read} / 12`);
+        const unread = 12 - read;
+        await expect(card.getByTestId("journal-unread-count")).toHaveText(`${unread} unread`);
       }).toPass();
 
       // Keep the app in the background while exposing unread entries.
@@ -1218,12 +1219,21 @@ test("shared card group and thread resize independently and preserve saved width
       await page.mouse.up();
     };
     const composer = page.getByTestId("message-input-surface");
-    const textBefore = await box(text);
+    const panelToggle = page.getByTestId("workspace-explorer-toggle").filter({ visible: true });
     const cardsBefore = await box(cards);
+    const divider = page.getByTestId("workspace-explorer-sidebar-resize-handle");
+    await expect(page.getByTestId("thread-text-resize")).toHaveCount(0);
+    await divider.hover();
+    await expect(page.getByTestId("thread-text-resize")).toHaveCount(0);
+    await panelToggle.click();
+    await expect(divider).toBeHidden();
+    const textBefore = await box(text);
     await drag("thread-text-resize", -60);
     await expect.poll(async () => (await box(text)).width).toBeCloseTo(textBefore.width - 120, 0);
-    expect((await box(cards)).width).toBeCloseTo(cardsBefore.width, 0);
     const resizedText = (await box(text)).width;
+    await panelToggle.click();
+    await expect(divider).toBeVisible();
+    await expect.poll(async () => (await box(cards)).width).toBeCloseTo(cardsBefore.width, 0);
     await drag("workspace-explorer-sidebar-resize-handle", -70);
     await expect.poll(async () => (await box(cards)).width).toBeCloseTo(cardsBefore.width + 70, 0);
     expect((await box(text)).width).toBeCloseTo(resizedText, 0);
@@ -1364,8 +1374,8 @@ test.describe("Background work", () => {
         await expect(card).toBeVisible({ timeout: 30_000 });
         await card.scrollIntoViewIfNeeded();
 
-        // What did not finish leads, then running work, then what ended, newest first in each:
-        // a failure by when it ended, running work by when it started.
+        // What did not finish leads (oldest first so the failure waiting longest sits on top),
+        // then running work, then what ended (newest first in each).
         const rows = card.locator('[data-testid^="background-work-row-"]');
         await expect(rows).toHaveCount(6);
         expect(
@@ -1376,8 +1386,8 @@ test.describe("Background work", () => {
           }),
         ).toEqual(
           [
-            "mock-lost",
             "mock-tests",
+            "mock-lost",
             "mock-ci",
             "mock-dev",
             "mock-old-watch",

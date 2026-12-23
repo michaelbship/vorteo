@@ -14,7 +14,19 @@ export function AssistantSelectionCopySurface({
   style,
 }: AssistantSelectionCopySurfaceProps) {
   const handleCopy = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
-    const content = createAssistantSelectionClipboardContent(window.getSelection());
+    const selection = window.getSelection();
+    if (
+      !selection ||
+      !event.currentTarget.contains(selection.anchorNode) ||
+      !event.currentTarget.contains(selection.focusNode)
+    )
+      return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("textarea,input,[contenteditable=true]")
+    )
+      return;
+    const content = createAssistantSelectionClipboardContent(selection);
     if (!content) {
       return;
     }

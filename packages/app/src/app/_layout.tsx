@@ -647,12 +647,13 @@ function MobileGestureWrapper({
   children: ReactNode;
   chromeEnabled: boolean;
 }) {
-  const openGesture = useOpenAgentListGesture(chromeEnabled);
+  const { gesture: openGesture, edgeRef } = useOpenAgentListGesture(chromeEnabled);
   const isCompactLayout = useIsCompactFormFactor();
 
   return (
     <GestureDetector gesture={openGesture} touchAction={MOBILE_WEB_GESTURE_TOUCH_ACTION}>
       <View
+        ref={edgeRef}
         collapsable={false}
         style={layoutStyles.surfaceFill}
         testID={isCompactLayout ? "compact-shell" : "wide-shell"}

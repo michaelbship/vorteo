@@ -1,7 +1,11 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import type { LayoutChangeEvent } from "react-native";
-import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
-import { SIDEBAR_TOUCH_CONTROL_HEIGHT, useThemeDimension } from "@/appearance/shape";
+import { DOCKED_PANEL_INSET, FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import {
+  SIDEBAR_TOUCH_CONTROL_HEIGHT,
+  useIsDockedChrome,
+  useThemeDimension,
+} from "@/appearance/shape";
 import { SPACING, VORTON_SHAPE } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
 import { panelHeaderInset, usePanelSpacing } from "./use-panel-spacing";
@@ -34,17 +38,21 @@ export function SidebarSpacingProvider({ children }: { children: ReactNode }) {
   const [compact, setCompact] = useState(false);
   const headerHeight = useThemeDimension("headerHeight");
   const sidebarControlHeight = useThemeDimension("sidebarControlHeight");
+  const docked = useIsDockedChrome();
   const touch = useVortonTouch();
   const controlHeight = touch ? SIDEBAR_TOUCH_CONTROL_HEIGHT : sidebarControlHeight;
   const value = useMemo(
     () => ({
-      inset,
-      headerHeight: headerHeight + (compact ? 0 : panelHeaderInset(inset) * 2),
-      pageHeaderHeight: pageHeaderHeightFor(inset, controlHeight),
+      // Docked panels sit flush: headers are the theme's header height, with no panel offset.
+      inset: docked ? DOCKED_PANEL_INSET : inset,
+      headerHeight: docked
+        ? headerHeight
+        : headerHeight + (compact ? 0 : panelHeaderInset(inset) * 2),
+      pageHeaderHeight: docked ? headerHeight : pageHeaderHeightFor(inset, controlHeight),
       onLayout,
       setCompact,
     }),
-    [inset, onLayout, compact, headerHeight, controlHeight],
+    [docked, inset, onLayout, compact, headerHeight, controlHeight],
   );
   return <SidebarSpacingContext.Provider value={value}>{children}</SidebarSpacingContext.Provider>;
 }

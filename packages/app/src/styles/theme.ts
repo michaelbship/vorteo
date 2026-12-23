@@ -6,6 +6,7 @@ import {
 import { hexColorWithAlpha, opaqueHexColor } from "@/utils/color";
 import { Platform } from "react-native";
 import { resolveAppearanceFont } from "./appearance-font";
+import { resolveThemeDepth, type DeclaredDepth } from "./depth";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/colors";
 
 /** Internal rules retain the border hue at just over half its opacity. */
@@ -378,6 +379,8 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     ...lightStatusColors,
     ...lightStatusTints,
     ...lightStatusDotColors,
+    // A thread paused until its account's usage resets; a plugin theme may set `status.held`.
+    statusDotHeld: lightStatusDotColors.statusDotWarning,
 
     terminal: {
       background: tint.surface0,
@@ -500,6 +503,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     ...darkStatusColors,
     ...darkStatusTints,
     ...darkStatusDotColors,
+    statusDotHeld: darkStatusDotColors.statusDotWarning,
 
     terminal: {
       background: tint.surface0,
@@ -669,6 +673,20 @@ export function resolveThemeShape({
   };
 }
 
+/**
+ * How the panels sit in the window. `floating`: panels float on the window background with a gap
+ * and rounded corners. `docked`: panels sit flush, separated by 1px lines, and the tab row and
+ * headers take the sidebar tone. Frame only: every control is present, in the same order, either
+ * way.
+ */
+export type ThemeChrome = "floating" | "docked";
+
+/**
+ * How clickable controls look at rest. `stock`: borderless until hovered. `hairline`: a quiet 1px
+ * frame at rest, and passive counts and badges go flat so they do not read as buttons.
+ */
+export type ThemeAffordance = "stock" | "hairline";
+
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 
@@ -681,6 +699,8 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string; display: string };
   appearance: AppearanceDefinition | null;
+  chrome: ThemeChrome;
+  affordance: ThemeAffordance;
   shape: ThemeShape;
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
   contentMaxWidth: number;
@@ -700,6 +720,8 @@ const commonTheme: CommonTheme = {
     display: DEFAULT_UI_FONT_STACK,
   },
   appearance: null,
+  chrome: "floating",
+  affordance: "stock",
   shape: VORTON_SHAPE,
   lineHeight: LINE_HEIGHT,
   contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
@@ -976,10 +998,94 @@ export function statusFamilyColors(status: typeof lightStatusColors, light: bool
   };
 }
 
+/**
+ * Resting fills and borders of the shared controls. `stock` gives each control exactly what it
+ * painted before these tokens existed; `hairline` frames clickable controls and flattens passive
+ * counts and badges.
+ */
+function affordanceColors(base: BaseTheme) {
+  const { colors } = base;
+  if (base.affordance !== "hairline") {
+    return {
+      statusBadgeBackground: colors.surface3,
+      statusBadgeBorder: colors.border,
+      countBadgeBackground: colors.surface2,
+      buttonOutlineBackground: colors.surface2,
+      buttonOutlineBorder: "transparent",
+      iconButtonRestingBackground: "transparent",
+      iconButtonRestingBorder: "transparent",
+      toolbarTriggerRestingBackground: "transparent",
+      toolbarTriggerRestingBorder: "transparent",
+      dropdownTriggerBackground: "transparent",
+    };
+  }
+  const light = base.colorScheme === "light";
+  const foreground = opaqueHexColor(colors.foreground);
+  return {
+    statusBadgeBackground: hexColorWithAlpha(foreground, light ? 0.05 : 0.06),
+    statusBadgeBorder: "transparent",
+    countBadgeBackground: "transparent",
+    buttonOutlineBackground: hexColorWithAlpha(foreground, light ? 0.03 : 0.04),
+    buttonOutlineBorder: colors.borderAccent,
+    iconButtonRestingBackground: hexColorWithAlpha(foreground, light ? 0.03 : 0.035),
+    iconButtonRestingBorder: colors.border,
+    toolbarTriggerRestingBackground: hexColorWithAlpha(foreground, light ? 0.035 : 0.04),
+    toolbarTriggerRestingBorder: colors.borderAccent,
+    dropdownTriggerBackground: hexColorWithAlpha(foreground, light ? 0.035 : 0.04),
+  };
+}
+
+/**
+ * Adds the tokens derived from the final palette, after built-in or plugin overrides: the
+ * resting colours of the shared controls, the five depth shades (aliases of the theme's own
+ * surfaces unless it declares depth) and the translucent colours. Web stylesheets receive CSS
+ * variables in place of colour strings, so a stylesheet cannot parse a colour or append alpha
+ * digits to it; anything that needs real channels is computed here and read by name. Each
+ * translucent value is what its reader computed in place before.
+ */
+export function finishTheme<T extends BaseTheme>(base: T, declaredDepth?: DeclaredDepth) {
+  const { colors } = base;
+  const { depth, colors: depthColors } = resolveThemeDepth({
+    colorScheme: base.colorScheme,
+    declared: declaredDepth,
+    surface0: colors.surface0,
+    surfaceSidebar: colors.surfaceSidebar,
+    surfacePanel: colors.surfacePanel,
+    border: colors.border,
+  });
+  return {
+    ...base,
+    depth,
+    colors: {
+      ...colors,
+      ...depthColors,
+      // A theme that declares depth paints its workspace surface and its sidebar in the workspace
+      // shade, so row cutouts and fades match the docked box they sit in.
+      surfaceWorkspace: declaredDepth ? depthColors.depthWorkspace : colors.surfaceWorkspace,
+      surfaceSidebar: declaredDepth ? depthColors.depthWorkspace : colors.surfaceSidebar,
+      ...affordanceColors(base),
+      // Blockquote text: the foreground at 80%.
+      markdownQuote: `${opaqueHexColor(colors.foreground)}cc`,
+      // Busy overlay over a sidebar row: the thread surface at 80%.
+      surfaceOverlay: `${opaqueHexColor(colors.surface0)}cc`,
+      // Selected segment in the browser pane's device selector: the accent at 12.5%.
+      accentSelection: `${opaqueHexColor(colors.accent)}20`,
+      // Row fills behind added and removed lines in a diff. `diffAddition` and `diffDeletion`
+      // stay the solid text colours of a +/- line.
+      diffAdditionBackground: hexColorWithAlpha(colors.statusSuccess, 0.15),
+      diffDeletionBackground: hexColorWithAlpha(colors.statusDanger, 0.1),
+    },
+  };
+}
+
+function buildRegisteredTheme(id: AppearanceId) {
+  return finishTheme(buildAppearanceTheme(id));
+}
+
 // Keep these public aliases for terminal and plugin consumers. They now refer to
 // the Starship pair, which also occupies Unistyles' adaptive light/dark slots.
-export const lightTheme = buildAppearanceTheme("starship-light");
-export const darkTheme = buildAppearanceTheme("starship-dark");
+export const lightTheme = buildRegisteredTheme("starship-light");
+export const darkTheme = buildRegisteredTheme("starship-dark");
 export const theme = darkTheme;
 
 export const THEME_OPTIONS = [
@@ -1001,28 +1107,28 @@ export const THEME_OPTIONS = [
     name: "scriptorium",
     group: "variant",
     unistylesName: "scriptorium",
-    theme: buildAppearanceTheme("scriptorium"),
+    theme: buildRegisteredTheme("scriptorium"),
     swatch: "#d8c4a1",
   },
   {
     name: "midas",
     group: "variant",
     unistylesName: "midas",
-    theme: buildAppearanceTheme("midas"),
+    theme: buildRegisteredTheme("midas"),
     swatch: "#b08a48",
   },
   {
     name: "ember",
     group: "variant",
     unistylesName: "ember",
-    theme: buildAppearanceTheme("ember"),
+    theme: buildRegisteredTheme("ember"),
     swatch: "#c15a2e",
   },
   {
     name: "neon",
     group: "variant",
     unistylesName: "neon",
-    theme: buildAppearanceTheme("neon"),
+    theme: buildRegisteredTheme("neon"),
     swatch: "#8b5cf6",
   },
   { name: "auto", group: "primary" },
@@ -1039,11 +1145,14 @@ export type ThemePreference =
   | typeof PLUGIN_THEME_PREFERENCE;
 export type ThemeName = Exclude<ThemePreference, "auto" | typeof PLUGIN_THEME_PREFERENCE>;
 type ConcreteThemeOption = Exclude<(typeof THEME_OPTIONS)[number], { name: "auto" }>;
-export interface Theme extends CommonTheme {
+/** A theme before `finishTheme` adds the tokens derived from its final palette. */
+export interface BaseTheme extends CommonTheme {
   colorScheme: "light" | "dark";
   colors: ReturnType<typeof buildAppearanceTheme>["colors"];
   shadow: typeof lightShadow | typeof darkShadow;
 }
+
+export type Theme = ReturnType<typeof finishTheme<BaseTheme>>;
 
 const CONCRETE_THEME_OPTIONS = THEME_OPTIONS.filter(
   (option): option is ConcreteThemeOption => option.name !== "auto",

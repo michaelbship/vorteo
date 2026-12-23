@@ -384,3 +384,57 @@ it("restores a missing workspace after an archive failure without replacing a li
     store.clearSession(serverId);
   }
 });
+
+it("propagates projectColor to attached workspaces on project.update", () => {
+  const serverId = "project-color-propagation";
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null as unknown as DaemonClient);
+  const replica = new WorkspaceDirectoryReplica(serverId);
+
+  try {
+    const initialWorkspace = normalizeWorkspaceDescriptor({
+      ...workspace("ws-1", "proj-1"),
+      projectColor: { name: "blue", chosen: false },
+    });
+    const initialProject = normalizeProjectDescriptor({
+      projectId: "proj-1",
+      projectDisplayName: "Redwood Homes",
+      projectCustomName: null,
+      projectColor: { name: "blue", chosen: false },
+      projectRootPath: "/repo/redwood",
+      projectKind: "git",
+    });
+    replica.commitSnapshot(
+      {
+        workspaces: new Map([[initialWorkspace.id, initialWorkspace]]),
+        projects: new Map([[initialProject.projectId, initialProject]]),
+      },
+      [],
+    );
+
+    const mutations = replica.applyDelta({
+      kind: "upsert",
+      project: {
+        projectId: "proj-1",
+        projectDisplayName: "Redwood Homes",
+        projectCustomName: null,
+        projectColor: { name: "magenta", chosen: true },
+        projectRootPath: "/repo/redwood",
+        projectKind: "git",
+      },
+    });
+
+    const session = useSessionStore.getState().sessions[serverId];
+    expect(session?.projects.get("proj-1")?.projectColor).toEqual({
+      name: "magenta",
+      chosen: true,
+    });
+    expect(session?.workspaces.get("ws-1")?.projectColor).toEqual({
+      name: "magenta",
+      chosen: true,
+    });
+    expect(mutations.some((mutation) => mutation.kind === "workspace")).toBe(true);
+  } finally {
+    store.clearSession(serverId);
+  }
+});

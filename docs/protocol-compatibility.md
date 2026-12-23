@@ -47,6 +47,18 @@ Clients and installation settings check the capability before requesting the bin
 Provider catalog entries can carry optional account metadata. An absent entry leaves
 the existing connection controls in place.
 
+### Saved project badge colours
+
+The optional `server_info.features.projectColors` flag means the daemon persists project badge
+colours (auto-assigned from the 20-colour ring and overridable via `project.color.set.request`
+/ `project.color.set.response`). `WorkspaceDescriptorPayload`, `WorkspaceProjectDescriptorPayload`,
+and `ProjectSyncEntry` carry optional `projectColor` / `color` (`{ name: string | null, chosen: boolean }`)
+using plain strings so older and newer releases tolerate future palette tokens. Host/Dev
+synchronization emits `set_color` and `create.color` only when peer entries report `color`,
+avoiding unknown sync fields on older daemons. Clients hide the Edit project colour picker when
+`projectColors` is absent and fall back to deterministic local assignment.
+`COMPAT(projectColors)`, added 2026-12-19; drop optional gates after 2027-06-19.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
@@ -549,6 +561,261 @@ folders, items and order move to its parent; parents must exist in the same scop
 would form a cycle returns to its previous parent; and projects can map only to root folders,
 workspaces only to folders of their own project when the flat orders show which project that is.
 The Host rejects only folder records stored under another id or naming themselves as parent.
+
+## Folders that hold threads
+
+`server_info.features.threadFolders` advertises that a thread can be filed in a sidebar folder
+and that the sidebar authority stores places (`COMPAT(threadFolders)`). Clients offer neither
+until it is advertised.
+
+A thread's folder is the reserved label `vorteo.folder-id` on the thread's own record, on
+whichever daemon runs it. Blank means the top level, by choice. Absent means nobody filed the
+thread: the folder sidebar then files it by rule, and the earlier sidebar shows it under its
+workspace as always. It is a label, not a sidebar field, because a daemon that is not the
+sidebar authority must be able to file the subagents it creates. A filed thread's position inside
+a folder is a `thread:<serverId>:<threadId>` entry in the folder sidebar's `treeOrder`, below.
+Thread entries are never written to `childOrder`: clients without thread support rewrite those
+lists from the workspaces and folders they know, and would erase them.
+
+The sidebar state gains three optional records, keyed beside the folder record and never on it,
+because an older client renames a folder by writing its whole record back:
+
+- `folderPlaces`: folder id to `{ serverId, path }`, where the folder's new threads start.
+- `startingPlaces`: daemon server id to `{ path }`, where that daemon's new threads start.
+- `folderForward`: a removed folder's id to the surviving folder its contents moved to, or
+  `null` for the top level.
+
+In patches `folderPlaces` and `startingPlaces` merge by key and a `null` removes the key. In
+`folderForward` a `null` is a value. A removed folder leaves a forward, so a thread whose daemon
+was off still shows in the right folder: readers follow forwards, stopping at the top level on a
+loop. When a place is dropped and which removals write forwards is settled for both kinds of
+folder together; see [the folder sidebar's tree](#the-folder-sidebars-tree).
+
+Older clients drop the three records on read and never send them; the Host merges by key, so
+their patches leave them stored. They ignore the label and the `thread:` entries and keep
+showing each thread under its workspace. An older Host strips the three records and still keeps
+any label it is given, so turning the capability off leaves only inert data.
+
+The label is reserved. The owner's app sets or clears it with `update_agent_request`; an empty
+value means the top level, because label writes merge by key and cannot remove one. Every other
+client, and an agent that sends it in `labels`, is refused. Agents use the optional `folderId`
+argument of `create_agent` instead: a new thread takes its starter's folder unless one is named,
+an empty `folderId` is the top level, and a starter the owner put at the top level hands that
+on. `update_agent` has no `folderId`, because the agent tool catalog has a size limit: an agent
+files a thread only when it creates it, and the owner's app moves any thread. The argument has
+no description in the tool schema for the same reason. A folder id that names no folder is stored as given; a reader follows forwards, and an id nobody
+knows leaves the thread filed by rule. A `sidebar.state.change.request` from anyone but the
+owner's app, as the owner, loses its `folderPlaces` and `startingPlaces` and otherwise applies.
+`folderForward` is the Host's: it is dropped from every client's change, the owner's included,
+because a forward also stops the set-up making a folder with that id. For the same reason only
+the owner's app writes a whole `treeFolders` record at an id the set-up derives from a workspace
+or a project (`s:…`, `p:…`); from anyone else that record is dropped and the rest applies. Such
+a folder is still renamed and moved by anyone with `treeFolderEdits`, and removed as any other.
+
+A thread an agent starts on another daemon is not filed in the agent's folder. The forwarded
+create request has no folder field and the label is reserved on the receiving daemon, so
+`create_agent` refuses a `folderId` for another daemon with a plain message, and the thread
+shows where the filing rule puts it, in its workspace's folder
+(`KNOWN-LIMITATION(folder-across-daemons)`).
+
+### The folder sidebar's tree
+
+The folder sidebar keeps its own tree in the same sidebar state, beside the scoped folders
+above, which it never rewrites. A Host that stops advertising `threadFolders` therefore shows
+the earlier sidebar exactly as it was. The state gains eight more optional fields:
+
+- `treeFolders`: folder id to `{ id, name, parentId, createdAt }`. No scope; a tree folder holds
+  folders and threads.
+- `treeOrder`: `root` or `folder:<id>` to entries, each `folder:<id>` or
+  `thread:<serverId>:<threadId>`.
+- `treeSpots`: a thread entry to `{ container, below, at }`, for a thread the owner dragged.
+- `treeCollapsed` and `treePinned`: folder id to a flag.
+- `treeArchived`: folder id to `{ at, threads }`.
+- `treeSetup`: daemon server id to `{ at }`, once that daemon's set-up has run.
+- `sidebarViewMode`: a plain word. It is not `groupMode`, whose fixed list an older client
+  could not read with a word it does not know. A reader treats a word it does not know as its
+  default view. A patch replaces the word and cannot clear it.
+
+In patches `treeCollapsed`, `treePinned`, `treeArchived` and `treeSetup` merge by key and a
+`null` removes the key. `treeFolders` and `treeOrder` follow the rules for structural edits and
+saved order below. After every patch the Host keeps the tree whole: every folder's parent is
+live or the top, with no loop; every live folder has exactly one `folder:` entry, in its
+parent's list; a thread entry is in at most one list; and the fold, pin and archive records of
+folders that are gone are dropped. A tree folder and a scoped folder may share an id, which
+is how a thread filed before the set-up shows in the same folder afterwards. A place lasts while
+a folder of either kind has its id. Once a tree exists, only its removals write forwards, and a
+forward ends when a tree folder has its id again.
+
+The patch field `createIfAbsent` carries a set-up for each daemon, keyed by server id:
+`{ at, treeFolders, treeOrder?, treePinned?, folderPlaces? }`. The Host applies a daemon's
+set-up only while `treeSetup` does not name that daemon, then records it. It adds a folder only
+when no tree folder and no forward has its id, so a rename stands and a folder folded away is
+not made again. A new folder whose planned parent is gone lands where that parent's forward
+leads. Pins and places apply to the folders it added. Its `treeOrder` is a position hint: each
+added folder goes just before the first entry that follows it in the planned list and is
+already saved, else at the end, and every saved entry keeps its place. So a later daemon's
+Project lands where the saved Project order of the earlier sidebar puts it. Sending the same
+set-up again, or from a second device, changes nothing. It writes nothing to any thread,
+workspace or project.
+
+`resolveThreadTreeFolder` is the one filing rule: a thread shows in the folder its label names,
+else the folder made for its workspace (`treeFolderIdForSpace`), else the one made for its
+project (`treeFolderIdForProject`), else the top level, each followed through the forwards. A
+label that is present but empty and a folder forwarded to the top level are answers; an id
+nobody knows is not, and the next rule decides. Derived ids longer than 200 characters use a
+stable hash of the key.
+
+On the Host, `treeArchived`, `treeSetup` and `createIfAbsent` join `folderPlaces` and
+`startingPlaces` as keys only the owner's app, as the owner, may write; from anyone else they
+are dropped and the rest of the change applies. Before the first set-up is written to a sidebar
+file that has none, the Host copies the file to `sidebar-state.json.before-folders-<time>`.
+
+`create_agent_request` gains the optional `reuseDirectoryRecord`. When the request names no
+workspace and one must be made, the Host uses the oldest live workspace at exactly that
+directory instead: not archived, not background, not a system or Factory workspace, and in a
+project that is not archived. Without the field, or with no such workspace, it makes one as
+before. Older Hosts ignore the field. Agent tools do not carry it.
+
+Order lists hold at most 10,000 entries. A client's own list over that is refused, as before.
+Lists of the earlier sidebar that the Host builds after that check (a removed scoped folder's
+entries moved into its parent, placement) are bounded to the first 10,000 before saving. A
+folder-tree list is not cut either: a tree edit whose result would pass the limit is not taken,
+and the rest of its patch applies. Only an old stored file already over the limit is trimmed:
+reading it bounds the list, and settling it may leave a folder without its entry or drop a
+thread entry whose folder is gone, because a file that reads back (I9) comes first. The whole repaired state is checked as a reader checks it, so
+nothing derived can be saved and then refused on the next load. A stored file that already
+holds a longer list, of either kind, is read with the list bounded instead of being refused. Applying a patch that changes nothing leaves the stored text unchanged, so a
+set-up sent again writes nothing.
+
+#### Structural edits
+
+Structural edits carry an identity (`COMPAT(threadFolders)`, added 2026-12-20). A set-up
+(`createIfAbsent`), a whole `treeFolders` record (create), `treeFolders[id]: null` with or
+without `removeExpecting` (remove), `restoreFolders` with records (restore) and a `parentId` in
+`treeFolderEdits` (move) are structural kinds: each is an action whose result depends on the
+tree when it runs. Two optional patch fields and one optional stored key serve them, all under
+`threadFolders`. They travel on a patch only, except `appliedEdits`, and older Hosts strip them,
+so a client sends them only when the capability is advertised.
+
+- `editId`: a string of 1 to 200 characters naming one structural patch.
+- `dropEntries`: `thread:` entries whose saved position is deleted from every `treeOrder` list.
+- `appliedEdits`: the Host's record of the last 256 structural patch ids it applied, oldest
+  first. The Host drops it, and `folderForward`, from every client change, the owner's
+  included, and `applySidebarStatePatch` never takes either from a patch.
+
+A structural patch holds one kind, its `editId`, a `treeOrder` read only as a position hint,
+and for a restore the pin, fold, archive and place of the folders it restores. A patch that
+holds two kinds, or one kind beside any other key of the tree or of the earlier sidebar, or a
+name and a parent in one edit, is mixed. An empty list of the earlier sidebar (`projectOrder: []`
+and the like) is a clear, so it counts; an empty record says nothing. A Host refuses a mixed
+patch, and a structural patch without an `editId`, whole: nothing applies, nothing is recorded, and the answer is `rpc_error`
+code `sidebar_structural_patch_refused` (`SidebarStructuralPatchError`, reason `mixed` or
+`missing_edit_id`). Nothing else refuses a whole patch: an edit that cannot apply is dropped and
+the rest of its kind applies. A patch whose `editId` is in `appliedEdits` changes nothing. One
+whose every edit was dropped still records its id. A structural patch is never merged with
+another patch; a queue sends it alone.
+
+The Host judges a patch as the client sent it, before its owner check. A set-up or a restore
+from anyone but the owner's app, as the owner, goes whole, with its hint and everything it
+carried; it never becomes a create, a refusal or an arrangement. A create from anyone else loses
+its records at derived ids, and goes whole when none is left. Removals and moves are anyone's.
+
+The edits of one structural patch apply one after another, each against the tree the one before
+left. Removals run deepest first.
+
+- Create: only for an id that is neither a live folder nor a forward. A whole record never
+  updates a live folder; `treeFolderEdits` does.
+- Remove: of an id that is not live, ignored. With `removeExpecting` (folder id to
+  `{ entries }`), the removal is refused when the folder holds a child folder or a `thread:`
+  entry the guard does not name; naming more than the Host knows is fine, and a child removed
+  earlier in the same patch has handed its contents up first. A refused removal changes nothing.
+  A removal taken hands the folder's child folders and saved entries to its parent, where the
+  folder stood, with nothing listed twice, and leaves a forward to that parent. Every forward
+  that pointed at the folder is re-pointed there in the same step; readers still follow chains
+  for older files.
+- Restore: only for an id that is a forward now. Otherwise the record and the pin, fold,
+  archive and place it carried for that id are ignored, so an Undo sent again changes nothing.
+  It is owner-only on the Host, like `createIfAbsent`.
+- Move: refused when the folder or its new parent is not live, or when the move would make a
+  loop. Never repaired into something else. Moves of one patch run in folder id order, so a
+  move that would loop only until a later move of the same patch runs is refused; send the two
+  as two patches.
+- A create or restore whose parent is not live goes where that parent's forward leads, else the
+  top. One whose parent in the same patch was not made for lack of room is not made either. A created, restored or moved folder takes its place in its new parent's list by the hint:
+  just before the first entry that follows it in the hint and is already saved, else at the end.
+
+#### Saved order
+
+A saved order is a list of positions. A folder's place is its `parentId`, and a thread's folder
+is its label, so no client write takes an entry out of a list. In an ordinary patch a
+`treeOrder` list is an arrangement: the result is the sent entries that belong there, in that
+order, then every saved entry the list did not mention, in saved order.
+
+- A `folder:<id>` entry belongs only in the list of that folder's parent; a list cannot move a
+  folder.
+- A `thread:` entry moves to the list that names it and leaves any other. One named in two lists
+  of the same patch moves in neither, and keeps its place in its own list.
+- A list for a container that is not live is ignored whole, and so is a list whose result would
+  pass the limit. A `null` for a list is ignored. An entry that is neither `folder:<id>` nor a
+  well-formed `thread:<serverId>:<threadId>` is dropped.
+- `dropEntries` is the one way a thread entry leaves saved order. The owner's app sends it when
+  the owner archives a thread. Sending it again changes nothing.
+
+#### Spots
+
+A thread the owner drags keeps the spot it was put in while the other threads sort. `treeOrder`
+does not say which of its entries were dragged, because a move saves the whole list as drawn, so
+`treeSpots` names them: `container` is the `treeOrder` key, `below` the id of the folder the thread
+stands below there (`null` above them all), and `at` its position among the threads between that
+folder and the next, pinned threads aside.
+
+- `server_info.features.threadSpots` advertises that the Host stores spots
+  (`COMPAT(threadSpots)`, added 2026-12-22). A client sends `treeSpots` only then. An older Host
+  strips the field and keeps the saved order.
+- Spots merge by thread, so two devices that place different threads keep both edits. A `null`
+  removes one: the thread sorts with the others again.
+- A spot goes with its entry. The Host drops one whose `container` no longer lists the thread. A
+  client that does not know the field rewrites `treeOrder` and leaves the spots of the threads it
+  kept there.
+- When `below` is no longer the folder above the entry, the saved order says where it stands. An
+  edit that did not know the spot, such as an older client's, came between.
+- A folder made, moved or removed changes which folder some placed threads stand below. The client
+  that makes the edit also saves their spots, as drawn after it. A thread that a short list draws
+  above its number stays as many places short of it. A structural patch cannot carry spots, so
+  they follow in a patch of their own.
+- A client that knows no spots can drag a placed thread within its folder. It sees that move, while
+  a client that knows spots keeps showing the old spot.
+
+Names (`treeFolderEdits[id].name`), pins, folds, places, starting places and arrangements are not
+structural. They merge by key, names field by field.
+
+A patch that changes nothing in the tree leaves a state without a tree as it was: the tree
+records appear only when something is in them, so the earlier sidebar keeps writing its own
+forwards until there is a tree.
+
+An `initialize` change carries a device's whole sidebar to a Host that has none. The Host drops
+every folder-tree key from it, and the tree is made only by a set-up and structural patches.
+
+Limits that stay:
+
+- A Host that lost its sidebar file does not get its folder tree back from a device. The set-up
+  runs again and makes the derived folders; folders the owner made by hand are not made again.
+- A Host remembers the last 256 structural ids. A patch repeated after 256 others is applied
+  again against the tree as it is then, which the rules above keep safe: a create finds the id
+  taken, a removal finds it gone, a restore finds it live.
+- Only the owner's archive drops a thread's saved entry. A thread archived another way (by an
+  agent, the command line or the Host's own rules) keeps its entry, and a guarded removal of its
+  folder is refused. Only archiving the thread again from the owner's app drops it today
+  (`archived-thread-entry-kept`). That is the safe direction.
+
+The folder label needs the owner principal as well as the app's kind of client, the same as a
+place. Both read the client kind of the socket that sent the request, so a resumed session's
+first socket lends its kind to no other. A subagent takes the folder its starter was last saved
+in, so a filing whose save failed is not handed on.
+
+The Host configuration line `daemon.threadFolders: false` stops the Host advertising
+`threadFolders`. Clients then show the earlier sidebar from its own records, which the tree
+never rewrote, and the tree stays stored for when the line is removed. It is read at startup.
 
 ## Sidebar placement
 

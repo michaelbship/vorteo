@@ -12,7 +12,14 @@ import {
   type PluginThemeOption,
 } from "./themes";
 import { createMarkdownStyles } from "@/components/markdown/styles";
+import { logoPalette } from "@/components/icons/vorteo-logo-palette";
 import { toPluginTheme } from "./theme";
+import {
+  LAYOUT_SETTINGS,
+  LAYOUT_SETTING_KEYS,
+  resolveLayoutSetting,
+} from "@/layout-settings/registry";
+import { HOME_PAGES, resolveHomeLinksParts } from "@/components/sidebar/home-links";
 import type { InstalledPlugin } from "./types";
 
 const MOCHA: PluginThemeContribution = {
@@ -200,6 +207,157 @@ describe("plugin theme palettes", () => {
       "#2f3a33",
     ]);
     expect(theme.colors.surfacePanel).toBe("#26283a");
+
+    // Accent text, sidebar hover, the active tab, destructive labels and the held mark keep
+    // today's values unless the theme sets them.
+    expect(plain.colors.accentText).toBe(plain.colors.accentBright);
+    expect(plain.colors.surfaceSidebarHover).toBe(plain.colors.surface1);
+    expect(plain.colors.destructiveForeground).toBe("#ffffff");
+    expect(plain.colors.statusDotHeld).toBe(plain.colors.statusDotWarning);
+    const refined: PluginThemeContribution = {
+      ...tinted,
+      colors: {
+        ...tinted.colors,
+        accentText: "#f5c2e7",
+        sidebarHover: "#232334",
+        selectedTab: "#1e1e2e",
+        destructiveForeground: "#000000",
+      },
+      status: {
+        success: "#a6e3a1",
+        danger: "#f38ba8",
+        warning: "#f9e2af",
+        merged: "#cba6f7",
+        held: "#fab387",
+      },
+    };
+    const own = collectPluginThemes([installed("host-a", [refined])], hosts)[0].theme;
+    expect(own.colors).toMatchObject({
+      accentText: "#f5c2e7",
+      surfaceSidebarHover: "#232334",
+      surfaceSidebarSelected: "#2f3a33",
+      surfaceSelectedTab: "#1e1e2e",
+      destructiveForeground: "#000000",
+      statusDotHeld: "#fab387",
+    });
+
+    // The logo of a theme without a built-in one: unchanged until a theme sets its accent text.
+    expect(logoPalette(plain)).toEqual({
+      mode: "gradient",
+      start: plain.colors.foreground,
+      end: plain.colors.accentBright,
+    });
+    expect(logoPalette(own).end).toBe("#f5c2e7");
+    const latte = collectPluginThemes([installed("host-a", [LATTE])], hosts)[0].theme;
+    expect(logoPalette(latte).mode).toBe("rainbow");
+    // Spelling the accent differently is not a different accent text.
+    const sameText: PluginThemeContribution = {
+      ...LATTE,
+      colors: { ...LATTE.colors, accentText: LATTE.colors.accent?.toUpperCase() },
+    };
+    const sameLatte = collectPluginThemes([installed("host-a", [sameText])], hosts)[0].theme;
+    expect(logoPalette(sameLatte).mode).toBe("rainbow");
+    const latteText: PluginThemeContribution = {
+      ...LATTE,
+      colors: { ...LATTE.colors, accentText: "#1e66f5" },
+    };
+    const ownLatte = collectPluginThemes([installed("host-a", [latteText])], hosts)[0].theme;
+    expect(logoPalette(ownLatte)).toEqual({
+      mode: "gradient",
+      start: ownLatte.colors.foreground,
+      end: "#1e66f5",
+    });
+    // The startup splash accepts six-digit colours only, so the logo stores that form.
+    for (const [accentText, end] of [
+      ["#ffe", "#ffffee"],
+      ["#1e66f5cc", "#1e66f5"],
+    ]) {
+      const short: PluginThemeContribution = { ...LATTE, colors: { ...LATTE.colors, accentText } };
+      const shortTheme = collectPluginThemes([installed("host-a", [short])], hosts)[0].theme;
+      expect(logoPalette(shortTheme).end).toBe(end);
+    }
+  });
+
+  it("keeps the floating frame and stock controls unless a theme asks for docked or hairline", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect([plain.chrome, plain.affordance]).toEqual(["floating", "stock"]);
+    // What each shared control painted before the tokens existed.
+    expect(plain.colors).toMatchObject({
+      countBadgeBackground: plain.colors.surface2,
+      buttonOutlineBackground: plain.colors.surface2,
+      buttonOutlineBorder: "transparent",
+      statusBadgeBackground: plain.colors.surface3,
+      statusBadgeBorder: plain.colors.border,
+      dropdownTriggerBackground: "transparent",
+      iconButtonRestingBorder: "transparent",
+      toolbarTriggerRestingBorder: "transparent",
+    });
+
+    const framed: PluginThemeContribution = { ...MOCHA, chrome: "docked", affordance: "hairline" };
+    const theme = collectPluginThemes([installed("host-a", [framed])], hosts)[0].theme;
+    expect([theme.chrome, theme.affordance]).toEqual(["docked", "hairline"]);
+    expect(theme.colors.iconButtonRestingBorder).toBe(theme.colors.border);
+    expect(theme.colors.countBadgeBackground).toBe("transparent");
+  });
+
+  it("paints declared depth shades and lifts light cards; without depth every level keeps today's surface", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect(plain.depth.declared).toBe(false);
+    expect(plain.depth.cardShadow.elevation).toBe(0);
+    expect(plain.colors).toMatchObject({
+      depthInstall: plain.colors.surfaceSidebar,
+      depthWorkspace: plain.colors.surfaceSidebar,
+      depthThread: plain.colors.surface0,
+      depthCard: plain.colors.surfacePanel,
+      depthSubagent: plain.colors.surfacePanel,
+      depthCardBorder: plain.colors.border,
+    });
+
+    const shades = {
+      install: "#11111b",
+      workspace: "#181825",
+      thread: "#1e1e2e",
+      card: "#313244",
+      subagent: "#45475a",
+    };
+    const dark = collectPluginThemes([installed("host-a", [{ ...MOCHA, depth: shades }])], hosts)[0]
+      .theme;
+    expect(dark.depth.declared).toBe(true);
+    const levels = [
+      dark.colors.depthInstall,
+      dark.colors.depthWorkspace,
+      dark.colors.depthThread,
+      dark.colors.depthCard,
+      dark.colors.depthSubagent,
+    ];
+    expect(levels).toEqual(Object.values(shades));
+    expect(dark.colors.surfaceWorkspace).toBe(shades.workspace);
+    // The sidebar is the workspace level: row cutouts and fades match the box they sit in.
+    expect(dark.colors.surfaceSidebar).toBe(shades.workspace);
+    expect(dark.depth.cardShadow.elevation).toBe(0);
+
+    const light = collectPluginThemes(
+      [
+        installed("host-a", [
+          {
+            ...LATTE,
+            depth: {
+              install: "#dce0e8",
+              workspace: "#e6e9ef",
+              thread: "#eff1f5",
+              card: "#ffffff",
+              subagent: "#ffffff",
+            },
+          },
+        ]),
+      ],
+      hosts,
+    )[0].theme;
+    expect(light.depth.cardShadow.elevation).toBeGreaterThan(0);
+    // A white card on a white card keeps an outline.
+    expect(light.colors.depthSubagentBorder).not.toBe(light.colors.border);
   });
 
   // Every installed theme is built while the app renders, selected or not, so a theme that
@@ -291,6 +449,43 @@ describe("plugin theme palettes", () => {
     expect(parsed).not.toHaveProperty("futureField");
     expect(parsed.colors).not.toHaveProperty("futureTone");
     expect(parsed.status).not.toHaveProperty("info");
+    // A word this version does not know still fails the theme.
+    expect(() => parsePluginThemeContribution({ ...MOCHA, chrome: "sunken" })).toThrow();
+    expect(() => parsePluginThemeContribution({ ...MOCHA, affordance: "outlined" })).toThrow();
+    // Depth shades are surfaces text sits on, so they are opaque: a translucent one would be
+    // painted solid, and black text could land on a black card.
+    const opaqueDepth = {
+      install: "#000000",
+      workspace: "#111111",
+      thread: "#222222",
+      card: "#333333",
+      subagent: "#444444",
+    };
+    expect(() => parsePluginThemeContribution({ ...MOCHA, depth: opaqueDepth })).not.toThrow();
+    expect(() =>
+      parsePluginThemeContribution({ ...MOCHA, depth: { ...opaqueDepth, card: "#ffffffff" } }),
+    ).not.toThrow();
+    for (const translucent of ["#00000000", "#00000010"]) {
+      expect(() =>
+        parsePluginThemeContribution({
+          ...MOCHA,
+          depth: { ...opaqueDepth, workspace: translucent },
+        }),
+      ).toThrow();
+    }
+    // Depth is all five shades or none.
+    expect(() =>
+      parsePluginThemeContribution({ ...MOCHA, depth: { install: "#000000", card: "#111111" } }),
+    ).toThrow();
+    // Layout suggestions are not paint: a setting or a word this version does not know drops that
+    // one suggestion, and the theme still loads with the rest.
+    const suggesting = parsePluginThemeContribution({
+      ...MOCHA,
+      layout: { homeLinks: "icons", sidebarRows: "sideways", futureSetting: "on" },
+    });
+    expect(suggesting.layout).toEqual({ homeLinks: "icons" });
+    expect(parsePluginThemeContribution({ ...MOCHA, layout: "panel" }).layout).toEqual({});
+    expect(parsePluginThemeContribution(MOCHA)).not.toHaveProperty("layout");
   });
 
   it("derives a complete light theme from the same palette contract", () => {
@@ -318,6 +513,51 @@ describe("plugin theme palettes", () => {
 });
 
 const SUPPORTED = new Set(["host-a", "host-b", "host-z"]);
+
+// The same functions in every theme and every layout: what a theme paints never decides a layout,
+// each layout setting always resolves to one of its own words, and a layout only moves things.
+describe("layout stays apart from paint", () => {
+  const everySetting = Object.fromEntries(
+    LAYOUT_SETTING_KEYS.map((key) => [key, LAYOUT_SETTINGS[key][1]]),
+  );
+
+  it("resolves the same layout whatever frame, control style or depth a theme paints", () => {
+    const painted = parsePluginThemeContribution({
+      ...MOCHA,
+      chrome: "docked",
+      affordance: "hairline",
+      depth: {
+        install: "#000000",
+        workspace: "#111111",
+        thread: "#222222",
+        card: "#333333",
+        subagent: "#444444",
+      },
+    });
+    const suggesting = parsePluginThemeContribution({ ...MOCHA, layout: everySetting });
+    for (const key of LAYOUT_SETTING_KEYS) {
+      const [stock, other] = LAYOUT_SETTINGS[key];
+      // Paint alone suggests nothing: a docked, hairline, depth theme keeps the stock layout.
+      expect(resolveLayoutSetting(key, null, painted.layout ?? {}).value).toBe(stock);
+      // A theme that suggests every setting switches each one on, and the device can still
+      // switch any single one back.
+      expect(resolveLayoutSetting(key, null, suggesting.layout ?? {}).value).toBe(other);
+      expect(resolveLayoutSetting(key, stock, suggesting.layout ?? {}).value).toBe(stock);
+    }
+  });
+
+  it("keeps every Home destination reachable in both Home layouts", () => {
+    const rows = resolveHomeLinksParts({ homeLinks: "rows" });
+    const panel = resolveHomeLinksParts({ homeLinks: "icons" });
+    // Rows: Dashboard is a row, and History and Schedules are the toolbar's own buttons.
+    expect(rows.dashboardRow).toBe(true);
+    // Panel: all three are icons, and Dashboard gains a command, since its row is gone.
+    expect(panel.pageIcons).toEqual([...HOME_PAGES]);
+    expect(panel.dashboardCommand).toBe(true);
+    // The global lists are drawn in exactly one place in each layout.
+    expect(new Set([rows.globals, panel.globals]).size).toBe(2);
+  });
+});
 
 describe("collectPluginThemes", () => {
   it("coalesces the same contribution across hosts", () => {
@@ -465,6 +705,14 @@ describe("resolveSelectedPluginTheme", () => {
       option: null,
       discardSnapshot: false,
     });
+    // The copy carries the theme's layout suggestions, so startup has them before plugins load.
+    const [suggesting] = collectPluginThemes(
+      [installed("host-a", [{ ...shaped, layout: { homeLinks: "icons" } }])],
+      new Set(["host-a"]),
+    );
+    const remembered = resolve({ snapshot: pluginThemeSnapshot(suggesting, null) });
+    expect(remembered.option?.contribution.layout).toEqual({ homeLinks: "icons" });
+    expect(loading.option?.contribution.layout).toBeUndefined();
     // A translated name longer than a contribution name may be still restores.
     const longName = "A very long translated theme name that runs past sixty characters";
     expect(resolve({ snapshot: { ...snapshot, name: longName } }).option?.name).toBe(longName);

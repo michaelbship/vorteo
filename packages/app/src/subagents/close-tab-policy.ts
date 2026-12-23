@@ -2,12 +2,13 @@ import type { Agent } from "@/stores/session-store";
 
 export type CloseAgentTabPolicy = { kind: "archive-on-close" } | { kind: "layout-only" };
 
+/**
+ * Closing a thread's tab only closes the tab: the thread stays in the sidebar, unarchived.
+ * Archiving lives in the sidebar thread menu, with a five-second Undo. `archive-on-close` stays
+ * in the type for callers that still branch on it.
+ */
 export function resolveCloseAgentTabPolicy(
-  agent: Pick<Agent, "parentAgentId"> | null | undefined,
+  _agent: Pick<Agent, "parentAgentId"> | null | undefined,
 ): CloseAgentTabPolicy {
-  if (agent?.parentAgentId) {
-    return { kind: "layout-only" };
-  }
-
-  return { kind: "archive-on-close" };
+  return { kind: "layout-only" };
 }

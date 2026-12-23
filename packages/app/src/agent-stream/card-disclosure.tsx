@@ -1,6 +1,10 @@
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/components/ui/tooltip";
 import { CardTileContext } from "./card-grid";
-import { CompactCountBadgeContext } from "@/components/ui/count-badge";
+import {
+  CompactCountBadgeContext,
+  type CompactCountBadgeLayout,
+} from "@/components/ui/count-badge";
+import { DISCLOSURE_TITLE_AND_CHROME_RESERVE } from "./card-triage-strip";
 import { TruncatedText } from "@/components/ui/truncated-text";
 import { SidebarSurfaceContext } from "@/styles/surface-backdrop";
 import { useCallback, useMemo, useState, useContext, useEffect, type ReactNode } from "react";
@@ -8,6 +12,7 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useVortonTouch } from "@/vorton-touch";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { hoverStyle } from "@/styles/hover";
 import {
   TASK_CARD_ICON_CENTER,
@@ -148,16 +153,27 @@ function titleTextStyle(sidebarRow: boolean | undefined) {
   return [taskCardStyles.heading, sidebarRow && styles.sidebarRowTitle];
 }
 
+/** Minimum disclosure width required before trailing metadata is hidden completely. */
+const MIN_METADATA_DISCLOSURE_WIDTH = 56;
+/** Width threshold below which non-tile headers tighten horizontal padding and gap. */
+const TIGHT_HEADER_WIDTH = 220;
+
 function disclosureLayout(
   tile: React.ContextType<typeof CardTileContext>,
   width: number,
   metadataWidth: number,
 ) {
-  const compact = tile.compact ? tile.width < 190 : width < 132 + metadataWidth;
+  const compact = tile.compact
+    ? tile.width < 190
+    : width < DISCLOSURE_TITLE_AND_CHROME_RESERVE + metadataWidth;
+  const tight = !tile.compact && width < TIGHT_HEADER_WIDTH;
   return {
     compact,
+    tight,
     stacked: tile.compact && tile.width < 100,
-    hideMetadata: !tile.compact && width < 48 + metadataWidth,
+    // Driven strictly by the container width (never by metadataWidth) so hiding metadata can
+    // never collapse `metadataWidth` to 0 and oscillate back to visible.
+    hideMetadata: !tile.compact && width < MIN_METADATA_DISCLOSURE_WIDTH,
     compactTile: tile.compact && compact,
   };
 }
@@ -166,28 +182,34 @@ function triggerStyle({
   sidebarRow,
   hoverless,
   touch,
+  tight,
   compactTile,
   stacked,
+  docked = false,
 }: {
   sidebarRow?: boolean;
   hoverless?: boolean;
   touch: boolean;
+  tight?: boolean;
   compactTile: boolean;
   stacked: boolean;
+  docked?: boolean;
 }) {
   return [
     taskCardStyles.accordionTrigger,
+    docked && !touch && !sidebarRow && taskCardStyles.dockedAccordionTrigger,
     styles.trigger,
     sidebarRow && !touch && styles.sidebarRowTrigger,
     !hoverless && styles.hoverable,
     touch && taskCardStyles.touchAccordionTrigger,
     touch && styles.touchTrigger,
+    tight && !sidebarRow && styles.tightTrigger,
     compactTile && styles.compactTrigger,
     stacked && styles.stackedTrigger,
   ];
 }
 
-function renderCountBadge(count: ReactNode, countLayout: { compact: boolean; narrow: boolean }) {
+function renderCountBadge(count: ReactNode, countLayout: CompactCountBadgeLayout) {
   return count ? (
     <CompactCountBadgeContext value={countLayout}>{count}</CompactCountBadgeContext>
   ) : null;
@@ -197,6 +219,7 @@ function CardDisclosureTrailingMetadata({
   trailing,
   count,
   countLayout,
+  compact,
   compactTile,
   stacked,
   hideMetadata,
@@ -205,7 +228,8 @@ function CardDisclosureTrailingMetadata({
 }: {
   trailing: ReactNode;
   count: ReactNode;
-  countLayout: { compact: boolean; narrow: boolean };
+  countLayout: CompactCountBadgeLayout;
+  compact: boolean;
   compactTile: boolean;
   stacked: boolean;
   hideMetadata: boolean;
@@ -218,6 +242,7 @@ function CardDisclosureTrailingMetadata({
       onLayout={onLayout}
       style={[
         styles.metadata,
+        compact && !compactTile && styles.compactRowMetadata,
         compactTile && styles.compactMetadata,
         stacked && styles.stackedMetadata,
         hideMetadata && styles.collapsed,
@@ -230,6 +255,28 @@ function CardDisclosureTrailingMetadata({
   );
 }
 
+function resolveDisclosureBadges({
+  triage,
+  count,
+  compactIndicator,
+  compactTile,
+  countPlacement,
+}: {
+  triage: ReactNode;
+  count: ReactNode;
+  compactIndicator: ReactNode;
+  compactTile: boolean;
+  countPlacement: "trailing" | "beforeArrow";
+}) {
+  const badge = triage ?? count;
+  const indicator = compactTile && !triage ? compactIndicator : null;
+  return {
+    indicator,
+    beforeArrowCount: !indicator && countPlacement === "beforeArrow" ? badge : null,
+    trailingCount: !indicator && countPlacement !== "beforeArrow" ? badge : null,
+  };
+}
+
 /** Counts stay at the trailing edge inside the complete heading hover target, highlighted by CSS hover. */
 export function CardDisclosure({
   title,
@@ -237,6 +284,7 @@ export function CardDisclosure({
   expanded,
   onPress,
   count,
+  triage,
   countPlacement = "trailing",
   testID,
   icon,
@@ -251,6 +299,8 @@ export function CardDisclosure({
   expanded: boolean;
   onPress: () => void;
   count?: ReactNode;
+  /** Shared semantic triage strip rendered identically in expanded headers and compact tiles. */
+  triage?: ReactNode;
   /** Places the count badge at the trailing edge (default) or immediately left of the chevron. */
   countPlacement?: "trailing" | "beforeArrow";
   testID: string;
@@ -266,6 +316,7 @@ export function CardDisclosure({
   titleTag?: DisclosureTitleTag;
 }) {
   const touch = useVortonTouch();
+  const docked = useIsDockedChrome();
   const tile = useContext(CardTileContext);
   const parentOwnsHover = useContext(TaskCardHeaderHoverContext);
   const [width, setWidth] = useState(Infinity);
@@ -273,36 +324,56 @@ export function CardDisclosure({
   const measure = useCallback((event: LayoutChangeEvent) => {
     if (event.nativeEvent.layout.width > 0) setWidth(event.nativeEvent.layout.width);
   }, []);
-  const measureMetadata = useCallback((event: LayoutChangeEvent) => {
-    if (event.nativeEvent.layout.width > 0) setMetadataWidth(event.nativeEvent.layout.width);
-  }, []);
   // Reserve the icon, insets and gaps before admitting text or trailing chips.
-  const { compact, stacked, hideMetadata, compactTile } = disclosureLayout(
+  const { compact, tight, stacked, hideMetadata, compactTile } = disclosureLayout(
     tile,
     width,
     metadataWidth,
   );
+  const measureMetadata = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (hideMetadata) return;
+      const next = event.nativeEvent.layout.width;
+      if (next > 0) setMetadataWidth((current) => (Math.abs(current - next) < 1 ? current : next));
+    },
+    [hideMetadata],
+  );
   const activeTitleTag = compact ? undefined : titleTag;
   const tagFit = useTitleTagFit(Boolean(activeTitleTag));
-  const countLayout = useMemo(
-    () => ({ compact: tile.compact, narrow: compactTile }),
-    [tile.compact, compactTile],
+  const fixedChromeOverhead = tight ? 40 : 48;
+  const availableMetadataWidth =
+    !tile.compact && Number.isFinite(width) ? Math.max(0, width - fixedChromeOverhead) : undefined;
+  const disclosureWidth = !tile.compact && Number.isFinite(width) ? width : undefined;
+  const countLayout = useMemo<CompactCountBadgeLayout>(
+    () => ({
+      compact: tile.compact,
+      narrow: compactTile,
+      availableWidth: availableMetadataWidth,
+      disclosureWidth,
+    }),
+    [tile.compact, compactTile, availableMetadataWidth, disclosureWidth],
   );
   const label = status ? `${title} (${status})` : title;
-  const indicator = compactTile ? compactIndicator : null;
-  const beforeArrowCount = !indicator && countPlacement === "beforeArrow" ? count : null;
-  const trailingCount = !indicator && countPlacement !== "beforeArrow" ? count : null;
+  const { indicator, beforeArrowCount, trailingCount } = resolveDisclosureBadges({
+    triage,
+    count,
+    compactIndicator,
+    compactTile,
+    countPlacement,
+  });
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   return (
-    <View style={styles.hoverTarget} onLayout={measure}>
+    <View style={styles.hoverTarget} onLayout={measure} testID={`${testID}-container`}>
       <CardDisclosureHint enabled={!expanded} label={label}>
         <Pressable
           style={triggerStyle({
             sidebarRow,
             hoverless: hoverless || parentOwnsHover,
             touch,
+            tight,
             compactTile,
             stacked,
+            docked,
           })}
           accessibilityRole="button"
           accessibilityLabel={label}
@@ -351,6 +422,7 @@ export function CardDisclosure({
               trailing={trailing}
               count={trailingCount}
               countLayout={countLayout}
+              compact={compact}
               compactTile={compactTile}
               stacked={stacked}
               hideMetadata={hideMetadata}
@@ -440,12 +512,19 @@ export function CollapsibleCardBody({
   );
 }
 const styles = StyleSheet.create((theme) => ({
-  hoverTarget: { flex: 1, minWidth: 0 },
+  hoverTarget: { flex: 1, minWidth: 0, overflow: "hidden" },
   trigger: {
     // Card headers hover like sidebar rows: the same quiet fill and row radius.
+    width: "100%",
+    maxWidth: "100%",
+    overflow: "hidden",
     borderRadius: theme.borderRadius.lg,
     paddingLeft: TASK_CARD_ICON_CENTER - 10,
     paddingRight: theme.spacing[2],
+  },
+  tightTrigger: {
+    gap: theme.spacing[1],
+    paddingRight: theme.spacing[1],
   },
   // Fits inside a 44px accordion band with 4px top/bottom margin so the rounded hover pill
   // matches the sidebar rows above without growing the space between section rules.
@@ -464,7 +543,14 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+    minWidth: 0,
+    overflow: "hidden",
     flexShrink: 0,
+  },
+  compactRowMetadata: {
+    minWidth: 0,
+    flexShrink: 1,
+    overflow: "hidden",
   },
   compactTrigger: { justifyContent: "center", paddingHorizontal: 2, gap: 4 },
   stackedTrigger: {

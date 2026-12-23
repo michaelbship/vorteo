@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
+import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { formatDuration } from "@/utils/duration";
 import { settingsStyles } from "@/styles/settings";
@@ -505,6 +506,7 @@ export function UpgradeDecisionButtons({
   status,
   statusButton,
   row = false,
+  bordered = false,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
@@ -515,8 +517,11 @@ export function UpgradeDecisionButtons({
    * handlers, confirmations and accessible names stay the same.
    */
   row?: boolean;
+  /** Full bordered, touch-sized buttons for the update item in the sidebar. */
+  bordered?: boolean;
 }) {
-  const controlSize = useVortonTouch() ? "md" : "sm";
+  const touch = useVortonTouch();
+  const controlSize = touch ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
   const decisions = upgradeDecisions(status, upgrade);
   // With an update policy, Install now always means "do not wait", which interrupts agents.
@@ -553,6 +558,8 @@ export function UpgradeDecisionButtons({
                 decision={decision}
                 primary={decision === "approve"}
                 size={controlSize}
+                bordered={bordered}
+                touch={touch}
                 label={ROW_LABELS[decision] ?? label}
                 accessibilityLabel={label}
                 pending={decide.isPending}
@@ -590,6 +597,8 @@ export function UpgradeDecisionButtons({
                 (statusButton ? decision === "approve" : decision === decisions[0])
               }
               size={controlSize}
+              bordered={bordered}
+              touch={touch}
               label={DECISION_LABELS[decision] ?? (canWait ? "Install now" : "Install")}
               pending={decide.isPending}
               loading={decide.isPending && decide.variables?.decision === decision}
@@ -609,6 +618,8 @@ function DecisionButton({
   decision,
   primary,
   size,
+  bordered,
+  touch,
   label,
   accessibilityLabel,
   pending,
@@ -618,6 +629,8 @@ function DecisionButton({
   decision: UpgradeDecision["decision"];
   primary: boolean;
   size: "sm" | "md";
+  bordered: boolean;
+  touch: boolean;
   label: string;
   /** Set when the visible words are shorter than the decision's full name. */
   accessibilityLabel?: string;
@@ -635,6 +648,15 @@ function DecisionButton({
       onPress={press}
       disabled={pending}
       loading={loading}
+      style={
+        bordered
+          ? [
+              touch ? styles.borderedTouchButton : styles.borderedDesktopButton,
+              styles.borderedButton,
+              !primary && styles.borderedOutlineButton,
+            ]
+          : undefined
+      }
       testID={`installation-upgrade-${decision}`}
     >
       {label}
@@ -648,13 +670,16 @@ export function UpgradeAcknowledgeButton({
   upgrade,
   accessibilityLabel,
   statusButton,
+  bordered = false,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
   accessibilityLabel?: string;
   statusButton?: ReactNode;
+  bordered?: boolean;
 }) {
-  const controlSize = useVortonTouch() ? "md" : "sm";
+  const touch = useVortonTouch();
+  const controlSize = touch ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
   const dismiss = useCallback(
     () => decide.mutate({ upgrade, decision: "acknowledge" }),
@@ -671,6 +696,15 @@ export function UpgradeAcknowledgeButton({
           loading={decide.isPending}
           disabled={decide.isPending}
           accessibilityLabel={accessibilityLabel}
+          style={
+            bordered
+              ? [
+                  touch ? styles.borderedTouchButton : styles.borderedDesktopButton,
+                  styles.borderedButton,
+                  styles.borderedOutlineButton,
+                ]
+              : undefined
+          }
           testID="installation-upgrade-acknowledge"
         >
           Dismiss
@@ -830,4 +864,22 @@ const styles = StyleSheet.create((theme) => ({
   },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.base },
+  borderedButton: {
+    borderRadius: theme.borderRadius.lg,
+    paddingHorizontal: theme.spacing[3],
+  },
+  borderedOutlineButton: {
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    ...hoverStyle({
+      borderColor: theme.colors.borderAccent,
+      backgroundColor: theme.colors.surface3,
+    }),
+  },
+  borderedDesktopButton: {
+    minHeight: 32,
+  },
+  borderedTouchButton: {
+    minHeight: 44,
+  },
 }));

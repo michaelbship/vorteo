@@ -2,6 +2,7 @@ import React from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
+import { SelectionBody, useSystemTextSelection } from "@/assistant-selection-copy/selection-body";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import type { KeyedLine, KeyedToken } from "@/utils/highlight-cache";
@@ -10,6 +11,8 @@ import type { KeyedLine, KeyedToken } from "@/utils/highlight-cache";
 // tool-call-details so a highlighted block lines up with an unhighlighted
 // fallback and blank lines keep their height.
 const CODE_LINE_HEIGHT = 18;
+const CODE_ROWS = { ...CODE_SURFACE_DATASET, detailText: "lines" };
+const CODE_ROW = { detailLine: "true" };
 const ZERO_WIDTH = "​";
 
 interface HighlightedLinesProps {
@@ -20,8 +23,9 @@ interface HighlightedLinesProps {
 }
 
 function ContentLine({ line }: { line: KeyedLine }) {
+  const systemSelection = useSystemTextSelection();
   return (
-    <Text selectable style={styles.lineText}>
+    <Text selectable={systemSelection} style={styles.lineText} dataSet={CODE_ROW}>
       {line.tokens.length === 0
         ? ZERO_WIDTH
         : line.tokens.map(({ key, token }: KeyedToken) => (
@@ -44,7 +48,14 @@ const GutteredLine = React.memo(function GutteredLine({
 }) {
   return (
     <View style={styles.row}>
-      <Text style={styles.gutterText}>{String(lineNumber).padStart(digits)} </Text>
+      <Text
+        testID="thread-selection-ignore"
+        aria-hidden
+        selectable={false}
+        style={styles.gutterText}
+      >
+        {String(lineNumber).padStart(digits)}{" "}
+      </Text>
       <ContentLine line={line} />
     </View>
   );
@@ -56,22 +67,26 @@ const GutteredLine = React.memo(function GutteredLine({
 export function HighlightedLines({ lines, startLine }: HighlightedLinesProps) {
   if (startLine === undefined) {
     return (
-      <View dataSet={CODE_SURFACE_DATASET}>
-        {lines.map((line) => (
-          <ContentLine key={line.key} line={line} />
-        ))}
-      </View>
+      <SelectionBody>
+        <View dataSet={CODE_ROWS}>
+          {lines.map((line) => (
+            <ContentLine key={line.key} line={line} />
+          ))}
+        </View>
+      </SelectionBody>
     );
   }
 
   const lastLineNumber = startLine + lines.length - 1;
   const digits = Math.max(2, String(lastLineNumber).length);
   return (
-    <View dataSet={CODE_SURFACE_DATASET}>
-      {lines.map((line, index) => (
-        <GutteredLine key={line.key} line={line} lineNumber={startLine + index} digits={digits} />
-      ))}
-    </View>
+    <SelectionBody>
+      <View dataSet={CODE_ROWS}>
+        {lines.map((line, index) => (
+          <GutteredLine key={line.key} line={line} lineNumber={startLine + index} digits={digits} />
+        ))}
+      </View>
+    </SelectionBody>
   );
 }
 

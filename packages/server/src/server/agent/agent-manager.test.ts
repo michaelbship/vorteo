@@ -15007,6 +15007,226 @@ test.each<{
   expect((await storage.get(held.id))?.archivedAt ?? null).toBeNull();
 });
 
+// The bulk archive's interleavings: the host decides when it archives, whatever the card showed.
+// Each worker's first turn fails; a second turn stays open.
+test.each<{
+  row: string;
+  mode: "failed" | "stopped";
+  setup: (
+    manager: AgentManager,
+    worker: string,
+    child: string,
+    turn: (id: string) => Promise<void>,
+  ) => Promise<void>;
+  expected: { archived: true } | { refused: string };
+}>([
+  {
+    row: "failed, Archive failed",
+    mode: "failed",
+    setup: (_m, w, _c, turn) => turn(w),
+    expected: { archived: true },
+  },
+  {
+    row: "failed, Archive all stopped",
+    mode: "stopped",
+    setup: (_m, w, _c, turn) => turn(w),
+    expected: { archived: true },
+  },
+  {
+    row: "finished, Archive failed",
+    mode: "failed",
+    setup: async () => {},
+    expected: { refused: "not_finished" },
+  },
+  {
+    row: "finished, Archive all stopped",
+    mode: "stopped",
+    setup: async () => {},
+    expected: { archived: true },
+  },
+  {
+    row: "failed with a review item",
+    mode: "failed",
+    setup: async (manager, worker, _child, turn) => {
+      await turn(worker);
+      await manager.mutateChecklist(worker, {
+        operation: "create",
+        id: "r",
+        text: "Review",
+      });
+      await manager.mutateChecklist(worker, {
+        operation: "update",
+        id: "r",
+        status: "review",
+      });
+    },
+    expected: { refused: "waiting" },
+  },
+  {
+    row: "failed with an open question",
+    mode: "stopped",
+    setup: async (manager, worker, _child, turn) => {
+      await turn(worker);
+      await manager.mutateQuestions(worker, {
+        operation: "ask",
+        id: randomUUID(),
+        question: "Retry?",
+        why: "It failed.",
+        recommendedDefault: "Yes",
+      });
+    },
+    expected: { refused: "needs_you" },
+  },
+  {
+    row: "failed, then started again",
+    mode: "failed",
+    setup: async (manager, worker, _child, turn) => {
+      await turn(worker);
+      await turn(worker);
+    },
+    expected: { refused: "working" },
+  },
+  {
+    row: "failed with a worker below that is running",
+    mode: "failed",
+    setup: async (_manager, worker, child, turn) => {
+      await turn(worker);
+      await turn(child);
+      await turn(child);
+    },
+    expected: { refused: "subagents" },
+  },
+  {
+    row: "failed, moved to another thread",
+    mode: "failed",
+    setup: async (manager, worker, _child, turn) => {
+      await turn(worker);
+      await manager.setLabels(worker, {
+        [PARENT_AGENT_ID_LABEL]: randomUUID(),
+      });
+    },
+    expected: { refused: "moved" },
+  },
+])("bulk archive on the host: $row", async ({ mode, setup, expected }) => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-bulk-archive-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class FailThenOpenSession extends TestAgentSession {
+    private turns = 0;
+    override async startTurn(): Promise<{ turnId: string }> {
+      this.turns += 1;
+      const turnId = `turn-${this.turns}`;
+      const fails = this.turns === 1;
+      setImmediate(() => {
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        });
+        if (fails)
+          this.pushEvent({
+            type: "turn_failed",
+            provider: this.provider,
+            turnId,
+            error: "Broke",
+          });
+      });
+      return { turnId };
+    }
+  }
+  class FailThenOpenClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new FailThenOpenSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new FailThenOpenClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const worker = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+  const child = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: worker.id },
+    workspaceId: undefined,
+  });
+  onTestFinished(async () => {
+    for (const agent of [worker, child])
+      if (manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  const turn = async (id: string) => {
+    const before = manager.getAgent(id)?.lifecycle;
+    void manager.runAgent(id, "Go").catch(() => undefined);
+    await expect
+      .poll(() => manager.getAgent(id)?.lifecycle)
+      .toBe(before === "idle" ? "error" : "running");
+  };
+  await setup(manager, worker.id, child.id, turn);
+
+  const result = await manager.archiveAgent(worker.id, {
+    parent,
+    workerServerId: parent.serverId,
+    mode,
+  });
+  if ("archived" in expected) {
+    expect(result).toEqual({ archivedAt: expect.any(String) });
+    expect((await storage.get(worker.id))?.archivedAt).toEqual(expect.any(String));
+  } else {
+    expect(result).toEqual(expected);
+    expect((await storage.get(worker.id))?.archivedAt ?? null).toBeNull();
+    expect((await storage.get(child.id))?.archivedAt ?? null).toBeNull();
+  }
+});
+
+test("a plain archive asked to refuse when busy keeps a running thread and its parent", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-refuse-busy-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class OpenTurnSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "open-turn";
+      setImmediate(() =>
+        this.pushEvent({
+          type: "turn_started",
+          provider: this.provider,
+          turnId,
+        }),
+      );
+      return { turnId };
+    }
+  }
+  class OpenTurnClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new OpenTurnSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new OpenTurnClient() },
+    registry: storage,
+    logger,
+  });
+  const thread = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const worker = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: thread.id },
+    workspaceId: undefined,
+  });
+  onTestFinished(async () => {
+    for (const agent of [thread, worker])
+      if (manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  await expect(manager.archiveBusyRefusal(thread.id)).resolves.toBeNull();
+  void manager.runAgent(worker.id, "Build it").catch(() => undefined);
+  await expect.poll(() => manager.getAgent(worker.id)?.lifecycle).toBe("running");
+  await expect(manager.archiveBusyRefusal(worker.id)).resolves.toBe("working");
+  await expect(manager.archiveBusyRefusal(thread.id)).resolves.toBe("subagents");
+});
+
 test("clearAgentAttention on errored agent stays cleared until a new error transition", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-attention-error-"));
   const storagePath = join(workdir, "agents");
@@ -15640,6 +15860,35 @@ test("unarchiveSnapshot skips native provider unarchive for active records", asy
 
   expect(unarchived).toBe(false);
   expect(client.unarchivedHandles).toEqual([]);
+});
+
+// Row F11 of the filing table in thread-folder-filing.ts.
+test("F11: a folder label written to an archived thread survives its restore", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-folder-label-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new NativeArchiveRecordingClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.archiveAgent(agent.id);
+    await manager.updateAgentMetadata(agent.id, { labels: { "vorteo.folder-id": "f1" } });
+    const archived = await storage.get(agent.id);
+    expect(archived?.archivedAt).toEqual(expect.any(String));
+    expect(archived?.labels["vorteo.folder-id"]).toBe("f1");
+
+    await manager.unarchiveSnapshot(agent.id);
+    const restored = await storage.get(agent.id);
+    expect(restored?.archivedAt).toBeNull();
+    expect(restored?.labels["vorteo.folder-id"]).toBe("f1");
+  } finally {
+    for (const live of manager.listAgents()) await manager.closeAgent(live.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 async function retainedRecoveryFixture() {

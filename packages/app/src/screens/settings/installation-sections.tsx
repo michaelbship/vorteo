@@ -60,7 +60,7 @@ function installationWidePane(section: InstallationSettingsSection) {
   switch (section) {
     case "providers":
       return (
-        <InstallationSettingsStatus title="Providers">
+        <InstallationSettingsStatus title="Accounts">
           {/* Always rendered, so account sync news never pushes the provider list. */}
           <InstallationSettingsSyncStatus />
           <SharedProvidersPage />

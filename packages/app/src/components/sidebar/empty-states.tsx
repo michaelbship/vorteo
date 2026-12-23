@@ -6,6 +6,9 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
+import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
+import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 
 function SidebarEmptyStateCard({
@@ -69,6 +72,36 @@ export function SidebarFilterEmptyState() {
   );
 }
 
+// The host picker stays mounted during a filtered load so an offline host can be deselected.
+function HostFilterEmptyState({ hostIds }: { hostIds: string[] }) {
+  const { t } = useTranslation();
+  const { isInitialLoad } = useSidebarModel();
+  const hosts = useHosts();
+  const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
+  if (isInitialLoad) return <SidebarAgentListSkeleton />;
+
+  const names = hosts
+    .filter((host) => hostIds.includes(host.serverId))
+    .map((host) => host.label?.trim() || host.serverId);
+  return (
+    <SidebarEmptyStateCard
+      testID="sidebar-host-filter-empty-state"
+      title={t("sidebar.filterEmpty.title")}
+      description={names.join(", ") || t("sidebar.filterEmpty.description")}
+    >
+      <Button
+        variant="secondary"
+        size="sm"
+        style={styles.action}
+        textStyle={styles.actionText}
+        onPress={clearHostFilters}
+      >
+        {t("sidebar.display.hostFilter.all")}
+      </Button>
+    </SidebarEmptyStateCard>
+  );
+}
+
 export function SidebarProjectEmptyState({
   onAddProject,
   onImportSession,
@@ -77,6 +110,9 @@ export function SidebarProjectEmptyState({
   onImportSession?: () => void;
 }) {
   const { t } = useTranslation();
+
+  const hostIds = useSidebarViewStore((state) => state.hostFilters);
+  if (hostIds.length > 0) return <HostFilterEmptyState hostIds={hostIds} />;
 
   return (
     <SidebarEmptyStateCard

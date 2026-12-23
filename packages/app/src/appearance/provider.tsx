@@ -37,6 +37,11 @@ import {
   type PluginThemeOption,
 } from "@/plugins/themes";
 import { usePluginCatalogStatus } from "@/plugins/registry";
+import { NO_LAYOUT_SUGGESTIONS } from "@/layout-settings/registry";
+import {
+  LayoutStartupSettingsProvider,
+  LayoutSuggestionsProvider,
+} from "@/layout-settings/use-layout-setting";
 import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useShallow } from "zustand/shallow";
@@ -147,6 +152,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     isWeb ? readInitialWebAppSettings() : null,
   );
   const effectiveSettings = isLoading && initialWebSettings ? initialWebSettings : settings;
+  // Layout readers take this device's values from the same startup copy until the stored
+  // settings load, so the first frame's layout matches the one drawn after the load.
+  const startupSettings = isLoading ? initialWebSettings : null;
 
   useEffect(() => applyVortonWeb(touch), [touch]);
   const compact = useIsCompactFormFactor();
@@ -327,6 +335,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [hostVersions, updateSettings],
   );
   const value = useMemo(() => ({ options, selected, select }), [options, selected, select]);
+  // The selected theme's layout suggestions, from the live theme or its remembered copy, so the
+  // layout is right from the first frame. Previewing another theme does not change them.
+  const layoutSuggestions = selected?.contribution.layout ?? NO_LAYOUT_SUGGESTIONS;
 
   // The first settings load changes appearance keys. Mount screens only after applying it
   // so startup does not destroy and recreate an already-visible workspace.
@@ -336,9 +347,13 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     <ThemePreviewActiveContext.Provider value={preview !== null || previewApplied}>
       <ThemePreviewContext.Provider value={setPreview}>
         <ContributedThemesContext.Provider value={value}>
-          <AppearanceSystemBars />
-          {children}
-          <BootHandoff />
+          <LayoutStartupSettingsProvider value={startupSettings}>
+            <LayoutSuggestionsProvider value={layoutSuggestions}>
+              <AppearanceSystemBars />
+              {children}
+              <BootHandoff />
+            </LayoutSuggestionsProvider>
+          </LayoutStartupSettingsProvider>
         </ContributedThemesContext.Provider>
       </ThemePreviewContext.Provider>
     </ThemePreviewActiveContext.Provider>

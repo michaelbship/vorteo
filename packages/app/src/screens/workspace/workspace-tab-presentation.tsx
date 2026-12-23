@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
 import { getPanelRegistration, type PanelIconProps } from "@/panels/panel-registry";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 
 import { type Theme } from "@/styles/theme";
@@ -26,7 +26,7 @@ export interface WorkspaceTabPresentation {
   showCloseButton: boolean;
   titleState: "ready" | "loading";
   icon: React.ComponentType<PanelIconProps>;
-  statusBucket: SidebarStateBucket | null;
+  statusBucket: SidebarStatusKeyState | null;
   environmentKind?: "host" | "container";
 }
 

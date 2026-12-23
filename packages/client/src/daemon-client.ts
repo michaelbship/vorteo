@@ -140,6 +140,7 @@ import type {
   DirectorySuggestionsResponse,
   PaseoWorktreeListResponse,
   PaseoWorktreeArchiveResponse,
+  ProjectColor,
   ProjectIconSource,
   ProjectIconResponse,
   ProjectIconGetResponse,
@@ -252,6 +253,7 @@ import {
   parseArchiveWorkerRefusal,
   type ArchiveWorkerRefusal,
 } from "@getpaseo/protocol/archive-worker-refusal";
+import type { WorkerArchiveMode } from "@getpaseo/protocol/worker-finish";
 import {
   normalizeListProviderModelsPayload,
   normalizeProviderSnapshotUpdateMessage,
@@ -629,6 +631,11 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktreeName?: string;
   requestId?: string;
   labels?: Record<string, string>;
+  /**
+   * When no workspace is named and one must be made, reuse the live workspace at the same
+   * directory. Sent only when the daemon advertises `threadFolders`; older daemons make one.
+   */
+  reuseDirectoryRecord?: boolean;
 }
 
 export interface CreateWorkspaceRequestOptions {
@@ -642,7 +649,14 @@ export interface CreateWorkspaceRequestOptions {
   workspaceId?: string;
   agent?: Omit<
     CreateAgentRequestOptions,
-    "workspaceId" | "onEvent" | "worktree" | "git" | "worktreeName" | "idempotencyKey" | "requestId"
+    | "workspaceId"
+    | "onEvent"
+    | "worktree"
+    | "git"
+    | "worktreeName"
+    | "idempotencyKey"
+    | "requestId"
+    | "reuseDirectoryRecord"
   >;
   onEvent?: (snapshot: CreationSnapshot) => void;
   firstAgentContext?: WorkspaceCreateRequest["firstAgentContext"];
@@ -4141,12 +4155,14 @@ export class DaemonClient {
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
+    options?: { requireEmpty?: boolean },
   ): Promise<ArchiveWorkspacePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "archive_workspace_request",
         workspaceId,
+        ...(options?.requireEmpty === true ? { requireEmpty: true } : {}),
       },
       responseType: "archive_workspace_response",
     });
@@ -4347,8 +4363,14 @@ export class DaemonClient {
     )
       throw new Error("Update the Paseo host to create agents without tools.");
     if (options.background !== undefined) this.requireBackgroundWorkspaces();
+    const { reuseDirectoryRecord, ...request } = options;
+    // COMPAT(threadFolders): added 2026-12-19. An older daemon strips the field and makes a record,
+    // so send it only when the daemon advertises that it files threads.
+    const reuse =
+      reuseDirectoryRecord === true && this.lastServerInfoMessage?.features?.threadFolders === true;
     const result = await this.creations.createAgent({
-      ...options,
+      ...request,
+      ...(reuse ? { reuseDirectoryRecord: true } : {}),
       config,
     });
     if (result.error || !result.agent) {
@@ -4417,23 +4439,40 @@ export class DaemonClient {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
-    return this.requestAgentArchive(agentId);
+  /**
+   * `refuseIfBusy` asks the host to refuse (code `archive_worker_working` or
+   * `archive_worker_subagents`) rather than interrupt work; sent only to hosts that advertise
+   * `archiveRefuseIfBusy`, so an older host archives as before.
+   */
+  async archiveAgent(
+    agentId: string,
+    options?: { refuseIfBusy?: boolean },
+  ): Promise<{ archivedAt: string }> {
+    const refuseIfBusy =
+      options?.refuseIfBusy === true &&
+      this.lastServerInfoMessage?.features?.archiveRefuseIfBusy === true;
+    return this.requestAgentArchive(agentId, undefined, refuseIfBusy);
   }
 
   /**
-   * Clear finished's archive. Resolves with the archive time, or with the daemon's reason for
-   * leaving the worker alone. Other failures (a lost connection, a workspace rule) reject.
+   * Clear finished's archive, and with `mode` the bulk archive's. Resolves with the archive time,
+   * or with the daemon's reason for leaving the worker alone. Other failures (a lost connection, a
+   * workspace rule) reject.
    */
   async archiveFinishedWorker(
     agentId: string,
     parent: { serverId: string; agentId: string },
+    mode?: WorkerArchiveMode,
   ): Promise<{ archivedAt: string } | { refused: ArchiveWorkerRefusal; message: string }> {
-    if (this.lastServerInfoMessage?.features?.guardedWorkerArchive !== true) {
+    const features = this.lastServerInfoMessage?.features;
+    if (features?.guardedWorkerArchive !== true) {
       throw new Error("The connected server does not support guarded worker archive.");
     }
+    if (mode && features.bulkWorkerArchive !== true) {
+      throw new Error("The connected server does not support bulk worker archive.");
+    }
     try {
-      return await this.requestAgentArchive(agentId, parent);
+      return await this.requestAgentArchive(agentId, parent, false, mode);
     } catch (error) {
       const refused =
         error instanceof DaemonRpcError ? parseArchiveWorkerRefusal(error.code) : null;
@@ -4446,6 +4485,8 @@ export class DaemonClient {
   private async requestAgentArchive(
     agentId: string,
     ifFinishedWorkerOf?: { serverId: string; agentId: string },
+    refuseIfBusy = false,
+    workerArchiveMode?: WorkerArchiveMode,
   ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -4453,6 +4494,8 @@ export class DaemonClient {
       agentId,
       requestId,
       ...(ifFinishedWorkerOf ? { ifFinishedWorkerOf } : {}),
+      ...(refuseIfBusy ? { refuseIfBusy: true } : {}),
+      ...(workerArchiveMode ? { workerArchiveMode } : {}),
     });
     const result = await this.sendRequest({
       requestId,
@@ -4631,6 +4674,21 @@ export class DaemonClient {
       message: { type: "project.icon.set.request", projectId, source },
     });
     if (!payload.accepted) throw new Error(payload.error ?? "setProjectIcon rejected");
+  }
+
+  async setProjectColor(
+    projectId: string,
+    color: string | null,
+    requestId?: string,
+  ): Promise<{ color: ProjectColor | null }> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.color.set.response">(
+      {
+        requestId,
+        message: { type: "project.color.set.request", projectId, color },
+      },
+    );
+    if (!payload.accepted) throw new Error(payload.error ?? "setProjectColor rejected");
+    return { color: payload.color };
   }
 
   async removeProject(
@@ -10644,6 +10702,8 @@ function createLegacyAgentMessage(
     ...extractNodeAttachmentFields(options, caps),
     ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
     ...(options.labels && Object.keys(options.labels).length > 0 ? { labels: options.labels } : {}),
+    // createAgent has already left this out unless the daemon files threads.
+    reuseDirectoryRecord: options.reuseDirectoryRecord,
   });
 }
 
@@ -10676,6 +10736,7 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     worktreeName: _worktreeName,
     requestId: _requestId,
     labels: _labels,
+    reuseDirectoryRecord: _reuseDirectoryRecord,
     ...overrides
   } = options;
 

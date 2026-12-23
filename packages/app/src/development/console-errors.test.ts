@@ -4,13 +4,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   dismissConsoleErrors,
+  isBenignResizeObserverError,
   readConsoleErrors,
   startDevelopmentConsoleCapture,
+  suppressBenignResizeObserverErrors,
 } from "./console-errors";
 
 describe("startDevelopmentConsoleCapture", () => {
   const originalConsoleError = console.error;
-  const devWindow = window as Window & { vorteoConsoleErrors?: unknown };
+  const devWindow = window as Window & {
+    vorteoConsoleErrors?: unknown;
+    vorteoResizeObserverErrorGuard?: boolean;
+  };
 
   beforeEach(() => {
     vi.stubGlobal("__DEV__", true);
@@ -52,5 +57,66 @@ describe("startDevelopmentConsoleCapture", () => {
 
     dismissConsoleErrors();
     expect(readConsoleErrors()).toEqual([]);
+  });
+
+  it("ignores benign browser ResizeObserver loop notifications while preserving real errors", () => {
+    const baseError = vi.fn();
+    console.error = baseError;
+
+    expect(
+      isBenignResizeObserverError({
+        error: null,
+        message: "ResizeObserver loop completed with undelivered notifications.",
+      }),
+    ).toBe(true);
+    expect(
+      isBenignResizeObserverError({
+        error: null,
+        message: "ResizeObserver loop limit exceeded",
+      }),
+    ).toBe(true);
+    expect(
+      isBenignResizeObserverError({
+        error: new Error("ResizeObserver loop completed with undelivered notifications."),
+        message: "ResizeObserver loop completed with undelivered notifications.",
+      }),
+    ).toBe(false);
+
+    suppressBenignResizeObserverErrors();
+    const downstreamErrorListener = vi.fn();
+    window.addEventListener("error", downstreamErrorListener);
+    startDevelopmentConsoleCapture();
+
+    try {
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          error: null,
+          message: "ResizeObserver loop completed with undelivered notifications.",
+        }),
+      );
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          error: null,
+          message: "ResizeObserver loop limit exceeded",
+        }),
+      );
+      expect(readConsoleErrors()).toEqual([]);
+      expect(baseError).not.toHaveBeenCalled();
+      expect(downstreamErrorListener).not.toHaveBeenCalled();
+
+      const realError = new Error("ResizeObserver loop completed with undelivered notifications.");
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          error: realError,
+          message: realError.message,
+        }),
+      );
+      expect(downstreamErrorListener).toHaveBeenCalledTimes(1);
+      expect(readConsoleErrors()).toHaveLength(1);
+      expect(readConsoleErrors()[0]).toContain("ResizeObserver loop");
+      expect(baseError).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("error", downstreamErrorListener);
+    }
   });
 });

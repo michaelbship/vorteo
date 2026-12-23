@@ -2,6 +2,7 @@ import {
   SidebarProjectDepthContext,
   useWorkspaceRowDepthLimit,
 } from "@/components/sidebar/workspace-row-budget";
+import { useSidebarDragPickup } from "@/components/sidebar/use-sidebar-drag-pickup";
 import { SidebarDisclosureBody } from "./sidebar/disclosure-body";
 import { ProjectMenuItem, type ProjectMenuSurface } from "./sidebar/project-menu-item";
 import { FactoryProjectActions } from "./sidebar/factory-project-actions";
@@ -39,9 +40,16 @@ import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-densi
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
 import { DiffStat } from "@/components/diff-stat";
 import { aggregateProjectTasks, type ProjectTaskSummary } from "./sidebar/project-task-summary";
-import { WorkspaceThreadFoldToggle, WorkspaceThreadLines } from "./sidebar/workspace-thread-rows";
+import {
+  PinnedThreadLines,
+  WorkspaceThreadFoldToggle,
+  WorkspaceThreadLines,
+} from "./sidebar/workspace-thread-rows";
+import { usePinnedSidebarThreads } from "@/hooks/use-sidebar-thread-pins";
 import { useVortonTouch, VORTON_ACTION_SLOT } from "@/vorton-touch";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import {
   View,
   Text,
@@ -64,7 +72,6 @@ import {
   type ReactNode,
   type MutableRefObject,
   type Ref,
-  type ComponentProps,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { router, usePathname } from "expo-router";
@@ -100,8 +107,12 @@ import {
   FolderPlus,
 } from "lucide-react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
-import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
-import type { DraggableListDragHandleProps } from "./draggable-list.types";
+import type { DraggableRenderItemInfo } from "./draggable-list";
+import { SidebarDraggableList } from "./sidebar/sidebar-draggable-list";
+import type {
+  DraggableListDragHandleProps,
+  DraggableListExternalDrop,
+} from "./draggable-list.types";
 import {
   getHostRuntimeStore,
   useHostRuntimeConnectionStatuses,
@@ -154,7 +165,7 @@ import { useToast } from "@/contexts/toast-context";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
@@ -408,7 +419,7 @@ interface ProjectHeaderRowProps {
   project: SidebarProjectEntry;
   displayName: string;
   iconDataUri: string | null;
-  statusBucket: SidebarStateBucket | null;
+  statusBucket: SidebarStatusKeyState | null;
   selected?: boolean;
   chevron: "expand" | "collapse" | null;
   onPress: () => void;
@@ -709,7 +720,7 @@ function ProjectKebabMenu({
 }
 
 // Settings and Factory act on the same usable host, not blindly on the project's first host.
-function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
+export function useProjectMenuTarget(project: SidebarProjectEntry): ProjectMenuTarget {
   const serverIds = useMemo(() => project.hosts.map((host) => host.serverId), [project.hosts]);
   const statuses = useHostRuntimeConnectionStatuses(serverIds);
   const plugins = useInstalledPlugins();
@@ -1298,6 +1309,8 @@ function ProjectHeaderRow({
   const [isPressed, setIsPressed] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const touch = useVortonTouch();
+  // Thread rows as marks also fade a long project name at its edge instead of an ellipsis.
+  const fadeTitle = useLayoutSetting("sidebarRows") === "mark";
   const isMobileBreakpoint = useIsCompactFormFactor();
   const localDaemonServerId = useLocalDaemonServerId();
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
@@ -1309,6 +1322,7 @@ function ProjectHeaderRow({
     onBeforeNavigate: onWorkspacePress,
   });
   const interaction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag,
     menuController,
   });
@@ -1387,9 +1401,19 @@ function ProjectHeaderRow({
       />
 
       <View style={styles.projectTitleGroup}>
-        <Text style={projectTitleStyle(calm)} numberOfLines={1}>
-          {displayName}
-        </Text>
+        {fadeTitle ? (
+          <FadingSingleLineText
+            containerStyle={styles.projectTitleClip}
+            style={projectTitleStyle(calm)}
+            testID={`sidebar-project-title-${project.viewKey}`}
+          >
+            {displayName}
+          </FadingSingleLineText>
+        ) : (
+          <Text style={projectTitleStyle(calm)} numberOfLines={1}>
+            {displayName}
+          </Text>
+        )}
       </View>
     </View>
   );
@@ -1544,6 +1568,7 @@ export function WorkspaceRowInner({
   const vortonTouch = useVortonTouch();
   const isTouchPlatform = platformIsNative || isCompact || vortonTouch;
   const interaction = useLongPressDragInteraction({
+    pickup: useSidebarDragPickup(),
     drag,
     menuController,
   });
@@ -2016,7 +2041,7 @@ function SectionWorkspaceList({
   items: SidebarWorkspacePlacement[];
   /** Hierarchy level of the section's workspaces. */
   level: number;
-  externalDrop: ComponentProps<typeof DraggableList<SidebarWorkspacePlacement>>["externalDrop"];
+  externalDrop: DraggableListExternalDrop<SidebarWorkspacePlacement> | undefined;
   renderItem: (info: DraggableRenderItemInfo<SidebarWorkspacePlacement>) => ReactElement;
   onReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
   extraData: string;
@@ -2046,7 +2071,7 @@ function SectionWorkspaceList({
     onDrop: handleDrop,
   });
   return (
-    <DraggableList
+    <SidebarDraggableList
       externalDrop={externalDrop}
       treeDrop={isWeb ? treeDrop : undefined}
       testID={`sidebar-${section}-list-${projectKey}`}
@@ -2767,7 +2792,7 @@ function ProjectBlock({
           {leadingWorkspace
             ? renderWorkspaceRow(leadingWorkspace, { indentLevel: childLevel })
             : null}
-          <DraggableList
+          <SidebarDraggableList
             externalDrop={workExternalDrop}
             treeDrop={isWeb ? workTreeDrop : undefined}
             testID={`sidebar-workspace-list-${project.viewKey}`}
@@ -3453,6 +3478,8 @@ function ProjectModeListContent({
   );
   // A filter narrows what is listed, so folders it leaves empty would be noise.
   const hideEmptyFolders = hasActiveHostFilter || hasActiveProjectFilter || hasActiveLabelFilter;
+  // Pinned threads join pinned workspaces in the Pinned section.
+  const pinnedThreads = usePinnedSidebarThreads(workspaceEntriesByKey);
 
   const {
     pinnedFactoryCards,
@@ -3472,7 +3499,7 @@ function ProjectModeListContent({
     rootFolders,
     collapsedProjectKeys,
     onFocusElsewhere,
-    hasPinned: pinnedGroups.pinnedChats.length > 0,
+    hasPinned: pinnedGroups.pinnedChats.length + pinnedThreads.length > 0,
   });
   const pinnedFocused = focus?.kind === "pinned";
 
@@ -3904,7 +3931,7 @@ function ProjectModeListContent({
     projects.length === 0 ? (
       <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
     ) : (
-      <DraggableList
+      <SidebarDraggableList
         testID="sidebar-project-list"
         treeDrop={isWeb ? rootTreeDrop : undefined}
         data={rootRows}
@@ -3942,7 +3969,7 @@ function ProjectModeListContent({
         />
       ))}
       {leadingPinnedChat ? renderPinnedChatRow(leadingPinnedChat) : null}
-      <DraggableList
+      <SidebarDraggableList
         testID="sidebar-pinned-list"
         externalDrop={pinnedExternalDrop}
         data={visiblePinnedChats}
@@ -3964,6 +3991,11 @@ function ProjectModeListContent({
           testID="sidebar-pinned-show-more"
         />
       ) : null}
+      <PinnedThreadLines
+        threads={pinnedThreads}
+        pinnedFocused={pinnedFocused}
+        onBeforeNavigate={onWorkspacePress}
+      />
     </>
   );
   const listBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
@@ -3976,10 +4008,11 @@ function ProjectModeListContent({
         focused={focus !== null}
         onBeforeNavigate={onWorkspacePress}
       />
-      {pinnedChats.length + pinnedFactoryCards.length > 0 && focus === null ? (
+      {pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length > 0 &&
+      focus === null ? (
         <View style={styles.pinnedSection} testID="sidebar-pinned-section">
           <PinnedSectionRow
-            count={pinnedChats.length + pinnedFactoryCards.length}
+            count={pinnedChats.length + pinnedThreads.length + pinnedFactoryCards.length}
             collapsed={pinnedCollapsed}
             onToggle={togglePinnedCollapsed}
           />
@@ -4180,6 +4213,10 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   calmTitle: { color: theme.colors.foregroundExtraMuted },
+  projectTitleClip: {
+    flex: 1,
+    minWidth: 0,
+  },
   calmTrailing: {
     opacity: SIDEBAR_CALM_OPACITY,
     _web: { "_has(:focus-visible)": { opacity: 1 } },
@@ -4359,7 +4396,7 @@ const styles = StyleSheet.create((theme) => ({
   workspaceArchivingOverlay: {
     ...StyleSheet.absoluteFill,
     borderRadius: theme.borderRadius.lg,
-    backgroundColor: `${theme.colors.surface0}cc`,
+    backgroundColor: theme.colors.surfaceOverlay,
     alignItems: "center",
     justifyContent: "center",
     flexDirection: "row",

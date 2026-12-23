@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   resolveWorkspaceRowBudget,
+  sidebarListWidth,
   sidebarWidthDuringResize,
   workspaceRowRestingMenuWidth,
 } from "./workspace-row-budget";
@@ -44,6 +45,28 @@ describe("workspace row space", () => {
     expect(result.depth).toBe(entry.level);
     expect(result.overlayMenu).toBe(entry.overlay);
     expect(result.titleWidth).toBe(Math.ceil(fontSize * 4.25));
+  });
+
+  // A docked sidebar's boxes take more room than the floating panel's insets, so its rows must
+  // budget against the narrower list: at the width where a floating row first shows the inline
+  // menu, a docked row still uses the overlay, and it reveals the menu only with the same room.
+  it("budgets docked rows against the list inside the boxes, not the outer width", () => {
+    const row = (width: number) =>
+      resolveWorkspaceRowBudget({
+        width,
+        fontSize: 14,
+        depth: 1,
+        mode: "pointer",
+        scheduled: true,
+        info: allMarks,
+      });
+    const resting = workspaceRowRestingMenuWidth(14);
+    expect(row(sidebarListWidth(resting, false)).overlayMenu).toBe(false);
+    expect(row(sidebarListWidth(resting, true)).overlayMenu).toBe(true);
+    expect(row(sidebarListWidth(180, true)).overlayMenu).toBe(true);
+    let outer = resting;
+    while (row(sidebarListWidth(outer, true)).overlayMenu) outer += 1;
+    expect(sidebarListWidth(outer, true)).toBe(resting);
   });
 
   it("steps drag measurements without moving the expanded, menu, or optional-mark thresholds", () => {

@@ -13,7 +13,7 @@ import {
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { createArchiveFinishedSubagents } from "./archive-finished";
-import { isClearableSubagent, subagentRowGroup } from "./row-group";
+import { isClearableSubagent, subagentRowBucket, subagentRowGroup } from "./row-group";
 import { useProviderSubagentStore } from "./provider-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { collectThreadQuestions } from "@/open-questions/global-model";
@@ -487,8 +487,10 @@ describe("selectSubagentsForParent", () => {
         pendingPermissionCount: 0,
         openQuestionCount: 0,
         recordedWait: false,
+        waitReason: null,
         lastError: null,
         unfinishedBelow: false,
+        hasRunningBelow: false,
         createdAt,
         lastActivityAt: AGENT_TIMESTAMP,
         lastUserMessageAt: null,
@@ -498,6 +500,7 @@ describe("selectSubagentsForParent", () => {
       "address",
       "createdAt",
       "description",
+      "hasRunningBelow",
       "id",
       "kind",
       "lastActivityAt",
@@ -514,6 +517,7 @@ describe("selectSubagentsForParent", () => {
       "turn",
       "unfinishedBelow",
       "usage",
+      "waitReason",
     ]);
     expect(rows[0]).not.toHaveProperty("onOpen");
     expect(rows[0]).not.toHaveProperty("model");
@@ -716,6 +720,47 @@ const PERMISSION = {
   kind: "tool",
 } as Agent["pendingPermissions"][number];
 
+const USAGE_LIMIT_HOLD = { stoppedAt: "2026-09-04T10:00:00.000Z", attempts: 0 };
+
+it.each([
+  {
+    label: "active hold",
+    usageLimitHold: USAGE_LIMIT_HOLD,
+    bucket: "quota_held",
+    group: "working",
+  },
+  {
+    label: "opted-out hold",
+    usageLimitHold: { ...USAGE_LIMIT_HOLD, optOut: true },
+    bucket: "failed",
+    group: "needsYou",
+  },
+  { label: "unrelated failure", usageLimitHold: undefined, bucket: "failed", group: "needsYou" },
+])(
+  "groups a failed worker with $label by its current hold",
+  ({ usageLimitHold, bucket, group }) => {
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({
+        id: "worker",
+        parentAgentId: "parent",
+        status: "error",
+        lastError: "Worker stopped",
+        usageLimitHold,
+      }),
+    ]);
+    const [row] = selectSubagentsForParent(
+      useSessionStore.getState(),
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    if (!row) throw new Error("expected the stopped worker");
+    expect(subagentRowBucket(row)).toBe(bucket);
+    expect(subagentRowGroup(row)).toBe(group);
+    expect(isClearableSubagent(row)).toBe(false);
+  },
+);
+
 // One row per clause of the shared rule (protocol `workerHold`), which the daemon's guard uses too.
 describe("Clear finished's rule", () => {
   it.each<{
@@ -749,6 +794,24 @@ describe("Clear finished's rule", () => {
       worker: { tasks: [{ text: "Wait for CI", completed: false, status: "blocked" }] },
       newerHost: true,
       clearable: false,
+    },
+    {
+      clause: "hold opted out: cleared",
+      worker: {
+        usageLimitHold: { ...USAGE_LIMIT_HOLD, optOut: true },
+        quotaPausedAt: USAGE_LIMIT_HOLD.stoppedAt,
+      },
+      newerHost: true,
+      clearable: true,
+    },
+    {
+      clause: "hold gave up: cleared",
+      worker: {
+        usageLimitHold: { ...USAGE_LIMIT_HOLD, gaveUp: true },
+        quotaPausedAt: USAGE_LIMIT_HOLD.stoppedAt,
+      },
+      newerHost: true,
+      clearable: true,
     },
     {
       clause: "every worker below finished",
@@ -1259,6 +1322,8 @@ describe("countActiveProviderSubagentsForParent", () => {
     if (row?.kind !== "paseo") throw new Error("expected a paseo row");
     expect(row.recordedWait).toBe(true);
     expect(row.openQuestionCount).toBe(0);
+    expect(row.waitReason).toBe("supervisor review");
+    expect(subagentRowGroup(row)).toBe("working");
     expect(isClearableSubagent(row)).toBe(false);
     expect(
       collectThreadQuestions([

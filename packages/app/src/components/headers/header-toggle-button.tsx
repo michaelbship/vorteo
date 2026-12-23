@@ -7,6 +7,8 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { isWeb } from "@/constants/platform";
 import {
   iconButtonChromeFrameStyle,
+  iconButtonHairlineFrameStyle,
+  useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 
@@ -49,8 +51,27 @@ export function HeaderToggleButton({
   const combinedStyle = useIconButtonChromeStyle({
     size: "large",
     disabled: Boolean(disabled),
+    insetHeaderFrame: true,
     style,
   });
+
+  const framed = useIconButtonChromeScope() === "header-hairline";
+  function renderFramed(state: HeaderToggleButtonState) {
+    const frameStyle = iconButtonHairlineFrameStyle({
+      pressed: state.pressed,
+      active: expandedState,
+    });
+    return (
+      <View style={frameStyle} pointerEvents="none">
+        {typeof children === "function" ? children(state) : children}
+      </View>
+    );
+  }
+  const renderPlain =
+    typeof children === "function"
+      ? (state: HeaderToggleButtonState) => children({ pressed: state.pressed })
+      : children;
+  const buttonContent = framed ? renderFramed : renderPlain;
 
   return (
     <Tooltip delayDuration={tooltipDelayDuration} enabledOnDesktop enabledOnMobile={false}>
@@ -61,9 +82,7 @@ export function HeaderToggleButton({
         onPress={onPress}
         style={combinedStyle}
       >
-        {typeof children === "function"
-          ? (state: { pressed: boolean }) => children({ pressed: state.pressed })
-          : children}
+        {buttonContent}
       </TooltipTrigger>
       <TooltipContent testID={tooltipTestID} side={tooltipSide} align="center" offset={8}>
         <View style={styles.tooltipRow}>

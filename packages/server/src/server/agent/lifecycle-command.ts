@@ -10,6 +10,7 @@ import {
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProviderNotice } from "./agent-sdk-types.js";
+import { notifyThreadArchived } from "../thread-worktree-release/listener.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal"> & {
   createdByAgentId?: string | null;
@@ -161,6 +162,7 @@ export async function archiveAgentCommand(
   await dependencies.agentManager.assertAgentArchiveAllowed(agentId, options);
   const liveAgent = dependencies.agentManager.getAgent(agentId);
   let record: StoredAgentRecord | null;
+  let archivedNow = true;
   if (liveAgent) {
     await requestAgentRunCancellation(dependencies, agentId);
     await dependencies.agentManager.clearAgentAttention(agentId).catch(() => undefined);
@@ -170,7 +172,7 @@ export async function archiveAgentCommand(
     }
     record = await dependencies.agentStorage.get(agentId);
   } else {
-    record = await archiveStoredAgent(dependencies, agentId, options);
+    ({ record, archivedNow } = await archiveStoredAgent(dependencies, agentId, options));
   }
 
   if (!record) {
@@ -180,6 +182,10 @@ export async function archiveAgentCommand(
     throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
   }
 
+  // Only a thread this call archived, and never an internal one.
+  if (archivedNow && record.internal !== true) {
+    notifyThreadArchived(dependencies.agentStorage, record);
+  }
   return {
     agentId,
     archivedAt: record.archivedAt,
@@ -619,16 +625,19 @@ async function archiveStoredAgent(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
   agentId: string,
   options?: ArchiveAgentOptions,
-): Promise<StoredAgentRecord> {
+): Promise<{ record: StoredAgentRecord; archivedNow: boolean }> {
   const existing = await dependencies.agentStorage.get(agentId);
   if (!existing) {
     throw new Error(`Agent not found: ${agentId}`);
   }
 
   if (existing.archivedAt) {
-    return existing;
+    return { record: existing, archivedNow: false };
   }
 
   const archivedAt = new Date().toISOString();
-  return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, options);
+  return {
+    record: await dependencies.agentManager.archiveSnapshot(agentId, archivedAt, options),
+    archivedNow: true,
+  };
 }

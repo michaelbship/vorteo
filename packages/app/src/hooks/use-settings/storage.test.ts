@@ -27,6 +27,13 @@ import {
   SIDEBAR_ROW_ITEMS,
 } from "@/components/sidebar/display-preferences/row-items";
 import { DEFAULT_CONTENT_MAX_WIDTH, THEME_OPTIONS } from "@/styles/theme";
+import {
+  LAYOUT_SETTINGS,
+  LAYOUT_SETTING_KEYS,
+  layoutSettingFallback,
+  resolveLayoutSetting,
+} from "@/layout-settings/registry";
+import { isSettingsGroupDefault, settingsGroupDefaults } from "./reset-groups";
 
 const LEGACY_SETTINGS_KEY = "@paseo:settings";
 
@@ -1323,6 +1330,78 @@ describe("content max width", () => {
     expect((await load(100_000)).contentMaxWidth).toBe(4000);
     expect((await load(10)).contentMaxWidth).toBe(600);
     expect((await load("wide")).contentMaxWidth).toBeNull();
+  });
+});
+
+describe("layout settings", () => {
+  function loadStored(stored: Record<string, unknown>): Promise<AppSettings> {
+    return loadAppSettingsFromStorage(
+      makeDeps({
+        storage: createInMemoryKeyValueStorage({ [APP_SETTINGS_KEY]: JSON.stringify(stored) }),
+      }),
+    );
+  }
+
+  it("leaves every setting not set, so a theme that suggests nothing gives the stock layout", async () => {
+    const settings = await loadAppSettingsFromStorage(makeDeps());
+    for (const key of LAYOUT_SETTING_KEYS) {
+      expect(settings[key]).toBeNull();
+      expect(resolveLayoutSetting(key, settings[key], {})).toEqual({
+        value: LAYOUT_SETTINGS[key][0],
+        source: "default",
+      });
+    }
+  });
+
+  it("resolves this device's value, then the theme's suggestion, then the stock layout", () => {
+    const theme = { homeLinks: "icons", sidebarRows: "mark" } as const;
+    expect(resolveLayoutSetting("homeLinks", null, theme)).toEqual({
+      value: "icons",
+      source: "theme",
+    });
+    expect(resolveLayoutSetting("homeLinks", "rows", theme)).toEqual({
+      value: "rows",
+      source: "device",
+    });
+    expect(resolveLayoutSetting("composer", null, theme).source).toBe("default");
+    expect(resolveLayoutSetting("composer", null, theme).value).toBe(
+      layoutSettingFallback("composer"),
+    );
+    // A word the setting does not have counts as absent, from the device or from the theme.
+    expect(resolveLayoutSetting("sidebarRows", "sideways", theme).source).toBe("theme");
+    expect(resolveLayoutSetting("rowDrag", null, { rowDrag: "sideways" } as never).value).toBe(
+      "atOnce",
+    );
+  });
+
+  it("keeps a picked value, and Reset returns the group to what the theme suggests", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const theme = { homeLinks: "icons" } as const;
+
+    await saveAppSettings({ queryClient, updates: { homeLinks: "rows" }, deps });
+    const picked = await loadAppSettingsFromStorage(deps);
+    expect(picked.homeLinks).toBe("rows");
+    expect(isSettingsGroupDefault(picked, "layout")).toBe(false);
+
+    await saveAppSettings({ queryClient, updates: settingsGroupDefaults("layout"), deps });
+    const reset = await loadAppSettingsFromStorage(deps);
+    expect(reset.homeLinks).toBeNull();
+    expect(isSettingsGroupDefault(reset, "layout")).toBe(true);
+    expect(resolveLayoutSetting("homeLinks", reset.homeLinks, theme).value).toBe("icons");
+  });
+
+  it("reads a stored value that is not one of the setting's words as not set", async () => {
+    const settings = await loadStored({
+      homeLinks: "sideways",
+      composer: 7,
+      sidebarRows: "mark",
+      // A neighbouring key this version does not know must not switch anything on.
+      homeLinksIcons: true,
+    });
+    expect(settings.homeLinks).toBeNull();
+    expect(settings.composer).toBeNull();
+    expect(settings.sidebarRows).toBe("mark");
   });
 });
 

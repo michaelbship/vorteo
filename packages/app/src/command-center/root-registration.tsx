@@ -1,4 +1,6 @@
 import { usesDesktopBindings } from "@/keyboard";
+import { resolveHomeLinksParts } from "@/components/sidebar/home-links";
+import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -7,7 +9,9 @@ import {
   CircleDashed,
   Folder,
   FolderPlus,
+  FolderTree,
   History,
+  LayoutDashboard,
   Home,
   Import,
   Keyboard,
@@ -26,6 +30,11 @@ import { resolveShortcutKeysForAction } from "@/keyboard/keyboard-shortcuts";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { setSidebarViewMode } from "@/folders-view/directories/view-mode";
+import { buildViewModeContributions } from "@/folders-view/directories/view-mode-contribution";
+import { VIEW_MODE_WORDS } from "@/folders-view/directories/words";
+import { useSidebarStructure } from "@/folders-view/state/use-sidebar-structure";
+import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import {
   buildOpenProjectRoute,
@@ -40,6 +49,9 @@ import { buildGroupingContribution } from "./root-contributions";
 
 const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
+const DashboardIcon = withUnistyles(LayoutDashboard, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedHistory = withUnistyles(History, (theme) => ({
@@ -57,6 +69,9 @@ const ThemedSettings = withUnistyles(Settings, (theme) => ({
 const ThemedHome = withUnistyles(Home, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedImport = withUnistyles(Import, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolder = withUnistyles(Folder, (theme) => ({ color: theme.colors.foregroundMuted }));
+const ThemedFolderTree = withUnistyles(FolderTree, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
 const ThemedCircleDashed = withUnistyles(CircleDashed, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
@@ -100,6 +115,10 @@ function FolderIcon({ size }: CommandCenterIconProps) {
   return <ThemedFolder size={size} strokeWidth={2.2} />;
 }
 
+function FolderTreeIcon({ size }: CommandCenterIconProps) {
+  return <ThemedFolderTree size={size} strokeWidth={2.2} />;
+}
+
 function CircleDashedIcon({ size }: CommandCenterIconProps) {
   return <ThemedCircleDashed size={size} strokeWidth={2.2} />;
 }
@@ -124,6 +143,8 @@ export function CommandCenterRootActions() {
   // each time host filters are reconciled.
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const setGroupMode = useSidebarViewStore((state) => state.setGroupMode);
+  const threadFoldersSupported = useThreadFoldersSupported();
+  const sidebarStructure = useSidebarStructure();
   const isCompact = useIsCompactFormFactor();
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
@@ -132,6 +153,10 @@ export function CommandCenterRootActions() {
     () => ({ isMac: getShortcutOs() === "mac", usesDesktopBindings }),
     [],
   );
+  // With Home links as icons, Dashboard has no labelled row, so the palette offers it.
+  const { dashboardCommand } = resolveHomeLinksParts({
+    homeLinks: useLayoutSetting("homeLinks"),
+  });
   const actions = useMemo<CommandCenterContribution[]>(() => {
     const availableActions: CommandCenterContribution[] = [
       {
@@ -317,6 +342,26 @@ export function CommandCenterRootActions() {
       });
     }
 
+    if (dashboardCommand) {
+      availableActions.push({
+        id: "dashboard",
+        group: "actions",
+        groupRank: 0,
+        rank: 3.5,
+        keywords: ["dashboard", "overview"],
+        visibility: "always",
+        run: () => {
+          clearCommandCenterFocusRestoreElement();
+          router.navigate("/dashboard");
+        },
+        presentation: {
+          kind: "action",
+          title: "Dashboard",
+          sectionTitle: t("shell.commandCenter.actions"),
+          icon: DashboardIcon,
+        },
+      });
+    }
     availableActions.push(
       buildGroupingContribution({
         groupMode,
@@ -328,10 +373,22 @@ export function CommandCenterRootActions() {
         icons: { project: FolderIcon, status: CircleDashedIcon },
         setGroupMode,
       }),
+      ...buildViewModeContributions({
+        supported: threadFoldersSupported,
+        foldersDrawn: sidebarStructure === "folders" && groupMode === "project",
+        labels: {
+          section: t("shell.commandCenter.actions"),
+          showFolders: VIEW_MODE_WORDS.showFolders,
+          showByDirectory: VIEW_MODE_WORDS.showByDirectory,
+        },
+        icons: { folders: FolderIcon, directory: FolderTreeIcon },
+        setViewMode: setSidebarViewMode,
+      }),
     );
 
     return availableActions;
   }, [
+    dashboardCommand,
     groupMode,
     homeRoute,
     keyboardActionDispatcher,
@@ -345,7 +402,9 @@ export function CommandCenterRootActions() {
     settingsRoute,
     shortcutPlatform,
     shortcutsAvailable,
+    sidebarStructure,
     t,
+    threadFoldersSupported,
     toggleAgentList,
   ]);
 
