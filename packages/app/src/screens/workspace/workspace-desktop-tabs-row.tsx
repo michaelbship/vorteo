@@ -664,6 +664,9 @@ function getFallbackTabLabel(
   if (tab.target.kind === "shared_files") {
     return labels.sharedFiles;
   }
+  if (tab.target.kind === "artifact_preview") {
+    return tab.target.title;
+  }
   return labels.agent;
 }
 

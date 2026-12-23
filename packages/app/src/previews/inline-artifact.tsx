@@ -225,6 +225,7 @@ function ThreadArtifactsProvider({
         {zoom && zoomLineage ? (
           <PreviewZoom
             serverId={serverId}
+            agentId={agentId}
             lineage={zoomLineage}
             initialVersionId={zoom.versionId}
             httpBase={httpBase}

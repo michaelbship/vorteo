@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   go: vi.fn(),
   error: vi.fn(),
   markSeen: vi.fn(),
+  split: vi.fn(),
   direct: true,
 }));
 
@@ -85,6 +86,8 @@ vi.mock("@/hooks/use-action-error", () => ({ useReportActionError: () => mocks.e
 vi.mock("./use-artifact-review", () => ({
   useArtifactReview: () => ({ markSeen: mocks.markSeen }),
 }));
+// The real helper reaches the workspace layout and router, which this page does not load.
+vi.mock("./open-in-split", () => ({ useOpenPreviewInSplit: () => mocks.split }));
 vi.mock("./zoom", () => ({
   PreviewZoom: ({ initialVersionId }: { initialVersionId: string }) => initialVersionId,
 }));
@@ -244,8 +247,11 @@ it("keeps a sandboxed page mounted as review controls move and compare versions"
     expect(frame.contentWindow).toBe(browsingContext);
     await click("Open in browser");
     expect(actions.openInBrowser).toHaveBeenCalledWith(newest.id);
-    await click("Close preview");
+    await click("Open in split tab");
+    expect(mocks.split).toHaveBeenCalledWith(newest);
     expect(close).toHaveBeenCalledOnce();
+    await click("Close preview");
+    expect(close).toHaveBeenCalledTimes(2);
   } finally {
     root.unmount();
   }

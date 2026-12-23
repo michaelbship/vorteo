@@ -410,6 +410,7 @@ function ArtifactsContent({
       {zoomed ? (
         <PreviewZoom
           serverId={serverId}
+          agentId={agentId}
           lineage={zoomed}
           httpBase={httpBase}
           actions={actions}
