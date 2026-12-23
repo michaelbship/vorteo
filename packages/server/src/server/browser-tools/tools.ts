@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { BrowserAutomationBrowserIdSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import {
+  BROWSER_AUTOMATION_BROWSER_ID_MESSAGE,
+  BrowserAutomationBrowserIdSchema,
+} from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type { BrowserHostDescriptor, BrowserToolsBroker } from "./broker.js";
 import type { BrowserToolsResponsePayload } from "./errors.js";
 import type {
@@ -57,6 +60,12 @@ const BrowserHostTargetInputSchema = z
   .describe(
     'Optional browser host target: "headless", "desktop", an exact hostId from browser_list_tabs, or "auto" (default prefers headless over desktop).',
   );
+/** Checked in full, but advertised as a plain string: agents only copy ids, and most tools repeat it. */
+const BrowserIdInputSchema = z
+  .string({ error: () => BROWSER_AUTOMATION_BROWSER_ID_MESSAGE })
+  .refine((value) => BrowserAutomationBrowserIdSchema.safeParse(value).success, {
+    error: BROWSER_AUTOMATION_BROWSER_ID_MESSAGE,
+  });
 const BrowserRefInputSchema = z.string().regex(/^@e\d+$/);
 const BrowserClickButtonInputSchema = z.enum(["left", "right", "middle"]);
 const BrowserClickModifierInputSchema = z.enum(["Alt", "Control", "Meta", "Shift"]);
@@ -65,7 +74,7 @@ const BrowserWaitInputSchema = z
     text: z.string().min(1).optional(),
     url: z.string().min(1).optional(),
     timeoutMs: z.number().int().positive().max(30_000).optional(),
-    browserId: BrowserAutomationBrowserIdSchema,
+    browserId: BrowserIdInputSchema,
   })
   .refine((input) => Number(Boolean(input.text)) + Number(Boolean(input.url)) === 1, {
     message: "browser_wait requires exactly one of text or url",
@@ -151,7 +160,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description:
         "Return a model-readable snapshot of a browser tab with element refs (@eN) for browser_* actions; refs expire when the page changes.",
       inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ browserId }) => {
@@ -179,7 +188,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description: "Click a snapshot ref in a browser tab.",
       inputSchema: {
         ref: BrowserRefInputSchema,
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
         button: BrowserClickButtonInputSchema.optional(),
         doubleClick: z.boolean().optional(),
         modifiers: z.array(BrowserClickModifierInputSchema).optional(),
@@ -215,7 +224,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         ref: BrowserRefInputSchema,
         value: z.string(),
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ ref, value, browserId }) => {
@@ -276,7 +285,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         text: z.string(),
         ref: BrowserRefInputSchema.optional(),
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ text, ref, browserId }) => {
@@ -308,7 +317,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         key: z.string().min(1),
         ref: BrowserRefInputSchema.optional(),
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ key, ref, browserId }) => {
@@ -337,7 +346,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       title: "Navigate browser",
       description:
         "Navigate a browser tab to an http/https URL (or scheme-less host URL treated as http).",
-      inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserAutomationBrowserIdSchema },
+      inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserIdInputSchema },
     },
     async ({ url, browserId }) => {
       const context = resolveBrowserToolContext(options);
@@ -383,7 +392,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       {
         title: toolConfig.title,
         description: toolConfig.description,
-        inputSchema: { browserId: BrowserAutomationBrowserIdSchema },
+        inputSchema: { browserId: BrowserIdInputSchema },
       },
       async ({ browserId }) => {
         const context = resolveBrowserToolContext(options);
@@ -410,7 +419,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       title: "Capture browser screenshot",
       description: "Capture a PNG screenshot of a browser tab (set fullPage true for full page).",
       inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
         fullPage: z.boolean().default(false),
       },
     },
@@ -441,7 +450,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         ref: BrowserRefInputSchema,
         filePaths: z.array(z.string().min(1)).min(1),
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ ref, filePaths, browserId }) => {
@@ -477,7 +486,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       {
         title: toolConfig.title,
         description: toolConfig.description,
-        inputSchema: { ref: BrowserRefInputSchema, browserId: BrowserAutomationBrowserIdSchema },
+        inputSchema: { ref: BrowserRefInputSchema, browserId: BrowserIdInputSchema },
       },
       async ({ ref, browserId }) => {
         const context = resolveBrowserToolContext(options);
@@ -507,7 +516,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         ref: BrowserRefInputSchema,
         value: z.string(),
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ ref, value, browserId }) => {
@@ -538,7 +547,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         sourceRef: BrowserRefInputSchema,
         targetRef: BrowserRefInputSchema,
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ sourceRef, targetRef, browserId }) => {
@@ -568,7 +577,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description: "Read recent console and network entries for a browser tab (default 50).",
       inputSchema: {
         maxEntries: z.number().int().positive().max(200).optional(),
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ maxEntries, browserId }) => {
@@ -599,7 +608,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       inputSchema: {
         function: z.string().min(1),
         ref: BrowserRefInputSchema.optional(),
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ function: functionSource, ref, browserId }) => {
@@ -629,7 +638,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       description:
         "Scroll a browser tab by deltaX/deltaY CSS pixels (optional snapshot ref centers wheel).",
       inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
         ref: BrowserRefInputSchema.optional(),
         deltaX: z.number(),
         deltaY: z.number(),
@@ -662,7 +671,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       title: "Resize browser viewport",
       description: "Resize a browser tab viewport to width x height.",
       inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
         width: z.number().int().positive(),
         height: z.number().int().positive(),
       },
@@ -693,7 +702,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       title: "Close browser tab",
       description: "Close and unregister a browser tab.",
       inputSchema: {
-        browserId: BrowserAutomationBrowserIdSchema,
+        browserId: BrowserIdInputSchema,
       },
     },
     async ({ browserId }) => {
