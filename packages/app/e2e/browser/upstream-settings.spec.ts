@@ -46,7 +46,6 @@ for (const width of [1280, 390]) {
       `Last upstream merge: ${new Date(record.mergedAt).toLocaleDateString("en", { year: "numeric", month: "long", day: "numeric" })}`,
     );
     await expect(page.getByTestId("upstream-update-overdue")).toBeVisible();
-    await expect(page.getByText("This device", { exact: true }).first()).toBeAttached();
     await page.getByTestId("copy-upstream-prompt").click();
     await expect(page.getByTestId("app-toast-message")).toHaveText(
       "Prompt copied. Paste it into a thread on your host.",
@@ -57,6 +56,7 @@ for (const width of [1280, 390]) {
     await page.getByTestId("toggle-upstream-prompt").click();
     await expect(page.getByTestId("upstream-host-prompt")).toHaveCount(0);
     await revealSettingsLocation(page, "about");
+    await expect(page.getByText("This device", { exact: true }).first()).toBeAttached();
     await expect(page.getByText("App version", { exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("general-upstream.png") });
   });
@@ -73,11 +73,12 @@ test("the weekly highlight expires while System is open without an alternate pro
       JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? "{}"), vortonMode: true }),
     );
   });
-  // Open the owning section so virtual time does not gate its progressive mount.
-  await page.goto(SYSTEM_ON_INSTALLATION);
+  // The section reads the time when it is drawn, so start on another one.
+  await page.goto("/settings/profiles?demo=1");
   await expect(page.locator("#boot-overlay")).toHaveCount(0);
   // Virtual time belongs to the weekly boundary, after the real startup handoff.
   await page.clock.install({ time: new Date(mergedAt + week - 60_000) });
+  await page.getByTestId("settings-section-system").click();
   await openAdvanced(page);
   await expect(page.getByTestId("upstream-updates-section")).toHaveCount(1);
   await expect(page.getByTestId("upstream-update-overdue")).toHaveCount(0);

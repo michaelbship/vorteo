@@ -53,7 +53,6 @@ test("Vorteo checks the latest release and requires a connected installation hos
       .first(),
   ).toBeVisible();
   // A saved legacy false value no longer disables the Vorteo interface.
-  await expect(page.getByTestId("system-updates-row")).toHaveCount(1);
   await expect(page.getByTestId("settings-vorton-mode")).toHaveCount(0);
   await expect(page.getByTestId("settings-sidebar-version")).toHaveCount(1);
   // Leave the section, so the version footer has somewhere to move to.
@@ -61,6 +60,7 @@ test("Vorteo checks the latest release and requires a connected installation hos
   await expect(page).toHaveURL(/\/settings\/profiles$/);
   await page.getByTestId("settings-sidebar-version").click();
   await expect(page).toHaveURL(/\/settings\/system$/);
+  await expect(page.getByTestId("system-updates-row")).toHaveCount(1);
   await openUpdateDetails(page);
   await expect(page.getByTestId("vorton-update-status")).toHaveText(
     "release-26.10.3002 is available with 3 new commits.",
@@ -103,7 +103,7 @@ test("a failed update check exposes a retry and recovers", async ({ page }) => {
         : { status: "behind", ahead_by: 0 },
     });
   });
-  await page.goto("/settings/about");
+  await page.goto("/settings/system");
   await openUpdateDetails(page);
   await expect(page.getByTestId("vorton-update-status")).toContainText(
     "GitHub limited update checks",
@@ -138,7 +138,7 @@ test("manual checks show lasting feedback and the version footer starts a fresh 
         : { status: "identical", ahead_by: 0 },
     });
   });
-  await page.goto("/settings/about");
+  await page.goto("/settings/system");
   await openUpdateDetails(page);
   await expect(page.getByTestId("vorton-update-status")).toHaveText(
     "This interface is up to date with main.",
