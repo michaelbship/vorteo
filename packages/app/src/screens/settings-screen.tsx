@@ -151,7 +151,6 @@ import {
   SETTINGS_GROUPS,
   SETTINGS_GROUP_LABEL_KEYS,
   SETTINGS_SECTIONS,
-  type SettingsGroupName,
   getPane,
   getSection,
   isAvailable,
@@ -1966,10 +1965,6 @@ export default function SettingsScreen({
       advancedHostPanes(panes, entryIds),
     [],
   );
-  const groupLabel = useCallback(
-    (group: SettingsGroupName) => t(SETTINGS_GROUP_LABEL_KEYS[group]),
-    [t],
-  );
   const renderPane = useCallback(
     (paneId: string): ReactNode => PANE_RENDERERS[paneId]?.(paneContext) ?? null,
     [paneContext],
@@ -2022,7 +2017,6 @@ export default function SettingsScreen({
         selectedResult={navigation.selectedResult}
         onSelectResult={selectResult}
         bottomInset={isCompactLayout ? 0 : insets.bottom}
-        groupLabel={groupLabel}
         searchHostPanes={searchHostPanes}
       />
     </SettingsFocusContext.Provider>

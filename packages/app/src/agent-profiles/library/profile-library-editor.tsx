@@ -1,5 +1,6 @@
 import equal from "fast-deep-equal";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isWeb } from "@/constants/platform";
 import { Text, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -531,6 +532,28 @@ function AgentProfileEditor({
   );
 }
 
+/** How far the frame sits below the top of its settings section, on web. */
+function useSpaceAboveFrame(): [(node: unknown) => void, number] {
+  const [above, setAbove] = useState(0);
+  const [frame, setFrame] = useState<HTMLElement | null>(null);
+  const ref = useCallback((node: unknown) => {
+    if (isWeb) setFrame(node instanceof HTMLElement ? node : null);
+  }, []);
+  useEffect(() => {
+    const section = frame?.closest('[id^="settings-page-section-"]');
+    if (!frame || !section) return;
+    const measure = () =>
+      setAbove(
+        Math.max(0, frame.getBoundingClientRect().top - section.getBoundingClientRect().top),
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, [frame]);
+  return [ref, above];
+}
+
 function useFlowBounds() {
   const layout = useCombinedSettings();
   const viewport = useWindowDimensions();
@@ -570,7 +593,11 @@ export function ProfileLibraryEditor({
     (provider) => resolveCatalogEntryForProvider(entries, provider, typeOf),
     [entries, typeOf],
   );
-  const { wide, height } = useFlowBounds();
+  const { wide, height: pageHeight } = useFlowBounds();
+  const [frameRef, above] = useSpaceAboveFrame();
+  // The frame starts under its section's title, so it gives that room back to end at the bottom
+  // of the page, where Save changes stays in view.
+  const height = Math.max(pageHeight - above, 320);
   const frame = useMemo(() => [styles.frame, { height }], [height]);
   const [draft, setDraft] = useState<Draft | undefined>(() =>
     wide && library.profiles[0] ? edit(library.profiles[0]) : undefined,
@@ -774,7 +801,7 @@ export function ProfileLibraryEditor({
   if (locked)
     return <Text style={settingsStyles.rowHint}>Unlock Settings to edit agent profiles.</Text>;
   return (
-    <View testID="profile-library" style={frame}>
+    <View ref={frameRef} testID="profile-library" style={frame}>
       {visibleList ? (
         <ScrollView
           testID="profile-library-list"

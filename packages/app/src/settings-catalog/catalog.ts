@@ -423,6 +423,16 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     section: "appearance",
     label: "Language",
   },
+  {
+    id: "general.notifications",
+    section: "chat",
+    label: "Notifications",
+    // The retired Notifications & privacy section's address lands here, in Chat & Input.
+    legacySlugs: ["general.notifications", "privacy.dataSaver", "notifications", "privacy"],
+    keywords: ["privacy", "alerts"],
+    // Desktop app notifications in Electron; Web Push in a browser or an installed web app.
+    webOnly: true,
+  },
   { id: "chat.chat", section: "chat", label: "Chat", legacySlugs: ["chat.chat", "chat"] },
   {
     id: "chat.files",
@@ -465,16 +475,6 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     section: "chat",
     label: "Open location",
     desktopOnly: true,
-  },
-  {
-    id: "general.notifications",
-    section: "chat",
-    label: "Notifications",
-    // The retired Notifications & privacy section's address lands here, in Chat & Input.
-    legacySlugs: ["general.notifications", "privacy.dataSaver", "notifications", "privacy"],
-    keywords: ["privacy", "alerts"],
-    // Desktop app notifications in Electron; Web Push in a browser or an installed web app.
-    webOnly: true,
   },
   {
     id: "agents.browserData",
@@ -1225,10 +1225,22 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "appearance.accountsShownBy",
     pane: "appearance.appearance",
-    label: "Accounts shown by",
+    label: "Usage tile letters",
     labelKey: "settings.appearance.layout.accountsShownBy",
     hintKey: "settings.appearance.layout.accountsShownByHint",
-    keywords: ["provider", "lab", "app", "initial", "letter", "Anthropic", "OpenAI", "Google"],
+    keywords: [
+      "accounts shown by",
+      "provider",
+      "lab",
+      "company",
+      "app",
+      "initial",
+      "letter",
+      "usage",
+      "Anthropic",
+      "OpenAI",
+      "Google",
+    ],
     scope: device,
   },
   {
