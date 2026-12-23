@@ -108,5 +108,5 @@ export function WorkspaceLifecycleMenuItems({
 
 function lifecycleHeading(factory: boolean, systemManaged: boolean): string {
   if (systemManaged) return "Vorteo System";
-  return factory ? "Factory" : "Standing";
+  return factory ? "Factory" : "Schedules and protection";
 }

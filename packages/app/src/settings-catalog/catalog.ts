@@ -32,6 +32,7 @@ export const SETTINGS_SECTION_IDS = [
   "chat",
   "connection",
   "system",
+  "about",
 ] as const;
 
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number];
@@ -238,7 +239,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     id: "system",
     group: "System",
     label: "Host & Updates",
-    subtitle: "Health · Updates · Host info · Advanced",
+    subtitle: "Health · Updates · Restarts · Host info",
     keywords: [
       "system",
       "host",
@@ -251,10 +252,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
       "maintenance",
       "upstream",
       "diagnostics",
-      "about",
-      "version",
       "advanced",
     ],
+  },
+  {
+    id: "about",
+    group: "System",
+    label: "About & Help",
+    subtitle: "Version · What's new · Shortcuts · Support",
+    keywords: ["about", "help", "version", "what's new", "support", "shortcuts", "feedback"],
   },
 ];
 
@@ -423,6 +429,16 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     section: "appearance",
     label: "Language",
   },
+  {
+    id: "general.notifications",
+    section: "chat",
+    label: "Notifications",
+    // The retired Notifications & privacy section's address lands here, in Chat & Input.
+    legacySlugs: ["general.notifications", "privacy.dataSaver", "notifications", "privacy"],
+    keywords: ["privacy", "alerts"],
+    // Desktop app notifications in Electron; Web Push in a browser or an installed web app.
+    webOnly: true,
+  },
   { id: "chat.chat", section: "chat", label: "Chat", legacySlugs: ["chat.chat", "chat"] },
   {
     id: "chat.files",
@@ -465,16 +481,6 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     section: "chat",
     label: "Open location",
     desktopOnly: true,
-  },
-  {
-    id: "general.notifications",
-    section: "chat",
-    label: "Notifications",
-    // The retired Notifications & privacy section's address lands here, in Chat & Input.
-    legacySlugs: ["general.notifications", "privacy.dataSaver", "notifications", "privacy"],
-    keywords: ["privacy", "alerts"],
-    // Desktop app notifications in Electron; Web Push in a browser or an installed web app.
-    webOnly: true,
   },
   {
     id: "agents.browserData",
@@ -546,16 +552,16 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   },
   {
     id: "general.about",
-    section: "system",
+    section: "about",
     label: "About",
     legacySlugs: ["general.about", "about"],
   },
   {
     id: "maintenance.installation",
     section: "system",
-    label: "Advanced",
-    // Rendered inside Host & Updates' collapsed Advanced group (installation controls + device diagnostics).
-    group: "Advanced",
+    label: "Domain, development and diagnostics",
+    // Automation, domain, live development, upstream merges, the system project and diagnostics,
+    // drawn in line at the end of Host & Updates.
     legacySlugs: ["maintenance.installation", "maintenance", "diagnostics"],
     keywords: ["installation controls", "diagnostics", "audio", "owner", "advanced"],
   },
@@ -788,18 +794,18 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "accounts.providers.rollover",
     pane: "accounts.providers",
-    label: "Move threads in this order",
+    label: "Switch account",
     labelKey: "settings.rollover.moves",
-    keywords: ["account order", "rollover", "usage limit", "switch account"],
+    keywords: ["account order", "rollover", "usage limit", "move threads"],
     scope: installation,
     requiresInstallation: true,
   },
   {
     id: "accounts.providers.next",
     pane: "accounts.providers",
-    label: "Continue on the profile's next model",
+    label: "Switch model",
     labelKey: "settings.rollover.next",
-    keywords: ["model fallback", "rollover", "usage limit", "provider"],
+    keywords: ["model fallback", "rollover", "usage limit", "provider", "next model"],
     scope: environment,
     requiresInstallation: true,
   },
@@ -815,9 +821,17 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "accounts.providers.paidUsage",
     pane: "accounts.providers",
-    label: "When a plan runs out",
+    label: "Pay to keep going",
     hint: "Choose whether accounts wait for reset or spend credits / extra usage.",
-    keywords: ["spending", "credits", "extra usage", "paid usage", "keep going", "wait"],
+    keywords: [
+      "spending",
+      "credits",
+      "extra usage",
+      "paid usage",
+      "keep going",
+      "wait",
+      "plan runs out",
+    ],
     scope: installation,
     requiresInstallation: true,
   },
@@ -1225,10 +1239,22 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "appearance.accountsShownBy",
     pane: "appearance.appearance",
-    label: "Accounts shown by",
+    label: "Usage tile letters",
     labelKey: "settings.appearance.layout.accountsShownBy",
     hintKey: "settings.appearance.layout.accountsShownByHint",
-    keywords: ["provider", "lab", "app", "initial", "letter", "Anthropic", "OpenAI", "Google"],
+    keywords: [
+      "accounts shown by",
+      "provider",
+      "lab",
+      "company",
+      "app",
+      "initial",
+      "letter",
+      "usage",
+      "Anthropic",
+      "OpenAI",
+      "Google",
+    ],
     scope: device,
   },
   {
@@ -1550,6 +1576,8 @@ export function isSettingsSectionId(value: string): value is SettingsSectionId {
  * them, so bookmarks and agent-provided links keep working.
  */
 export function resolveSettingsTarget(slug: string): SettingsTarget {
+  // The old About address opens the pane, which now has a section of its own.
+  if (slug === "about") return { section: "about", pane: "general.about" };
   if (isSettingsSectionId(slug)) return { section: slug, pane: null };
   if (slug === "host-updates") return { section: "system", pane: null };
   if (slug === "general") return { section: "profiles", pane: null };

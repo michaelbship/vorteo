@@ -218,7 +218,7 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: "100%",
     backgroundColor: theme.colors.surface1,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.border,
     borderRadius: theme.borderRadius.lg,
   },
   content: { gap: theme.spacing[3], padding: theme.spacing[3] },

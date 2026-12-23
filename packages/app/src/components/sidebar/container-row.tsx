@@ -14,7 +14,7 @@ import {
 } from "./leading-slot";
 import { useSidebarRowDensity } from "./use-sidebar-row-density";
 
-/** Geometry shared by folder-like rows: sidebar folders, Standing and Factory. */
+/** Geometry shared by folder-like rows: sidebar folders and Factory. */
 export const sidebarContainerRowStyles = StyleSheet.create((theme) => ({
   row: {
     position: "relative",
@@ -67,7 +67,7 @@ function collapsibleChevron(collapsible: boolean, collapsed: boolean): SidebarDi
 }
 
 /**
- * A project's Standing or Factory heading, or the root Pinned heading. It reads as a folder:
+ * A project's Factory heading, or the root Pinned heading. It reads as a folder:
  * folder icon (or `icon`), hover arrow and the same indent as its sibling rows.
  */
 export function SidebarSectionRow({

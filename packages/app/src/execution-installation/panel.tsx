@@ -753,11 +753,13 @@ function InstallationSystemAdvancedBody({ model }: { model: InstallationPanelMod
   useEffect(() => model.retainAdminQueries(), [model]);
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   return state.unlocked ? (
-    <>
-      <DaemonAutomationControl model={model} state={state} />
-      <CustomDomainCard model={model} state={state} />
-      <DeliveryModeCard state={state} />
-    </>
+    <SettingsSection title="Automation and domain" testID="installation-system-more">
+      <View style={settingsStyles.card}>
+        <DaemonAutomationControl model={model} state={state} />
+        <CustomDomainCard model={model} state={state} />
+        <DeliveryModeCard state={state} />
+      </View>
+    </SettingsSection>
   ) : null;
 }
 

@@ -9,6 +9,8 @@ import {
   setNodeAccessMode,
   toggleLinkedNode,
   toggleMainHost,
+  orderNodeAccessCards,
+  reorderSelectedNodes,
 } from "./node-access-model";
 
 function makeNode(
@@ -171,4 +173,31 @@ describe("node-access-model", () => {
     expect(edited.nodeAccess).toBeUndefined();
     expect("nodeAccess" in edited).toBe(false);
   });
+});
+
+it("saves a dragged node order, with the top node as the primary", () => {
+  const access = {
+    mode: "selected" as const,
+    includeMainHost: true,
+    nodeIds: ["a", "b"],
+  };
+  const dragged = reorderSelectedNodes(access, ["b", "main-host", "a"]);
+  expect(dragged).toEqual({
+    mode: "selected",
+    includeMainHost: true,
+    nodeIds: ["b", "a"],
+    primaryNodeId: "b",
+  });
+  // Home on top is the primary again, and the linked order is kept.
+  expect(reorderSelectedNodes(dragged, ["main-host", "b", "a"])).toEqual({
+    mode: "selected",
+    includeMainHost: true,
+    nodeIds: ["b", "a"],
+  });
+  const cards = buildNodeAccessCards({ nodeAccess: dragged, nodes: [] });
+  expect(orderNodeAccessCards(cards, dragged).selected.map((card) => card.id)).toEqual([
+    "b",
+    "a",
+    "main-host",
+  ]);
 });

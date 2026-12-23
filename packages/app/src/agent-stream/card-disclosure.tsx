@@ -162,6 +162,8 @@ const TIGHT_HEADER_WIDTH = 220;
 const COMPACT_TILE_CHROME_WIDTH = 42;
 /** Approximate width per character of the compact tile title at sm/medium weight. */
 const COMPACT_TILE_CHAR_WIDTH = 7.2;
+/** Room a folded tile keeps after its whole title for the arrow and a trailing chip. */
+const FULL_TITLE_TRAILING_RESERVE = 60;
 /** Extra width required in a compact tile to show a trailing count chip beside the title. */
 const COMPACT_TILE_CHIP_RESERVE = 40;
 
@@ -339,6 +341,38 @@ function buildDisclosureCountLayout({
   };
 }
 
+/**
+ * The title a card shows. The short one is for a folded card squeezed beside others; with a row
+ * to itself, or otherwise room for it, the card shows its whole title.
+ */
+function resolveDisplayTitle(input: {
+  title: string;
+  collapsedTitle: string | undefined;
+  expanded: boolean;
+  docked: boolean;
+  tile: React.ContextType<typeof CardTileContext>;
+}): string {
+  const { title, collapsedTitle, tile } = input;
+  if (input.docked || input.expanded || !collapsedTitle || !tile.compact) return title;
+  const roomForTitle =
+    tile.width >=
+    COMPACT_TILE_CHROME_WIDTH +
+      Math.ceil(title.length * COMPACT_TILE_CHAR_WIDTH) +
+      FULL_TITLE_TRAILING_RESERVE;
+  return roomForTitle ? title : collapsedTitle;
+}
+
+/** A hint that only repeats the title on show says nothing, so it is left out. */
+function disclosureHintEnabled(input: {
+  expanded: boolean;
+  hideTitle: boolean;
+  displayTitle: string;
+  title: string;
+}): boolean {
+  if (input.expanded) return false;
+  return input.hideTitle || input.displayTitle !== input.title;
+}
+
 /** Counts stay at the trailing edge inside the complete heading hover target, highlighted by CSS hover. */
 export function CardDisclosure({
   title,
@@ -389,7 +423,7 @@ export function CardDisclosure({
   const measure = useCallback((event: LayoutChangeEvent) => {
     if (event.nativeEvent.layout.width > 0) setWidth(event.nativeEvent.layout.width);
   }, []);
-  const displayTitle = !docked && !expanded && collapsedTitle ? collapsedTitle : title;
+  const displayTitle = resolveDisplayTitle({ title, collapsedTitle, expanded, docked, tile });
   const hasCompactIndicator = Boolean(compactIndicator && !triage);
   // Reserve the icon, insets and gaps before admitting text or trailing chips.
   const { hideTitle, hideArrow, showTileTitle, tight, stacked, hideMetadata, compactTile } = docked
@@ -417,6 +451,7 @@ export function CardDisclosure({
     [tile.compact, showTileTitle, compactTile, tight, width],
   );
   const label = status ? `${title} (${status})` : title;
+  const hintEnabled = disclosureHintEnabled({ expanded, hideTitle, displayTitle, title });
   const { indicator, beforeArrowCount, trailingCount } = resolveDisclosureBadges({
     triage,
     count,
@@ -427,7 +462,7 @@ export function CardDisclosure({
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   return (
     <View style={styles.hoverTarget} onLayout={measure} testID={`${testID}-container`}>
-      <CardDisclosureHint enabled={!expanded} label={label}>
+      <CardDisclosureHint enabled={hintEnabled} label={label}>
         <Pressable
           style={triggerStyle({
             sidebarRow,

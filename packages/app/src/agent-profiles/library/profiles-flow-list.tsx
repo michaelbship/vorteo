@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type Ref } from "react";
+import { useCallback, useRef, useState, type ReactNode, type Ref } from "react";
 import { AccessibilityInfo, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronRight, GripVertical, Plus, Trash2 } from "lucide-react-native";
@@ -27,6 +27,10 @@ export interface FlowRow {
   selected?: boolean;
   restriction?: string;
   testID: string;
+  /** Drawn before the title, such as the profile's icon. */
+  leading?: ReactNode;
+  /** A dot after the title, with these words for screen readers, such as "Unsaved changes". */
+  mark?: string;
 }
 
 interface ListProps {
@@ -39,14 +43,28 @@ interface ListProps {
   onOpen: (index: number) => void;
   onMove: (from: number, to: number) => Promise<boolean>;
   onRemove: (index: number) => Promise<void>;
+  /** False while the rows are a filtered view, where a position has no saved meaning. */
+  reorderable?: boolean;
 }
 const rowKey = (item: FlowRow) => item.key;
 
 function FlowRowLabel({ item, showRunMode }: { item: FlowRow; showRunMode?: boolean }) {
   return (
     <View style={styles.openContent}>
+      {item.leading}
       <View style={styles.openLabel}>
-        <Text style={styles.title}>{item.title}</Text>
+        <View style={styles.titleRow}>
+          <Text style={styles.title} numberOfLines={1}>
+            {item.title}
+          </Text>
+          {item.mark ? (
+            <View
+              style={styles.mark}
+              accessibilityLabel={item.mark}
+              testID={item.testID + "-mark"}
+            />
+          ) : null}
+        </View>
         <Text style={settingsStyles.rowHint}>{item.detail}</Text>
       </View>
       {showRunMode ? (
@@ -68,15 +86,18 @@ function Row({
   onRemove,
   move,
   showRunMode,
+  movable,
 }: {
   info: DraggableRenderItemInfo<FlowRow>;
   count: number;
+  /** Whether the list has an order to change: several rows, and not a filtered view. */
+  movable: boolean;
   move: (from: number, to: number) => Promise<boolean>;
 } & Pick<ListProps, "disabled" | "onOpen" | "onRemove" | "showRunMode">) {
   const { item, index, isActive } = info;
   const [choosing, setChoosing] = useState(false);
   const removeRef = useRef<View>(null);
-  const canMove = !disabled && count > 1;
+  const canMove = !disabled && movable;
   const canDelete = !disabled && !item.restriction;
   const toggle = useCallback(() => setChoosing((value) => !value), []);
   const open = useCallback(() => onOpen(index), [onOpen, index]);
@@ -204,6 +225,7 @@ export function FlowList({
   onOpen,
   onMove,
   onRemove,
+  reorderable,
 }: ListProps) {
   const move = useCallback(
     async (from: number, to: number) => {
@@ -219,6 +241,7 @@ export function FlowList({
     },
     [rows, onMove, disabled],
   );
+  const movable = reorderable !== false && rows.length > 1;
   const drop = useCallback(
     async (next: FlowRow[], key: string) => {
       // Ignore stale drops after a settings refresh.
@@ -246,9 +269,10 @@ export function FlowList({
         onOpen={onOpen}
         onRemove={onRemove}
         showRunMode={showRunMode}
+        movable={movable}
       />
     ),
-    [rows.length, disabled, move, onOpen, onRemove, showRunMode],
+    [rows.length, disabled, move, onOpen, onRemove, showRunMode, movable],
   );
   return (
     <View style={styles.list}>
@@ -319,9 +343,18 @@ const styles = StyleSheet.create((theme) => {
     trash: { ...slot, ...hover },
     disabledHandle: { ...slot, opacity: 0.45 },
     title: {
+      flexShrink: 1,
       color: theme.colors.foreground,
       fontSize: theme.fontSize.base,
       fontWeight: theme.fontWeight.medium,
+    },
+    titleRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+    mark: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      flexShrink: 0,
+      backgroundColor: theme.colors.accent,
     },
     reason: {
       color: theme.colors.foregroundMuted,

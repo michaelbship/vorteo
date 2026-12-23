@@ -111,7 +111,7 @@ vi.mock("@/screens/settings/use-provider-detection", () => ({
   useSignInSources: () => [],
 }));
 vi.mock("@/screens/settings/automatic-primary", () => ({
-  PrimaryConnectionRow: () => null,
+  PrimaryConnectionSection: () => null,
   AutomaticEligibilityRow: () => null,
 }));
 vi.mock("@/execution-installation/primary-connection", () => ({

@@ -837,7 +837,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebar,
     borderRadius: theme.borderRadius.xl,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.border,
     overflow: "hidden",
     ...(isWeb
       ? {

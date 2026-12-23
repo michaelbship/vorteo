@@ -773,7 +773,9 @@ test("welcome signs in with the owner password and restores both environments", 
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await openSettings(page);
   await revealSettingsLocation(page, "maintenance.installation");
-  await expect(page.getByTestId("installation-lock")).toBeVisible();
+  await expect(
+    page.getByTestId("owner-access-lock").filter({ visible: true }).first(),
+  ).toBeAttached();
   if (testInfo.project.name === "phone")
     await page.getByRole("button", { name: "Back", exact: true }).first().click();
   const notice = page
@@ -2356,19 +2358,6 @@ test("profile edits remain shared while environment exclusions change availabili
   await page.getByTestId("installation-password").fill(ownerPassword);
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
-  // An installation's profiles are edited in Settings > Profiles since #1122.
-  await page.goto(`${origin}/settings/profiles`);
-  await expect(page.getByTestId("settings-host-picker")).toHaveCount(0);
-  const edit = page.getByTestId(`profile-library-row-shared-profile/codex/${sharedWorkflowId}`);
-  await expect(edit).toHaveCount(1);
-  const name = page.getByRole("textbox", { name: "Agent profile name", exact: true });
-  const toggleContainerAndSave = async () => {
-    await page.getByTestId("flow-details-advanced-toggle").click();
-    await page.getByRole("switch", { name: "Legacy container", exact: true }).click();
-    const saved = page.waitForResponse(`${origin}/api/installation/owner/profiles/library`);
-    await page.getByTestId("profile-library-save").click();
-    expect((await saved).ok()).toBe(true);
-  };
   const readProfiles = async () => {
     const response = await page.request.post(`${origin}/api/installation/owner/profiles/read`, {
       headers: { Origin: origin },
@@ -2377,9 +2366,33 @@ test("profile edits remain shared while environment exclusions change availabili
     return response.json();
   };
   const before = await readProfiles();
+  // Settings has no environment switches any more; set the exclusion as an older version left it.
+  const setExcluded = async (excludedEnvironments: string[]) => {
+    const { revision, providers } = await readProfiles();
+    const workflows = providers.codex.workflows.map((workflow: { id: string }) =>
+      workflow.id === sharedWorkflowId ? { ...workflow, excludedEnvironments } : workflow,
+    );
+    const response = await page.request.patch(`${origin}/api/installation/owner/profiles`, {
+      headers: { Origin: origin },
+      data: {
+        expectedRevision: revision,
+        providers: { ...providers, codex: { ...providers.codex, workflows } },
+      },
+    });
+    expect(response.ok()).toBe(true);
+  };
+  await setExcluded(["container"]);
+  // An installation's profiles are edited in Settings > Profiles since #1122.
+  await page.goto(`${origin}/settings/profiles`);
+  await expect(page.getByTestId("settings-host-picker")).toHaveCount(0);
+  const edit = page.getByTestId(`profile-library-row-shared-profile/codex/${sharedWorkflowId}`);
+  await expect(edit).toHaveCount(1);
+  const name = page.getByRole("textbox", { name: "Agent profile name", exact: true });
   await edit.click();
   await name.fill("Shared everywhere with one exception");
-  await toggleContainerAndSave();
+  const response = page.waitForResponse(`${origin}/api/installation/owner/profiles/library`);
+  await page.getByTestId("profile-library-save").click();
+  expect((await response).ok()).toBe(true);
   const saved = await readProfiles();
   expect(saved.providers.codex.workflows).toContainEqual(
     expect.objectContaining({
@@ -2410,7 +2423,7 @@ test("profile edits remain shared while environment exclusions change availabili
   await page.reload();
   await edit.click();
   await expect(name).toHaveValue("Shared everywhere with one exception");
-  await toggleContainerAndSave();
+  await setExcluded([]);
   const restored = await readProfiles();
   expect(
     restored.providers.codex.workflows.find(
@@ -5874,7 +5887,9 @@ for (const failed of [false, true]) {
     await openOwnerUnlock(page);
     await page.getByTestId("installation-password").fill(ownerPassword);
     await page.getByTestId("installation-unlock").click();
-    await expect(page.getByTestId("installation-lock")).toBeVisible();
+    await expect(
+      page.getByTestId("owner-access-lock").filter({ visible: true }).first(),
+    ).toBeAttached();
     const card = page.getByTestId(`restart-request-${job.id}`);
     await expect(card).toBeVisible();
     await expect(page.getByTestId(`restart-finish-${job.id}`)).toHaveCount(0);

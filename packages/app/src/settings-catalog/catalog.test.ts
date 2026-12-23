@@ -192,7 +192,7 @@ describe("settings catalog", () => {
       section: "system",
       pane: "maintenance.installation",
     });
-    expect(resolveSettingsTarget("about")).toEqual({ section: "system", pane: "general.about" });
+    expect(resolveSettingsTarget("about")).toEqual({ section: "about", pane: "general.about" });
     expect(resolveSettingsTarget("host-updates")).toEqual({ section: "system", pane: null });
     expect(resolveSettingsTarget("unknown")).toEqual({ section: "profiles", pane: null });
   });
@@ -237,7 +237,7 @@ it("offers keyboard shortcuts for hardware keyboards independently of Electron",
   expect(isAvailable(pane, { ...context, hardwareKeyboardPresent: true })).toBe(true);
 });
 
-it("groups the 10 sections across 4 plain-English groups and preserves legacy links", () => {
+it("groups the 11 sections across 4 plain-English groups and preserves legacy links", () => {
   expect(SETTINGS_SECTIONS.map(({ label, group }) => [group, label])).toEqual([
     ["AI", "Profiles"],
     ["AI", "Accounts"],
@@ -249,6 +249,7 @@ it("groups the 10 sections across 4 plain-English groups and preserves legacy li
     ["This Device", "Chat & Input"],
     ["This Device", "Host Connection"],
     ["System", "Host & Updates"],
+    ["System", "About & Help"],
   ]);
   // Retired sections keep their addresses: Privacy in Chat & Input, Environments/Workers in Nodes,
   // and the old General status row in Host & Updates.

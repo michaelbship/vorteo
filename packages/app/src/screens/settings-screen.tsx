@@ -1,10 +1,12 @@
 import { useWindowDimensions } from "@/appearance/interface-geometry";
-import { OwnerLockBadge } from "@/components/settings/owner-lock";
+import { OwnerLockBadge, OwnerLockNotice } from "@/components/settings/owner-lock";
+import { PrimaryConnectionSection } from "@/screens/settings/automatic-primary";
 import { SettingsCloseGesture } from "./settings/close-gesture";
 import {
   SettingsAdvancedGroup,
   SettingsCard,
   SettingsDetailRow,
+  SettingsRow,
   SettingsSectionTrailing,
 } from "@/components/settings";
 import { ResetGroupButton } from "@/screens/settings/appearance/reset-group-button";
@@ -20,7 +22,7 @@ import { useScrollOverflow } from "@/components/sidebar/list-reach";
 import { InstallationNameSection } from "@/screens/settings/general/installation-name-section";
 import { HelpSection } from "@/screens/settings/general/help-section";
 import { SystemPane } from "@/screens/settings/system/system-pane";
-import { InstallationControls, InstallationSystemAdvanced } from "@/execution-installation/panel";
+import { InstallationSystemAdvanced } from "@/execution-installation/panel";
 import { UpstreamUpdatesSection } from "@/vorton-updates/upstream-section";
 import { SystemProjectCard } from "@/execution-installation/system-project-card";
 import { InstallationConnectionCheck } from "@/execution-installation/connection-check-wrapper";
@@ -66,6 +68,7 @@ import {
   Plug,
   ChevronRight,
   ExternalLink,
+  Info,
 } from "lucide-react-native";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -151,7 +154,6 @@ import {
   SETTINGS_GROUPS,
   SETTINGS_GROUP_LABEL_KEYS,
   SETTINGS_SECTIONS,
-  type SettingsGroupName,
   getPane,
   getSection,
   isAvailable,
@@ -194,6 +196,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   chat: MessageSquare,
   connection: Plug,
   system: Settings,
+  about: Info,
 };
 
 type ToolsDrillIn = "skills" | "plugins";
@@ -286,10 +289,10 @@ function useSearchEntries(
       const label = entry.labelKey ? t(entry.labelKey, { defaultValue: entry.label }) : entry.label;
       return {
         id: entry.id,
-        // Rows that render in Host & Updates' Advanced group jump to the pane that hosts it, so
-        // native jumps (which land on panes, not rows) reach them.
-        pane: (SYSTEM_ADVANCED_SETTINGS as readonly string[]).includes(entry.id)
-          ? systemAdvancedHost()
+        // Rows drawn at the end of Host & Updates jump to the pane that draws them, so native
+        // jumps (which land on panes, not rows) reach them.
+        pane: (SYSTEM_MORE_SETTINGS as readonly string[]).includes(entry.id)
+          ? SYSTEM_MORE_PANE
           : entry.pane,
         section: getPane(entry.pane)!.section,
         label,
@@ -599,10 +602,23 @@ function ConnectedHostsSection({ context }: { context: PaneContext }) {
 }
 
 /** This device's diagnostics, inside Host & Updates' Advanced group. */
-function DiagnosticsSection({ context }: { context: PaneContext }) {
+function DiagnosticsSection({
+  context,
+  scriptAccess,
+}: {
+  context: PaneContext;
+  /** Says where scripts can read the installation, for installations that offer it. */
+  scriptAccess: boolean;
+}) {
   return (
     <SettingsSection title="Diagnostics">
       <View style={settingsStyles.card}>
+        {scriptAccess ? (
+          <SettingsRow
+            label="Script access"
+            hint="Scripts can read this installation's projects, workspaces and agents at /api/installation/overview. They need an observer credential issued by the Host."
+          />
+        ) : null}
         <DiagnosticsRows
           voiceAudioEngine={context.voiceAudioEngine}
           isPlaybackTestRunning={context.isPlaybackTestRunning}
@@ -616,19 +632,19 @@ function DiagnosticsSection({ context }: { context: PaneContext }) {
 }
 
 /**
- * Host & Updates' single collapsed Advanced group: installation controls (domain, live dev,
- * upstream updates, owner approvals, system project) when an installation exists, plus this
- * device's diagnostics. Opens automatically for jumps and search hits inside it.
+ * The end of Host & Updates, in line with the rest of the page: automation, domain and live
+ * development, upstream merges and the system project when an installation exists, then this
+ * device's diagnostics.
  */
-const SYSTEM_ADVANCED_PANES = ["maintenance.installation"] as const;
-// System overview rows that live in the group rather than in the overview itself.
-const SYSTEM_ADVANCED_SETTINGS = [
+const SYSTEM_MORE_PANE = "maintenance.installation";
+// System overview rows that the pane above draws rather than the overview itself.
+const SYSTEM_MORE_SETTINGS = [
   "system.overview.customDomain",
   "system.overview.domain",
   "maintenance.installation.deliveryMode",
   "maintenance.upstream.merge",
 ] as const;
-function SystemAdvancedGroup({
+function SystemMoreSettings({
   context,
   installationControls,
 }: {
@@ -636,29 +652,16 @@ function SystemAdvancedGroup({
   installationControls: boolean;
 }) {
   return (
-    <SettingsAdvancedGroup
-      panes={SYSTEM_ADVANCED_PANES}
-      settingIds={SYSTEM_ADVANCED_SETTINGS}
-      testID="settings-system-advanced"
-    >
+    <View testID="settings-system-more">
       {installationControls ? (
         <>
-          {/* Domain, live development and upstream merges, formerly behind System's own toggle. */}
           <InstallationSystemAdvanced />
-          <SettingsSection title="Installation overview">
-            <Text selectable style={settingsStyles.rowHint}>
-              Read-only projects, workspaces and agents on this installation are available at
-              /api/installation/overview. Scripts need a dedicated observer credential issued by
-              Host.
-            </Text>
-          </SettingsSection>
           <UpstreamUpdatesSection />
-          <InstallationControls requestId={context.restartRequestId} />
           <SystemProjectCard />
         </>
       ) : null}
-      <DiagnosticsSection context={context} />
-    </SettingsAdvancedGroup>
+      <DiagnosticsSection context={context} scriptAccess={installationControls} />
+    </View>
   );
 }
 
@@ -1286,26 +1289,17 @@ function ToolsLibrariesSection({ context }: { context: PaneContext }) {
 
 const DESKTOP_ADVANCED_PANES = ["agents.browserData", "agents.permissions"] as const;
 
-/** The pane that renders Host & Updates' collapsed Advanced group. */
-function systemAdvancedHost(): string {
-  return "maintenance.installation";
-}
-
 /**
  * Panes that render rows indexed under another pane:
  * - Browser data renders inside Permissions' desktop Advanced group.
  * - Plugins drill-in row renders inside the Libraries card owned by `agents.skills`.
- * - Host & Updates' Advanced group hosts domain, live development, upstream updates,
- *   installation controls, and device diagnostics.
+ * - The end of Host & Updates draws domain, live development and upstream updates.
  */
 function advancedHostPanes(panes: ReadonlySet<string>, entryIds: ReadonlySet<string>): Set<string> {
   const hosts = new Set<string>();
   if (panes.has("agents.browserData")) hosts.add("agents.permissions");
   if (panes.has("plugins.plugins")) hosts.add("agents.skills");
-  const systemHit =
-    panes.has("maintenance.installation") ||
-    SYSTEM_ADVANCED_SETTINGS.some((id) => entryIds.has(id));
-  if (systemHit) hosts.add(systemAdvancedHost());
+  if (SYSTEM_MORE_SETTINGS.some((id) => entryIds.has(id))) hosts.add(SYSTEM_MORE_PANE);
   return hosts;
 }
 
@@ -1433,9 +1427,15 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   "plugins.plugins": () => null,
   "plugins.integrations": () => <IntegrationsSection />,
   "maintenance.installation": (context) => (
-    <SystemAdvancedGroup context={context} installationControls={context.hasInstallation} />
+    <SystemMoreSettings context={context} installationControls={context.hasInstallation} />
   ),
-  "system.health": (context) => <SystemHealthSection onFix={context.onJump} />,
+  "system.health": (context) => (
+    <>
+      <OwnerLockNotice />
+      <SystemHealthSection onFix={context.onJump} />
+      <PrimaryConnectionSection />
+    </>
+  ),
   // One view of Host and Dev status, restarts, updates and their technical details.
   "system.overview": (context) => <SystemPane restartRequestId={context.restartRequestId} />,
 };
@@ -1966,10 +1966,6 @@ export default function SettingsScreen({
       advancedHostPanes(panes, entryIds),
     [],
   );
-  const groupLabel = useCallback(
-    (group: SettingsGroupName) => t(SETTINGS_GROUP_LABEL_KEYS[group]),
-    [t],
-  );
   const renderPane = useCallback(
     (paneId: string): ReactNode => PANE_RENDERERS[paneId]?.(paneContext) ?? null,
     [paneContext],
@@ -2022,7 +2018,6 @@ export default function SettingsScreen({
         selectedResult={navigation.selectedResult}
         onSelectResult={selectResult}
         bottomInset={isCompactLayout ? 0 : insets.bottom}
-        groupLabel={groupLabel}
         searchHostPanes={searchHostPanes}
       />
     </SettingsFocusContext.Provider>

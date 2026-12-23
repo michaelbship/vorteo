@@ -61,7 +61,7 @@ export function setupInputForDaemon({
       projectKey: viewKey,
       name: workspace.name,
       directory: workspace.workspaceDirectory,
-      pinned: Boolean(workspace.pinnedAt) || workspace.standing === true,
+      pinned: Boolean(workspace.pinnedAt),
     });
     if (!projects.has(viewKey)) {
       projects.set(viewKey, {

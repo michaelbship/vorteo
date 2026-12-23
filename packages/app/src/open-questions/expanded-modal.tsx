@@ -570,7 +570,7 @@ export function ExpandedOpenQuestionsWorkspace({
 export function ExpandedOpenQuestionsModal({
   visible,
   onClose,
-  title = "Open questions",
+  title = "Questions",
   serverId,
   entries,
   answered = EMPTY_ANSWERED,

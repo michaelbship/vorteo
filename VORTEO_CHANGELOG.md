@@ -1,5 +1,27 @@
 # Vorteo changelog
 
+## 26.12.2300 - 2026-12-23
+
+Beta release fixing New Thread execution-node attachment on Hosts with linked nodes, profile library saves with inherited provider defaults or pre-existing broken worker links, and retired Dev connection sidebar state cleanup, alongside classic sidebar, hover-lift, Standing removal, Questions, Accounts, About & Help, and Profiles UI improvements.
+
+### Improvements
+
+- Dropped hard borders from floating panels and thread hover cards on classic themes and tinted the app-wide hover lift with each classic theme's own colour while keeping Strata unchanged.
+- Refined top-right header button spacing, folded card titles and hints, renamed Open questions to Questions with answered-thread markers, and added a full-view button for Questions.
+- Added a real gradient edge fade for collapsed messages, double-click inline renaming for folder sidebar rows on classic themes, removed the Host and Legacy container switches from profile settings, dropped redundant settings group headings while keeping Save changes in view on Profiles, reworded the account letter option as Usage tile letters, moved Notifications first on Chat & Input settings, gave About & Help its own settings section, and flattened Host & Updates.
+- Removed the Standing section from the sidebar.
+- Upgraded the Profiles page with profile search, richer rows (icon, primary model count, permission level), unsaved change indicators with Discard, legacy worker link removal, and drag-to-order linked nodes.
+- Simplified the Accounts page into one "When an account's plan runs out" card, moved gateway spending under Advanced, and moved Primary connection to Host & Updates (shown only while pinned).
+- Reorganized the profile settings page into an inline layout with Models before Permissions, Make default beside Save changes, toast save errors, and a single selectable card for Nodes; moved the Accounts info tip and Add provider / Add model gateway actions onto the Accounts title row; and showed each connected account's sign-in email on the Accounts page.
+- Polished classic sidebar themes with 1.1x font scaling, downward skeleton-to-loaded reveal animation, hover accordion arrows, theme-accent project icons, single-icon profile selector, fading hover row action menus, context-aware Expand/Collapse actions, right-click Unpin on pinned items, folder-style folding and focusing for parent threads, bare `/` search shortcut outside text fields, a bottom maintenance footer for folder tidy notices, skills card count only when expanded, and folder contents hover previews in both the expanded list and compact rail.
+
+### Fixes
+
+- Drop a retired installation connection's saved sidebar state. Retiring a Dev container left its project order, collapse state, folder placement and pinned entries behind, because sidebar hygiene deliberately preserves another host's keys for a paired host that is merely offline. A retired connection never reconnects to claim them, so its keys are now pruned at startup and the migrated project keeps one set of sidebar state instead of two.
+- An already-broken worker link on one profile no longer blocks saving edits to other profiles, while edits that newly break a referenced worker (such as dropping its model or adding a nested worker team) remain refused.
+- Profile library saves no longer fail with "Choose an existing worker with an explicit model and no worker team." when a supervisor's worker profile inherits its provider's default model.
+- New Thread works again on a Host with a linked execution node. When the thread also needed a new workspace, the Host lost track of which connection had asked and refused every profile with "Only a direct, password-authenticated owner app session can attach execution nodes to a thread."
+
 ## 26.12.2201 - 2026-12-22
 
 Beta release adding darker Starship page and card surfaces (with distinct hovered and active tab chips) plus immediate retained-timeline history serving after idle release and resilient ACP session/load config handling.

@@ -181,27 +181,11 @@ describe("buildSidebarProjection", () => {
   });
 });
 
-it("keeps shortcuts in Standing section order and excludes collapsed standing work", () => {
-  const input = twoProjectInput("project");
-  const standing = makeWorkspace("standing");
-  standing.entry.standing = true;
-  input.workspaceEntriesByKey.set(standing.entry.workspaceKey, standing.entry);
-  input.projects[0].workspaces.unshift(standing.placement);
-  expect(
-    buildSidebarProjection(input).shortcutModel.shortcutTargets.map((w) => w.workspaceId),
-  ).toEqual(["first", "standing", "second"]);
-  input.collapsedWorkspaceGroupKeys.add("standing:project");
-  expect(
-    buildSidebarProjection(input).shortcutModel.shortcutTargets.map((w) => w.workspaceId),
-  ).toEqual(["first", "second"]);
-});
-
 it("skips Factory members in shortcuts because they render as chips on the Factory card", () => {
   const input = twoProjectInput("project");
   const factory = makeWorkspace("factory");
   factory.entry.standing = true;
   factory.entry.title = "Project :: Foreman";
-  // Per-project Factory roles and standing work share the Factory folder.
   factory.entry.factoryMembership = {
     installationId: "project-factory:project",
     serverId: "srv",
@@ -240,7 +224,7 @@ describe("Vorteo System project", () => {
       placement,
       entry: {
         ...entry,
-        // System-managed workspaces arrive standing and protected from the daemon.
+        // System-managed workspaces arrive flagged long-lived and protected from the daemon.
         ...(managed ? { standing: true, systemMembership: { role: "optimization-runner" } } : {}),
         projectSystem: { kind: "vorteo-system" },
       } satisfies SidebarWorkspaceEntry,
@@ -269,8 +253,8 @@ describe("Vorteo System project", () => {
     ]);
     expect(projection.shortcutModel.shortcutTargets.map((target) => target.workspaceId)).toEqual([
       "first",
-      "notes",
       "runner",
+      "notes",
       "second",
     ]);
   });

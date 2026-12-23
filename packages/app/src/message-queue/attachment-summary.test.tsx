@@ -224,6 +224,7 @@ vi.mock("lucide-react-native", () => ({
   Hourglass: () => null,
   Images: () => null,
   FileText: () => null,
+  MessageCircleCheck: () => null,
   MessageCircleQuestion: () => null,
   MessagesSquare: () => null,
   ShieldCheck: () => null,

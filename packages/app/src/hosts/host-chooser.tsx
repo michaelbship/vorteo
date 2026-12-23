@@ -299,7 +299,7 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: "92%",
     maxHeight: "80%",
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.border,
     borderRadius: theme.borderRadius.lg,
     backgroundColor: theme.colors.surface0,
     overflow: "hidden",
@@ -340,7 +340,9 @@ const styles = StyleSheet.create((theme) => ({
   rowActive: {
     backgroundColor: theme.colors.surface1,
   },
-  rowHoverable: hoverStyle({ backgroundColor: theme.colors.surface1 }),
+  rowHoverable: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+  }),
   rowIconSlot: {
     width: 18,
     alignItems: "center",

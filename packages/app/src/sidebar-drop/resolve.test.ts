@@ -299,26 +299,26 @@ describe("workspaces", () => {
     ).toMatchObject({ mode: "into", container: "folder:bugs", index: 1, depth: 2 });
   });
 
-  test("Standing workspaces reorder only inside Standing", () => {
+  test("Factory workspaces reorder only inside Factory", () => {
     const rows: SidebarDropRow[] = [
       row("w1", "workspace", 0, { projectKey: "alpha" }),
       row("w2", "workspace", 0, { projectKey: "alpha" }),
     ];
     const top = {
-      key: "standing:alpha",
+      key: "factory:alpha",
       kind: "section" as const,
       projectKey: "alpha",
-      section: "standing" as const,
+      section: "factory" as const,
     };
-    const standing = { ...workspace("s1", "alpha"), section: "standing" as const };
+    const member = { ...workspace("s1", "alpha"), section: "factory" as const };
     const placed = resolve({
-      rows: [...rows, row("s1", "workspace", 0, { projectKey: "alpha", section: "standing" })],
+      rows: [...rows, row("s1", "workspace", 0, { projectKey: "alpha", section: "factory" })],
       top,
-      dragged: standing,
+      dragged: member,
       overKey: "w1",
       overFraction: 0.1,
     });
-    expect(placed).toMatchObject({ container: "standing:alpha", beforeKey: "w1" });
+    expect(placed).toMatchObject({ container: "factory:alpha", beforeKey: "w1" });
     const work = workspace("w2", "alpha");
     expect(resolve({ rows, top, dragged: work, overKey: "w1", overFraction: 0.1 })).toBeNull();
   });

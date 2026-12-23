@@ -46,3 +46,38 @@ export function isWorkspaceRenamePress(event: RenamePress, enabled: boolean): bo
   if (row instanceof Element && !row.contains(control)) return true;
   return control.getAttribute("data-testid") === "sidebar-workspace-navigation";
 }
+
+/**
+ * Double-click rename for a row whose element holds only its own line: the folder sidebar's folder
+ * and thread rows. A fold arrow or link inside the line keeps its own clicks.
+ */
+export function useRowRenameDoubleClick({
+  enabled,
+  onRename,
+}: {
+  enabled: boolean;
+  onRename: () => void;
+}) {
+  const [element, setElement] = useState<HTMLElement | null>(null);
+  const ref = useCallback((node: unknown) => {
+    if (isWeb) setElement(node instanceof HTMLElement ? node : null);
+  }, []);
+  useEffect(() => {
+    if (!element || !enabled) return;
+    const row = element;
+    function rename(event: MouseEvent) {
+      if (isRowRenamePress(event, row)) onRename();
+    }
+    row.addEventListener("dblclick", rename);
+    return () => row.removeEventListener("dblclick", rename);
+  }, [element, enabled, onRename]);
+  return ref;
+}
+
+export function isRowRenamePress(event: MouseEvent, row: Element): boolean {
+  if (event.button !== 0) return false;
+  const target = event.target;
+  if (!(target instanceof Element)) return false;
+  const inner = target.closest('[role="switch"], a, input');
+  return !inner || inner === row || !row.contains(inner);
+}

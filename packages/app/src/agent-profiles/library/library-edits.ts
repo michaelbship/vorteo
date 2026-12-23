@@ -79,3 +79,49 @@ export function modelChipLabel(
   const speed = labels.speed ?? entry.thinkingOptionId;
   return speed ? `${model} · ${speed}` : model;
 }
+
+/** The worker links a profile holds, the team first and then the single older slot. */
+export function workerLinks(
+  profile: Pick<AgentProfile, "workerProfileId" | "workerProfileIds">,
+): string[] {
+  const links = [...(profile.workerProfileIds ?? [])];
+  if (profile.workerProfileId && !links.includes(profile.workerProfileId))
+    links.push(profile.workerProfileId);
+  return links;
+}
+
+/** The fields to save once one worker link is removed. An empty team means no workers. */
+export function withoutWorkerLink(
+  profile: Pick<AgentProfile, "workerProfileId" | "workerProfileIds">,
+  reference: string,
+): Required<Pick<AgentProfile, "workerProfileId" | "workerProfileIds">> {
+  const workerProfileIds = workerLinks(profile).filter((link) => link !== reference);
+  return { workerProfileIds, workerProfileId: workerProfileIds[0] ?? "" };
+}
+
+/** The profile a worker link names, by its id, an earlier id or an alias. */
+export function workerLinkTarget(
+  library: ProfileLibrary,
+  reference: string,
+): AgentProfile | undefined {
+  const id = library.aliases[reference] ?? reference;
+  return library.profiles.find(
+    (profile) => profile.id === id || profile.legacyIds?.includes(reference),
+  );
+}
+
+/** The profiles whose name, nickname or a model matches every word typed. */
+export function matchingProfiles(profiles: readonly AgentProfile[], query: string): number[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return profiles.flatMap((profile, index) => {
+    const text = [
+      profile.name,
+      profile.nickname,
+      ...profileModels(profile).flatMap((entry) => [entry.model, entry.provider]),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return words.every((word) => text.includes(word)) ? [index] : [];
+  });
+}

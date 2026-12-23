@@ -72,7 +72,6 @@ export async function openSettingsSection(page: Page, section: SettingsSection):
  * groups render in a sibling pane, so the helper opens the group itself rather than the pane.
  */
 const ADVANCED_GROUPS: Record<string, string> = {
-  "maintenance.installation": "settings-system-advanced",
   ...(METADATA_SETTING_UNDER_ADVANCED ? { "agents.metadata": "settings-agents-advanced" } : {}),
   "agents.permissions": "settings-interface-advanced",
   "agents.browserData": "settings-interface-advanced",
@@ -738,6 +737,7 @@ export async function expectRetiredSidebarSectionsAbsent(page: Page): Promise<vo
     "chat",
     "connection",
     "system",
+    "about",
   ]) {
     await expect(sidebar.getByTestId(`settings-section-${id}`)).toBeVisible();
   }
@@ -754,7 +754,6 @@ export async function expectRetiredSidebarSectionsAbsent(page: Page): Promise<vo
     "maintenance",
     "usage",
     "diagnostics",
-    "about",
   ]) {
     await expect(sidebar.getByTestId(`settings-section-${retired}`)).toHaveCount(0);
   }

@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { View, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
@@ -45,6 +45,7 @@ import { useVortonTouch } from "@/vorton-touch";
 import { FolderPlaceIcon } from "./folder-row";
 import { useFolderThreadContextPages } from "./folder-thread-menu";
 import { ThreadChecklistMark } from "./thread-checklist-mark";
+import { useThreadRename } from "./thread-rename";
 
 /** Row hover group: the thread's ⋮ actions menu reveals while the row is hovered or focused. */
 const FOLDER_THREAD_ROW_HOVER_GROUP = "folder-thread-row";
@@ -142,6 +143,9 @@ export function FolderThreadLine(props: FolderThreadLineProps) {
     <FloatingFolderThreadLine {...props} />
   );
 }
+
+/** Holds a line for double-click rename without adding a box around it. */
+const RENAME_TARGET = { display: "contents" } as unknown as ViewStyle;
 
 const CLOSED_MENU: FolderThreadMenuState = { open: false, onOpenChange: () => {} };
 
@@ -303,6 +307,11 @@ function FloatingFolderThreadLine({
     [inlineMenu, menuNode, row.agentId, serverId, touch],
   );
   const classic = useIsClassicTheme();
+  const rename = useThreadRename({
+    serverId,
+    agentId: row.agentId,
+    title: resolveAgentLabel(row.title) ?? "",
+  });
   const overlayMenu = useMemo(() => {
     if (inlineMenu || !menuNode) return null;
     // The classic themes lay the menu over one fade, so the mark it hovers above shows through
@@ -382,29 +391,41 @@ function FloatingFolderThreadLine({
       onBeforeNavigate={onBeforeNavigate}
     >
       {({ lit, disclosure }) => (
-        <WorkspaceThreadLine {...line} lit={lit} disclosure={fold ?? disclosure} rowOwnsSurface />
+        <View ref={rename.ref} style={RENAME_TARGET}>
+          <WorkspaceThreadLine {...line} lit={lit} disclosure={fold ?? disclosure} rowOwnsSurface />
+        </View>
       )}
     </ThreadOutlineRow>
   ) : (
     <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
-      <View style={styles.line}>
+      <View ref={rename.ref} style={styles.line}>
         <WorkspaceThreadLine {...line} selected={selected} disclosure={fold} rowOwnsSurface />
       </View>
       {inlineControls}
       {overlayMenu}
     </View>
   );
-  if (!workspace) return content;
+  if (!workspace) {
+    return (
+      <>
+        {content}
+        {rename.dialog}
+      </>
+    );
+  }
   return (
-    <WorkspaceHoverCard
-      workspace={workspace}
-      prHint={workspace.prHint}
-      isDragging={false}
-      disabled={menuOpen}
-      thread={threadHoverInfo}
-    >
-      {content}
-    </WorkspaceHoverCard>
+    <>
+      <WorkspaceHoverCard
+        workspace={workspace}
+        prHint={workspace.prHint}
+        isDragging={false}
+        disabled={menuOpen}
+        thread={threadHoverInfo}
+      >
+        {content}
+      </WorkspaceHoverCard>
+      {rename.dialog}
+    </>
   );
 }
 

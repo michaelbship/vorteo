@@ -83,7 +83,6 @@ export function useFolderFocus<T extends FolderViewThread>(input: {
             world,
             labels: {
               allProjects: FOCUS_TOP_LEVEL,
-              standing: "Standing",
               factory: t("projectFactory.folder"),
               pinned: t("sidebar.pinned.title"),
               untitledThread: t("sidebar.threads.untitled"),

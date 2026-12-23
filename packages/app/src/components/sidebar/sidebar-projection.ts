@@ -114,13 +114,8 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
             itemOrder: input.workspaceItemOrder ?? "saved",
           }),
         );
-        const standingCollapsed =
-          collapsed || input.collapsedWorkspaceGroupKeys.has(`standing:${project.viewKey}`);
         // Factory members render as chips on the Factory card, which carry no shortcut numbers.
-        return [
-          { workspaces: work, collapsed },
-          { workspaces: groups.standing, collapsed: standingCollapsed },
-        ];
+        return [{ workspaces: work, collapsed }];
       }),
     );
   } else {

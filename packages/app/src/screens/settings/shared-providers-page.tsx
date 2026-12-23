@@ -61,14 +61,12 @@ import {
   isPrimaryConnection,
   usePrimaryConnection,
 } from "@/execution-installation/primary-connection";
-import { PrimaryConnectionRow } from "./automatic-primary";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isWeb } from "@/constants/platform";
 import { useInstallationSettings } from "@/execution-installation/settings";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { ProvidersSection } from "./providers-section";
-import { PaidUsageSettings } from "./paid-usage-settings";
 import { SettingsSectionHeaderActions } from "./section-header-host";
 import { ProviderSettingsRows } from "./plugin-settings-entries";
 import { ProviderDetail } from "./provider-detail-page";
@@ -1031,14 +1029,7 @@ function ProviderCatalog({
         </Button>
       </SettingsSectionHeaderActions>
       <ManagedGatewaySettings snapshot={data} environments={environments} save={save} />
-      <PrimaryConnectionRow definitions={definitions} environments={environments} />
       <AccountOrderMovesCard
-        snapshot={data}
-        environments={environments}
-        busy={change.isPending}
-        save={change.mutate}
-      />
-      <PaidUsageSettings
         snapshot={data}
         definitions={definitions}
         environments={environments}
