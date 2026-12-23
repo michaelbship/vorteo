@@ -80,8 +80,8 @@ export async function beginWorkspaceFromProject(page: Page, projectName: string)
   const group = projectGroup(page, projectName);
   await expect(group).toBeVisible({ timeout: PROJECT_VISIBILITY_TIMEOUT });
   await group.hover();
-  await group.getByLabel(`Create a new workspace for ${projectName}`).click();
-  await expect(page.getByRole("button", { name: "Workspace project", exact: true })).toContainText(
+  await group.getByLabel(`Create a new thread for ${projectName}`).click();
+  await expect(page.getByRole("button", { name: "Thread project", exact: true })).toContainText(
     projectName,
     { timeout: PROJECT_VISIBILITY_TIMEOUT },
   );

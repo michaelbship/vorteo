@@ -27,7 +27,7 @@ test("Vorton toolbar keeps navigation and sidebar actions above the projects", a
     await expect(page).toHaveURL(/\/settings\/general$/);
     await page.getByTestId("settings-back-to-workspace").click();
 
-    await expect(page.getByText("Workspaces", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Threads", { exact: true })).toHaveCount(0);
     await toolbar.getByTestId("sidebar-sessions").click();
     await expect(page).toHaveURL(/\/sessions$/);
     await toolbar.getByTestId("sidebar-schedules").click();
@@ -48,7 +48,7 @@ test("Vorton toolbar keeps navigation and sidebar actions above the projects", a
     await page.getByTestId("sidebar-global-new-workspace").click();
     await expect(page).toHaveURL(/\/new(?:\?|$)/);
     await expect(page.getByTestId("sidebar-footer-overflow")).toBeVisible();
-    await expect(page.getByText("Workspaces", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Threads", { exact: true })).toHaveCount(0);
     await expect(page.getByTestId("sidebar-settings")).toBeVisible();
   } finally {
     await seeded.cleanup();
