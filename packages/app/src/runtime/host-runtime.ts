@@ -4,7 +4,11 @@ import {
   EXECUTION_ENVIRONMENT_LABELS,
   type InstallationUnlock,
 } from "@getpaseo/protocol/execution-installation";
-import { allowBrowserAutomation, readExecutionInstallation } from "@/execution-installation/policy";
+import {
+  allowBrowserAutomation,
+  readExecutionInstallation,
+  readRetiredExecutionEnvironmentId,
+} from "@/execution-installation/policy";
 import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
 import { watchdog } from "@/watchdog";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
@@ -1762,6 +1766,7 @@ export class HostRuntimeStore {
   private hosts: HostProfile[] = [];
   // Retain the retired profile on disk without starting a runtime or advertising it as a target.
   private retiredProfiles: HostProfile[] = [];
+  private retiredServerIds = new Set<string>();
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
   private deps: HostRuntimeControllerDeps;
@@ -1794,6 +1799,10 @@ export class HostRuntimeStore {
 
   getHosts(): HostProfile[] {
     return this.hosts;
+  }
+
+  getRetiredServerIds(): ReadonlySet<string> {
+    return this.retiredServerIds;
   }
 
   getHostRegistryStatus(): HostRegistryStatus {
@@ -1870,11 +1879,13 @@ export class HostRuntimeStore {
   // beside the registry so older clients can still read the original profile format.
   private async filterRetiredProfiles(profiles: HostProfile[]): Promise<HostProfile[]> {
     const installation = readExecutionInstallation("constraints");
-    if (!installation || !profiles.length) return profiles;
+    if (!installation) return profiles;
     const key = `${REGISTRY_STORAGE_KEY}:retired:${installation.installationId}`;
     const saved = await readValidatedString(this.storage, key, z.string().min(1));
     const retiredId =
-      installation.environments.find((entry) => entry.kind === "container")?.serverId ?? saved;
+      installation.environments.find((entry) => entry.kind === "container")?.serverId ??
+      readRetiredExecutionEnvironmentId() ??
+      saved;
     if (
       !retiredId ||
       installation.environments.some(
@@ -1882,6 +1893,8 @@ export class HostRuntimeStore {
       )
     )
       return profiles;
+    this.retiredServerIds.add(retiredId);
+    if (!profiles.length) return profiles;
     this.retiredProfiles = profiles.filter((profile) => profile.serverId === retiredId);
     if (this.retiredProfiles.length && saved !== retiredId) {
       await this.storage.setItem(key, retiredId);
@@ -2457,6 +2470,47 @@ export class HostRuntimeStore {
     // Unsent dictation audio is private to the host it was recorded for.
     await getDeviceDictationRecordingStore().deleteForServer(serverId);
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
+    this.setHostsAndSync(remaining);
+    await this.persistHosts();
+  }
+
+  /**
+   * Hides a retired installation container from active hosts immediately, keeping its stored
+   * entry on disk for rollback (matching `filterRetiredProfiles` at boot).
+   */
+  async retireExecutionEnvironment(serverId: string): Promise<void> {
+    const trimmed = serverId.trim();
+    if (!trimmed) return;
+    await this.loadRegistry();
+    const installation = readExecutionInstallation("constraints");
+    if (
+      installation?.environments.some(
+        (entry) => entry.kind === "host" && entry.serverId === trimmed,
+      )
+    ) {
+      return;
+    }
+    this.retiredServerIds.add(trimmed);
+    if (installation) {
+      const key = `${REGISTRY_STORAGE_KEY}:retired:${installation.installationId}`;
+      const saved = await readValidatedString(this.storage, key, z.string().min(1));
+      if (saved !== trimmed) {
+        await this.storage.setItem(key, trimmed);
+      }
+    }
+    const matching = this.hosts.filter((profile) => profile.serverId === trimmed);
+    if (!matching.length) {
+      this.emitHostList();
+      return;
+    }
+    const retainedIds = new Set(this.retiredProfiles.map((profile) => profile.serverId));
+    for (const profile of matching) {
+      if (!retainedIds.has(profile.serverId)) {
+        this.retiredProfiles.push(profile);
+        retainedIds.add(profile.serverId);
+      }
+    }
+    const remaining = this.hosts.filter((profile) => profile.serverId !== trimmed);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
   }

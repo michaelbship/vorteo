@@ -5,6 +5,7 @@ import {
   installationEnvironmentKinds,
   installationHasDev,
   readExecutionInstallation,
+  readRetiredExecutionEnvironmentId,
 } from "./policy";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -68,4 +69,17 @@ test("Host-only installations have no Dev and list only the Host", () => {
   dom.window.close();
   expect(installationDefaultServerId(both)).toBe("host");
   expect(installationDefaultServerId(hostOnly)).toBe("host");
+});
+
+test("readRetiredExecutionEnvironmentId reads only a non-empty string global on web", () => {
+  const dom = new JSDOM("", { url: "https://installation.example" });
+  vi.stubGlobal("window", dom.window);
+  expect(readRetiredExecutionEnvironmentId()).toBeNull();
+  vi.stubGlobal("__VORTEO_RETIRED_ENVIRONMENT_ID__", "   ");
+  expect(readRetiredExecutionEnvironmentId()).toBeNull();
+  vi.stubGlobal("__VORTEO_RETIRED_ENVIRONMENT_ID__", 123);
+  expect(readRetiredExecutionEnvironmentId()).toBeNull();
+  vi.stubGlobal("__VORTEO_RETIRED_ENVIRONMENT_ID__", " srv_retired_dev ");
+  expect(readRetiredExecutionEnvironmentId()).toBe("srv_retired_dev");
+  dom.window.close();
 });

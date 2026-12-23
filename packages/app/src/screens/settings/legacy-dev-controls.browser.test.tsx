@@ -7,6 +7,7 @@ import type { DevEnvironmentStatus } from "@getpaseo/protocol/dev-environment";
 const fixture = vi.hoisted(() => ({
   readDev: vi.fn<() => Promise<DevEnvironmentStatus>>(),
   changeDev: vi.fn<(input: unknown) => Promise<DevEnvironmentStatus>>(),
+  retireExecutionEnvironment: vi.fn<(serverId: string) => Promise<void>>(() => Promise.resolve()),
 }));
 
 const ownerClient = {
@@ -43,6 +44,9 @@ vi.mock("@/execution-installation/policy", () => ({
 }));
 
 vi.mock("@/runtime/host-runtime", () => ({
+  getHostRuntimeStore: () => ({
+    retireExecutionEnvironment: (serverId: string) => fixture.retireExecutionEnvironment(serverId),
+  }),
   useHosts: () => [{ serverId: "host-1", label: "Home Host" }],
   useHostRuntimeSnapshot: () => ({ connectionStatus: "online" }),
 }));
@@ -74,6 +78,8 @@ beforeEach(async () => {
   vi.stubGlobal("React", React);
   fixture.readDev.mockReset();
   fixture.changeDev.mockReset();
+  fixture.retireExecutionEnvironment.mockReset();
+  fixture.retireExecutionEnvironment.mockResolvedValue(undefined);
   await page.viewport(1280, 800);
 });
 
@@ -193,7 +199,7 @@ test("a blocked move can retry without excluding conflicts or retiring Dev", asy
   await page.getByTestId("dev-migration-check-import").click();
   fixture.changeDev
     .mockResolvedValueOnce({ ...applied, revision: "checked" })
-    .mockResolvedValueOnce({ state: "removed", revision: "removed" });
+    .mockResolvedValueOnce({ state: "removed", revision: "removed", environmentId: "srv_dev_old" });
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   try {
     await page.getByTestId("dev-migration-delete-container").click();
@@ -203,6 +209,9 @@ test("a blocked move can retry without excluding conflicts or retiring Dev", asy
         [{ action: "inspect-migration", revision: "applied" }],
         [{ action: "remove", revision: "checked", confirmRemoval: true }],
       ]);
+    await expect
+      .poll(() => fixture.retireExecutionEnvironment.mock.calls)
+      .toEqual([["srv_dev_old"]]);
   } finally {
     confirm.mockRestore();
   }

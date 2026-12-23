@@ -1,11 +1,14 @@
 import type { ExecutionInstallation } from "@getpaseo/protocol/execution-installation";
 
 /**
- * The installation descriptor a page receives, plus the private recovery origin its boot page
- * links to. The recovery origin is written as its own global: interfaces validate the descriptor
- * strictly, so an extra descriptor field would fail older interfaces at startup.
+ * The installation descriptor a page receives, plus page-level metadata written as its own
+ * globals (`recoveryOrigin`, `retiredEnvironmentId`). Interfaces validate the descriptor strictly,
+ * so extra descriptor fields would fail older interfaces at startup.
  */
-export type ServedInstallation = ExecutionInstallation & { recoveryOrigin?: string };
+export type ServedInstallation = ExecutionInstallation & {
+  recoveryOrigin?: string;
+  retiredEnvironmentId?: string;
+};
 import { createReadStream, statSync, type Stats } from "node:fs";
 import { open, stat as statFile } from "node:fs/promises";
 import path from "node:path";
@@ -594,10 +597,14 @@ function injectConnectionHint(
   if (installation) {
     // COMPAT(recoveryOriginGlobal): added after 26.11.902; move into the descriptor once the
     // interface floor validates an optional descriptor recoveryOrigin.
-    const { recoveryOrigin, ...descriptor } = installation;
+    // COMPAT(retiredEnvironmentIdGlobal): added 2026-12-22; move into the descriptor after
+    // 2027-06-22 once the interface floor validates an optional descriptor retiredEnvironmentId.
+    const { recoveryOrigin, retiredEnvironmentId, ...descriptor } = installation;
     assignment = `window.__VORTEO_EXECUTION_INSTALLATION__=${serializeInlineScriptJson(descriptor)}`;
     if (recoveryOrigin)
       assignment += `;window.__VORTEO_RECOVERY_ORIGIN__=${serializeInlineScriptJson(recoveryOrigin)}`;
+    if (retiredEnvironmentId)
+      assignment += `;window.__VORTEO_RETIRED_ENVIRONMENT_ID__=${serializeInlineScriptJson(retiredEnvironmentId)}`;
   }
   const script = `<script>${assignment}</script>`;
   // The tab names the installation, so two open side by side are never confused.
