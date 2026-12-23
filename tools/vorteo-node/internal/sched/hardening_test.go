@@ -238,6 +238,29 @@ func TestTier1StorageQuotaAndOSDiskFloor(t *testing.T) {
 		t.Fatalf("expected OS safety floor breach, got %v", err)
 	}
 
+	// Disk fullness cap: 90% of a 1 GiB disk keeps 102 MiB clear, above the 10 MiB floor.
+	if err := store.UpdateConfig(func(c *identity.Config) error {
+		c.MaxDiskPercent = 90
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sg.totalFn = func(string) (int64, error) { return 1 << 30, nil }
+	fakeFree = 200 << 20
+	if err := sg.CheckAdmission(access, 0, "exec.start"); err != nil {
+		t.Fatalf("expected admission at 80%% full under a 90%% cap, got %v", err)
+	}
+	fakeFree = 50 << 20
+	if err := sg.CheckAdmission(access, 0, "exec.start"); !errors.Is(err, ErrStorageQuotaExceeded) {
+		t.Fatalf("expected refusal at 95%% full under a 90%% cap, got %v", err)
+	}
+	if err := store.UpdateConfig(func(c *identity.Config) error {
+		c.MaxDiskPercent = 0
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	// Verify audit trail captured both storage denials.
 	events, err := aud.ReadRange(0, 50)
 	if err != nil {

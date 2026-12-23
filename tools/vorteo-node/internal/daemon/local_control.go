@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -75,6 +76,10 @@ type LocalStatusResponse struct {
 	FreeMemoryMiB        int64                     `json:"freeMemoryMiB"`
 	DiskFreeBytes        int64                     `json:"diskFreeBytes"`
 	MinFreeDiskBytes     int64                     `json:"minFreeDiskBytes"`
+	MaxMemoryPercent     int                       `json:"maxMemoryPercent"` // 100 = uncapped
+	MaxCPUPercent        int                       `json:"maxCpuPercent"`    // 100 = uncapped
+	MaxDiskPercent       int                       `json:"maxDiskPercent"`   // 100 = uncapped
+	ResourceCaps         *sched.ResourceCaps       `json:"resourceCaps,omitempty"`
 	Pressure             protocol.PressureLevel    `json:"pressure"`
 	LadderRung           int                       `json:"ladderRung"`
 	Governor             string                    `json:"governor"`
@@ -150,6 +155,7 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		tel.DiskFreeBytes = sharedFree
 	}
 	updateState, updateErr := d.updater.snapshot()
+	caps := d.Scheduler.ResourceCaps()
 	now := time.Now()
 	peers := d.peerConnectionSnapshots(now)
 	sysPolicy := sys.CollectSystemPowerPolicy(d.Scheduler.AwakeAssertionPID())
@@ -199,6 +205,10 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		FreeMemoryMiB:        tel.FreeMemoryMiB,
 		DiskFreeBytes:        tel.DiskFreeBytes,
 		MinFreeDiskBytes:     cfg.MinFreeDiskBytes,
+		MaxMemoryPercent:     identity.EffectiveCapPercent(cfg.MaxMemoryPercent),
+		MaxCPUPercent:        identity.EffectiveCapPercent(cfg.MaxCPUPercent),
+		MaxDiskPercent:       identity.EffectiveCapPercent(cfg.MaxDiskPercent),
+		ResourceCaps:         &caps,
 		Pressure:             ps.Level,
 		LadderRung:           ps.LadderRung,
 		Governor:             govName,
@@ -255,6 +265,9 @@ func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Reque
 		PauseOnBattery    *bool   `json:"pauseOnBattery,omitempty"`
 		FollowHostRelease *bool   `json:"followHostRelease,omitempty"`
 		KeepAwakeOnAC     *bool   `json:"keepAwakeOnAC,omitempty"`
+		MaxMemoryPercent  *int    `json:"maxMemoryPercent,omitempty"`
+		MaxCPUPercent     *int    `json:"maxCpuPercent,omitempty"`
+		MaxDiskPercent    *int    `json:"maxDiskPercent,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -275,7 +288,18 @@ func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}
-	if req.Name != nil || req.PauseOnBattery != nil || req.KeepAwakeOnAC != nil || req.FollowHostRelease != nil {
+	for _, cap := range []*int{req.MaxMemoryPercent, req.MaxCPUPercent} {
+		if cap != nil && !identity.ValidResourceCapPercent(*cap) {
+			writeJSONError(w, http.StatusBadRequest, "RAM and CPU caps must be 10 to 100 percent")
+			return
+		}
+	}
+	if req.MaxDiskPercent != nil && !identity.ValidDiskCapPercent(*req.MaxDiskPercent) {
+		writeJSONError(w, http.StatusBadRequest, "disk cap must be 50 to 100 percent")
+		return
+	}
+	capsChanged := req.MaxMemoryPercent != nil || req.MaxCPUPercent != nil || req.MaxDiskPercent != nil
+	if capsChanged || req.Name != nil || req.PauseOnBattery != nil || req.KeepAwakeOnAC != nil || req.FollowHostRelease != nil {
 		meta := map[string]string{}
 		if err := d.Store.UpdateConfig(func(c *identity.Config) error {
 			if req.Name != nil {
@@ -294,6 +318,18 @@ func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Reque
 				c.KeepAwakeOnAC = *req.KeepAwakeOnAC
 				meta["keepAwakeOnAC"] = boolString(*req.KeepAwakeOnAC)
 			}
+			if req.MaxMemoryPercent != nil {
+				c.MaxMemoryPercent = *req.MaxMemoryPercent
+				meta["maxMemoryPercent"] = strconv.Itoa(*req.MaxMemoryPercent)
+			}
+			if req.MaxCPUPercent != nil {
+				c.MaxCPUPercent = *req.MaxCPUPercent
+				meta["maxCpuPercent"] = strconv.Itoa(*req.MaxCPUPercent)
+			}
+			if req.MaxDiskPercent != nil {
+				c.MaxDiskPercent = *req.MaxDiskPercent
+				meta["maxDiskPercent"] = strconv.Itoa(*req.MaxDiskPercent)
+			}
 			return nil
 		}); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -306,6 +342,10 @@ func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Reque
 			Tenant:   "local",
 			Metadata: meta,
 		})
+		if capsChanged {
+			// A raised cap can admit queued jobs right away.
+			d.Scheduler.Kick()
+		}
 	}
 	writeJSON(w, http.StatusOK, d.buildLocalStatus())
 }

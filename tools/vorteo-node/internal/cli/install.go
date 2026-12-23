@@ -91,6 +91,9 @@ func cmdInstall(args []string) error {
 	listen := fs.String("listen", "", "inbound mTLS listen address")
 	govKind := fs.String("governor", "auto", "host resource governor: auto | steward | none")
 	minFreeDisk := fs.String("min-free-disk", "", "minimum OS free-disk safety floor")
+	maxMem := fs.Int("max-memory-percent", -1, "cap job RAM at this percent of machine RAM (10-100; 0 clears the cap)")
+	maxCPU := fs.Int("max-cpu-percent", -1, "cap job CPU at this percent of cores (10-100; 0 clears the cap)")
+	maxDisk := fs.Int("max-disk-percent", -1, "refuse jobs once the disk is this percent full (50-100; 0 clears the cap)")
 	channel := fs.String("channel", "beta", "update channel: beta | stable")
 	pairToken := fs.String("pair", "", "optional vnode1.* pairing token")
 	yes := fs.Bool("yes", false, "accept smart defaults without prompting")
@@ -242,6 +245,10 @@ func cmdInstall(args []string) error {
 	if err != nil {
 		return fmt.Errorf("invalid --min-free-disk: %w", err)
 	}
+	// -1 means the flag was not given: keep whatever an existing Node already has.
+	if err := validateCapFlags(max(*maxMem, 0), max(*maxCPU, 0), max(*maxDisk, 0)); err != nil {
+		return err
+	}
 
 	steps := []installStep{
 		{ID: "env", Label: "Inspect environment & existing Node state", Status: "pending"},
@@ -280,6 +287,9 @@ func cmdInstall(args []string) error {
 			AllowedRoots:     rootList,
 			PressureSocket:   filepath.Join(*stateDir, "pressure.sock"),
 			MinFreeDiskBytes: minFreeDiskBytes,
+			MaxMemoryPercent: max(*maxMem, 0),
+			MaxCPUPercent:    max(*maxCPU, 0),
+			MaxDiskPercent:   max(*maxDisk, 0),
 			Governor:         resolvedGov,
 		}
 		store, err = identity.Init(*stateDir, cfg)
@@ -309,10 +319,22 @@ func cmdInstall(args []string) error {
 			cfg.MinFreeDiskBytes = minFreeDiskBytes
 			updated = true
 		}
+		for _, c := range []struct {
+			flag  int
+			field *int
+		}{{*maxMem, &cfg.MaxMemoryPercent}, {*maxCPU, &cfg.MaxCPUPercent}, {*maxDisk, &cfg.MaxDiskPercent}} {
+			if c.flag >= 0 && *c.field != c.flag {
+				*c.field = c.flag
+				updated = true
+			}
+		}
 		if updated {
 			if err := store.UpdateConfig(func(next *identity.Config) error {
 				next.Governor = cfg.Governor
 				next.MinFreeDiskBytes = cfg.MinFreeDiskBytes
+				next.MaxMemoryPercent = cfg.MaxMemoryPercent
+				next.MaxCPUPercent = cfg.MaxCPUPercent
+				next.MaxDiskPercent = cfg.MaxDiskPercent
 				return nil
 			}); err != nil {
 				return fmt.Errorf("update node config: %w", err)

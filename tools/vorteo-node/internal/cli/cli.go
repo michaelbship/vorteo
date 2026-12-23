@@ -168,6 +168,19 @@ func printUsage() {
 Run 'vorteo-node install --help' for setup, upgrade, and --demo options.`)
 }
 
+func validateCapFlags(maxMem, maxCPU, maxDisk int) error {
+	if !identity.ValidResourceCapPercent(maxMem) {
+		return fmt.Errorf("invalid --max-memory-percent %d: use 10 to 100, or 0 for no cap", maxMem)
+	}
+	if !identity.ValidResourceCapPercent(maxCPU) {
+		return fmt.Errorf("invalid --max-cpu-percent %d: use 10 to 100, or 0 for no cap", maxCPU)
+	}
+	if !identity.ValidDiskCapPercent(maxDisk) {
+		return fmt.Errorf("invalid --max-disk-percent %d: use 50 to 100, or 0 for no cap", maxDisk)
+	}
+	return nil
+}
+
 func cmdInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	stateDir := fs.String("state", defaultStateDir(), "absolute private state directory")
@@ -179,6 +192,9 @@ func cmdInit(args []string) error {
 	roots := fs.String("roots", "", "comma-separated allowed directory roots (required for scoped-user)")
 	pressureSock := fs.String("pressure-socket", "", "optional Unix socket path for external pressure hook (e.g. oMLX)")
 	minFreeDisk := fs.String("min-free-disk", "", "minimum OS free-disk safety floor (e.g. 20G, 60GiB; 0 disables)")
+	maxMem := fs.Int("max-memory-percent", 0, "cap job RAM at this percent of machine RAM (10-100; 0 leaves it uncapped)")
+	maxCPU := fs.Int("max-cpu-percent", 0, "cap job CPU at this percent of cores (10-100; 0 leaves it uncapped)")
+	maxDisk := fs.Int("max-disk-percent", 0, "refuse jobs once the disk is this percent full (50-100; 0 leaves it uncapped)")
 	govKind := fs.String("governor", "", "optional host resource governor: none | steward | auto")
 	govStatus := fs.String("governor-status-path", "", "optional override path for Steward host.json")
 	govWrapCmd := fs.String("governor-wrap-cmd", "", "optional override path for steward-run wrapper")
@@ -193,6 +209,9 @@ func cmdInit(args []string) error {
 	minFreeDiskBytes, err := sched.ParseByteSize(*minFreeDisk)
 	if err != nil {
 		return fmt.Errorf("invalid --min-free-disk: %w", err)
+	}
+	if err := validateCapFlags(*maxMem, *maxCPU, *maxDisk); err != nil {
+		return err
 	}
 	resolvedGov := strings.ToLower(strings.TrimSpace(*govKind))
 	if resolvedGov == "auto" {
@@ -227,6 +246,9 @@ func cmdInit(args []string) error {
 		AllowedRoots:        rootList,
 		PressureSocket:      *pressureSock,
 		MinFreeDiskBytes:    minFreeDiskBytes,
+		MaxMemoryPercent:    *maxMem,
+		MaxCPUPercent:       *maxCPU,
+		MaxDiskPercent:      *maxDisk,
 		Governor:            resolvedGov,
 		GovernorStatusPath:  *govStatus,
 		GovernorWrapCommand: *govWrapCmd,

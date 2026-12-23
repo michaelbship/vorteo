@@ -55,6 +55,9 @@ func CollectTelemetry(diskPath string) protocol.TelemetrySnapshot {
 	if free, err := FreeDiskBytes(diskPath); err == nil {
 		snap.DiskFreeBytes = free
 	}
+	if total, err := TotalDiskBytes(diskPath); err == nil {
+		snap.DiskTotalBytes = total
+	}
 	snap.VMPressure = VMPressure()
 	return snap
 }
@@ -93,6 +96,15 @@ func FreeDiskBytes(path string) (int64, error) {
 		return 0, err
 	}
 	return int64(st.Bavail) * int64(st.Bsize), nil
+}
+
+// TotalDiskBytes returns the size of the filesystem hosting path.
+func TotalDiskBytes(path string) (int64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	return int64(st.Blocks) * int64(st.Bsize), nil
 }
 
 // CollectPowerStatus inspects Linux /sys/class/power_supply for battery state.
