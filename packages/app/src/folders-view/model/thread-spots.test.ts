@@ -472,6 +472,14 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
     ],
   },
   {
+    name: "a thread dropped in from another folder lands where the line showed, beside a placed one",
+    steps: [
+      [(it) => (it.add("d", 5), it.add("e", 4)), "a b c d e kitchen deck"],
+      [(it) => it.drag("d", "e"), "a b c d e kitchen deck"],
+      [(it) => (it.add("x", 99, "other"), it.drag("x", "c")), "a b x d c e kitchen deck"],
+    ],
+  },
+  {
     name: "a folder made while a placed thread's computer is asleep does not stand below it",
     steps: [
       [(it) => it.drag("c", "b"), "a c b kitchen deck"],

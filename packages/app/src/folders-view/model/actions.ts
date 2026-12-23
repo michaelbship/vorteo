@@ -422,6 +422,23 @@ function movedSpots(input: {
   };
 }
 
+/**
+ * A list as it was when the owner let a thread go in it, without what left it since and with what
+ * came. The thread itself may be drawn in it by now, sorted in; the line showed between the others.
+ */
+function asDropped(
+  dropped: readonly string[],
+  now: readonly string[],
+  thread: string,
+): readonly string[] {
+  const here = new Set(now);
+  const known = new Set(dropped);
+  const list = dropped.filter((entry) => here.has(entry));
+  for (const [index, entry] of now.filter((existing) => existing !== thread).entries())
+    if (!known.has(entry)) list.splice(index, 0, entry);
+  return list;
+}
+
 export function moveThreadPatch(input: {
   tree: TreeState;
   thread: ThreadRef;
@@ -662,15 +679,16 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
     moveThread({ thread, targetFolderId, position, spot, sorts, chosen }) {
       const fromFolderId = ports.folderOfThread(thread);
       const label = ports.labelOfThread(thread);
+      const dropped = ports.entries(targetFolderId);
       // Planned again after the label write, from the tree as it is then.
-      function plan(): ThreadMove | null {
+      function plan(targetEntries: readonly string[]): ThreadMove | null {
         return moveThreadPatch({
           tree: ports.tree(),
           thread,
           fromFolderId,
           label,
           targetFolderId,
-          targetEntries: ports.entries(targetFolderId),
+          targetEntries,
           position,
           spot,
           sorts,
@@ -680,7 +698,7 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
           chosen,
         });
       }
-      const move = plan();
+      const move = plan(dropped);
       if (!move) return null;
       if (!move.refile) {
         ports.commit(move.patch);
@@ -692,7 +710,8 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       // So the order follows a stored label and is never written for a move that did not happen.
       return (async () => {
         await write;
-        const settled = plan();
+        const entry = treeThreadEntry(thread.serverId, thread.threadId);
+        const settled = plan(asDropped(dropped, ports.entries(targetFolderId), entry));
         if (settled) ports.commit(settled.patch);
       })();
     },
