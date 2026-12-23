@@ -36,7 +36,7 @@ import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { presentFolderSidebar, useFolderSidebar } from "../state/use-folder-sidebar";
 import { FolderRow } from "./folder-row";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
-import { FolderThreadLine } from "./folder-thread-line";
+import { FolderThreadLine, type FolderThreadMenuState } from "./folder-thread-line";
 import { useFolderTreeDrop } from "./folder-tree-drop";
 import { archiveAwareToasts } from "./toast-wait";
 import { useFolderFocus, type FolderFocus } from "./use-folder-focus";
@@ -46,7 +46,15 @@ type SidebarRow = FolderViewRow<FolderSidebarThread>;
 interface FolderSidebarRenderers {
   renderFolderMenu?: (node: FolderTreeFolderNode<FolderSidebarThread>) => ReactNode;
   renderNewButton?: (parentId: string | null) => ReactNode;
-  renderThreadMenu?: (thread: FolderSidebarThread, title: string) => ReactNode;
+  renderThreadMenu?: (
+    thread: FolderSidebarThread,
+    title: string,
+    state: FolderThreadMenuState,
+  ) => ReactNode;
+  renderThreadContextMenu?: (
+    thread: FolderSidebarThread,
+    title: string,
+  ) => { content: ReactNode; workspace?: SidebarWorkspaceEntry; width?: number };
   /** Drawn under the top New button: the tidy notice and the paused-edits line. */
   headerNotices?: ReactNode;
 }
@@ -87,6 +95,7 @@ function FolderSidebarRows({
   renderFolderMenu,
   renderNewButton,
   renderThreadMenu,
+  renderThreadContextMenu,
   headerNotices,
   onBeforeNavigate,
   setFolderCollapsed,
@@ -126,7 +135,10 @@ function FolderSidebarRows({
         placeName,
         onBeforeNavigate,
         renderMenu: renderThreadMenu
-          ? (title: string) => renderThreadMenu(thread, title)
+          ? (title: string, state: FolderThreadMenuState) => renderThreadMenu(thread, title, state)
+          : undefined,
+        renderContextMenu: renderThreadContextMenu
+          ? (title: string) => renderThreadContextMenu(thread, title)
           : undefined,
       });
     },
@@ -137,6 +149,7 @@ function FolderSidebarRows({
       projectNames,
       renderFolderMenu,
       renderNewButton,
+      renderThreadContextMenu,
       renderThreadMenu,
       rollups,
       setFolderCollapsed,
@@ -224,6 +237,7 @@ export function FolderSidebarList({
     actions: sidebar.actions,
     setupInFlight,
     projects,
+    projectNames,
     onBeforeNavigate,
   });
   return (
@@ -238,6 +252,7 @@ export function FolderSidebarList({
         renderFolderMenu={controls.renderFolderMenu}
         renderNewButton={controls.renderNewButton}
         renderThreadMenu={controls.renderThreadMenu}
+        renderThreadContextMenu={controls.renderThreadContextMenu}
         headerNotices={controls.notices}
         setFolderCollapsed={sidebar.actions.setFolderCollapsed}
       />

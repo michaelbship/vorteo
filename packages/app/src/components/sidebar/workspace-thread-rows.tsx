@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { useThreadRowsInOrder } from "./thread-order";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -20,6 +20,7 @@ import {
   ContextMenuTrigger,
   useContextMenu,
 } from "@/components/ui/context-menu";
+import type { MenuPageDefinition } from "@/components/ui/dropdown-menu";
 import { isWeb } from "@/constants/platform";
 import {
   useSidebarThreadPinController,
@@ -447,6 +448,7 @@ export function WorkspaceThreadLine({
   rowOwnsSurface = false,
   onBeforeNavigate,
   projectName,
+  contextMenu,
 }: {
   serverId: string;
   row: WorkspaceThreadRow;
@@ -460,6 +462,12 @@ export function WorkspaceThreadLine({
   onBeforeNavigate?: () => void;
   /** Set where the line is listed away from its project, as under Pinned. */
   projectName?: string;
+  /** Optional custom right-click menu content (shared with the hover ⋮ menu in the folder sidebar). */
+  contextMenu?: {
+    content: ReactNode;
+    pages?: readonly MenuPageDefinition[];
+    width?: number;
+  };
 }) {
   const { t } = useTranslation();
   const { canPin, isPinned } = useThreadPinState(serverId, row.agentId);
@@ -487,26 +495,33 @@ export function WorkspaceThreadLine({
       />
       <ContextMenuContent
         align="start"
-        width={200}
+        width={contextMenu?.width ?? 200}
+        pages={contextMenu?.pages}
         testID={`sidebar-thread-context-${row.agentId}`}
       >
-        {canPin ? (
-          <ContextMenuItem
-            leading={isPinned ? UNPIN_THREAD_ICON : PIN_THREAD_ICON}
-            onSelect={handleTogglePin}
-            testID={`sidebar-thread-context-pin-${row.agentId}`}
-          >
-            {isPinned ? t("sidebar.threads.unpin") : t("sidebar.threads.pin")}
-          </ContextMenuItem>
-        ) : null}
-        <ContextMenuItem
-          destructive
-          leading={ARCHIVE_THREAD_ICON}
-          onSelect={handleArchive}
-          testID={`sidebar-thread-context-archive-${row.agentId}`}
-        >
-          {t("sidebar.threads.archive")}
-        </ContextMenuItem>
+        {contextMenu ? (
+          contextMenu.content
+        ) : (
+          <>
+            {canPin ? (
+              <ContextMenuItem
+                leading={isPinned ? UNPIN_THREAD_ICON : PIN_THREAD_ICON}
+                onSelect={handleTogglePin}
+                testID={`sidebar-thread-context-pin-${row.agentId}`}
+              >
+                {isPinned ? t("sidebar.threads.unpin") : t("sidebar.threads.pin")}
+              </ContextMenuItem>
+            ) : null}
+            <ContextMenuItem
+              destructive
+              leading={ARCHIVE_THREAD_ICON}
+              onSelect={handleArchive}
+              testID={`sidebar-thread-context-archive-${row.agentId}`}
+            >
+              {t("sidebar.threads.archive")}
+            </ContextMenuItem>
+          </>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );
