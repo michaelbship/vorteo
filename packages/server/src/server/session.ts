@@ -7197,6 +7197,8 @@ export class Session {
                   },
                   id,
                   onReady,
+                  undefined,
+                  source,
                 );
                 naming?.bind(created.agent);
                 return created;

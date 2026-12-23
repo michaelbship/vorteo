@@ -8766,6 +8766,7 @@ test("create_agent_request rejects unknown node IDs and pins registered fingerpr
     executionNodes,
     agentManager: {
       createAgent,
+      isAccountSignedOut: () => false,
       getRegisteredProviderIds: () => ["codex"],
       getAgent: (id: string) =>
         id === "parent-1"

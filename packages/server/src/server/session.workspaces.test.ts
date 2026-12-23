@@ -630,6 +630,9 @@ function createSessionForWorkspaceTests(
     ) => Promise<{ previousBranch: string | null; currentBranch: string | null }>;
     generateWorkspaceName?: () => Promise<GeneratedWorkspaceName | null>;
     workspaceLock?: SessionOptions["workspaceLock"];
+    principalId?: SessionOptions["principalId"];
+    clientType?: SessionOptions["clientType"];
+    executionNodes?: SessionOptions["executionNodes"];
   } = {},
 ): TestSession {
   const logger = {
@@ -718,6 +721,9 @@ function createSessionForWorkspaceTests(
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
       clientId: "test-client",
+      ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
+      clientType: options.clientType,
+      executionNodes: options.executionNodes,
       serverId: options.serverId,
       permissions: OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
@@ -11055,6 +11061,58 @@ test("workspace.create.request attaches a directory workspace to its explicit ac
     cwd: REPO_CWD,
     projectId: "prj_explicit",
   });
+});
+
+test("workspace.create.request starts its first thread as the socket that asked, so only the owner's app attaches Nodes", async () => {
+  const create = async (credential: "password" | "local") => {
+    const emitted: SessionOutboundMessage[] = [];
+    const workspaces = new Map<string, PersistedWorkspaceRecord>();
+    const createAgent = vi.fn(async (_config: unknown) => {
+      throw new Error("reached the provider");
+    });
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+      onMessageToSource: (_source, message) => emitted.push(message),
+      principalId: "owner",
+      clientType: "mobile",
+      executionNodes: {
+        listNodes: async () => [{ nodeId: "node_m5", fingerprint: "fp_m5" }],
+        getFingerprintSync: () => "fp_m5",
+      } as unknown as NonNullable<SessionOptions["executionNodes"]>,
+      agentManager: { createAgent, getRegisteredProviderIds: () => ["codex"] },
+      agentStorage: { list: async () => [], get: async () => null },
+    });
+    session.workspaceRegistry.upsert = async (record: unknown) => {
+      const workspace = record as PersistedWorkspaceRecord;
+      workspaces.set(workspace.workspaceId, workspace);
+    };
+    session.workspaceRegistry.get = async (workspaceId: string) =>
+      workspaces.get(workspaceId) ?? null;
+    const source = {};
+    session.setSourceCredential(source, credential);
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: `req-new-thread-${credential}`,
+        source: { kind: "directory", path: REPO_CWD },
+        agent: {
+          config: { provider: "codex", cwd: REPO_CWD },
+          attachedNodeIds: ["node_m5"],
+          labels: {},
+        },
+      },
+      source,
+    );
+    return { createAgent, error: findByType(emitted, "workspace.create.response")?.payload.error };
+  };
+
+  const owner = await create("password");
+  expect(owner.error).toBe("reached the provider");
+  expect(owner.createAgent.mock.calls[0]?.[0]).toMatchObject({ attachedNodeIds: ["node_m5"] });
+
+  const local = await create("local");
+  expect(local.error).toMatch(/password-authenticated owner app session/);
+  expect(local.createAgent).not.toHaveBeenCalled();
 });
 
 test("workspace.create.request with background persists a hidden workspace that only opted-in listings show", async () => {
