@@ -1,12 +1,12 @@
 export const PRIMARY_LAUNCH_ORDER = [
   "agent",
   "terminal",
-  "changes",
-  "diff",
   "files",
+  "diff",
   "sharedFiles",
   "browser",
   "pullRequest",
+  "changes",
 ] as const;
 
 export const SUPPORTING_LAUNCH_ORDER = [

@@ -16,7 +16,7 @@ it.each([
       expected,
     );
     expect(resolveChangesPresentation({ isTree: false, isCompact, isNative, inlineDiff })).toBe(
-      "diff",
+      "combined",
     );
   },
 );

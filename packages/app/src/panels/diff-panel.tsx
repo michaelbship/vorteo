@@ -111,6 +111,14 @@ function ChangesPanel() {
       openTargetToSide?.({ kind: "working_diff", focusPath: path, focusRequestId: Date.now() }),
     [openTargetToSide],
   );
+  const handleOpenFileToSide = useCallback(
+    (path: string) => openTargetToSide?.({ kind: "file", path }),
+    [openTargetToSide],
+  );
+  let onOpenToSide: ((path: string) => void) | undefined;
+  if (openTargetToSide) {
+    onOpenToSide = isTree ? handleOpenDiffToSide : handleOpenFileToSide;
+  }
 
   if (!cwd) {
     return <PanelState message={t("panels.diff.directoryMissing")} />;
@@ -138,7 +146,8 @@ function ChangesPanel() {
           focusRequestId={target.kind === "working_diff" ? target.focusRequestId : undefined}
           onSelectDiffFile={isTree ? handleSelectDiffFile : undefined}
           onOpenFile={handleOpenFile}
-          onOpenToSide={isTree && openTargetToSide ? handleOpenDiffToSide : undefined}
+          onOpenToSide={onOpenToSide}
+          showInlineDiffOption={isTree}
           onAddToChat={canAddToChat ? addFile : undefined}
           state={changesState}
           onStateChange={setChangesState}

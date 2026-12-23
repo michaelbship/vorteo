@@ -93,19 +93,30 @@ describe("Explorer sidebar", () => {
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
   });
 
-  it("creates a dedicated desktop Explorer containing only its requested tree", () => {
+  it("opens Files and Changes as workspace tabs on desktop without revealing the explorer pane", () => {
     openExplorerSidebarView({
       isCompact: false,
       workspaceKey: WORKSPACE_KEY,
       checkout,
       view: "files",
     });
+    openExplorerSidebarView({
+      isCompact: false,
+      workspaceKey: WORKSPACE_KEY,
+      checkout,
+      view: "changes",
+    });
 
     const state = useWorkspaceLayoutStore.getState();
     const layout = state.layoutByWorkspace[WORKSPACE_KEY];
-    const paneId = selectExplorerSidebarPaneId(state, WORKSPACE_KEY);
-    expect(paneId).not.toBeNull();
-    expect(layout && collectAllTabs(layout.root).map((tab) => tab.target.kind)).toContain("files");
+    const mainPane = layout ? findPaneById(layout.root, layout.focusedPaneId) : null;
+    const mainKinds = layout
+      ? collectAllTabs(layout.root)
+          .filter((tab) => mainPane?.tabIds.includes(tab.tabId))
+          .map((tab) => tab.target.kind)
+      : [];
+    expect(mainKinds).toEqual(["files", "working_diff"]);
+    expect(isExplorerSidebarOpen({ isCompact: false, workspaceKey: WORKSPACE_KEY })).toBe(false);
   });
 
   it("toggles the desktop Explorer independently of ordinary panes", () => {
@@ -114,7 +125,7 @@ describe("Explorer sidebar", () => {
       workspaceKey: WORKSPACE_KEY,
       checkout,
     };
-    openExplorerSidebarView({ ...input, view: "files" });
+    openExplorerSidebarView({ ...input, view: "pr" });
     toggleExplorerSidebar(input);
     expect(isExplorerSidebarOpen(input)).toBe(false);
     toggleExplorerSidebar(input);
@@ -129,7 +140,7 @@ describe("Explorer sidebar", () => {
         ? collectAllTabs(openedLayout.root).find((tab) => tab.tabId === explorerPane.focusedTabId)
             ?.target.kind
         : null;
-    expect(activeExplorerTarget).toBe("files");
+    expect(activeExplorerTarget).toBe("pull_request");
   });
 
   it("toggles the wide native Explorer without changing its selected view", () => {
