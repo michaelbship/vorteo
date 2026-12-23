@@ -1774,6 +1774,7 @@ export const ja: TranslationResources = {
       migratedFromDevTooltip: "インポートした会話",
       pin: "スレッドをピン留め",
       unpin: "スレッドのピン留めを解除",
+      sortAutomatically: "自動で並べ替え",
       archive: "スレッドをアーカイブ",
       archivedTitled: "「{{title}}」をアーカイブしました",
       archived: "スレッドをアーカイブしました",

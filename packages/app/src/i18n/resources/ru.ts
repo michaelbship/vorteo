@@ -1816,6 +1816,7 @@ export const ru: TranslationResources = {
       migratedFromDevTooltip: "Импортированный диалог",
       pin: "Закрепить поток",
       unpin: "Открепить поток",
+      sortAutomatically: "Сортировать автоматически",
       archive: "Архивировать поток",
       archivedTitled: "«{{title}}» в архиве",
       archived: "Поток в архиве",

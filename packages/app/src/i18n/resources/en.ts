@@ -2361,6 +2361,7 @@ export const en = {
       migratedFromDevTooltip: "Imported conversation",
       pin: "Pin thread",
       unpin: "Unpin thread",
+      sortAutomatically: "Sort automatically",
       archive: "Archive thread",
       archivedTitled: "Archived “{{title}}”",
       archived: "Thread archived",

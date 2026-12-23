@@ -1760,6 +1760,7 @@ export const ko: TranslationResources = {
       migratedFromDevTooltip: "가져온 대화",
       pin: "스레드 고정",
       unpin: "스레드 고정 해제",
+      sortAutomatically: "자동으로 정렬",
       archive: "스레드 보관",
       archivedTitled: "“{{title}}” 보관됨",
       archived: "스레드 보관됨",

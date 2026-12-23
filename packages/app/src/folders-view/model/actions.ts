@@ -106,6 +106,8 @@ export interface FolderSidebarActions {
    * leaves the sidebar as it was and the caller can say so.
    */
   moveThread: (input: MoveThreadInput) => Promise<void> | null;
+  /** Lets a dragged thread sort again, among the threads it stands with now. False: it had no spot. */
+  sortThread: (thread: ThreadRef) => boolean;
   setFolderPinned: (input: FolderPinInput) => boolean;
   setFolderCollapsed: (input: FolderCollapseInput) => boolean;
   /**
@@ -693,6 +695,16 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
         const settled = plan();
         if (settled) ports.commit(settled.patch);
       })();
+    },
+    sortThread(thread) {
+      const entry = treeThreadEntry(thread.serverId, thread.threadId);
+      if (!Object.hasOwn(ports.tree().treeSpots, entry)) return false;
+      // The others are saved where they show, so none of them joins this thread's group with it.
+      const folderId = ports.folderOfThread(thread);
+      const order = ports.sorts()
+        ? drawnOrderPatch(ports.tree(), folderId, ports.entries(folderId), ports.pinned())
+        : null;
+      return commit({ ...order, treeSpots: { [entry]: null } });
     },
     setFolderPinned: (input) => commit(setFolderPinnedPatch(ports.tree(), input)),
     setFolderCollapsed: (input) => commit(setFolderCollapsedPatch(ports.tree(), input)),

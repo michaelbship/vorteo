@@ -1812,6 +1812,7 @@ export const zhCN: TranslationResources = {
       migratedFromDevTooltip: "已导入的对话",
       pin: "固定线程",
       unpin: "取消固定线程",
+      sortAutomatically: "自动排序",
       archive: "归档线程",
       archivedTitled: "已归档“{{title}}”",
       archived: "线程已归档",

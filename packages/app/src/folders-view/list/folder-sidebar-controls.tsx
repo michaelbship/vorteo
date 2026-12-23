@@ -19,7 +19,9 @@ import type { FolderTree, FolderTreeFolderNode } from "@/folders-view/model/rows
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
+  treeContainerKey,
   treeFolderIdForProject,
+  treeThreadEntry,
   type ThreadRef,
   type TreeState,
 } from "@/folders-view/model/tree-wire";
@@ -497,6 +499,20 @@ export function useFolderRequestControls({
     (parentId: string | null) => <NewButton parentId={parentId} onNew={handlers.onNew} />,
     [handlers],
   );
+  const threadSorter = useCallback(
+    (thread: FolderSidebarThread) => {
+      const ref = { serverId: thread.serverId, threadId: thread.id };
+      const entry = treeThreadEntry(ref.serverId, ref.threadId);
+      const container = treeContainerKey(tree.folderOfThread.get(entry) ?? null);
+      // A pinned thread stands first whatever its spot; the spot waits until it is unpinned.
+      if (tree.pinned.has(entry) || treeState.treeSpots[entry]?.container !== container)
+        return undefined;
+      return () => {
+        if (!actions.sortThread(ref)) onFailed();
+      };
+    },
+    [actions, onFailed, tree, treeState.treeSpots],
+  );
   const docked = useIsDockedChrome();
   const renderThreadMenu = useCallback(
     (thread: FolderSidebarThread, title: string, state: FolderThreadMenuState) => {
@@ -524,12 +540,13 @@ export function useFolderRequestControls({
           projectName={projectName}
           canMoveToFolder={threadFoldersSupported}
           onMoveToFolder={handlers.onMoveThread}
+          onSortAutomatically={threadSorter(thread)}
           open={state.open}
           onOpenChange={state.onOpenChange}
         />
       );
     },
-    [docked, handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
+    [docked, handlers, projectNames, threadFoldersSupported, threadSorter, workspaceBySpaceKey],
   );
   const renderThreadContextMenu = useCallback(
     (thread: FolderSidebarThread, title: string) => {
@@ -549,11 +566,12 @@ export function useFolderRequestControls({
             projectName={projectName}
             canMoveToFolder={threadFoldersSupported && !thread.archived}
             onMoveToFolder={handlers.onMoveThread}
+            onSortAutomatically={threadSorter(thread)}
           />
         ),
       };
     },
-    [handlers, projectNames, threadFoldersSupported, workspaceBySpaceKey],
+    [handlers, projectNames, threadFoldersSupported, threadSorter, workspaceBySpaceKey],
   );
   const notices = useMemo(
     () => (

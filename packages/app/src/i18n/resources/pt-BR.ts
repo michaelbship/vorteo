@@ -1827,6 +1827,7 @@ export const ptBR: TranslationResources = {
       migratedFromDevTooltip: "Conversa importada",
       pin: "Fixar conversa",
       unpin: "Desafixar conversa",
+      sortAutomatically: "Ordenar automaticamente",
       archive: "Arquivar conversa",
       archivedTitled: "“{{title}}” arquivada",
       archived: "Conversa arquivada",

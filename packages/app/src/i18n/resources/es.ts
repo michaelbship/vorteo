@@ -1916,6 +1916,7 @@ export const es: TranslationResources = {
       migratedFromDevTooltip: "Conversación importada",
       pin: "Fijar hilo",
       unpin: "Desfijar hilo",
+      sortAutomatically: "Ordenar automáticamente",
       archive: "Archivar hilo",
       archivedTitled: "Se archivó “{{title}}”",
       archived: "Hilo archivado",

@@ -1780,6 +1780,7 @@ export const ar: TranslationResources = {
       migratedFromDevTooltip: "محادثة مستوردة",
       pin: "تثبيت المحادثة",
       unpin: "إلغاء تثبيت المحادثة",
+      sortAutomatically: "ترتيب تلقائي",
       archive: "أرشفة المحادثة",
       archivedTitled: "تمت أرشفة “{{title}}”",
       archived: "تمت أرشفة المحادثة",

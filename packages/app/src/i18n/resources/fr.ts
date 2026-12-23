@@ -1807,6 +1807,7 @@ export const fr: TranslationResources = {
       migratedFromDevTooltip: "Conversation importée",
       pin: "Épingler le fil",
       unpin: "Désépingler le fil",
+      sortAutomatically: "Trier automatiquement",
       archive: "Archiver le fil",
       archivedTitled: "« {{title}} » archivé",
       archived: "Fil archivé",
