@@ -455,9 +455,10 @@ function ChecksSummaryPressable({
 
 const styles = StyleSheet.create((theme) => ({
   card: {
-    backgroundColor: theme.colors.surface1,
+    // The classic themes float it as menus and tooltips float: the popover fill, no hard border.
+    backgroundColor: theme.appearance ? theme.colors.popover : theme.colors.surface1,
     borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.borderAccent,
     borderRadius: theme.borderRadius.lg,
     paddingTop: theme.spacing[2],
     width: HOVER_CARD_WIDTH,

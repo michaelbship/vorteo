@@ -82,7 +82,14 @@ vi.mock("@/provider-usage/use-provider-usage", () => ({
   },
 }));
 
-import { AutomaticEligibilityRow, PrimaryConnectionRow } from "./automatic-primary";
+import { useAutomaticPrimary } from "@/execution-installation/primary-connection";
+import { AutomaticEligibilityRow } from "./automatic-primary";
+
+/** What Automatic picks on an environment now, as the daemon reports it. */
+function AutomaticPick({ serverId }: { serverId: string }) {
+  const { current } = useAutomaticPrimary(serverId);
+  return <div data-testid={`automatic-pick-${serverId}`}>{current?.label ?? ""}</div>;
+}
 
 const codex: InstallationProvider = {
   id: "account/codex-3",
@@ -96,11 +103,6 @@ const claude: InstallationProvider = {
   bindings: { host: "claude-1", dev: "claude-dev" },
   policy: { label: "Claude 1" },
 };
-const environments = [
-  { kind: "host" as const, serverId: "host", endpoint: "h.example.test", useTls: true },
-  { kind: "container" as const, serverId: "dev", endpoint: "d.example.test", useTls: true },
-];
-
 const initialSnapshot = {
   version: 1,
   revision: 4,
@@ -141,7 +143,7 @@ function Harness({ initial }: { initial: Snapshot }) {
   );
   return (
     <>
-      <PrimaryConnectionRow definitions={definitions} environments={environments} />
+      <AutomaticPick serverId="host" />
       <AutomaticEligibilityRow account={account} snapshot={snapshot} busy={false} save={save} />
     </>
   );
@@ -161,7 +163,7 @@ afterEach(() => {
   root = undefined;
 });
 
-test("switching an account off for Automatic moves the Host's pick and omits deprecated Dev container", async () => {
+test("switching an account off for Automatic moves the Host's pick", async () => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -173,10 +175,8 @@ test("switching an account off for Automatic moves the Host's pick and omits dep
     ),
   );
   const pick = (serverId: string) =>
-    document.querySelector<HTMLElement>(`[data-testid="shared-providers-automatic-${serverId}"]`)
-      ?.textContent;
+    document.querySelector<HTMLElement>(`[data-testid="automatic-pick-${serverId}"]`)?.textContent;
   expect(pick("host")).toContain("Codex 3");
-  expect(pick("dev")).toBeUndefined();
   const toggle = document.querySelector<HTMLElement>(
     '[data-testid="provider-automatic-eligible-codex-3"]',
   )!;
@@ -185,7 +185,6 @@ test("switching an account off for Automatic moves the Host's pick and omits dep
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(pick("host")).toContain("Claude 1");
   expect(pick("host")).not.toContain("Codex 3");
-  expect(pick("dev")).toBeUndefined();
   // Switching it back on returns the Host to it.
   await act(async () => toggle.click());
   expect(pick("host")).toContain("Codex 3");

@@ -1140,7 +1140,9 @@ const styles = StyleSheet.create((theme) => ({
     right: FLOATING_PANEL_INSET,
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    // The ⋮ menu and the sidebar toggle touch, as the buttons atop the left sidebar do; framed
+    // hairline buttons stay apart, as they do there.
+    gap: theme.affordance === "hairline" ? 8 : 0,
     zIndex: 5,
     backgroundColor: theme.colors.surface0,
   },
@@ -1227,7 +1229,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   dragOverlayChip: {
     backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.borderAccent,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],

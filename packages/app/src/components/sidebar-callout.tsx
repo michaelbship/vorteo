@@ -195,7 +195,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[3],
     backgroundColor: theme.colors.surface2,
     borderWidth: 1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.borderAccent,
     borderRadius: 12,
     marginBottom: 8,
     ...(theme.appearance ? CARD_NO_SHADOW : theme.shadow.md),

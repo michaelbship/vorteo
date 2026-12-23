@@ -117,7 +117,7 @@ export function ScheduledWorkspaceProvider({ children }: PropsWithChildren) {
     };
   }, []);
   // One query per host preserves its last known association while disconnected.
-  // One collection feeds Standing membership and archive guards, including Git actions outside the sidebar.
+  // One collection feeds schedule badges and archive guards, including Git actions outside the sidebar.
   const queries = useFetchQueries(
     serverIds.map((serverId, index) => {
       // COMPAT(scheduleEvents): added 2026-11-30, remove 15s polling fallback after 2027-05-30

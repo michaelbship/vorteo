@@ -9,7 +9,11 @@ import {
   type AgentProfileFormModel,
   type AgentProfileFormState,
 } from "../internal/profile-form-model";
-import { TextField, AvailabilityField } from "../settings/agent-profile-form";
+import {
+  TextField,
+  HostAvailabilityField,
+  isTurnedOffForHost,
+} from "../settings/agent-profile-form";
 import { AgentProfileSkillsRow } from "../settings/agent-profile-skills-row";
 import { AgentProfileAppearanceField } from "../settings/agent-profile-appearance-field";
 
@@ -119,17 +123,17 @@ export function ProfileDetailsSections({
   );
 }
 
-/** Profiles work in every environment; excluding one is rare, so it waits under Advanced. */
+/** Shown only for a profile an older version turned off for the Host, so it can be brought back. */
 export function ProfileAvailabilitySection({ form }: { form: ProfileDetailsForm }) {
   const { model } = form;
   const state = useSyncExternalStore(model.subscribe, model.getState);
+  if (!isTurnedOffForHost(state)) return null;
   return (
     <SettingsAdvancedGroup testID="flow-details-advanced">
       <Text style={settingsStyles.sectionHeaderTitle} accessibilityRole="header">
         Availability
       </Text>
-      <AvailabilityField kind="host" state={state} model={model} />
-      <AvailabilityField kind="container" state={state} model={model} />
+      <HostAvailabilityField state={state} model={model} />
     </SettingsAdvancedGroup>
   );
 }

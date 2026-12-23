@@ -33,7 +33,10 @@ import type { SidebarFocusTarget } from "@/sidebar-focus/model";
 import { followRowSurface, hoverGroup, hoverSurface, revealOnGroupHover } from "@/styles/hover";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { useRowRenameDoubleClick } from "@/components/sidebar/workspace-rename-press";
+import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { useVortonTouch } from "@/vorton-touch";
+import { useFolderSidebarRequest } from "./folder-requests";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 
 const FOLDER_VIEW_ROW_HOVER_GROUP = "folder-view-row";
@@ -120,6 +123,13 @@ export function FolderRow({
     [node.folder.id],
   );
   const rowFocus = useSidebarRowFocus({ target: focusTarget, isHovered });
+  const classic = useIsClassicTheme();
+  const folderId = node.folder.id;
+  const openRename = useCallback(
+    () => useFolderSidebarRequest.getState().open({ kind: "rename", folderId }),
+    [folderId],
+  );
+  const renameRef = useRowRenameDoubleClick({ enabled: classic, onRename: openRename });
   const state = rollup?.state ?? null;
   const count = rollup?.threadCount ?? 0;
   const hasChildren = node.children.length > 0;
@@ -169,6 +179,7 @@ export function FolderRow({
       onPointerLeave={leave}
     >
       <PressHighlight
+        ref={renameRef}
         accessibilityRole="button"
         accessibilityState={accessibilityState}
         testID={`folder-sidebar-folder-${node.folder.id}`}

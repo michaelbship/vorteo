@@ -58,7 +58,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 - **Stay current on your channel.** Pick **Stable** or **Beta** and manual or automatic installation per host. Follow every upgrade step live in **Settings > System**, pause safely behind active work, and roll back from Installation controls whenever needed. See [release updates](docs/execution-installation.md#release-updates).
 
-- **Standing workspaces and schedules.** Workspaces with active schedules or archive protection appear in **Standing** and stay pinned until you clear protection or end the schedule.
+- **Protected and scheduled workspaces.** A workspace with archive protection or an active schedule cannot be archived until you clear the protection or end the schedule.
 
 <img width="400" alt="Protected and scheduled workspaces" src="https://github.com/user-attachments/assets/757352aa-a2e7-457d-b95f-7ded601444f7" />
 

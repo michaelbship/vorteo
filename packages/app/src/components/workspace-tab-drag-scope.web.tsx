@@ -476,7 +476,7 @@ function DragOverlayTabChipInner({
 const styles = StyleSheet.create((theme) => ({
   dragOverlayChip: {
     backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.borderAccent,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],

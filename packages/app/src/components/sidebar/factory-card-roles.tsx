@@ -63,7 +63,7 @@ export function factoryChips(
     status: role.status,
     isRole: true,
   }));
-  // Crew is the roles the Factory reports, however many, plus the owner's Standing workspaces.
+  // Crew is the roles the Factory reports, however many, plus workspaces the daemon marks as long-lived.
   // Before the Factory reports, its members stand in, named by their titles.
   const claimed = new Set((roles ?? []).flatMap((role) => role.workspaceId ?? []));
   for (const member of members) {

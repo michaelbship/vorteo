@@ -103,7 +103,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: OVERLAY_VERTICAL_PADDING,
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.border,
   },
   meterContainer: {
     flex: 1,

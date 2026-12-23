@@ -34,7 +34,7 @@ const calmColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundExtr
 export const SIDEBAR_LEADING_HOVER_GROUP = "sidebar-leading";
 
 /**
- * The leading slot every sidebar container row shares: projects, folders, Standing and Factory.
+ * The leading slot every sidebar container row shares: projects, folders and Factory.
  * It shows the row's icon at rest and swaps in the disclosure arrow on pointer hover: touch
  * layouts keep the icon, and tapping the row still folds it. A row without an icon keeps its
  * arrow visible.
@@ -85,7 +85,7 @@ function SidebarDisclosureChevron({ chevron }: { chevron: "expand" | "collapse" 
 }
 
 /**
- * The folder glyph for folders, Standing and Factory: the workspace kind icon's size. With
+ * The folder glyph for folders and Factory: the workspace kind icon's size. With
  * `cssHover` on web it paints through CSS `color` and `currentColor`, so the row's
  * {@link SIDEBAR_LEADING_HOVER_GROUP} can swap it for the arrow; hover never brightens it.
  */

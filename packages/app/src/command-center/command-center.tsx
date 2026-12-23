@@ -1041,7 +1041,7 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: "92%",
     maxHeight: "80%",
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.appearance ? theme.colors.popoverBorder : theme.colors.border,
     borderRadius: theme.borderRadius.lg,
     overflow: "hidden",
     backgroundColor: theme.colors.surface0,

@@ -2,7 +2,6 @@ import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import type {
   InstallationSettings,
@@ -14,13 +13,13 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/contexts/toast-context";
 import {
   confirmAutomaticPrimary,
-  useAutomaticPrimary,
   usePrimaryConnection,
 } from "@/execution-installation/primary-connection";
+import { useInstallationSettings } from "@/execution-installation/settings";
+import { SettingsRow, SettingsSection } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
-import { environmentLabel } from "./provider-connection-status";
 import type { ProviderAccount } from "./shared-providers-model";
 
 /** The connection's name for display: its label, else its provider type. */
@@ -29,18 +28,13 @@ function connectionName(definition: InstallationProvider): string {
 }
 
 /**
- * What runs system threads: Automatic and the account each environment picks now, or the chosen
- * connection with a way back to Automatic. Shown once the Host and coordinator support Automatic.
+ * On Host & Updates, only while the owner has pinned system threads to one connection: its name
+ * and the way back to Automatic. Under Automatic there is nothing to decide, so nothing shows.
  */
-export function PrimaryConnectionRow({
-  definitions,
-  environments,
-}: {
-  definitions: readonly InstallationProvider[];
-  environments: readonly InstallationEnvironment[];
-}) {
+export function PrimaryConnectionSection() {
   const { t } = useTranslation();
   const toast = useToast();
+  const { data } = useInstallationSettings();
   const { supported, primary, automatic, choose } = usePrimaryConnection();
   const [saving, setSaving] = useState(false);
   const switchToAutomatic = useCallback(async () => {
@@ -62,51 +56,30 @@ export function PrimaryConnectionRow({
       setSaving(false);
     }
   }, [choose, t, toast]);
-  if (!supported || !automatic.supported) return null;
-  const chosen = primary
-    ? definitions.find((definition) => definition.id === primary.providerId)
-    : undefined;
-  const hostEnvironments = environments.filter((environment) => environment.kind === "host");
-  const visibleEnvironments = hostEnvironments.length > 0 ? hostEnvironments : environments;
-  return (
-    <View style={styles.row} testID="shared-providers-primary">
-      <View style={styles.content}>
-        <Text style={settingsStyles.rowTitle}>{t("automaticPrimary.title")}</Text>
-        {chosen ? <Text style={settingsStyles.rowHint}>{connectionName(chosen)}</Text> : null}
-        {primary
-          ? null
-          : visibleEnvironments.map((environment) => (
-              <AutomaticPick key={environment.serverId} environment={environment} />
-            ))}
-      </View>
-      {primary ? (
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={switchToAutomatic}
-          disabled={saving}
-          testID="shared-providers-use-automatic"
-        >
-          {t("automaticPrimary.use")}
-        </Button>
-      ) : null}
-    </View>
+  if (!supported || !automatic.supported || !primary) return null;
+  const chosen = data?.settings?.providerDefinitions?.find(
+    (definition) => definition.id === primary.providerId,
   );
-}
-
-/** One environment's current Automatic pick; each environment's daemon picks on its own. */
-function AutomaticPick({ environment }: { environment: InstallationEnvironment }) {
-  const { t } = useTranslation();
-  const { supported, current } = useAutomaticPrimary(environment.serverId);
-  if (!supported || current === undefined) return null;
-  const status = current
-    ? t("automaticPrimary.current", { account: current.label })
-    : t("automaticPrimary.none");
+  const name = chosen ? connectionName(chosen) : "A chosen connection";
   return (
-    <View style={styles.pick} testID={`shared-providers-automatic-${environment.serverId}`}>
-      <Text style={settingsStyles.rowHint}>{environmentLabel(environment)}</Text>
-      <Text style={settingsStyles.rowHint}>{status}</Text>
-    </View>
+    <SettingsSection title="System threads" testID="system-primary-connection">
+      <View style={settingsStyles.card}>
+        <SettingsRow
+          label={t("automaticPrimary.title")}
+          hint={`${name} runs system threads such as the Optimizer and Factory. Automatic picks the ready account with the most usage left.`}
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={switchToAutomatic}
+            disabled={saving}
+            testID="shared-providers-use-automatic"
+          >
+            {t("automaticPrimary.use")}
+          </Button>
+        </SettingsRow>
+      </View>
+    </SettingsSection>
   );
 }
 
@@ -164,14 +137,5 @@ export function AutomaticEligibilityRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    marginBottom: theme.spacing[3],
-    marginLeft: theme.spacing[1],
-  },
-  content: { flex: 1, minWidth: 0 },
-  pick: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
   eligible: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
 }));

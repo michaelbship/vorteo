@@ -77,7 +77,7 @@ function QuestionsScreenContent(): ReactElement {
 
   return (
     <View style={styles.container} testID="questions-screen">
-      <MenuHeader title="Open questions" rightContent={headerRight} />
+      <MenuHeader title="Questions" rightContent={headerRight} />
       {entries.length > 1 ? (
         <View style={styles.searchBarRow}>
           <View style={styles.searchInputWrap}>

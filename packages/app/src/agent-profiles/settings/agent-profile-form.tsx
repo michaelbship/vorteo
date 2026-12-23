@@ -192,30 +192,36 @@ export function FeatureField({
     </Field>
   );
 }
-export function AvailabilityField({
-  kind,
+/**
+ * Everything runs on the Host, so a profile has no environment to choose. A profile that an older
+ * version turned off for the Host keeps this one switch, which is the only way to bring it back.
+ */
+export function isTurnedOffForHost(state: AgentProfileFormState): boolean {
+  return state.excludedEnvironments.includes("host");
+}
+
+export function HostAvailabilityField({
   state,
   model,
 }: {
-  kind: "host" | "container";
   state: AgentProfileFormState;
   model: AgentProfileFormModel;
 }) {
-  const label = kind === "host" ? "Host" : "Legacy container";
+  const label = "Available on the Host";
   const onChange = useCallback(
     (enabled: boolean) =>
       model.setExcludedEnvironments(
         enabled
-          ? state.excludedEnvironments.filter((item) => item !== kind)
-          : [...state.excludedEnvironments, kind],
+          ? state.excludedEnvironments.filter((item) => item !== "host")
+          : [...state.excludedEnvironments, "host"],
       ),
-    [kind, model, state.excludedEnvironments],
+    [model, state.excludedEnvironments],
   );
   return (
     <Field label={label}>
       <Switch
         accessibilityLabel={label}
-        value={!state.excludedEnvironments.includes(kind)}
+        value={!isTurnedOffForHost(state)}
         onValueChange={onChange}
         disabled={state.isSubmitting}
       />
@@ -535,12 +541,10 @@ export function AgentProfileForm({
           ownerLocked={ownerLocked}
         />
       ) : null}
-      {/* Profiles work in every environment; excluding one is rare, so it waits under Advanced. */}
-      {!defaults ? (
+      {!defaults && isTurnedOffForHost(state) ? (
         <SettingsAdvancedGroup testID="agent-profile-advanced">
           <Section title="Availability">
-            <AvailabilityField kind="host" state={state} model={model} />
-            <AvailabilityField kind="container" state={state} model={model} />
+            <HostAvailabilityField state={state} model={model} />
           </Section>
         </SettingsAdvancedGroup>
       ) : null}

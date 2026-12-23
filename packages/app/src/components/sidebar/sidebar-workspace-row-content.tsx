@@ -93,7 +93,7 @@ const ATTENTION_BUCKETS = new Set<SidebarStatusKeyState>(["needs_input", "attent
 
 /**
  * The sidebar's calm look: a row that is not open, not hovered and not asking for anything
- * takes the Standing workspaces' muted text and icons, so the rows that need attention stand out.
+ * takes muted text and icons, so the rows that need attention stand out.
  * Workspace rows pass `hovered: false` and lift the calm look with CSS group hover instead, so it
  * settles when the list moves under a resting cursor.
  */

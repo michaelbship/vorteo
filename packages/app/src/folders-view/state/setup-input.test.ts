@@ -69,7 +69,7 @@ it("excludes a Space without a resolvable Project", () => {
 });
 
 it("projects an ordinary Space with the sidebar's Project key", () => {
-  const ordinary = space("Oak St Kitchen", { standing: true });
+  const ordinary = space("Oak St Kitchen", { pinnedAt: "2026-12-01T00:00:00.000Z" });
   const daemons = [daemon(host, [ordinary])];
   expect(setupInputForDaemon({ serverId: host, daemons })).toEqual({
     projects: [{ key: "redwood", name: "Redwood Homes", directory: "/redwood" }],

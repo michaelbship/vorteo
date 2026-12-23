@@ -98,7 +98,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
     borderRadius: theme.borderRadius.md,
-    ...hoverStyle({ backgroundColor: theme.colors.surface1 }),
+    ...hoverStyle({
+      backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface1,
+    }),
   },
   linePressed: { backgroundColor: theme.colors.surface2 },
   count: {

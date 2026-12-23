@@ -10,7 +10,7 @@ import {
 } from "@/sidebar-folders/tree";
 import type { SidebarDropTop } from "@/sidebar-drop/resolve";
 
-export const SidebarFocusSectionSchema = z.enum(["standing", "factory"]);
+export const SidebarFocusSectionSchema = z.enum(["factory"]);
 export type SidebarFocusSection = z.infer<typeof SidebarFocusSectionSchema>;
 
 export const SidebarFocusTargetSchema = z.discriminatedUnion("kind", [
@@ -113,7 +113,6 @@ export interface SidebarFocusCrumb {
 
 export interface SidebarFocusLabels {
   allProjects: string;
-  standing: string;
   factory: string;
   pinned: string;
   /** A focused thread without a title. */
@@ -333,9 +332,9 @@ export interface SidebarProjectBlockLevels {
   showHeader: boolean;
   /** Level of the ordinary list's depth-0 rows. */
   childLevel: number;
-  /** Level of the Standing and Factory headings; null when the focused section hides it. */
+  /** Level of the Factory heading; null when the focused section hides it. */
   sectionLevel: number | null;
-  /** Level of Standing and Factory workspaces. */
+  /** Level of Factory workspaces. */
   sectionItemLevel: number;
 }
 

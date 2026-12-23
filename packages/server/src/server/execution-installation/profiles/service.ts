@@ -27,7 +27,10 @@ import {
   shareWorkerAccountBindings,
 } from "./migration.js";
 import { ProfileSaveRefused, ProfileSharingConflict } from "./merge.js";
-import { validateProviderPreferences } from "../../agent/provider-preferences/validation.js";
+import {
+  validateProviderPreferences,
+  brokenWorkerLinkKeys,
+} from "../../agent/provider-preferences/validation.js";
 import {
   type ProviderDefaults,
   resolveProviderType,
@@ -101,6 +104,34 @@ function assertWorkerReference(
     return;
   }
   assertRetainedWorkflow(state, type, id, owner, library);
+}
+
+/** Each worker link with the words that name its owner in a refusal. */
+function workerLinkOwners(
+  state: ProfileSharingState,
+  library?: ProfileLibrary | null,
+): [owner: string, reference: string][] {
+  const links: [string, string][] = [];
+  for (const [type, group] of Object.entries(state.providers)) {
+    if (group.defaults.workerProfileId)
+      links.push([`the ${type} default worker`, group.defaults.workerProfileId]);
+    for (const workflow of group.workflows)
+      if (workflow.workerProfileId)
+        links.push([`the worker setting of "${workflow.id}"`, workflow.workerProfileId]);
+  }
+  for (const profile of library?.profiles ?? []) {
+    if (!isLibraryOnlyProfile(profile)) continue;
+    for (const reference of [
+      ...(profile.workerProfileId ? [profile.workerProfileId] : []),
+      ...(profile.workerProfileIds ?? []),
+    ])
+      links.push([`the worker setting of "${profile.name}"`, reference]);
+  }
+  return links;
+}
+
+function savedWorkerLinks(state: ProfileSharingState, library?: ProfileLibrary | null) {
+  return new Set(workerLinkOwners(state, library).map((link) => JSON.stringify(link)));
 }
 
 /**
@@ -982,22 +1013,42 @@ export class InstallationProfiles {
     ) {
       throw new ProfileSaveRefused("Update the Host before selecting uncapped workers.");
     }
-    this.validateDefinitions(next, library);
+    this.validateDefinitions(next, library, state);
     return next;
   }
 
-  private validateDefinitions(next: ProfileSharingState, library?: ProfileLibrary | null): void {
-    this.validateRetainedWorkflows(next, library);
+  /**
+   * With `previous`, a worker link that was already saved and already broken is not refused
+   * again: an old link that no longer resolves must not refuse a save of some other profile. New
+   * links, changed links and links this save breaks are still refused.
+   */
+  private validateDefinitions(
+    next: ProfileSharingState,
+    library?: ProfileLibrary | null,
+    previous?: ProfileSharingState,
+  ): void {
+    const preferences = (state: ProfileSharingState): SharedProviderPreferences => ({
+      version: 1,
+      revision: state.revision,
+      providers: state.providers,
+      legacyProfiles: {},
+    });
+    this.validateRetainedWorkflows(next, library, previous);
     validateProviderPreferences({
-      preferences: {
-        version: 1,
-        revision: next.revision,
-        providers: next.providers,
-        legacyProfiles: {},
-      },
+      preferences: preferences(next),
       providers: {},
       legacyProfiles: [],
       ...(library ? { libraryProfiles: library.profiles } : {}),
+      ...(previous
+        ? {
+            alreadyBrokenWorkerLinks: brokenWorkerLinkKeys({
+              preferences: preferences(previous),
+              providers: {},
+              legacyProfiles: [],
+              ...(this.library ? { libraryProfiles: this.library.profiles } : {}),
+            }),
+          }
+        : {}),
     });
   }
 
@@ -1083,7 +1134,23 @@ export class InstallationProfiles {
   private validateRetainedWorkflows(
     state: ProfileSharingState,
     library?: ProfileLibrary | null,
+    previous?: ProfileSharingState,
   ): void {
+    // A worker link that was already saved and already unresolved is left for its own profile.
+    const saved = previous ? savedWorkerLinks(previous, this.library) : null;
+    const assertWorker = (reference: string | undefined, owner: string) => {
+      try {
+        assertWorkerReference(state, reference, owner, library);
+      } catch (error) {
+        if (!previous || !reference || !saved?.has(JSON.stringify([owner, reference]))) throw error;
+        try {
+          assertWorkerReference(previous, reference, owner, this.library);
+        } catch {
+          return;
+        }
+        throw error;
+      }
+    };
     for (const source of Object.values(state.sources)) {
       const projection = source.projection;
       if (!projection) throw new ProfileSharingConflict(["migration"]);
@@ -1100,33 +1167,8 @@ export class InstallationProfiles {
           assertRetainedWorkflow(state, type, target, `the earlier workflow id ${id}`, library);
       }
     }
-    for (const [type, group] of Object.entries(state.providers)) {
-      assertWorkerReference(
-        state,
-        group.defaults.workerProfileId,
-        `the ${type} default worker`,
-        library,
-      );
-      for (const workflow of group.workflows)
-        assertWorkerReference(
-          state,
-          workflow.workerProfileId,
-          `the worker setting of "${workflow.id}"`,
-          library,
-        );
-    }
-    if (library) {
-      for (const profile of library.profiles) {
-        if (!isLibraryOnlyProfile(profile)) continue;
-        const refs = [
-          ...(profile.workerProfileId ? [profile.workerProfileId] : []),
-          ...(profile.workerProfileIds ?? []),
-        ];
-        for (const ref of refs) {
-          assertWorkerReference(state, ref, `the worker setting of "${profile.name}"`, library);
-        }
-      }
-    }
+    for (const [owner, reference] of workerLinkOwners(state, library))
+      assertWorker(reference, owner);
   }
 
   private commit(state: ProfileSharingState, canonicalChange = true): void {
