@@ -76,6 +76,8 @@ export function planFolderStart(input: {
   createsWorktree: boolean;
   /** The directory the sheet has selected; used when the folder resolves no place. */
   sheetDirectory: string;
+  /** The owner chose no project: with no place either, the thread starts in the node's home. */
+  noProject?: boolean;
   draftId: string;
   /** How many thread attempts from this sheet have failed. */
   attempt?: number;
@@ -92,6 +94,10 @@ export function planFolderStart(input: {
   if (launch === "related") return { route: "existing-workspace", labels: start.labels };
   if (input.createsWorktree) return { route: "create-workspace", labels: start.labels };
   const cwd = start.place.place?.path ?? input.sheetDirectory;
+  // A thread with neither a project nor a place gets its own record in the node's home folder.
+  if (cwd.length === 0 && input.noProject) {
+    return { route: "create-workspace", labels: start.labels };
+  }
   if (cwd.length === 0) return { route: "needs-directory" };
   const attempt = input.attempt ?? 0;
   return {

@@ -172,7 +172,11 @@ import {
   resolveNewWorkspaceInitialServerId,
 } from "./new-workspace-initial-context";
 import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
-import { useNewWorkspaceProjectPicker } from "./new-workspace/project-picker";
+import {
+  NO_PROJECT_DIRECTORY,
+  NO_PROJECT_OPTION_ID,
+  useNewWorkspaceProjectPicker,
+} from "./new-workspace/project-picker";
 
 import { ImportSessionButton } from "./new-workspace/import-session-button";
 import { LaunchPickerCollapse } from "@/composer/draft/launch-transition";
@@ -657,6 +661,19 @@ function NewWorkspaceProjectPickerOption({
   isPending: boolean;
   supportsWorkspaceMultiplicity: boolean;
 }) {
+  if (option.id === NO_PROJECT_OPTION_ID) {
+    return (
+      <ComboboxItem
+        testID="new-workspace-project-picker-option-none"
+        label={option.label}
+        description="A top-level thread with no starting folder"
+        selected={selected}
+        active={active}
+        disabled={isPending}
+        onPress={onPress}
+      />
+    );
+  }
   const project = projectByOptionId.get(option.id);
   if (!project) return <View key={option.id} />;
   const sourceDirectory =
@@ -870,7 +887,8 @@ async function createMultiplicityWorkspace(input: {
   worktreeSlug: string;
   client: NonNullable<ReturnType<typeof useHostRuntimeClient>>;
   isolation: "local" | "worktree";
-  project: HostProjectListItem;
+  /** Null starts a top-level thread: the Host files it without a project the owner chose. */
+  project: HostProjectListItem | null;
   sourceDirectory: string;
   checkoutRequest: PickerCheckoutRequest | undefined;
   withInitialAgent: boolean;
@@ -885,10 +903,12 @@ async function createMultiplicityWorkspace(input: {
   serverId: string;
   createFailedMessage: string;
 }): Promise<WorkspaceCreationResult> {
-  const projectId = getHostProjectId(input.project, input.serverId);
-  const membership =
-    input.project.membership ??
-    (!projectId ? { key: input.project.viewKey, name: input.project.projectName } : null);
+  const project = input.project;
+  const projectId = project ? getHostProjectId(project, input.serverId) : null;
+  const membership = project
+    ? (project.membership ??
+      (!projectId ? { key: project.viewKey, name: project.projectName } : null))
+    : null;
 
   const isWorktree = input.isolation === "worktree";
   const firstAgentContext = buildFirstAgentContext({
@@ -2219,14 +2239,15 @@ export function NewWorkspaceScreen({
       if (creationResult.workspace) {
         return creationResult;
       }
-      if (!selectedProject) {
-        throw new Error("Choose a project");
-      }
       const connectedClient = withConnectedClient();
-      const sourceDirectory =
-        selectedSourceDirectory ??
-        (await resolveProjectDirectory(selectedProject, connectedClient));
-      const createsWorktree = !supportsWorkspaceMultiplicity || effectiveIsolation === "worktree";
+      // No project: a top-level thread, started in the node's home folder and never a worktree.
+      const sourceDirectory = selectedProject
+        ? (selectedSourceDirectory ??
+          (await resolveProjectDirectory(selectedProject, connectedClient)))
+        : NO_PROJECT_DIRECTORY;
+      const createsWorktree =
+        selectedProject !== null &&
+        (!supportsWorkspaceMultiplicity || effectiveIsolation === "worktree");
       const checkoutStatusForCreate = createsWorktree
         ? await ensureCheckoutStatus({
             queryClient,
@@ -2273,7 +2294,7 @@ export function NewWorkspaceScreen({
         serverId: selectedServerId,
         createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
       });
-      if (folderId && !input.fileByLabel) {
+      if (folderId && selectedProject && !input.fileByLabel) {
         placeCreatedWorkspaceInFolder({
           folderId,
           projectKey: selectedProject.viewKey,
@@ -2354,8 +2375,11 @@ export function NewWorkspaceScreen({
         const folderPlan = planFolderStart({
           start: folderStart?.start ?? null,
           launch,
-          createsWorktree: !supportsWorkspaceMultiplicity || effectiveIsolation === "worktree",
+          createsWorktree:
+            selectedProject !== null &&
+            (!supportsWorkspaceMultiplicity || effectiveIsolation === "worktree"),
           sheetDirectory: selectedSourceDirectory ?? "",
+          noProject: selectedProject === null,
           draftId: creationIdentity.draftId,
           attempt: folderAttempt.current,
           folderModeLost,
@@ -2447,6 +2471,7 @@ export function NewWorkspaceScreen({
       launchTarget,
       relatedDecisionPayload,
       relatedStrongMatch,
+      selectedProject,
       selectedSourceDirectory,
       sidebarSaving,
       supportsWorkspaceMultiplicity,
