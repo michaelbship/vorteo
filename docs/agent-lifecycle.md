@@ -109,7 +109,11 @@ Separately, a loaded thread that stays idle and unchanged for 30 minutes has its
 process released. After its usual queue and idle checks, and before reserving the thread, the
 release keeps it loaded while its live runtime reports a running background row or child, or while
 the provider's `canStopRuntime()` returns false, fails or takes longer than 10 seconds. A provider
-without the check is released as before, and replayed child history does not count. After the
+without the check is released as before, and replayed child history does not count. A session
+whose provider process was given no turn or out-of-band command on this load, and reported no turn
+of its own, is not asked either and is released as before: such a process cannot have started
+background work, and Claude and Codex answer no before their first turn, which would keep every
+thread that was only opened for reading. The session host applies the same rule. After the
 check it reads the queue again and repeats its idle check, refusing if the thread, its session or
 its last update changed. A stop answer belongs to the process that gave it, so the release also
 refuses if, since it began, anything was called on that session's provider or is still running

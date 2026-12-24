@@ -4561,7 +4561,7 @@ export const en = {
         },
         typedQuestions: {
           title: "Find questions typed in a reply",
-          hint: "On by default. When an agent asks you something only in its reply, it is added to your open questions. This takes at most one short model call per turn.",
+          hint: "Off by default. When an agent asks you something only in its reply, it is added to your open questions. This takes at most one short model call per turn.",
         },
       },
       workspaces: {

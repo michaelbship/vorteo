@@ -1929,7 +1929,7 @@ describe("DaemonConfigStore", () => {
     expect(readFileSync(path.join(home, "config.json"), "utf8")).toEqual(before);
   });
 
-  test("looking for typed questions is on until switched off, and the choice outlives a restart", async () => {
+  test("looking for typed questions is off until switched on, and the choice outlives a restart", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "typed-questions-"));
     tempDirs.push(home);
     const { readQuestionExtractionFile, QUESTION_EXTRACTION_FILE } =
@@ -1941,19 +1941,19 @@ describe("DaemonConfigStore", () => {
         questionExtraction: await readQuestionExtractionFile(home, (text) => warnings.push(text)),
       });
     const store = await start();
-    expect(store.get().questionExtraction).toEqual({ enabled: true });
-    await store.patchFromClient({ questionExtraction: { enabled: false } });
     expect(store.get().questionExtraction).toEqual({ enabled: false });
-    expect((await start()).get().questionExtraction).toEqual({ enabled: false });
+    await store.patchFromClient({ questionExtraction: { enabled: true } });
+    expect(store.get().questionExtraction).toEqual({ enabled: true });
+    expect((await start()).get().questionExtraction).toEqual({ enabled: true });
     // A daemon from before the setting refuses to start with an unknown key in config.json.
     expect(readFileSync(path.join(home, "config.json"), "utf8")).not.toContain(
       "questionExtraction",
     );
-    await store.patchFromClient({ questionExtraction: { enabled: true } });
-    expect((await start()).get().questionExtraction).toEqual({ enabled: true });
+    await store.patchFromClient({ questionExtraction: { enabled: false } });
+    expect((await start()).get().questionExtraction).toEqual({ enabled: false });
     expect(warnings).toEqual([]);
     writeFileSync(path.join(home, QUESTION_EXTRACTION_FILE), "{");
-    expect((await start()).get().questionExtraction).toEqual({ enabled: true });
+    expect((await start()).get().questionExtraction).toEqual({ enabled: false });
     expect(warnings).toHaveLength(1);
   });
 

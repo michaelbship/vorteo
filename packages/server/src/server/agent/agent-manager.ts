@@ -1178,6 +1178,19 @@ const IDLE_CHECK_READS: ReadonlySet<PropertyKey> = new Set([
   "isDurablyHosted",
 ]);
 
+/**
+ * Calls that give a provider process work. Until one is made, or the session reports a turn of
+ * its own, the process cannot have started background work, and providers answer their stop check
+ * with no (Claude before its CLI reports init, Codex without a thread). The session host applies
+ * the same rule in agent-session-port.ts.
+ */
+const WORK_STARTING_CALLS: ReadonlySet<string> = new Set([
+  "run",
+  "startTurn",
+  "steerActiveTurn",
+  "tryHandleOutOfBand",
+]);
+
 /** What an idle-release pass observed; the release is refused if the agent changed since. */
 export interface IdleSessionObservation {
   updatedAt: number;
@@ -3147,6 +3160,11 @@ export class AgentManager {
    * belongs to the process that gave it, so an idle release refuses if either moved.
    */
   private readonly runtimeUses = new WeakMap<AgentSession, { started: number; pending: number }>();
+  /**
+   * Local sessions whose provider process was given a turn or an out-of-band command on this
+   * load, or reported a turn of its own. Only these are asked whether they may stop.
+   */
+  private readonly workedSessions = new WeakSet<AgentSession>();
   /** The provider's own session behind each counting view registerLocalSession made. */
   private readonly rawSessions = new WeakMap<AgentSession, AgentSession>();
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
@@ -9338,10 +9356,11 @@ export class AgentManager {
     const keep = () => false;
     const agent = this.agents.get(agentId);
     if (!agent || !unchanged() || this.keepForLiveWork(agent)) return keep;
-    const kept = await this.idleRuntimeProbe.keepReason(
-      agent.session,
-      this.idleRuntimeProbeTimeoutMs,
-    );
+    // A session that was only opened, as for a timeline read, is not asked: its provider would
+    // answer no before its first turn and the thread would keep its process until a restart.
+    const kept = this.workedSessions.has(agent.session)
+      ? await this.idleRuntimeProbe.keepReason(agent.session, this.idleRuntimeProbeTimeoutMs)
+      : null;
     if (kept) {
       // An answer about a session the agent no longer has says nothing about its current one.
       if (unchanged()) this.noteIdleKeep(agent, kept);
@@ -9507,7 +9526,11 @@ export class AgentManager {
     if (session.isDurablyHosted?.()) return session;
     const counted: AgentSession = countRuntimeUses(
       session,
-      () => this.beginRuntimeUse(counted),
+      (method) => {
+        // Before the provider starts the work, so a start that fails still counts.
+        if (method && WORK_STARTING_CALLS.has(method)) this.workedSessions.add(counted);
+        return this.beginRuntimeUse(counted);
+      },
       IDLE_CHECK_READS,
     );
     this.rawSessions.set(counted, session);
@@ -16330,6 +16353,8 @@ export class AgentManager {
       if (event.type === "provider_subagent") {
         this.observeLiveProviderChild(agent, event.event);
       }
+      // A turn the provider began by itself, such as a background task waking the agent.
+      if (event.type === "turn_started") this.workedSessions.add(agent.session);
       this.enqueueSessionEvent(agentId, event);
     });
     agent.unsubscribeSession = unsubscribe;

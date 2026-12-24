@@ -3906,7 +3906,7 @@ export const es: TranslationResources = {
         },
         typedQuestions: {
           title: "Encontrar preguntas escritas en una respuesta",
-          hint: "Activado por defecto. Cuando un agente te pregunta algo solo en su respuesta, se añade a las preguntas abiertas. Usa como máximo una llamada breve al modelo por turno.",
+          hint: "Desactivado por defecto. Cuando un agente te pregunta algo solo en su respuesta, se añade a las preguntas abiertas. Usa como máximo una llamada breve al modelo por turno.",
         },
       },
       workspaces: {

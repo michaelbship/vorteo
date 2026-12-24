@@ -3808,7 +3808,7 @@ export const fr: TranslationResources = {
         },
         typedQuestions: {
           title: "Trouver les questions écrites dans une réponse",
-          hint: "Activé par défaut. Quand un agent vous demande quelque chose seulement dans sa réponse, la question est ajoutée aux questions ouvertes. Cela prend au plus un court appel au modèle par tour.",
+          hint: "Désactivé par défaut. Quand un agent vous demande quelque chose seulement dans sa réponse, la question est ajoutée aux questions ouvertes. Cela prend au plus un court appel au modèle par tour.",
         },
       },
       workspaces: {

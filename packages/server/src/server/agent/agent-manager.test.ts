@@ -23618,14 +23618,39 @@ const runningWatcher = {
   startedAt: "2026-12-19T08:00:00.000Z",
 } as const;
 
+/** Marks every loaded thread as having run a turn on this load; only those are asked to stop. */
+function markTurnRan(manager: AgentManager) {
+  const worked: WeakSet<object> = Reflect.get(manager, "workedSessions");
+  for (const loaded of Reflect.get(manager, "agents").values()) worked.add(loaded.session);
+}
+
 function giveStopCheck(
   fixture: Awaited<ReturnType<typeof idleReleaseFixture>>,
   check: () => Promise<boolean>,
 ) {
   const canStopRuntime = vi.fn(check);
   Object.assign(fixture.session, { canStopRuntime });
+  markTurnRan(fixture.manager);
   return canStopRuntime;
 }
+
+test.each([
+  ["was only opened is released without asking its provider", false],
+  ["ran a turn is kept when its provider says no", true],
+] as const)("an idle thread that %s", async (_, ranTurn) => {
+  const fixture = await idleReleaseFixture();
+  // Claude and Codex also answer no before their first turn, when nothing can be lost.
+  const canStopRuntime = vi.fn(async () => false);
+  Object.assign(fixture.session, { canStopRuntime });
+  try {
+    if (ranTurn) await fixture.manager.runAgent(fixture.agent.id, "hello");
+    expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(!ranTurn);
+    expect(canStopRuntime).toHaveBeenCalledTimes(ranTurn ? 1 : 0);
+    expect(fixture.close).toHaveBeenCalledTimes(ranTurn ? 0 : 1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
 
 test.each(["running background row", "running child of the live runtime"] as const)(
   "an idle thread whose runtime reports a %s keeps its provider session",
@@ -23716,6 +23741,7 @@ test("a fifth thread is kept for this pass while four stop checks are running", 
         return answer.promise;
       },
     });
+  markTurnRan(manager);
   try {
     const [fifth, ...first] = manager.listAgents().map((each) => each.id);
     const releases = first.map((id) => manager.releaseIdleSession(id));
@@ -23857,6 +23883,7 @@ test("a local session wrapped for a connected account is still asked and kept", 
   const canStopRuntime = giveStopCheck(fixture, async () => false);
   const agents: Map<string, { session: unknown }> = Reflect.get(manager, "agents");
   agents.get(agent.id)!.session = wrapSessionProvider("codex", session);
+  markTurnRan(manager);
   try {
     expect(await manager.releaseIdleSession(agent.id)).toBe(false);
     expect(canStopRuntime).toHaveBeenCalledTimes(1);
@@ -24506,6 +24533,7 @@ test("a provider whose stop check cannot even be read keeps its provider session
       throw new Error("runtime unreachable");
     },
   });
+  markTurnRan(fixture.manager);
   try {
     expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(false);
     expect(fixture.close).not.toHaveBeenCalled();
@@ -24530,6 +24558,7 @@ test("a fifth stop check is not started while four that timed out are still unan
     Object.assign(session, { canStopRuntime });
     return canStopRuntime;
   });
+  markTurnRan(manager);
   try {
     const ids = manager.listAgents().map((each) => each.id);
     for (const id of ids) expect(await manager.releaseIdleSession(id)).toBe(false);
@@ -26832,6 +26861,7 @@ test("instructions changed on an idle thread whose provider still has work apply
     const agent = await manager.createAgent(fixture.config(workdir), undefined, {
       workspaceId: undefined,
     });
+    markTurnRan(manager);
     const settings = {
       ...fixture.settings,
       profileLibrary: {

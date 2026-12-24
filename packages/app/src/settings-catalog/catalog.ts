@@ -1529,7 +1529,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     pane: "system.overview",
     label: "Find questions typed in a reply",
     labelKey: "settings.host.agents.typedQuestions.title",
-    hint: "On by default. Adds them to your open questions.",
+    hint: "Off by default. Adds them to your open questions.",
     keywords: ["open questions", "missed questions", "ask", "prose", "tokens"],
     scope: environment,
   },

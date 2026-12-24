@@ -13,8 +13,12 @@
  * returned, so no await or microtask is added.
  */
 
-/** Returns the function that marks this use settled; calling it more than once has no effect. */
-export type BeginRuntimeUse = () => () => void;
+/**
+ * Returns the function that marks this use settled; calling it more than once has no effect.
+ * `method` names a method called on the session itself; it is absent for a call on an object the
+ * session exposes or returns and for a step of a history stream.
+ */
+export type BeginRuntimeUse = (method?: string) => () => void;
 
 interface CachedMethod {
   original: (...args: unknown[]) => unknown;
@@ -134,8 +138,9 @@ function callCounted(
   args: unknown[],
   begin: BeginRuntimeUse,
   wrap: (value: object) => object,
+  name?: string,
 ): unknown {
-  const end = begin();
+  const end = begin(name);
   let result: unknown;
   try {
     result = Reflect.apply(method, target, args);
@@ -211,9 +216,10 @@ export function countRuntimeUses<T extends object>(
     const cached = cache.get(property);
     if (cached?.original === original) return cached.wrapped;
     const counts = !(topLevel && exempt.has(property));
+    const name = topLevel && typeof property === "string" ? property : undefined;
     const wrapped = counts
       ? (...args: unknown[]) =>
-          callCounted(raw, original, args, begin, (value) => view(value, false))
+          callCounted(raw, original, args, begin, (value) => view(value, false), name)
       : (...args: unknown[]) => Reflect.apply(original, raw, args);
     cache.set(property, { original, wrapped });
     return wrapped;

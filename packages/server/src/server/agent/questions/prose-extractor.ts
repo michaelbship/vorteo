@@ -681,8 +681,8 @@ export function createProseQuestionExtractor(options: {
 }): ProseQuestionExtractor {
   const { agentManager, providerSnapshotManager, readDaemonConfig, logger } = options;
   return new ProseQuestionExtractor({
-    // On unless switched off: a question typed in chat is otherwise easy to miss.
-    isEnabled: () => readDaemonConfig().questionExtraction?.enabled !== false,
+    // Off unless switched on: the check calls a model, so the owner chooses it.
+    isEnabled: () => readDaemonConfig().questionExtraction?.enabled === true,
     resolveProviders: async (cwd) => {
       const candidates = await resolveStructuredGenerationProviders({
         cwd,

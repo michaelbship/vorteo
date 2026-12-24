@@ -15,7 +15,10 @@ export const QUESTION_EXTRACTION_FILE = "question-extraction.json";
 const QuestionExtractionSchema = z.object({ enabled: z.boolean() });
 type QuestionExtraction = NonNullable<MutableDaemonConfig["questionExtraction"]>;
 
-/** The stored choice. On when there is none or it cannot be read: a missed question is worse. */
+/**
+ * The stored choice. Off when there is none or it cannot be read: the check calls a model, so the
+ * owner switches it on.
+ */
 export async function readQuestionExtractionFile(
   paseoHome: string,
   warn: (message: string) => void,
@@ -25,8 +28,8 @@ export async function readQuestionExtractionFile(
     return QuestionExtractionSchema.parse(JSON.parse(await readFile(file, "utf8")));
   } catch (error) {
     const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
-    if (!missing) warn(`${file} could not be read. Questions typed in a reply are looked for.`);
-    return { enabled: true };
+    if (!missing) warn(`${file} could not be read. Questions typed in a reply are not looked for.`);
+    return { enabled: false };
   }
 }
 

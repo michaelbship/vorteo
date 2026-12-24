@@ -3732,7 +3732,7 @@ export const zhCN: TranslationResources = {
         },
         typedQuestions: {
           title: "查找回复中写出的问题",
-          hint: "默认开启。当代理只在回复中向你提问时，该问题会加入待回答问题。每轮最多使用一次简短的模型调用。",
+          hint: "默认关闭。当代理只在回复中向你提问时，该问题会加入待回答问题。每轮最多使用一次简短的模型调用。",
         },
       },
       workspaces: {

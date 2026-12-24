@@ -1,6 +1,6 @@
 ### Improvements
 
-- Questions an agent types in its reply, without using the question tool, reach Open questions again. The check had been off unless a setting switched it on, and nothing could store that setting.
+- Questions an agent types in its reply, without using the question tool, can reach Open questions once the check is switched on. Until now nothing could store that choice, so it never ran.
 
 ## Maintenance review
 

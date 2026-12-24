@@ -907,8 +907,8 @@ describe("Prose question safety limits", () => {
 });
 
 describe("Prose question switch", () => {
-  it("checks replies on a daemon with no setting, and stops when it is switched off", async () => {
-    let questionExtraction: { enabled: boolean } | undefined;
+  it("checks replies only while switched on, and not on a daemon with no setting", async () => {
+    let questionExtraction: { enabled: boolean } | undefined = { enabled: true };
     let providerReads = 0;
     const logger = createTestLogger();
     const extractor = createProseQuestionExtractor({
@@ -925,10 +925,12 @@ describe("Prose question switch", () => {
     const input = makeTurnInput({ assistantReply: "Should I ship the release tonight?" });
     expect((await extractor.inspectTurn(input)).status).toBe("skipped_no_provider");
     expect(providerReads).toBe(1);
-    questionExtraction = { enabled: false };
-    expect((await extractor.inspectTurn({ ...input, turnKey: "next-turn" })).status).toBe(
-      "skipped_disabled",
-    );
+    for (const off of [{ enabled: false }, undefined]) {
+      questionExtraction = off;
+      expect(
+        (await extractor.inspectTurn({ ...input, turnKey: `off-${off?.enabled}` })).status,
+      ).toBe("skipped_disabled");
+    }
     expect(providerReads).toBe(1);
   });
 

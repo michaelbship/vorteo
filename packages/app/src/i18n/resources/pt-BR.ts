@@ -3805,7 +3805,7 @@ export const ptBR: TranslationResources = {
         },
         typedQuestions: {
           title: "Encontrar perguntas escritas em uma resposta",
-          hint: "Ativado por padrão. Quando um agente pergunta algo só na resposta, a pergunta entra nas perguntas abertas. Isso usa no máximo uma chamada curta ao modelo por turno.",
+          hint: "Desativado por padrão. Quando um agente pergunta algo só na resposta, a pergunta entra nas perguntas abertas. Isso usa no máximo uma chamada curta ao modelo por turno.",
         },
       },
       workspaces: {
