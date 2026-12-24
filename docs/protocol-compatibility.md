@@ -1075,7 +1075,7 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 
 ## Prose question extraction
 
-`COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means disabled (opt-in); setting `enabled: true` enables the post-turn model pass that extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). Older clients ignore the optional key. Because older daemons parse `config.json` strictly, unset `questionExtraction` before rolling back to a daemon that predates it. Remove the compatibility note after 2027-06-19.
+`COMPAT(questionExtraction)`, added December 2026: `MutableDaemonConfig` accepts optional `questionExtraction: { enabled: boolean }`. Absence means enabled: the post-turn model pass extracts unfiled owner decisions into Open questions cards (strictly tool-less, lean-isolated, and skipped for `importHold` threads). `enabled: false` in the live config stops it. The key has no stored form: `config.json` is parsed strictly and a daemon with `questionExtraction` in it does not start, so never write it there. Older clients ignore the optional key. Remove the compatibility note after 2027-06-19.
 
 ## Provider harness update notices
 

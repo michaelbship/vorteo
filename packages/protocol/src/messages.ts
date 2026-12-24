@@ -492,8 +492,8 @@ export const MutableDaemonConfigSchema = z
     catalogRefreshTimeoutMs: z.number().int().positive().optional(),
     // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
     usage: z.object({ enabled: z.boolean() }).optional(),
-    // COMPAT(questionExtraction): added December 2026; absent means off (opt-in). True enables the
-    // model call that looks for questions asked in plain text at the end of a turn.
+    // COMPAT(questionExtraction): added December 2026; absent means on. False stops the model call
+    // that looks for questions asked in plain text at the end of a turn.
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
