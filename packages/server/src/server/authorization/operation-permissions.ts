@@ -22,6 +22,8 @@ const INBOUND_PERMISSION = {
   "nodes.audit.list.request": "daemon.read",
   "nodes.drain.request": "daemon.manage",
   "nodes.update.request": "daemon.manage",
+  // Naming a linked Node is owner work, like linking and removing one.
+  "nodes.rename.request": "tunnel.manage",
   abort_request: "workspace.write",
   "agent.config.apply.request": ["workspace.write", "hub.execute"],
   "agent.detach.request": "workspace.write",
@@ -378,6 +380,7 @@ const OUTBOUND_PERMISSION = {
   "nodes.audit.list.response": "daemon.read",
   "nodes.drain.response": "daemon.manage",
   "nodes.update.response": "daemon.manage",
+  "nodes.rename.response": "tunnel.manage",
   "agent.create.response": ["workspace.write", "hub.execute"],
   "agent.create.update": ["workspace.write", "hub.execute"],
   "workspace.create.update": "workspace.manage",

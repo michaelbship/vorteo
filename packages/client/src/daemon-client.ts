@@ -2305,6 +2305,26 @@ export class DaemonClient {
       });
   }
 
+  supportsExecutionNodeRename(): boolean {
+    // COMPAT(executionNodeRename): added in 26.12.2401, remove after 2027-06-24 once daemon floor >= 26.12.2401.
+    return this.lastServerInfoMessage?.features?.executionNodeRename === true;
+  }
+
+  /** Changes the name the Host shows for a linked Node; its id and fingerprint do not change. */
+  async renameNode(nodeId: string, label: string): Promise<NodeSummary> {
+    this.requireExecutionNodes();
+    if (!this.supportsExecutionNodeRename())
+      throw Object.assign(new Error("Update the managing daemon to rename Nodes"), {
+        code: "unsupported_capability",
+      });
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.rename.request", nodeId, label },
+        responseType: "nodes.rename.response",
+      })
+    ).node;
+  }
+
   async listNodesSnapshot(): Promise<{ nodes: NodeSummary[]; hostTelemetry?: HostTelemetry }> {
     this.requireExecutionNodes();
     const res = await this.sendCorrelatedSessionRequest({

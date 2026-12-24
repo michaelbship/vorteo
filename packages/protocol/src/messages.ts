@@ -147,6 +147,7 @@ import {
   NodesAuditListRequestSchema,
   NodesDrainRequestSchema,
   NodesUpdateRequestSchema,
+  NodesRenameRequestSchema,
   NodesListResponseSchema,
   NodesPairCreateResponseSchema,
   NodesRegisterResponseSchema,
@@ -155,6 +156,7 @@ import {
   NodesAuditListResponseSchema,
   NodesDrainResponseSchema,
   NodesUpdateResponseSchema,
+  NodesRenameResponseSchema,
 } from "./nodes.js";
 export * from "./nodes.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
@@ -4781,6 +4783,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   NodesAuditListRequestSchema,
   NodesDrainRequestSchema,
   NodesUpdateRequestSchema,
+  NodesRenameRequestSchema,
 
   BrowserHostRegisterRequestSchema,
   SubscriptionReleaseRequestSchema,
@@ -5327,6 +5330,8 @@ export const ServerInfoStatusPayloadSchema = z
           .optional(),
         // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
         executionNodeUpdate: z.boolean().optional(),
+        // COMPAT(executionNodeRename): added in 26.12.2401, remove after 2027-06-24 once daemon floor >= 26.12.2401.
+        executionNodeRename: z.boolean().optional(),
         // COMPAT(webPush): added 2026-12-15, remove gate after 2027-06-15. Per-session: true only for
         // a socket the daemon would accept a browser push subscription from.
         webPush: z.boolean().optional(),
@@ -9738,6 +9743,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   NodesAuditListResponseSchema,
   NodesDrainResponseSchema,
   NodesUpdateResponseSchema,
+  NodesRenameResponseSchema,
 
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,
