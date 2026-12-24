@@ -82,6 +82,7 @@ interface ThreadsBelow {
 export interface DrawnThreadRow extends PlacedRow, ThreadsBelow {
   kind: "thread";
   thread: FolderSidebarThread;
+  pinned: boolean;
   workspace: SidebarWorkspaceEntry | undefined;
   projectKey: string | null;
   projectName: string;
@@ -193,7 +194,7 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
       const { under: starterKey, threads, open } = row;
       return { kind: "finished", key, depth, level, starterKey, threads, open };
     }
-    const { thread } = row.node;
+    const { thread, pinned } = row.node;
     const placeKey = marks.threads.has(key) ? thread.directoryKey : null;
     const workspace = input.workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
     const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
@@ -205,6 +206,7 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
       placeKey,
       placeName: nameOf(placeKey),
       thread,
+      pinned,
       workspace,
       projectKey,
       projectName: nameOf(projectKey),

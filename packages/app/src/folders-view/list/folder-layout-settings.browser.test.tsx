@@ -1,27 +1,42 @@
 // The folder sidebar under the layout settings, drawn from seeded stores with no daemon.
 import React, { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Dimensions } from "react-native";
+import { Dimensions, View } from "react-native";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { UnistylesRuntime } from "react-native-unistyles";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { RetainedPanelActivity } from "@/components/retained-panel";
+import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
+import { FlatList } from "@/components/ui/scroll-view";
 import { ToastProvider } from "@/contexts/toast-context";
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { i18n } from "@/i18n/i18next";
 import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { THREAD_PINNED_AT_LABEL } from "@/hooks/use-sidebar-thread-pins";
+import { useSidebarFocusStore } from "@/sidebar-focus/store";
+import { openConversationTarget } from "@/open-questions/conversation-target";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
+import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import type { SidebarViewMode } from "@/folders-view/directories/view-mode";
 import { FolderSidebarProvider } from "../state/folder-sidebar-provider";
+import {
+  NOTHING_SHOWN,
+  openThread as revealThread,
+  useFoldedFolderAround,
+  useThreadReveal,
+} from "../state/reveal-on-open";
+import { FOLDER_LIST_SCROLL_ID } from "../state/row-position";
 import { FolderSidebarSwitch } from "./folder-sidebar-mount";
+import { useShowOpenThread } from "./use-show-open-thread";
 
 const SERVER = "host";
 const { route } = vi.hoisted(() => ({ route: { params: {} as Record<string, string> } }));
@@ -191,6 +206,7 @@ function mountSidebar(
               </FolderSidebarSwitch>
             </FolderSidebarProvider>
           </ToastProvider>
+          <FloatingPanelPortalHost />
         </PortalProvider>
       </I18nextProvider>
     </QueryClientProvider>,
@@ -205,6 +221,7 @@ function drawnThreads(container: HTMLDivElement): string[] {
 }
 
 const storedFolders = useSidebarFolderStore.getState();
+const syncStatus = useSidebarSyncStatus.getState();
 
 /** The store saves each change, so setting it returns a promise that `act` has to wait for. */
 async function setClock(mode: "created" | "recent"): Promise<void> {
@@ -227,9 +244,13 @@ afterEach(async () => {
   await page.viewport(414, 896);
   await setClock("created");
   route.params = {};
-  useWorkspaceLayoutStore.setState({ pendingOpenByWorkspace: {} });
+  useWorkspaceLayoutStore.getState().purgeWorkspace(workspaceKey);
   useSessionStore.getState().clearSession(SERVER);
   useSidebarFolderStore.setState(storedFolders, true);
+  useSidebarFocusStore.setState({ focus: null });
+  useSidebarSyncStatus.setState(syncStatus, true);
+  useThreadReveal.setState(NOTHING_SHOWN, true);
+  useSidebarFocusStore.getState().setFocus(null);
   vi.unstubAllGlobals();
 });
 
@@ -292,13 +313,11 @@ it("sorts By directory's threads by the same setting", () => {
   expect(drawnThreads(container)).toEqual(["placed", "newest", "busy", "asking", "pinned"]);
 });
 
-/** Puts a thread of the Space on screen, as opening it does. */
+const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId: SERVER, workspaceId: space.id })!;
+
+/** Asks for a thread of the Space, whose page is on screen, before its tab is there. */
 function openThread(agentId: string): void {
   route.params = { serverId: SERVER, workspaceId: space.id };
-  const workspaceKey = buildWorkspaceTabPersistenceKey({
-    serverId: SERVER,
-    workspaceId: space.id,
-  })!;
   useWorkspaceLayoutStore.setState({
     pendingOpenByWorkspace: {
       [workspaceKey]: { workspaceKey, target: { kind: "agent", agentId }, intent: "reveal" },
@@ -312,6 +331,56 @@ function find(container: HTMLElement, testId: string): HTMLElement | null {
 
 const asking = thread("asking", 2, 10, { status: "error" });
 const loose = thread("loose", 3, 3, { labels: { [THREAD_FOLDER_ID_LABEL]: "" } });
+
+/** Moves a held mouse; the list reads the pointer event, and the drag itself the mouse event. */
+async function moveMouse(clientX: number, clientY: number): Promise<void> {
+  await act(async () => {
+    const at = { clientX, clientY, bubbles: true };
+    window.dispatchEvent(new PointerEvent("pointermove", at));
+    document.dispatchEvent(new MouseEvent("mousemove", at));
+  });
+}
+
+it("closes a docked thread's hover card when its menu opens or it is dragged", async () => {
+  // The browser tests' stand-in for Unistyles has one theme object and no way to update it.
+  const theme = UnistylesRuntime.getTheme();
+  const { chrome } = theme;
+  Object.assign(theme, { chrome: "docked" });
+  onTestFinished(() => {
+    Object.assign(theme, { chrome });
+  });
+  // Beside the row there is room for the card only in a wide window.
+  await page.viewport(1280, 800);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+  const container = mountSidebar([asking, loose], { sidebarRows: "mark" });
+  const line = find(container, "sidebar-workspace-thread-loose")!;
+  const card = () => find(document.body, "workspace-hover-card");
+  async function openCard(): Promise<void> {
+    await userEvent.hover(find(container, "folder-sidebar-folder-kitchen")!);
+    await userEvent.hover(line);
+    await vi.waitFor(() => expect(card()).not.toBeNull());
+  }
+
+  await openCard();
+  const { left, top } = line.getBoundingClientRect();
+  await act(async () => {
+    const at = { clientX: left + 30, clientY: top + 8, button: 0, bubbles: true };
+    line.dispatchEvent(new MouseEvent("mousedown", at));
+  });
+  await moveMouse(left + 30, top + 20);
+  await vi.waitFor(() => expect(card()).toBeNull());
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape", bubbles: true }));
+  });
+
+  await openCard();
+  await act(async () => {
+    line.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  await vi.waitFor(() => expect(card()).toBeNull());
+  // The same button all along: a new one would lose the drag and the menu's way back to it.
+  expect(find(container, "sidebar-workspace-thread-loose")).toBe(line);
+});
 
 it.each<SidebarViewMode>(["folders", "directory"])(
   "draws threads as marks on a tree line and lights the open one: %s",
@@ -344,3 +413,158 @@ it("keeps the state word and draws no tree line when the setting asks for words"
   expect(line.textContent).toContain("Failed");
   expect(container.querySelector('[data-testid*="-guide-"]')).toBeNull();
 });
+
+it("shows a thread opened from elsewhere, leaves Focus for it, and folds its folder again afterwards", async () => {
+  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+  const inRoof = { labels: { [THREAD_FOLDER_ID_LABEL]: "roof" } };
+  const kitchen = Array.from({ length: 40 }, (_, index) =>
+    thread(`k${String.fromCharCode(97 + (index % 26)).repeat(1 + Math.floor(index / 26))}`, 1, 1),
+  );
+  const openTab = (agentId: string) =>
+    void useWorkspaceLayoutStore.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId },
+      intent: "reveal",
+    });
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  const container = mountSidebar([...kitchen, thread("shingles", 2, 2, inRoof)], {});
+  await act(async () => {
+    const { treeFolders } = useSidebarFolderStore.getState();
+    useSidebarFolderStore.setState({
+      treeFolders: {
+        ...treeFolders,
+        roof: { id: "roof", name: "Roof", parentId: null, createdAt: day(2).toISOString() },
+      },
+      treeCollapsed: { roof: true },
+    });
+    const target = { kind: "folder", folderId: "kitchen" } as const;
+    useSidebarFocusStore.getState().setFocus({ target, ancestors: [] });
+  });
+  const row = (id: string) => find(container, `sidebar-workspace-thread-${id}`);
+  function inView(id: string): boolean {
+    const view = find(container, "folder-sidebar-scroll")!.getBoundingClientRect();
+    const box = row(id)?.getBoundingClientRect();
+    return box !== undefined && box.top >= view.top && box.bottom <= view.bottom;
+  }
+  const askedIn = (agentId: string) =>
+    act(async () => {
+      openConversationTarget(
+        { serverId: SERVER, agentId, kind: "question", id: "colour", seq: 1, epoch: null },
+        () => openTab(agentId),
+      );
+    });
+  const roof = () => find(container, "folder-sidebar-folder-roof")!;
+
+  await askedIn("shingles");
+  await expect.poll(() => inView("shingles")).toBe(true);
+  expect(useSidebarFocusStore.getState().focus).toBeNull();
+  expect(useSidebarFolderStore.getState().treeCollapsed).toEqual({ roof: true });
+
+  // Folded by hand it stays folded, until the question is opened again.
+  await act(async () => roof().click());
+  expect(row("shingles")).toBeNull();
+  expect(useFoldedFolderAround.getState().folderId).toBe("roof");
+  await askedIn("shingles");
+  await expect.poll(() => inView("shingles")).toBe(true);
+
+  await act(async () => openTab("ka"));
+  await expect.poll(() => inView("ka")).toBe(true);
+  expect(row("shingles")).toBeNull();
+});
+
+interface DrawerRow {
+  key: string;
+  testID: string;
+}
+const DRAWER_TOP = <View style={{ height: 500 }} />;
+const DRAWER_ROW = { height: 60 };
+const DRAWER_SCROLLER = { flex: 1, overflowY: "auto" } as const;
+const DRAWER_OPEN = { display: "flex", width: "100%", height: "100%" };
+const DRAWER_CLOSED = { ...DRAWER_OPEN, display: "none" };
+const ignoreScrollRef = () => undefined;
+const drawerRowKey = (row: DrawerRow) => row.key;
+const renderDrawerRow = ({ item }: { item: DrawerRow }) => (
+  <View style={DRAWER_ROW} testID={item.testID} />
+);
+
+function DrawerList({ rows, plainRows }: { rows: DrawerRow[]; plainRows: boolean }) {
+  const showOpenThread = useShowOpenThread({ rows, plainRows, setScrollRef: ignoreScrollRef });
+  if (!plainRows) {
+    return (
+      <FlatList
+        {...showOpenThread}
+        data={rows}
+        renderItem={renderDrawerRow}
+        keyExtractor={drawerRowKey}
+        ListHeaderComponent={DRAWER_TOP}
+      />
+    );
+  }
+  return (
+    <div data-testid={FOLDER_LIST_SCROLL_ID} style={DRAWER_SCROLLER}>
+      {DRAWER_TOP}
+      {rows.map((item) => (
+        <div key={item.key} data-row-key={item.key}>
+          {renderDrawerRow({ item })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+it.each([
+  { list: "the web's plain rows", plainRows: true },
+  { list: "the virtual list", plainRows: false },
+])(
+  "scrolls $list to the open thread, in a drawer that opens and after a folder above closed",
+  async ({ plainRows }) => {
+    const row = (name: string): DrawerRow => ({
+      key: `thread:${SERVER}:${name}`,
+      testID: `sidebar-workspace-thread-${name}`,
+    });
+    const after = Array.from({ length: 30 }, (_, index) => row(`after-${index}`));
+    // Reduced motion shows the drawer and calls it open in one step, before the list has a size.
+    const drawer = (open: boolean, rows: DrawerRow[]) => (
+      <RetainedPanelActivity active={open}>
+        <div style={open ? DRAWER_OPEN : DRAWER_CLOSED}>
+          <DrawerList rows={rows} plainRows={plainRows} />
+        </div>
+      </RetainedPanelActivity>
+    );
+    const container = mount(drawer(true, after));
+    const { root } = mounted.at(-1)!;
+    /** Draws the drawer first and waits after it: inside `act` nothing is drawn until the wait ends. */
+    async function show(open: boolean, rows: DrawerRow[], asked?: DrawerRow): Promise<void> {
+      await act(async () => {
+        root.render(drawer(open, rows));
+        if (asked === undefined) return;
+        useThreadReveal.setState((state) =>
+          revealThread(state, { key: asked.key, requestId: null, folders: [], top: null }),
+        );
+      });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    function expectInView({ testID }: DrawerRow): void {
+      const view = container.getBoundingClientRect();
+      const box = find(container, testID)!.getBoundingClientRect();
+      expect(box.height).toBe(60);
+      expect(box.top).toBeGreaterThanOrEqual(view.top);
+      expect(box.bottom).toBeLessThanOrEqual(view.bottom);
+    }
+
+    await show(true, after);
+    await show(false, after);
+    // The thread's folder opens while the drawer is closed: its rows stand above the others.
+    const opened = Array.from({ length: 8 }, (_, index) => row(`before-${index}`));
+    const target = row("opened");
+    await show(false, [...opened, target, ...after], target);
+    await show(true, [...opened, target, ...after]);
+    expectInView(target);
+
+    // Another thread opens and that folder closes again: the drawn rows only move up. It is far down,
+    // as the list's guess leaves out what is above the rows and would show a near one by luck.
+    const far = after[20]!;
+    await show(true, after, far);
+    expectInView(far);
+  },
+);

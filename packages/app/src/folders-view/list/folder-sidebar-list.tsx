@@ -154,6 +154,8 @@ type FolderListRowProps = Omit<
   "folderMenuFacts" | "isPlacedByHand" | "starterTitleOf" | "headerNotices"
 > & {
   row: DrawnFolderListRow;
+  /** The drag has lifted this row. */
+  isDragging: boolean;
   onBeforeNavigate?: () => void;
   setFolderCollapsed: (input: FolderCollapseInput) => void;
 };
@@ -161,6 +163,7 @@ type FolderListRowProps = Omit<
 /** One row of the list. The memo holds because `row` keeps its object until something in it changes. */
 const FolderListRow = memo(function FolderListRow({
   row,
+  isDragging,
   onBeforeNavigate,
   setFolderCollapsed,
   renderFolderMenu,
@@ -203,6 +206,8 @@ const FolderListRow = memo(function FolderListRow({
     serverId: row.thread.serverId,
     workspaceId: row.thread.workspaceId,
     row: row.state === own.state ? own : { ...own, state: row.state },
+    pinned: row.pinned,
+    isDragging,
     open: row.open,
     indentLevel: row.level,
     nested: row.level > 0,
@@ -304,9 +309,16 @@ function FolderSidebarRows({
     ],
   );
   const renderItem = useCallback(
-    ({ item }: { item: DrawnFolderListRow }): ReactElement => (
+    ({
+      item,
+      isActive = false,
+    }: {
+      item: DrawnFolderListRow;
+      isActive?: boolean;
+    }): ReactElement => (
       <FolderListRow
         row={item}
+        isDragging={isActive}
         onBeforeNavigate={onBeforeNavigate}
         setFolderCollapsed={setFolderCollapsed}
         renderFolderMenu={renderFolderMenu}
