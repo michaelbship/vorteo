@@ -234,3 +234,42 @@ it("a folder row stays still while threads change, its open card follows, and En
   expect(fold).toHaveBeenCalledOnce();
   expect(document.activeElement?.textContent).toBe("Kitchen row");
 });
+
+it("a big folder's preview draws what fits, and the rest as it is scrolled", async () => {
+  // The card grows with the window: too few rows for a high one would leave nothing to scroll.
+  await page.viewport(1280, 1400);
+  const [pantry] = previewFolderNode.children;
+  const shelves = Array.from({ length: 120 }, (_, i) => ({
+    ...pantry,
+    key: `folder:shelf-${i}`,
+    folder: { ...pantry.folder, id: `shelf-${i}`, name: `Shelf ${i}` },
+  }));
+  const folders = new Map([["kitchen", { ...previewFolderNode, children: shelves }]]);
+  act(() =>
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PortalProvider>
+          <FolderPreviewProvider {...previewData} folders={folders}>
+            <FolderRowHoverCard folderId="kitchen" name="Kitchen" hasContents>
+              <button type="button">Kitchen row</button>
+            </FolderRowHoverCard>
+          </FolderPreviewProvider>
+          <FloatingPanelPortalHost />
+        </PortalProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  await userEvent.hover(page.getByText("Kitchen row"));
+  const list = page.getByTestId("folder-rail-preview-list-kitchen");
+  await expect.element(list).toHaveTextContent("Shelf 10");
+  expect(list.element().textContent).not.toContain("Shelf 60");
+  const panel = list.element().getBoundingClientRect();
+  expect(panel.height).toBeLessThan(list.element().scrollHeight);
+
+  await expect
+    .poll(() => {
+      list.element().scrollTop = list.element().scrollHeight;
+      return list.element().textContent;
+    })
+    .toContain("Shelf 119");
+});

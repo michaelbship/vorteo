@@ -3,19 +3,20 @@ import {
   useCallback,
   useContext,
   useEffect,
+  memo,
   useMemo,
   useRef,
   useState,
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Text, View } from "react-native";
+import { Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { createPortal } from "react-dom";
 import { useBottomSheetModalInternal } from "@gorhom/bottom-sheet";
 import { Portal } from "@gorhom/portal";
 import { StyleSheet } from "react-native-unistyles";
 import { ChevronsRight } from "lucide-react-native";
-import { useWindowDimensions } from "@/appearance/interface-geometry";
+import { getInterfaceWindow, useWindowDimensions } from "@/appearance/interface-geometry";
 import { getInterfaceScale } from "@/appearance/interface-zoom";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
 import { SidebarFolderIcon } from "@/components/sidebar/leading-slot";
@@ -49,6 +50,7 @@ import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-mode
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import { hasActiveOverlay, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { getOverlayRoot, OVERLAY_Z, OverlayLayerProvider } from "@/lib/overlay-root";
+import { LIST_ROW_HEIGHT, LIST_ROW_SPACING } from "@/styles/list-row-metrics";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { useVortonTouch } from "@/vorton-touch";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
@@ -183,7 +185,7 @@ function PreviewSubfolderRow({
   );
 }
 
-function PreviewThreadLine({
+const PreviewThreadLine = memo(function PreviewThreadLine({
   thread,
   ...line
 }: {
@@ -210,18 +212,35 @@ function PreviewThreadLine({
       onBeforeNavigate={line.onNavigate}
     />
   );
-}
+});
+
+/** The lowest row, a thread's line. Enough of them fill the tallest preview, so it scrolls. */
+const PREVIEW_ROW_HEIGHT = 28;
+/** What a folder or thread row usually takes, to hold the preview's height while it fills. */
+const PREVIEW_ROW_SPACE = LIST_ROW_HEIGHT + LIST_ROW_SPACING;
+/**
+ * Rows built in one frame. The mouse crosses many folders on its way, and one preview built in a
+ * single piece would hold it up. Low priority is no way out: React drops such work and begins
+ * again on every store update, so a card would take seconds while a thread writes.
+ */
+const PREVIEW_ROWS_PER_FRAME = 4;
+const MORE_PREVIEW_ROWS = 40;
+/** How near its end the list is, in pixels, when it draws more rows. */
+const PREVIEW_END_MARGIN = 400;
 
 function FolderRailPreviewBody({
   folder,
   previewData,
   width,
+  tallest,
   onNavigate,
   onContentSizeChange,
 }: {
   folder: FolderTreeFolderNode<FolderSidebarThread>;
   previewData: FolderRailPreviewData;
   width: number;
+  /** How high the preview can get. It draws the rows that fill this, and more while scrolling. */
+  tallest: number;
   onNavigate: () => void;
   onContentSizeChange: (width: number, height: number) => void;
 }) {
@@ -248,13 +267,49 @@ function FolderRailPreviewBody({
     [collapsedIds, folder],
   );
 
+  const fill = Math.min(rows.length, Math.ceil(tallest / PREVIEW_ROW_HEIGHT) + 1);
+  const [drawn, setDrawn] = useState(PREVIEW_ROWS_PER_FRAME);
+  const filling = drawn < fill;
+  useEffect(() => {
+    if (!filling) return undefined;
+    const frame = requestAnimationFrame(() => setDrawn(drawn + PREVIEW_ROWS_PER_FRAME));
+    return () => cancelAnimationFrame(frame);
+  }, [drawn, filling]);
+  // Its height from the start, so the card neither grows nor moves while its rows come in.
+  const fillingStyle = useMemo(
+    () => [styles.listContent, { minHeight: Math.min(fill * PREVIEW_ROW_SPACE, tallest) }],
+    [fill, tallest],
+  );
+  const drawMore = useCallback(
+    () => setDrawn((count) => (count < rows.length ? count + MORE_PREVIEW_ROWS : count)),
+    [rows.length],
+  );
+  const drawMoreNearEnd = useCallback(
+    ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+      const below = contentSize.height - contentOffset.y - layoutMeasurement.height;
+      if (below <= PREVIEW_END_MARGIN) drawMore();
+    },
+    [drawMore],
+  );
+  const contentSizeChanged = useCallback(
+    (contentWidth: number, contentHeight: number) => {
+      onContentSizeChange(contentWidth, contentHeight);
+      // Without overflow nothing can be scrolled, so rows still missing would stay out of reach.
+      if (!filling && contentHeight < tallest) drawMore();
+    },
+    [drawMore, filling, onContentSizeChange, tallest],
+  );
+
   return (
     <SidebarWidthContext.Provider value={width}>
       <SidebarInsetContext.Provider value={2}>
         <ScrollView
           style={styles.list}
-          contentContainerStyle={styles.listContent}
-          onContentSizeChange={onContentSizeChange}
+          contentContainerStyle={filling ? fillingStyle : styles.listContent}
+          onContentSizeChange={contentSizeChanged}
+          onScroll={drawMoreNearEnd}
+          scrollEventThrottle={32}
           showsVerticalScrollIndicator={false}
           testID={`folder-rail-preview-list-${folder.folder.id}`}
         >
@@ -263,7 +318,7 @@ function FolderRailPreviewBody({
               Empty folder
             </Text>
           ) : (
-            rows.map((item) => {
+            rows.slice(0, drawn).map((item) => {
               if (item.kind === "folder") {
                 const { id } = item.node.folder;
                 const placeKey = previewData.marks.folders.get(id) ?? null;
@@ -306,6 +361,7 @@ function FolderRailPreviewBody({
 }
 
 const ROW_PREVIEW_WIDTH = 300;
+const RAIL_PREVIEW_MAX_HEIGHT = 480;
 function ignoreSize(): void {}
 function ignoreNavigate(): void {}
 
@@ -358,6 +414,7 @@ function FolderRowPreview({ folderId, name }: { folderId: string; name: string }
             folder={folder}
             previewData={previewData}
             width={ROW_PREVIEW_WIDTH - 16}
+            tallest={getInterfaceWindow().height}
             onNavigate={ignoreNavigate}
             onContentSizeChange={ignoreSize}
           />
@@ -520,7 +577,11 @@ export function FolderRailPreview({
     );
 
   // Header (~36), footer (~40), padding & gaps (~34) around the scrollable list.
-  const previewHeight = Math.min(480, height - 24, contentHeight ? contentHeight + 114 : 320);
+  const previewHeight = Math.min(
+    RAIL_PREVIEW_MAX_HEIGHT,
+    height - 24,
+    contentHeight ? contentHeight + 114 : 320,
+  );
   const previewWidth = Math.min(360, width - 16);
   const frame = useMemo(
     () => ({
@@ -569,6 +630,7 @@ export function FolderRailPreview({
             folder={folder}
             previewData={previewData}
             width={previewWidth - 16}
+            tallest={RAIL_PREVIEW_MAX_HEIGHT}
             onNavigate={close}
             onContentSizeChange={measureContent}
           />
