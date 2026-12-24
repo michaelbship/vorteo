@@ -3163,6 +3163,7 @@ export class AgentManager {
   private ownerTimeZone: string | null;
   private onAgentAttention?: AgentAttentionCallback;
   private onQuestionAsked?: QuestionAskedCallback;
+  private onQuestionChanged?: (agentId: string, questionId: string) => void;
   private ownerCommandRecords: OwnerCommandRecords | null = null;
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
@@ -4032,6 +4033,13 @@ export class AgentManager {
 
   setQuestionAskedCallback(callback: QuestionAskedCallback): void {
     this.onQuestionAsked = callback;
+  }
+
+  /** Told once an answer or a withdrawal is saved, whether or not the thread has heard of it. */
+  setQuestionChangedCallback(
+    callback: ((agentId: string, questionId: string) => void) | undefined,
+  ): void {
+    this.onQuestionChanged = callback;
   }
 
   /** Never fails the ask: the question is saved whether or not anyone is told. */
@@ -12620,6 +12628,7 @@ export class AgentManager {
     }
     agent.questions = questions;
     this.emitState(agent, { persist: false });
+    if (mutation.operation === "withdraw") this.onQuestionChanged?.(agentId, mutation.id);
     if (mutation.operation === "ask" && !priorQuestion) {
       this.announceQuestion(
         agentId,
@@ -12915,6 +12924,7 @@ export class AgentManager {
       this.clearQuestionEscalationTimer(agentId, input.questionId);
       agent.questions = questions;
       this.emitState(agent, { persist: false });
+      this.onQuestionChanged?.(agentId, answered.id);
       // The owner sees only questions that are theirs; ones under supervisor review stay out.
       const cloneSnapshot = (list: import("@getpaseo/protocol/agent-questions").AgentQuestion[]) =>
         structuredClone(snapshotQuestions(list) ?? []);
@@ -13915,8 +13925,9 @@ export class AgentManager {
       ).length;
       const limit = managedWorkerLimit(launch.profile);
       if (limit !== null && running >= limit) {
-        throw new Error(
+        throw new WorkerLaunchRefusal(
           "Worker limit reached. Wait for a worker to finish before starting another.",
+          "worker-limit",
         );
       }
     }

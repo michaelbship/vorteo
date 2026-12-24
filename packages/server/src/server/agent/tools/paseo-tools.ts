@@ -188,6 +188,8 @@ import {
 } from "../access-ceiling/admit.js";
 import { createPauseGoalTool } from "./pause-goal.js";
 import { createJournalTools } from "../journal/tools.js";
+import { createGraphRunTools } from "../../runs/daemon/tools.js";
+import type { RunService } from "../../runs/service.js";
 import { createThreadHistoryTools } from "../history/tools.js";
 import { createChecklistTools } from "../task-checklist/tools.js";
 import { createQuestionTools } from "../questions/tools.js";
@@ -213,6 +215,8 @@ export interface PaseoToolHostDependencies {
   terminalManager?: TerminalManager | null;
   getDaemonTcpPort?: () => number | null;
   scheduleService?: ScheduleService | null;
+  /** Null when this Host does not run saved graphs. Its tools are then not offered. */
+  graphRuns?: RunService | null;
   providerSnapshotManager: ProviderSnapshotManager;
   daemonConfigStore?: Pick<DaemonConfigStore, "get">;
   github?: ForgeService;
@@ -923,6 +927,7 @@ export const HELD_TOOL_CLASSES = {
     "list_profiles",
     "inspect_provider",
     "read_task_owner_evidence",
+    "get_graph_run",
   ]),
   self: new Set(["append_journal", "update_checklist", "update_questions"]),
   acting: new Set([
@@ -955,6 +960,10 @@ export const HELD_TOOL_CLASSES = {
     "rename_workspace",
     "archive_workspace",
     "factory_lean_call",
+    "save_graph",
+    "start_graph_run",
+    "stop_graph_run",
+    "finish_step",
     "update_thread_goal",
     "pause_goal",
     "speak",
@@ -2010,6 +2019,7 @@ function createToolCatalog(
       ...createThreadHistoryTools(agentManager, callerAgentId),
       ...createChecklistTools(agentManager, callerAgentId),
       ...createQuestionTools(agentManager, callerAgentId),
+      ...createGraphRunTools({ runs: options.graphRuns, agents: agentManager, callerAgentId }),
       ...(agentManager.previews ? createPreviewTools(agentManager.previews, callerAgentId) : []),
     ]) {
       registerTool(tool.name, tool, tool.handler);

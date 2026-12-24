@@ -2,7 +2,7 @@
 
 The graph engine runs a saved graph of steps: agents, commands, questions for you and other graphs, arranged with Choose, Repeat, Together and For each. It is the planned base for the third Factory and for Vorteo's own delivery.
 
-**Status: source only.** The parts below are written and tested. Nothing in the daemon calls them yet, so no behavior has changed. The setting `daemon.graphRuns` exists and starts off; nothing reads it yet. Planned work is listed under [Build order](#build-order).
+**Status: built, off, and not yet run for real.** The daemon opens the engine only when the Host's configuration sets `daemon.graphRuns` to `true`. It is off unless set, and with it off nothing here runs and no tool is offered. Every part is tested with stand-ins for threads and questions. No run has yet used a real thread on an installed daemon; that is what the [drills](#drills-still-to-run) are for. Planned work is listed under [Build order](#build-order).
 
 Ideas set aside for later live in [graph engine ideas](graph-engine-ideas.md). Add to that list whenever you defer something while building.
 
@@ -10,18 +10,24 @@ Ideas set aside for later live in [graph engine ideas](graph-engine-ideas.md). A
 
 All of it is under `packages/server/src/server/runs/`.
 
-| Part               | File               | What it does                                                                                            |
-| ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------- |
-| Saved-graph format | `graph/schema.ts`  | The versioned format of a saved graph: steps, ends and the four shapes                                  |
-| Save checks        | `graph/checks.ts`  | Refuses a graph that breaks a rule, before it can be saved or run                                       |
-| Saved-graph store  | `graph/store.ts`   | `$PASEO_HOME/graphs/<graphId>/v<N>.json`. Checks a graph, then saves it as the next version             |
-| Record format      | `record/moves.ts`  | The start of a run and every kind of move a run can make                                                |
-| Record store       | `record/store.ts`  | One directory per run under `$PASEO_HOME/runs/`, with an append-only list of moves                      |
-| Engine core        | `engine/decide.ts` | Reads a graph and a record, and returns what to do next. No input or output of its own                  |
-| Run driver         | `engine/driver.ts` | Writes each move, then makes it through ports for threads, commands and questions. No port is wired yet |
-| Port router        | `ports/router.ts`  | Sends each step to the port for its doer, and names the steps of a graph nothing can do yet             |
-| Thread labels      | `daemon/labels.ts` | The two labels that tie a thread to one start of one step                                               |
-| Run service        | `service.ts`       | Puts the stores, the driver and the ports together for the daemon and the agent tools                   |
+| Part                     | File                                               | What it does                                                                                 |
+| ------------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Saved-graph format       | `graph/schema.ts`                                  | The versioned format of a saved graph: steps, ends and the four shapes                       |
+| Save checks              | `graph/checks.ts`                                  | Refuses a graph that breaks a rule, before it can be saved or run                            |
+| Saved-graph store        | `graph/store.ts`                                   | `$PASEO_HOME/graphs/<graphId>/v<N>.json`. Checks a graph, then saves it as the next version  |
+| Record format            | `record/moves.ts`                                  | The start of a run and every kind of move a run can make                                     |
+| Record store             | `record/store.ts`                                  | One directory per run under `$PASEO_HOME/runs/`, with an append-only list of moves           |
+| Engine core              | `engine/decide.ts`                                 | Reads a graph and a record, and returns what to do next. No input or output of its own       |
+| Run driver               | `engine/driver.ts`                                 | Writes each move, then makes it through ports for threads, commands and questions.           |
+| Port router              | `ports/router.ts`                                  | Sends each step to the port for its doer, and names the steps of a graph nothing can do yet  |
+| Thread labels            | `daemon/labels.ts`                                 | The two labels that tie a thread to one start of one step                                    |
+| Run service              | `service.ts`                                       | Puts the stores, the driver and the ports together for the daemon and the agent tools        |
+| Command checks           | `ports/command-check.ts`                           | Runs a check command, keeps its output, and runs it again after a daemon restart             |
+| Agent steps              | `ports/agent-step.ts`                              | Starts a thread for a step through delegation, sends its brief, reminds it, and times it out |
+| Your steps and questions | `ports/owner-questions.ts`                         | Asks you through the thread that started the run, and turns your answer into a move          |
+| Daemon adapters          | `daemon/thread-host.ts`, `daemon/question-host.ts` | The two ports' view of the daemon's threads and questions                                    |
+| Agent tools              | `daemon/tools.ts`                                  | `save_graph`, `start_graph_run`, `get_graph_run`, `stop_graph_run` and `finish_step`         |
+| Opening                  | `daemon/open.ts`                                   | Builds all of the above for the daemon, or nothing when the setting is off                   |
 
 ## How a run works
 
@@ -40,7 +46,7 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 
 ## The driver and its ports
 
-`createRunDriver` carries out what `decide` returns. It writes each move, waits for it to reach the disk, then calls a port: start a step, stop a step, ask you, look at a step after a restart, or close what an ended run left open. No port is implemented yet, so the driver runs only under test.
+`createRunDriver` carries out what `decide` returns. It writes each move, waits for it to reach the disk, then calls a port: start a step, stop a step, ask you, look at a step after a restart, or close what an ended run left open.
 
 - **Every port must be safe to call twice with the same ticket.** After a restart, `recover` makes again every effect whose move is in the record. A start that was written but never made is started again under the same ticket. The port looks for a thread, question or inner run that carries the ticket before it makes a new one.
 - **A step that cannot start is trouble.** The driver writes "failed" for it, so the graph or you decide what happens next.
@@ -76,6 +82,29 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - Removing `moves.jsonl` whole makes a run look new. Nothing detects that yet.
 - There is no snapshot file. Reading the list of moves is the only way to learn a run's state.
 
+## How a step is done
+
+- **An agent step is a worker of the thread that started the run.** It starts through the same call as `create_agent`, so worker limits, account choice and restart holds apply unchanged. The thread carries two labels only the daemon may set, naming the run and the ticket. A restart finds the thread by those labels.
+- **Waiting for room is not failing.** A worker limit, a full account or a restart hold makes the start wait and try again. Anything else fails the step. A start that waits is not shown anywhere yet and has no time limit.
+- **The brief is sent with an id made from the ticket**, carried in the message text, so a brief sent twice is dropped.
+- **A thread that ends its turn without finishing is reminded twice, then the step fails.** It is not reminded while it is held for a usage limit, waits on a permission or a question, has work in the background, or was stopped by somebody.
+- **A thread finishes its step with `finish_step`.** The tool is offered to every thread when the setting is on, and refuses a thread that does no step.
+- **A check command runs in the run's directory** with a small fixed environment plus the named values. Its whole output is kept as `output.log` in the step's directory. After a daemon restart a leftover process is ended only when its process id and start time both match what was written down, and the check runs again under the same ticket.
+- **Your questions arrive on the thread that started the run**, asked by the daemon. Every question also offers "Stop the run". A question you or the thread withdraws is asked again, up to five times. An answer given while the daemon was down is read at the next start.
+- **A step's time limit starts again from zero after a daemon restart.**
+
+## Drills still to run
+
+None of these has run on an installed daemon. Each needs `daemon.graphRuns` on and a restart.
+
+1. Interrupt a step's thread in the middle of its work.
+2. Restart the daemon in the middle of a step.
+3. Finish a step whose work fails its check.
+4. Finish the same step twice.
+5. Press Stop, then restart the daemon.
+
+Also unverified: creating, briefing, stopping and watching a real thread; whether every provider keeps the brief's id through a restart; `otherAccountThan` against real accounts; an archived starting thread; Windows.
+
 ## The setting
 
 `daemon.graphRuns` in the Host's configuration file. Absent or `false` means off. It is read at startup, has no switch in the app and is not advertised to clients.
@@ -83,6 +112,10 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **Remove the key before installing an older daemon.** The daemon's configuration refuses keys it does not know, so a daemon from before this setting may not start with it present. Not tested; check it before the first rollback plan that depends on it.
 
 ## Known gaps in the formats
+
+- **Spending limits are recorded and not enforced.** A run carries its limit, and nothing adds up what its threads spend.
+- **A heavy check is not queued.** It runs at once, like any other check.
+- **A run whose starting thread is archived cannot reach you.** The problem is logged and the run waits.
 
 - **Expected files.** A run, or a step done by a graph, cannot yet carry the files it plans to change, and a step cannot yet supply that list to a later one. The save check for it is therefore missing. Add the field with the locks, which are its first reader.
 - **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.

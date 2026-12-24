@@ -55,6 +55,7 @@ export interface StepToCheck {
   run: RunStart;
   ticket: Ticket;
   step: GraphStep;
+  given: StepGiven;
   link: StepLink;
 }
 
@@ -369,7 +370,7 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
         continue;
       }
       const link = linkOf(moves, ticket);
-      if (link) checks.push({ run, ticket, step: action.step, link });
+      if (link) checks.push({ run, ticket, step: action.step, given: action.given, link });
       else effects.push({ kind: "start", action });
     }
     return { effects, checks };
@@ -396,10 +397,14 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
         writeTrouble(runId, ticket, outcome, summary, attachments),
       );
       if (!written) return;
-      if (outcome === "timed out") {
-        await ports.stopStep(await stopOf(await store.read(runId), ticket, "timed out"));
+      try {
+        if (outcome === "timed out") {
+          await ports.stopStep(await stopOf(await store.read(runId), ticket, "timed out"));
+        }
+      } finally {
+        // The outcome is on disk, so a stop that failed must not hold up what follows from it.
+        follow(runId);
       }
-      follow(runId);
     },
     async answer(runId, place, answer) {
       const verdict = await inTurn(runId, async (): Promise<AnswerVerdict> => {

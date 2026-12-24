@@ -4,6 +4,7 @@ import path from "node:path";
 import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
 import { createRunDriver, type RunDriver } from "./engine/driver.js";
+import type { SavedGraph } from "./graph/schema.js";
 import { createGraphStore, type SaveVerdict } from "./graph/store.js";
 import type { Move, RunStart, StepLink, StepResult, Ticket } from "./record/moves.js";
 import {
@@ -24,6 +25,14 @@ import type { RunQuestions } from "./ports/router.js";
 /** What a run reports to: the calls a port makes when a step ends by itself. */
 export type RunReport = Pick<RunDriver, "finish" | "trouble" | "answer" | "stop">;
 
+/** What a port may ask about a run. */
+export interface RunFacts {
+  loadGraph(id: string, version: number): Promise<SavedGraph>;
+  isOpen(runId: string, ticket: Ticket): Promise<boolean>;
+  /** The thread that last did the step of that name. Null when none did. */
+  threadOfStep(runId: string, stepName: string): Promise<string | null>;
+}
+
 export interface RunOutside {
   doers: Record<DoerName, DoerPort>;
   questions: RunQuestions;
@@ -37,7 +46,11 @@ export interface RunServiceOptions {
   /** Built-in actions a step may name. */
   actions: ReadonlySet<string>;
   /** Builds the ports. `stepDirectory` is where a step keeps its files. */
-  outside(report: RunReport, stepDirectory: RunRecordStore["stepDirectory"]): RunOutside;
+  outside(
+    report: RunReport,
+    stepDirectory: RunRecordStore["stepDirectory"],
+    facts: RunFacts,
+  ): RunOutside;
   /** Something went wrong that no caller is waiting to hear about. */
   onProblem(problem: RunProblem): void;
 }
@@ -163,7 +176,27 @@ export function createRunService(options: RunServiceOptions): RunService {
     answer: (...args) => built().answer(...args),
     stop: (...args) => built().stop(...args),
   };
-  const outside = options.outside(report, records.stepDirectory);
+  const facts: RunFacts = {
+    loadGraph: (id, version) => graphs.load(id, version),
+    async isOpen(runId, ticket) {
+      const { start, moves } = await records.read(runId);
+      const { open } = decide(await graphs.load(start.graph.id, start.graph.version), moves);
+      return open.some((candidate) => sameTicket(candidate, ticket));
+    },
+    async threadOfStep(runId, stepName) {
+      const { start, moves } = await records.read(runId);
+      const graph = await graphs.load(start.graph.id, start.graph.version);
+      const threads = moves.flatMap((move) =>
+        move.move === "started" &&
+        move.link.kind === "thread" &&
+        stepAt(graph, move.ticket.place)?.name === stepName
+          ? [move.link.agentId]
+          : [],
+      );
+      return threads.at(-1) ?? null;
+    },
+  };
+  const outside = options.outside(report, records.stepDirectory, facts);
   driver = createRunDriver({
     store: records,
     ports: createRunPorts({
