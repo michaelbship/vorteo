@@ -14106,6 +14106,7 @@ export class AgentManager {
 
       turnStream = this.runs.createTurnStream(turnId);
       this.runs.addWaiter(agent, turnStream.waiter);
+      const refreshed = this.refreshRuntimeInfoAfterTurn(agent, turnStream.waiter);
 
       try {
         const acceptedTurnStartedEvent: AgentStreamEvent = {
@@ -14122,9 +14123,7 @@ export class AgentManager {
           this.runs.deleteWaiter(agent, turnStream.waiter);
         }
         this.runs.settleForegroundRun(agentId, pendingRun.token);
-        if (!agent.activeForegroundTurnId) {
-          await this.refreshRuntimeInfo(agent);
-        }
+        await refreshed;
       }
     }.call(this);
 
@@ -16521,6 +16520,18 @@ export class AgentManager {
 
     this.syncFeaturesFromSession(agent);
     await this.refreshRuntimeInfo(agent, options);
+  }
+
+  /**
+   * Refreshes when the turn ends, not when its reader gets there: a reader that lags behind would
+   * overwrite settings chosen since, or change them under an account switch.
+   */
+  private async refreshRuntimeInfoAfterTurn(
+    agent: ActiveManagedAgent,
+    turn: ForegroundTurnWaiter,
+  ): Promise<void> {
+    await turn.settledPromise;
+    if (!agent.activeForegroundTurnId) await this.refreshRuntimeInfo(agent);
   }
 
   private async refreshRuntimeInfo(
