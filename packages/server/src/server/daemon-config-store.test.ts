@@ -1896,24 +1896,25 @@ describe("DaemonConfigStore", () => {
     const home = mkdtempSync(path.join(tmpdir(), "usage-rollover-"));
     tempDirs.push(home);
     const store = new DaemonConfigStore(home, reloadableConfig({}));
-    expect(store.get().usageRollover).toEqual({ nextModel: true, gateways: "never" });
+    expect(store.get().usageRollover).toMatchObject({ nextModel: true, gateways: "never" });
     const { readUsageRolloverFile, USAGE_ROLLOVER_FILE } =
       await import("./agent/account-order/usage-rollover-file.js");
     const choice = { nextModel: false, gateways: "profile" as const };
     await store.patchFromClient({ usageRollover: choice });
-    expect(store.get().usageRollover).toEqual(choice);
+    expect(store.get().usageRollover).toMatchObject(choice);
     expect(readFileSync(path.join(home, "config.json"), "utf8")).not.toContain("usageRollover");
     const restart = new DaemonConfigStore(home, {
       ...reloadableConfig({}),
       usageRollover: await readUsageRolloverFile(home),
     });
-    expect(restart.get().usageRollover).toEqual(choice);
+    expect(restart.get().usageRollover).toMatchObject(choice);
     const file = path.join(home, USAGE_ROLLOVER_FILE);
     writeFileSync(file, "{");
     const warnings: string[] = [];
     expect(await readUsageRolloverFile(home, (message) => warnings.push(message))).toEqual({
       nextModel: false,
       gateways: "never",
+      extraUsageMustBeOff: true,
     });
     expect(warnings).toHaveLength(1);
     rmSync(file);
@@ -1925,7 +1926,7 @@ describe("DaemonConfigStore", () => {
         autoArchiveAfterMerge: true,
       }),
     ).rejects.toThrow();
-    expect(store.get().usageRollover).toEqual(choice);
+    expect(store.get().usageRollover).toMatchObject(choice);
     expect(readFileSync(path.join(home, "config.json"), "utf8")).toEqual(before);
   });
 
@@ -1938,10 +1939,10 @@ describe("DaemonConfigStore", () => {
     await store.patchFromClient({ usageRollover: { nextModel: true, gateways: "never" } });
     await store.patchFromClient({ usageRollover: { nextModel: false } });
     await store.patchFromClient({ usageRollover: { gateways: "profile" } });
-    expect(store.get().usageRollover).toEqual({ nextModel: false, gateways: "profile" });
+    expect(store.get().usageRollover).toMatchObject({ nextModel: false, gateways: "profile" });
     await store.patchFromClient({ usageRollover: { gateways: "never" } });
     await store.patchFromClient({ usageRollover: { nextModel: true } });
-    expect(store.get().usageRollover).toEqual({ nextModel: true, gateways: "never" });
+    expect(store.get().usageRollover).toMatchObject({ nextModel: true, gateways: "never" });
   });
 
   test("account quota policy survives patches that omit it and null clears it", () => {

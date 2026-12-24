@@ -811,7 +811,13 @@ export async function readOrderRows(
         measurement?.credentialsMissing !== true;
       // Rows that reach here are accounts their family's rules let move; only one whose reading
       // establishes a plan that does not bill per use takes a moved thread.
-      const { route, routeCause, routeAssumed } = rules.billing(measurement);
+      const billing = rules.billing(measurement);
+      // The owner's strict choice: a reading that does not say extra usage is off establishes
+      // nothing, as before the default changed.
+      const { route, routeCause, routeAssumed } =
+        billing.routeAssumed && settings.usageRollover?.extraUsageMustBeOff === true
+          ? { route: "unknown" as const, routeCause: undefined, routeAssumed: undefined }
+          : billing;
       const stop =
         thread && providerId === thread.provider
           ? sourceStop(thread, nowMs)

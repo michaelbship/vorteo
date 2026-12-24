@@ -516,6 +516,7 @@ function pickUsageRolloverPatch(
     usageRollover: {
       nextModel: change.nextModel ?? base.nextModel,
       gateways: change.gateways ?? base.gateways,
+      extraUsageMustBeOff: change.extraUsageMustBeOff ?? base.extraUsageMustBeOff ?? false,
     },
   };
 }
@@ -753,7 +754,11 @@ export class DaemonConfigStore {
         (managedByCoordinator ? { mode: "wait", accounts: {} } : structuredClone(UNSET_PAID_USAGE)),
       // Always present, so clients see this daemon follows the setting. Read at startup from
       // usage-rollover.json (usage-rollover-file.ts); the daemon's own, under a coordinator too.
-      usageRollover: initial.usageRollover ?? structuredClone(UNSET_USAGE_ROLLOVER),
+      // `extraUsageMustBeOff` is always reported, so clients see this daemon follows it.
+      usageRollover: {
+        ...(initial.usageRollover ?? UNSET_USAGE_ROLLOVER),
+        extraUsageMustBeOff: initial.usageRollover?.extraUsageMustBeOff ?? false,
+      },
       relay: initial.relay ?? { enabled: true },
       ...this.readSpeech(this.lastKnownPersisted),
     });
