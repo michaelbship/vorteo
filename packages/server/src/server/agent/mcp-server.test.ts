@@ -3612,6 +3612,14 @@ describe("create_agent MCP tool", () => {
       });
       workspaceGitService.getSnapshot.mockClear();
 
+      const onlyCopy = join(createdWorktreePath, ".env");
+      await writeFile(onlyCopy, "A=1\n");
+      await expect(
+        archiveTool.handler({ workspaceId: "ws-archive-tool-worktree" }),
+      ).rejects.toThrow(".env");
+      expect(archiveWorkspaceRecord).not.toHaveBeenCalled();
+      await rm(onlyCopy);
+
       await archiveTool.handler({
         workspaceId: "ws-archive-tool-worktree",
       });

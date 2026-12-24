@@ -141,7 +141,10 @@ export async function removeProjectFromHosts(
 
   for (const workspace of workspaceClients) {
     if (!workspace.client) continue;
-    const result = await workspace.client.archiveWorkspace(workspace.workspaceId);
+    // The confirmation promises that files on disk stay.
+    const result = await workspace.client.archiveWorkspace(workspace.workspaceId, undefined, {
+      worktreeFiles: "keep",
+    });
     if (result.error) return { kind: "failed", serverIds: [workspace.serverId] };
   }
 

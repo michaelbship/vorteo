@@ -8,6 +8,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 
+import { formatLostFiles, type WorkspaceArchiveLoss } from "@/workspace/archive-loss";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import type { Theme } from "@/styles/theme";
 import { isConnectionError, toErrorMessage } from "@/utils/error-messages";
@@ -24,6 +25,8 @@ interface WorkspaceRouteStateActions {
   onRecoverWorkspace: () => void;
   onRetryRecoveryInspection: () => void;
 }
+
+const MAX_KEPT_NAMES = 3;
 
 export function renderWorkspaceRouteGate(input: {
   state: WorkspaceRouteState;
@@ -103,6 +106,19 @@ function WorkspaceConnecting({ hostName }: { hostName: string }) {
   );
 }
 
+function describeKeptFiles(
+  loss: WorkspaceArchiveLoss,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  const names = [...loss.changedFiles, ...loss.ignoredFiles].slice(0, MAX_KEPT_NAMES);
+  if (names.length === 0) {
+    return t("workspace.route.recovery.keptFiles");
+  }
+  return t("workspace.route.recovery.keptNamedFiles", {
+    files: formatLostFiles(names, loss.changedFileCount + loss.ignoredFileCount, t),
+  });
+}
+
 function ArchivedWorkspaceRecovery({
   state,
   onRecover,
@@ -120,6 +136,7 @@ function ArchivedWorkspaceRecovery({
   if (recovery.phase === "failed") {
     actionLabel = t("common.actions.retry");
   }
+  const keptFiles = recovery.keptFiles ? describeKeptFiles(recovery.keptFiles, t) : null;
   let description: string;
   if (recovery.recovery.action === "restore" && recovery.recovery.branch) {
     description = t("workspace.route.recovery.restoreDescription", {
@@ -148,6 +165,7 @@ function ArchivedWorkspaceRecovery({
             : t("workspace.route.recovery.archivedTitle")}
         </Text>
         <Text style={styles.description}>{description}</Text>
+        {keptFiles ? <Text style={styles.description}>{keptFiles}</Text> : null}
       </View>
       <ActionFooter style={styles.actions}>
         <Button

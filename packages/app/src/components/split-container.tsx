@@ -31,7 +31,11 @@ import Animated, {
 import { StyleSheet } from "react-native-unistyles";
 import { ResizeHandle } from "@/components/resize-handle";
 import { RetainedPanel } from "@/components/retained-panel";
-import { hasMultipleVisiblePanes, splitNodeContainsPane } from "@/components/split-container-panes";
+import {
+  hasMultipleVisiblePanes,
+  isRightPanelVisible,
+  splitNodeContainsPane,
+} from "@/components/split-container-panes";
 import { shouldFocusPaneFromEventTarget } from "@/components/split-container-pane-focus";
 import {
   WindowChromeRegion,
@@ -57,7 +61,6 @@ import {
   SupportingViewCards,
 } from "@/screens/workspace/supporting-view-cards";
 import { SupportingCardsContext } from "@/screens/workspace/supporting-cards-context";
-import { COLUMN_BREAKPOINT } from "@/agent-stream/columns/geometry";
 import { SupportingCardGroup } from "@/screens/workspace/supporting-card-group";
 import { resolveRequestedRightSidebarWidth, usePanelStore } from "@/stores/panel-store";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
@@ -275,9 +278,6 @@ export function SplitContainer({
       ),
     [explorerSidebarPane, uiTabs],
   );
-  const supportingViewsVisible = Boolean(
-    explorerSidebarPane && explorerSidebarPane.hidden !== true && hasExplorerSupportingTabs,
-  );
   const focusedMainPane = mainRoot ? findPaneById(mainRoot, layout.focusedPaneId) : null;
   const focusedTarget = deriveWorkspacePaneState({
     pane: focusedMainPane,
@@ -285,10 +285,11 @@ export function SplitContainer({
   }).activeTab?.descriptor.target;
   const cardsAgentId = focusedTarget?.kind === "agent" ? focusedTarget.agentId : null;
   const cardHostName = `workspace-cards-${useId()}`;
-  const renderExplorerSidebarDock = shouldShowSupportingCardGroup({
+  const renderExplorerSidebarDock = isRightPanelVisible({
     collapsed: supportingCardsCollapsed,
-    supportingViewsVisible,
-    cardsAgentId,
+    opened: explorerSidebarPane !== null && explorerSidebarPane.hidden !== true,
+    hasPanelCards: hasExplorerSupportingTabs,
+    hasThreadCards: cardsAgentId !== null,
     workspaceShellWidth,
   });
   useEffect(() => {
@@ -1245,22 +1246,3 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
 }));
-
-interface SupportingCardGroupVisibility {
-  collapsed?: boolean;
-  supportingViewsVisible: boolean;
-  cardsAgentId: string | null;
-  workspaceShellWidth: number;
-}
-
-function shouldShowSupportingCardGroup({
-  collapsed,
-  supportingViewsVisible,
-  cardsAgentId,
-  workspaceShellWidth,
-}: SupportingCardGroupVisibility): boolean {
-  if (collapsed) return false;
-  if (supportingViewsVisible) return true;
-  if (!cardsAgentId) return false;
-  return workspaceShellWidth >= COLUMN_BREAKPOINT;
-}

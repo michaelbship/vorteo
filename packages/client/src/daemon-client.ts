@@ -1091,6 +1091,13 @@ export type WorkspaceLabelDeleteInspectPayload = Extract<
   SessionOutboundMessage,
   { type: "workspace.label.delete.inspect.response" }
 >["payload"];
+export type WorkspaceArchiveInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workspace.archive.inspect.response" }
+>["payload"];
+export type WorktreeFilesPolicy = NonNullable<
+  Extract<SessionInboundMessage, { type: "archive_workspace_request" }>["worktreeFiles"]
+>;
 export type ProjectSuggestionsPayload = Extract<
   SessionOutboundMessage,
   { type: "project.suggestions.response" }
@@ -4165,7 +4172,7 @@ export class DaemonClient {
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
-    options?: { requireEmpty?: boolean },
+    options?: { requireEmpty?: boolean; worktreeFiles?: WorktreeFilesPolicy },
   ): Promise<ArchiveWorkspacePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -4173,8 +4180,21 @@ export class DaemonClient {
         type: "archive_workspace_request",
         workspaceId,
         ...(options?.requireEmpty === true ? { requireEmpty: true } : {}),
+        ...(options?.worktreeFiles ? { worktreeFiles: options.worktreeFiles } : {}),
       },
       responseType: "archive_workspace_response",
+    });
+  }
+
+  /** What archiving the workspace would delete for good. Needs `features.archiveLossCheck`. */
+  inspectWorkspaceArchive(
+    workspaceId: string,
+    options?: { timeout?: number },
+  ): Promise<WorkspaceArchiveInspectPayload> {
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "workspace.archive.inspect.request", workspaceId },
+      responseType: "workspace.archive.inspect.response",
+      timeout: options?.timeout,
     });
   }
 
@@ -7319,6 +7339,7 @@ export class DaemonClient {
       branchName?: string;
       workspaceId?: string;
       scope?: "workspace" | "worktree";
+      worktreeFiles?: WorktreeFilesPolicy;
     },
     requestId?: string,
   ): Promise<PaseoWorktreeArchivePayload> {
@@ -7331,6 +7352,7 @@ export class DaemonClient {
         branchName: input.branchName,
         ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
         ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(input.worktreeFiles ? { worktreeFiles: input.worktreeFiles } : {}),
       },
       responseType: "paseo_worktree_archive_response",
     });

@@ -112,8 +112,7 @@ export async function returnAndReopenSettings(page: Page) {
 }
 export async function returnToPluginsPage(page: Page) {
   await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
-  // Plugins now belongs to Projects & integrations on the continuous Settings page.
-  await expect(page).toHaveURL(/\/settings\/projects$/);
+  await expect(page).toHaveURL(/\/settings\/plugins$/);
   await expect(
     page
       .getByRole("button", { name: "Actions for settings-example", exact: true })

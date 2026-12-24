@@ -2,6 +2,7 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import {
   Archive,
+  ArrowDownUp,
   ChevronDown,
   ChevronRight,
   FolderInput,
@@ -57,6 +58,7 @@ const kebabIconMapping = isWeb ? () => ({ color: "currentColor" }) : mutedColorM
 
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 const ThemedFolderInput = withUnistyles(FolderInput);
+const ThemedArrowDownUp = withUnistyles(ArrowDownUp);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedPin = withUnistyles(Pin);
@@ -65,6 +67,7 @@ const ThemedArchive = withUnistyles(Archive);
 
 const kebabIcon = <ThemedMoreVertical size={14} uniProps={kebabIconMapping} />;
 const moveLeadingIcon = <ThemedFolderInput size={14} uniProps={mutedColorMapping} />;
+const sortLeadingIcon = <ThemedArrowDownUp size={14} uniProps={mutedColorMapping} />;
 const expandLeadingIcon = <ThemedChevronRight size={14} uniProps={mutedColorMapping} />;
 const collapseLeadingIcon = <ThemedChevronDown size={14} uniProps={mutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={mutedColorMapping} />;
@@ -84,6 +87,8 @@ export interface FolderThreadMenuProps {
   projectName: string;
   canMoveToFolder: boolean;
   onMoveToFolder: (thread: ThreadRef, title: string) => void;
+  /** Set only while the owner's own place holds the thread: lets it sort with the others again. */
+  onSortAutomatically?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -109,6 +114,8 @@ interface FolderThreadContextMenuInput {
   projectName: string;
   canMoveToFolder: boolean;
   onMoveToFolder: (thread: ThreadRef, title: string) => void;
+  /** Set only while the owner's own place holds the thread: lets it sort with the others again. */
+  onSortAutomatically?: () => void;
 }
 
 export function FolderThreadContextMenuBody(props: FolderThreadContextMenuInput): ReactNode {
@@ -116,6 +123,37 @@ export function FolderThreadContextMenuBody(props: FolderThreadContextMenuInput)
     return <WorkspaceBackedThreadContextItems {...props} workspace={props.workspace} />;
   }
   return <FallbackThreadMenuItems {...props} surface="context" />;
+}
+
+/** Sort automatically, the same entry in every menu of a thread; none for a thread that sorts. */
+function SortThreadMenuItem({
+  surface,
+  threadId,
+  onSelect,
+}: {
+  surface: MenuSurface;
+  threadId: string;
+  onSelect?: () => void;
+}) {
+  const { t } = useTranslation();
+  if (!onSelect) return null;
+  const Item = surface === "context" ? ContextMenuItem : DropdownMenuItem;
+  return (
+    <Item
+      leading={sortLeadingIcon}
+      onSelect={onSelect}
+      testID={`folder-sidebar-thread-menu-${threadId}-sort`}
+    >
+      {t("sidebar.threads.sortAutomatically")}
+    </Item>
+  );
+}
+
+function useSortThreadItem(surface: MenuSurface, threadId: string, onSelect?: () => void) {
+  return useMemo(
+    () => <SortThreadMenuItem surface={surface} threadId={threadId} onSelect={onSelect} />,
+    [onSelect, surface, threadId],
+  );
 }
 
 function useThreadChildrenMenuToggle({
@@ -212,6 +250,7 @@ function WorkspaceBackedThreadMenu({
   projectName,
   canMoveToFolder,
   onMoveToFolder,
+  onSortAutomatically,
   open,
   onOpenChange,
 }: FolderThreadMenuProps & { workspace: SidebarWorkspaceEntry }) {
@@ -254,6 +293,7 @@ function WorkspaceBackedThreadMenu({
     projectKey ?? workspace.projectViewKey,
     projectName,
   );
+  const sortItem = useSortThreadItem("dropdown", threadId, onSortAutomatically);
 
   return (
     <>
@@ -287,6 +327,7 @@ function WorkspaceBackedThreadMenu({
           }
           moveToProjectTrailing={moveToProjectTrailing}
           onMoveToFolder={canMoveToFolder ? handleMoveToFolder : undefined}
+          sortItem={sortItem}
           onMarkAsRead={actions.hasClearableAttention ? actions.handleMarkAsRead : undefined}
           onMarkAsUnread={actions.canMarkUnread ? actions.handleMarkAsUnread : undefined}
           isPinned={isPinned}
@@ -317,6 +358,7 @@ function WorkspaceBackedThreadContextItems({
   projectName,
   canMoveToFolder,
   onMoveToFolder,
+  onSortAutomatically,
 }: FolderThreadContextMenuInput & { workspace: SidebarWorkspaceEntry }) {
   const { t } = useTranslation();
   const selection = useActiveWorkspaceSelection();
@@ -348,6 +390,7 @@ function WorkspaceBackedThreadContextItems({
     projectKey ?? workspace.projectViewKey,
     projectName,
   );
+  const sortItem = useSortThreadItem("context", threadId, onSortAutomatically);
 
   return (
     <>
@@ -374,6 +417,7 @@ function WorkspaceBackedThreadContextItems({
         }
         moveToProjectTrailing={moveToProjectTrailing}
         onMoveToFolder={canMoveToFolder ? handleMoveToFolder : undefined}
+        sortItem={sortItem}
         onMarkAsRead={actions.hasClearableAttention ? actions.handleMarkAsRead : undefined}
         onMarkAsUnread={actions.canMarkUnread ? actions.handleMarkAsUnread : undefined}
         isPinned={isPinned}
@@ -413,6 +457,7 @@ function FallbackThreadMenuItems({
   title,
   canMoveToFolder,
   onMoveToFolder,
+  onSortAutomatically,
   surface,
 }: FolderThreadContextMenuInput & { surface: MenuSurface }) {
   const { t } = useTranslation();
@@ -452,6 +497,7 @@ function FallbackThreadMenuItems({
           {t("sidebar.folders.actions.moveToFolder")}
         </Item>
       ) : null}
+      <SortThreadMenuItem surface={surface} threadId={threadId} onSelect={onSortAutomatically} />
       {canPin ? (
         <Item
           leading={isPinned ? unpinLeadingIcon : pinLeadingIcon}

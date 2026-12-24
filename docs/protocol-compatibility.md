@@ -800,9 +800,12 @@ folder and the next, pinned threads aside.
 - When `below` is no longer the folder above the entry, the saved order says where it stands. An
   edit that did not know the spot, such as an older client's, came between.
 - A folder made, moved or removed changes which folder some placed threads stand below. The client
-  that makes the edit also saves their spots, as drawn after it. A thread that a short list draws
-  above its number stays as many places short of it. A structural patch cannot carry spots, so
-  they follow in a patch of their own.
+  first saves the drawn order of every list the edit touches, then sends the edit, then the spots it
+  changes: a structural patch cannot carry them. A thread keeps the place it had among its
+  neighbours, also in the list it moves up to when its folder is removed. One that a short list
+  draws above its number stays as many places short of it, unless a thread that sorts follows it.
+- A spot sent for a list that does not name the thread changes nothing, and the thread keeps the
+  spot it had. That is what follows a removal the Host refused.
 - A client that knows no spots can drag a placed thread within its folder. It sees that move, while
   a client that knows spots keeps showing the old spot.
 
@@ -1080,3 +1083,7 @@ Daemons advertise `features.previewsChangedEvents` when `previews.changed` is a 
 ## Provider harness update notices
 
 `COMPAT(providerHarnessUpdates)`, added 2026-12-22: `ProviderCliUpdateSchema` gains optional `latestVersion` and `checkedAt` strings so the Host daemon can report upstream CLI harness updates across providers without hardcoding per-model minimum versions (`affectedModels` may be empty when an update is a general harness release). Older clients ignore the optional fields and continue rendering `cli`, `installedVersion`, and `instructions`; older daemons omit them and newer clients fall back to `affectedModels`. Remove the compatibility note after 2027-06-22.
+
+## Files an archive would lose
+
+`COMPAT(archiveLossCheck)`, added 2026-12-22: daemons advertise `features.archiveLossCheck` when they check a worktree for files that exist nowhere else before deleting it. It gates `workspace.archive.inspect.request`, a read-only question that answers with file names and counts, never contents, and the optional `worktreeFiles` on `archive_workspace_request` and `paseo_worktree_archive_request`: `keep` leaves the directory, `require_safe` refuses the archive when something would be lost, and `discard` deletes it anyway. Without the field, a daemon archives the record and leaves the directory on disk when something would be lost, so older clients cannot delete such files. Older daemons ignore the field and delete the directory as before; newer clients then warn only about uncommitted changes and unpushed commits. Remove the compatibility note after 2027-06-22.

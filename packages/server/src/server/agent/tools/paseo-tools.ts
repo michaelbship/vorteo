@@ -2331,10 +2331,14 @@ function createToolCatalog(
     {
       title: "Archive workspace",
       description:
-        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
+        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Refuses, naming the files, if that would lose work that exists nowhere else. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
       inputSchema: {
         workspaceId: z.string().min(1),
         onlyIfEmpty: z.boolean().optional().describe("Refuse if any thread or terminal remains."),
+        discardFiles: z
+          .boolean()
+          .optional()
+          .describe("Delete the named files for good. Ask the user first."),
       },
       outputSchema: {
         workspaceId: z.string(),
@@ -2342,7 +2346,7 @@ function createToolCatalog(
         removedDirectory: z.boolean(),
       },
     },
-    async ({ workspaceId, onlyIfEmpty }) => {
+    async ({ workspaceId, onlyIfEmpty, discardFiles }) => {
       if (!options.listActiveWorkspaces) {
         throw new Error("Active workspace lister is required to archive workspaces");
       }
@@ -2382,6 +2386,7 @@ function createToolCatalog(
           {
             requestId: "mcp:archive_workspace",
             scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+            worktreeFiles: discardFiles === true ? "discard" : "require_safe",
             ...(onlyIfEmpty ? { assertEmpty: async () => assertEmpty(await readContents()) } : {}),
           },
         ),

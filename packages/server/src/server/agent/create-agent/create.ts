@@ -334,6 +334,7 @@ interface ResolvedCreateAgent {
 /**
  * Carries source settings across an account move and fills omitted settings on a named profile.
  * Cross-family rescue maps the source settings through `profile-switch/cross-provider.ts`.
+ * Resolves to true when the thread keeps a model the target does not list.
  */
 async function applyProfileSwitchPreservation(input: {
   dependencies: CreateAgentCommandDependencies;
@@ -343,12 +344,13 @@ async function applyProfileSwitchPreservation(input: {
   preservation: SwitchPreservation;
   /** Set when account order chose the account: the routed account and model stand. */
   routing?: SwitchRouting;
-}): Promise<void> {
+}): Promise<boolean> {
   const { dependencies, config, resolved, settings, preservation, routing } = input;
   if (!routing && resolved.provider !== config.provider)
     throw new Error("The selected profile belongs to a different target account.");
   const rescueContext: CrossProviderRescueContext = {
     ...preservation.rescueContext,
+    sourceModel: preservation.sourceModel,
     sharedProviders: preservation.rescueContext?.sharedProviders ?? settings?.providers,
   };
   const sourceFamily = dependencies.agentManager.resolveStoredProviderFamily(
@@ -379,7 +381,7 @@ async function applyProfileSwitchPreservation(input: {
           resolved,
           preservation.settings.featureValues,
         );
-      await dependencies.agentManager.validateProfileSwitchSettings(
+      return dependencies.agentManager.validateProfileSwitchSettings(
         preservation.sourceProvider,
         {
           modeId: resolved.modeId,
@@ -391,22 +393,21 @@ async function applyProfileSwitchPreservation(input: {
         undefined,
         rescueContext,
       );
-      return;
     }
     Object.assign(resolved, structuredClone(preservation.settings));
-    await dependencies.agentManager.validateProfileSwitchSettings(
+    return dependencies.agentManager.validateProfileSwitchSettings(
       preservation.sourceProvider,
       preservation.settings,
       resolved,
       undefined,
       rescueContext,
     );
-    return;
   }
   // An ordinary owner switch to a named profile takes the routed line's settings.
   // An explained rescue still has to map the source settings across providers.
-  if (routing?.allowFamilyChange) return;
+  if (routing?.allowFamilyChange) return false;
   await applyCrossProviderRescue({ dependencies, config, resolved, preservation, rescueContext });
+  return false;
 }
 
 async function applyCrossProviderRescue(input: {
@@ -483,16 +484,16 @@ export async function resolveProfileSwitchConfig(
       resolved.toolAccess = "none";
   }
   // Profile defaults must not replace the source settings before validation or policy capture.
-  if (preservation) {
-    await applyProfileSwitchPreservation({
+  const keptModel =
+    preservation !== undefined &&
+    (await applyProfileSwitchPreservation({
       dependencies,
       config,
       resolved,
       settings,
       preservation,
       routing,
-    });
-  }
+    }));
   const created = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: resolved.cwd,
     provider: resolved.provider,
@@ -506,7 +507,7 @@ export async function resolveProfileSwitchConfig(
     modeId: created.modeId,
     featureValues: created.featureValues,
   };
-  await validateSharedLaunch(dependencies, sessionConfig);
+  await validateSharedLaunch(dependencies, sessionConfig, keptModel);
   // Check switch admission (including access ceiling) before captureLaunchPolicy can spawn a
   // draft skill-catalog session on the target provider.
   await admitTarget?.(sessionConfig);
@@ -605,11 +606,15 @@ export function namedProfileSwitchSettings(
 async function validateSharedLaunch(
   dependencies: CreateAgentCommandDependencies,
   config: AgentSessionConfig,
+  /** The switch check let the thread keep a model, and its level, that no account lists. */
+  keptModel = false,
 ): Promise<void> {
   if (config.profileLaunch?.configurationRevision === undefined) return;
   if (!dependencies.validateSharedConfiguration)
     throw new Error("Shared configuration validation is unavailable.");
-  const issues = await dependencies.validateSharedConfiguration(config);
+  const issues = (await dependencies.validateSharedConfiguration(config)).filter(
+    ({ path }) => !keptModel || (path[0] !== "model" && path[0] !== "thinkingOptionId"),
+  );
   if (issues.length) throw new Error(issues.map((issue) => issue.message).join(" "));
 }
 
