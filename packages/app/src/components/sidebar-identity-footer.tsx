@@ -159,8 +159,8 @@ interface FooterIdentityProps {
 }
 
 /** Its own component, so a change in Live dev does not redraw the quota beside it. */
-function FooterIdentity({ buildText, onOpenInstallationType, ...props }: FooterIdentityProps) {
-  const { name, versionText, style, onLayout, onOpenUpdates, testID } = props;
+function FooterIdentity({ onOpenInstallationType, ...props }: FooterIdentityProps) {
+  const { name, versionText, buildText, style, onLayout, onOpenUpdates, testID } = props;
   const mark = useLiveDevMark();
   const updatesHint = useMemo(
     () => ({
