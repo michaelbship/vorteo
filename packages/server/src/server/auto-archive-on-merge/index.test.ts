@@ -8,6 +8,7 @@ import {
   type AutoArchiveOnMergeOptions,
 } from "./index.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import type { ArchiveIfSafeOutcome } from "./archive-if-safe.js";
 import type { ArchiveThreadsOutcome } from "./archive-threads-if-safe.js";
 
 function createSnapshot(
@@ -262,6 +263,7 @@ function startMergeWatcher(input: {
   autoArchiveAfterMerge: boolean;
   threadFoldersEnabled?: () => boolean;
   threadsOutcome?: ArchiveThreadsOutcome;
+  workspaceOutcome?: ArchiveIfSafeOutcome;
 }) {
   let onSnapshotUpdated: ((snapshot: WorkspaceGitRuntimeSnapshot) => void) | null = null;
   const getSnapshot = vi.fn(async () => createSnapshot("/repo/worktree"));
@@ -278,7 +280,7 @@ function startMergeWatcher(input: {
     listActiveWorkspaces: async () => [{ workspaceId: "workspace-a", cwd: "/repo/worktree" }],
     ...(input.threadFoldersEnabled ? { threadFoldersEnabled: input.threadFoldersEnabled } : {}),
   } as unknown as AutoArchiveOnMergeOptions;
-  const archiveIfSafe = vi.fn(async () => undefined);
+  const archiveIfSafe = vi.fn(async (): Promise<ArchiveIfSafeOutcome> => input.workspaceOutcome);
   const archiveThreadsIfSafe = vi.fn(
     async (): Promise<ArchiveThreadsOutcome> => input.threadsOutcome ?? { kind: "not-eligible" },
   );
@@ -332,4 +334,22 @@ test("K23: after a merged pull request archived its threads, a later merged snap
 
   expect(watcher.getSnapshot).toHaveBeenCalledTimes(1);
   expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1);
+});
+
+test("a workspace kept for its files is not checked again until its head commit changes", async () => {
+  const watcher = startMergeWatcher({
+    autoArchiveAfterMerge: true,
+    workspaceOutcome: "kept-for-files",
+  });
+  await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(1));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  expect(watcher.getSnapshot).toHaveBeenCalledTimes(1);
+  expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(1);
+
+  const moved = createSnapshot("/repo/worktree");
+  watcher.emit({ ...moved, git: { ...moved.git, headSha: "next-head" } });
+  await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(2));
 });
