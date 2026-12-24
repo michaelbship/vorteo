@@ -13,8 +13,10 @@ import { hoverSurface } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 
-/** Past the tree line, so the arrow sits where a thread's mark does and the words under the titles. */
-const FINISHED_LINE_INSET = SIDEBAR_ROW_INSET + 20;
+/** Centres the 12px arrow in the 16px slot where a thread's mark sits. */
+const ARROW_NUDGE = 2;
+/** The tree line column that Strata themes draw before a thread's line; classic themes have none. */
+const STRATA_RAIL_WIDTH = SIDEBAR_ROW_INSET + 10;
 const ARCHIVE_HIT_SLOP = 10;
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -80,7 +82,7 @@ export function FinishedThreadsLine({
   const Chevron = open ? ThemedChevronDown : ThemedChevronRight;
   const archiveLabel = t("sidebar.threadFamily.archiveFinished");
   return (
-    <View style={[styles.row, sidebarIndentStyle(indentLevel, FINISHED_LINE_INSET)]}>
+    <View style={[styles.row, sidebarIndentStyle(indentLevel, 0)]}>
       <PressHighlight
         accessibilityRole="button"
         accessibilityLabel={`${t("sidebar.threadFamily.finished", { count })}. ${t(
@@ -137,6 +139,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     minHeight: 28,
+    paddingLeft: SIDEBAR_ROW_INSET + ARROW_NUDGE + (theme.appearance ? 0 : STRATA_RAIL_WIDTH),
     paddingVertical: theme.spacing[1],
     borderRadius: theme.borderRadius.lg,
   },
