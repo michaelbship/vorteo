@@ -7184,6 +7184,13 @@ export const LegacyOpenInEditorResponseMessageSchema = z.object({
   }),
 });
 
+// COMPAT(archiveLossCheck): added 2026-12-23; older daemons never send it and older clients ignore
+// it. The record archived but its worktree directory stayed on disk: where, and why.
+export const ArchiveDirectoryLeftBehindSchema = z.object({
+  path: z.string(),
+  reason: z.string(),
+});
+
 export const ArchiveWorkspaceResponseMessageSchema = z.object({
   type: z.literal("archive_workspace_response"),
   payload: z.object({
@@ -7194,6 +7201,7 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     // COMPAT(threadFolders): added 2026-12-20; older daemons never send it.
     // Unknown codes from newer daemons degrade to null; clients fall back to `error`.
     errorCode: z.enum(["record_not_empty"]).nullish().catch(null),
+    directoryLeftBehind: ArchiveDirectoryLeftBehindSchema.optional(),
   }),
 });
 
@@ -8707,6 +8715,7 @@ export const PaseoWorktreeArchiveResponseSchema = z.object({
   payload: z.object({
     success: z.boolean(),
     removedAgents: z.array(z.string()).optional(),
+    directoryLeftBehind: ArchiveDirectoryLeftBehindSchema.optional(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
   }),

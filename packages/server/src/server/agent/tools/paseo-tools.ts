@@ -2343,6 +2343,10 @@ function createToolCatalog(
         workspaceId: z.string(),
         archivedAgentIds: z.array(z.string()),
         removedDirectory: z.boolean(),
+        directoryLeftBehind: z
+          .object({ path: z.string(), reason: z.string() })
+          .optional()
+          .describe("Set when the workspace archived but its worktree directory was kept on disk."),
       },
     },
     async ({ workspaceId, onlyIfEmpty, discardFiles }) => {
@@ -2396,6 +2400,9 @@ function createToolCatalog(
           workspaceId,
           archivedAgentIds: result.archivedAgentIds,
           removedDirectory: result.removedDirectory,
+          ...(result.directoryLeftBehind
+            ? { directoryLeftBehind: result.directoryLeftBehind }
+            : {}),
         }),
       };
     },

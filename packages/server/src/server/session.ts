@@ -12832,7 +12832,7 @@ export class Session {
         await assertNoUnarchivedThreads(this.agentStorage, existing.workspaceId);
       }
 
-      await archiveByScope(
+      const { directoryLeftBehind } = await archiveByScope(
         {
           paseoHome: this.paseoHome,
           paseoWorktreesBaseRoot: this.worktreesRoot,
@@ -12880,6 +12880,7 @@ export class Session {
           workspaceId: request.workspaceId,
           archivedAt,
           error: null,
+          ...(directoryLeftBehind ? { directoryLeftBehind } : {}),
         },
       });
     } catch (error) {
