@@ -11,6 +11,7 @@ import {
   type SidebarStateBucket,
   type SidebarStatusKeyState,
 } from "./sidebar-agent-state";
+import { createThreadStateEntryTracker } from "./thread-state-entry";
 
 export interface WorkspaceAgentActivity {
   agentId: string;
@@ -87,13 +88,19 @@ export interface WorkspaceThreadRow {
   state: SidebarStatusKeyState;
   openQuestions: number;
   migratedFromDev?: boolean;
-  /** When it entered its state, as far as the app knows: newest first within a state. */
+  /**
+   * When it entered its state (`thread-state-entry`): newest first within a state. Work inside a
+   * state does not change it, so a working thread keeps its place.
+   */
   enteredAt: Date;
   /** When the usage limit of a `quota_held` thread resets, when the provider said. */
   quotaResetsAt?: string | null;
   /** The account a `quota_held` thread waits on. */
   quotaProvider?: string | null;
 }
+
+/** Holds each thread line in its place within its state while the thread works. */
+const threadRowEntries = createThreadStateEntryTracker();
 
 const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
 const NO_THREAD_ROWS: readonly WorkspaceThreadRow[] = [];
@@ -157,7 +164,7 @@ function threadRow(
     state,
     openQuestions: openQuestionCount(agent.questions),
     migratedFromDev: isMigratedFromDevAgent(agent),
-    enteredAt: agent.attentionTimestamp ?? agent.updatedAt,
+    enteredAt: threadRowEntries.enteredAt(agent.id, state, agent),
     ...(held
       ? { quotaResetsAt: agent.usageLimitHold?.resetsAt ?? null, quotaProvider: agent.provider }
       : {}),
