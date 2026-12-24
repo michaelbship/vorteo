@@ -178,7 +178,7 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
   extraData: _extraData,
   useDragHandle = false,
   touchActivation = "hold",
-  pickup = "atOnce",
+  pickup: pickupSetting,
   // simultaneousGestureRef is native-only, ignored on web
   onDragBegin,
   nestable: _nestable = false,
@@ -190,12 +190,13 @@ function SortableDraggableList<T, P extends DraggableTreePlacement>({
     onDragEnd: optimistic.drop,
     onDragBegin,
   });
+  const pickup = pickupSetting ?? "atOnce";
   const liftCard = pickup === "pressAndHold";
   const { start: startDampedScroll, stop: stopDampedScroll } = useDampedDragScroll(pickup);
-  const activationConstraints = getDragActivationConstraints(
-    useDragHandle && touchActivation === "hold",
-    { ...DRAG_ACTIVATION_CONFIG, pickup },
-  );
+  const activationConstraints = getDragActivationConstraints(touchActivation === "hold", {
+    ...DRAG_ACTIVATION_CONFIG,
+    pickup: pickupSetting,
+  });
 
   const sensors = useSensors(
     useSensor(MouseSensor, {

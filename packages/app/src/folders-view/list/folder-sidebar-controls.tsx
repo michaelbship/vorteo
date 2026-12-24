@@ -25,7 +25,7 @@ import {
   setAllFoldersCollapsedPatch,
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
-import type { FolderTree } from "@/folders-view/model/rows";
+import { threadsWithHelpers, type FolderTree } from "@/folders-view/model/rows";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
@@ -82,7 +82,11 @@ import {
   useFolderTidyNoticeState,
   useTidyNoticeDismissal,
 } from "./folder-requests";
-import { FolderThreadContextMenuBody, FolderThreadMenu } from "./folder-thread-menu";
+import {
+  FolderThreadContextMenuBody,
+  FolderThreadMenu,
+  type FolderThreadFamily,
+} from "./folder-thread-menu";
 import type { FolderThreadMenuState } from "./folder-thread-line";
 import { MoveThreadButton } from "./move-thread-button";
 import { archiveAwareToasts, liveArchiveToasts, showHeld } from "./toast-wait";
@@ -399,6 +403,8 @@ export interface FolderRequestControls {
   /** What each row's menu depends on, which the list keeps with the row. */
   folderMenuFacts: (folderId: string) => FolderMenuFacts;
   isPlacedByHand: (thread: FolderSidebarThread) => boolean;
+  /** The title of the thread a row is drawn under, or null for a row of its own. */
+  starterTitleOf: (threadKey: string) => string | null;
   renderFolderMenu: (
     row: FolderMenuRow,
     state?: { open: boolean; onOpenChange: (open: boolean) => void },
@@ -411,6 +417,25 @@ export interface FolderRequestControls {
   ) => { content: ReactNode; width?: number };
   /** The tidy notice and the paused-edits line, drawn under the top New button. */
   notices: ReactNode;
+}
+
+/** The title of each thread's starter, for the threads drawn under one. */
+function starterTitles(tree: FolderTree<FolderSidebarThread>): ReadonlyMap<string, string> {
+  const titles = new Map<string, string>();
+  for (const { node } of threadsWithHelpers(tree).values()) {
+    for (const helper of node.helpers) titles.set(helper.key, node.thread.title?.trim() ?? "");
+  }
+  return titles;
+}
+
+/** A thread's place among the threads drawn with it: what it holds and what it is under. */
+function threadFamily({ key, fold, starterTitle }: DrawnThreadRow): FolderThreadFamily | undefined {
+  if (fold === null && starterTitle === null) return undefined;
+  return {
+    threadKey: key,
+    holdsThreads: fold !== null,
+    starter: starterTitle === null ? undefined : { title: starterTitle },
+  };
 }
 
 /** A failed edit's error toast, except while a set-up holds edits: the paused line says why. */
@@ -483,7 +508,9 @@ export function useFolderRequestControls({
     );
     if (patch) commitSidebarPatch(patch);
     useSidebarSubagentFoldStore.getState().setAllOverrides(!collapsed);
-    if (!collapsed) useFolderThreadFoldStore.getState().clear();
+    const folds = useFolderThreadFoldStore.getState();
+    if (collapsed) folds.foldAll();
+    else folds.unfold([...threadsWithHelpers(tree).keys()]);
     if (collapsed) {
       useSidebarThreadFoldStore.getState().clearAllWorkspaceThreads();
     }
@@ -570,8 +597,8 @@ export function useFolderRequestControls({
     [tree, treeSpots],
   );
   const sortAutomatically = useCallback(
-    ({ thread, placedByHand }: DrawnThreadRow) => {
-      if (!placedByHand) return undefined;
+    ({ thread, placedByHand, starterTitle }: DrawnThreadRow) => {
+      if (!placedByHand || starterTitle !== null) return undefined;
       return () => {
         if (!actions.sortThread({ serverId: thread.serverId, threadId: thread.id })) onFailed();
       };
@@ -579,6 +606,8 @@ export function useFolderRequestControls({
     [actions, onFailed],
   );
   const docked = useIsDockedChrome();
+  const starters = useMemo(() => starterTitles(tree), [tree]);
+  const starterTitleOf = useCallback((key: string) => starters.get(key) ?? null, [starters]);
   const renderThreadMenu = useCallback(
     (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => {
       const { thread } = row;
@@ -593,6 +622,7 @@ export function useFolderRequestControls({
           />
         ) : null;
       }
+      const family = threadFamily(row);
       return (
         <FolderThreadMenu
           serverId={thread.serverId}
@@ -601,9 +631,10 @@ export function useFolderRequestControls({
           workspace={row.workspace}
           projectKey={row.projectKey}
           projectName={row.projectName}
-          canMoveToFolder={threadFoldersSupported}
+          canMoveToFolder={threadFoldersSupported && !family?.starter}
           onMoveToFolder={handlers.onMoveThread}
           onSortAutomatically={sortAutomatically(row)}
+          family={family}
           open={state.open}
           onOpenChange={state.onOpenChange}
         />
@@ -614,6 +645,7 @@ export function useFolderRequestControls({
   const renderThreadContextMenu = useCallback(
     (row: DrawnThreadRow, title: string) => {
       const { thread, workspace } = row;
+      const family = threadFamily(row);
       return {
         width: workspace ? 260 : 220,
         content: (
@@ -624,9 +656,10 @@ export function useFolderRequestControls({
             workspace={workspace}
             projectKey={row.projectKey}
             projectName={row.projectName}
-            canMoveToFolder={threadFoldersSupported && !thread.archived}
+            canMoveToFolder={threadFoldersSupported && !thread.archived && !family?.starter}
             onMoveToFolder={handlers.onMoveThread}
             onSortAutomatically={sortAutomatically(row)}
+            family={family}
           />
         ),
       };
@@ -637,6 +670,7 @@ export function useFolderRequestControls({
   return {
     folderMenuFacts,
     isPlacedByHand,
+    starterTitleOf,
     renderFolderMenu,
     renderNewButton,
     renderThreadMenu,

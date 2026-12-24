@@ -2,9 +2,9 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { type Animated, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { SkeletonPulse, useSkeletonPulse, type SkeletonPulseClock } from "@/components/ui/skeleton";
+import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -174,7 +174,7 @@ function SkeletonRows({ afterRows }: { afterRows: boolean }) {
   return rows.map((row) => <SkeletonRow key={row} pulse={pulse} bordered={afterRows || row > 0} />);
 }
 
-function SkeletonRow({ pulse, bordered }: { pulse: SkeletonPulseClock; bordered: boolean }) {
+function SkeletonRow({ pulse, bordered }: { pulse: Animated.Value; bordered: boolean }) {
   return (
     <View
       style={[settingsStyles.row, bordered && settingsStyles.rowBorder]}

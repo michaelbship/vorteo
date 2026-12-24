@@ -24,7 +24,11 @@ import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
 import type { FolderCollapseInput } from "@/folders-view/model/actions";
 import { buildDemoFolderTree } from "@/folders-view/model/demo";
-import { buildFolderTree } from "@/folders-view/model/rows";
+import {
+  buildFolderTree,
+  foldFinishedHelpers,
+  type FolderListRow as SidebarListRow,
+} from "@/folders-view/model/rows";
 import type { SetupProject, SetupSpace } from "@/folders-view/model/setup";
 import type {
   SidebarProjectEntry,
@@ -51,14 +55,30 @@ import {
 import { FolderRow } from "./folder-row";
 import { FolderPreviewProvider, FolderRowHoverCard } from "./folder-rail-preview";
 import { useFolderRequestControls } from "./folder-sidebar-controls";
+import { FinishedThreadsLine } from "./finished-threads-line";
 import { FolderThreadLine, type FolderThreadMenuState } from "./folder-thread-line";
 import { useFolderTreeDrop } from "./folder-tree-drop";
 import { archiveAwareToasts } from "./toast-wait";
 import { useFolderFocus, type FolderFocus } from "./use-folder-focus";
 
+type SidebarRow = SidebarListRow<FolderSidebarThread>;
+
+/** The rows as drawn: each starter's finished threads behind their one line. */
+function useListRows(
+  focus: FolderFocus<FolderSidebarThread>,
+  finished: ReturnType<typeof presentFolderSidebar>["finished"],
+): SidebarRow[] {
+  const finishedShown = useFolderThreadFoldStore((state) => state.finishedShown);
+  return useMemo(
+    () => foldFinishedHelpers(focus.rows, finished, (key) => finishedShown[key] === true),
+    [finished, finishedShown, focus.rows],
+  );
+}
+
 interface FolderSidebarRenderers {
   folderMenuFacts?: (folderId: string) => FolderMenuFacts;
   isPlacedByHand?: (thread: FolderSidebarThread) => boolean;
+  starterTitleOf?: (threadKey: string) => string | null;
   renderFolderMenu?: (
     row: FolderMenuRow,
     state?: { open: boolean; onOpenChange: (open: boolean) => void },
@@ -90,6 +110,8 @@ interface FolderSidebarRowsProps extends FolderSidebarRenderers {
   presentation: ReturnType<typeof presentFolderSidebar>;
   /** The focused folder, if any: which rows show, how far in, and the breadcrumb. */
   focus: FolderFocus<FolderSidebarThread>;
+  /** The rows to draw (`useListRows`). */
+  rows: SidebarRow[];
   /** Drop by position on the web; without it the rows are a plain list (native, the Demo). */
   treeDrop?: DraggableListTreeDrop<{ depth: number }, SidebarDropPlacement>;
   projectNames: ReadonlyMap<string, string>;
@@ -111,6 +133,7 @@ function ignoreReorder(): void {}
 const NO_MENU_FACTS: FolderMenuFacts = { hasPlace: false, project: undefined, space: undefined };
 const noMenuFacts = () => NO_MENU_FACTS;
 const notPlacedByHand = () => false;
+const noStarterTitle = () => null;
 
 /** The thread on screen, read once for the list, so opening one redraws only the rows it changes. */
 function useOpenThreadInList(): OpenThreadInList {
@@ -124,7 +147,7 @@ function useOpenThreadInList(): OpenThreadInList {
 
 type FolderListRowProps = Omit<
   FolderSidebarRenderers,
-  "folderMenuFacts" | "isPlacedByHand" | "headerNotices"
+  "folderMenuFacts" | "isPlacedByHand" | "starterTitleOf" | "headerNotices"
 > & {
   row: DrawnFolderListRow;
   onBeforeNavigate?: () => void;
@@ -162,10 +185,19 @@ const FolderListRow = memo(function FolderListRow({
       folderRow,
     );
   }
+  if (row.kind === "finished") {
+    return createElement(FinishedThreadsLine, {
+      starterKey: row.starterKey,
+      threads: row.threads,
+      open: row.open,
+      indentLevel: row.level,
+    });
+  }
+  const own = row.thread.row;
   return createElement(FolderThreadLine, {
     serverId: row.thread.serverId,
     workspaceId: row.thread.workspaceId,
-    row: row.thread.row,
+    row: row.state === own.state ? own : { ...own, state: row.state },
     open: row.open,
     indentLevel: row.level,
     nested: row.level > 0,
@@ -175,7 +207,14 @@ const FolderListRow = memo(function FolderListRow({
     parent:
       row.fold === null
         ? undefined
-        : { threadKey: row.key, folded: row.fold === "folded", focused: row.fold === "focused" },
+        : {
+            threadKey: row.key,
+            folded: row.fold === "folded",
+            focused: row.fold === "focused",
+            count: row.count,
+            needYou: row.needYou,
+            working: row.working,
+          },
     onBeforeNavigate,
     renderMenu: renderThreadMenu
       ? (title: string, state: FolderThreadMenuState) => renderThreadMenu(row, title, state)
@@ -194,12 +233,14 @@ function useListNewButton(renderNewButton: FolderSidebarRowsProps["renderNewButt
 function FolderSidebarRows({
   presentation: { marks, rollups },
   focus,
+  rows,
   projectNames,
   workspaceEntries,
   listTopComponent,
   showLoadingBars = false,
   folderMenuFacts = noMenuFacts,
   isPlacedByHand = notPlacedByHand,
+  starterTitleOf = noStarterTitle,
   renderFolderMenu,
   renderNewButton,
   renderThreadMenu,
@@ -211,7 +252,7 @@ function FolderSidebarRows({
 }: FolderSidebarRowsProps) {
   const { levelOffset, trail } = focus;
   const focused = focus.folder;
-  const foldedThreads = useFolderThreadFoldStore((state) => state.folded);
+  const openedThreads = useFolderThreadFoldStore((state) => state.opened);
   const workspaceBySpaceKey = useMemo(() => {
     const map = new Map<string, SidebarWorkspaceEntry>();
     for (const entry of workspaceEntries.values()) {
@@ -220,37 +261,36 @@ function FolderSidebarRows({
     return map;
   }, [workspaceEntries]);
   const open = useOpenThreadInList();
-  const outlines = focus.controller.focus !== null;
   const [keepUnchangedRows] = useState(createDrawnRowKeeper);
-  const rows = useMemo(
+  const drawnRows = useMemo(
     () =>
       keepUnchangedRows(
         drawFolderRows({
-          rows: focus.rows,
+          rows,
           levelOffset,
           marks,
           rollups,
           projectNames,
           workspaceBySpaceKey,
           open,
-          outlines,
           folderMenuFacts,
           isPlacedByHand,
-          foldedThreads,
+          starterTitleOf,
+          openedThreads,
           focusedThread: focus.thread,
         }),
       ),
     [
-      focus.rows,
       focus.thread,
-      foldedThreads,
+      openedThreads,
       folderMenuFacts,
       isPlacedByHand,
+      starterTitleOf,
       keepUnchangedRows,
+      rows,
       levelOffset,
       marks,
       open,
-      outlines,
       projectNames,
       rollups,
       workspaceBySpaceKey,
@@ -322,7 +362,7 @@ function FolderSidebarRows({
       <SidebarDraggableList
         testID="folder-sidebar-list"
         treeDrop={treeDrop}
-        data={rows}
+        data={drawnRows}
         keyExtractor={rowKey}
         renderItem={renderItem}
         onDragEnd={ignoreReorder}
@@ -333,7 +373,7 @@ function FolderSidebarRows({
   return (
     <FlatList
       ref={setScrollRef}
-      data={rows}
+      data={drawnRows}
       renderItem={renderItem}
       keyExtractor={rowKey}
       ListHeaderComponent={header}
@@ -357,16 +397,22 @@ export function FolderSidebarList({
   const sidebar = useFolderSidebar();
   // Rows of one Host are enough to show that the list works; a Host still connecting adds its own.
   const showLoadingBars = hasPendingHostLoad === true && sidebar.rows.length === 0;
-  useRevealOnOpen({ tree: sidebar.tree, treeState: sidebar.treeState, setupInFlight });
+  useRevealOnOpen({
+    tree: sidebar.tree,
+    treeState: sidebar.treeState,
+    setupInFlight,
+    finished: sidebar.finished,
+  });
   const focus = useFolderFocus({
     tree: sidebar.tree,
     projectNames,
     workspaceEntries,
     rows: sidebar.rows,
   });
+  const rows = useListRows(focus, sidebar.finished);
   const toast = useToast();
   const treeDrop = useFolderTreeDrop({
-    rows: focus.rows,
+    rows,
     tree: sidebar.tree,
     topFolderId: focus.folder?.folder.id ?? null,
     actions: sidebar.actions,
@@ -393,6 +439,7 @@ export function FolderSidebarList({
         <FolderSidebarRows
           presentation={sidebar}
           focus={focus}
+          rows={rows}
           // A focused thread's rows are its own threads, which have no place to be dropped into.
           treeDrop={focus.thread ? undefined : treeDrop}
           projectNames={projectNames}
@@ -402,6 +449,7 @@ export function FolderSidebarList({
           onBeforeNavigate={onBeforeNavigate}
           folderMenuFacts={controls.folderMenuFacts}
           isPlacedByHand={controls.isPlacedByHand}
+          starterTitleOf={controls.starterTitleOf}
           renderFolderMenu={controls.renderFolderMenu}
           renderNewButton={controls.renderNewButton}
           renderThreadMenu={controls.renderThreadMenu}
@@ -460,6 +508,7 @@ export function FolderSidebarListForDemo({
     });
   }, [projects, serverId, spaces, tree, treeState]);
   const focus = useFolderFocus({ tree, projectNames, workspaceEntries, rows: presentation.rows });
+  const rows = useListRows(focus, presentation.finished);
 
   return (
     <SidebarFocusProvider value={focus.controller}>
@@ -474,6 +523,7 @@ export function FolderSidebarListForDemo({
           {...renderers}
           presentation={presentation}
           focus={focus}
+          rows={rows}
           projectNames={projectNames}
           workspaceEntries={workspaceEntries}
           setFolderCollapsed={setFolderCollapsed}

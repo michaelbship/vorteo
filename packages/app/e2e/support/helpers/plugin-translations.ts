@@ -130,7 +130,7 @@ export async function verifyPluginToolTranslations(page: Page, info: TestInfo) {
     await commandCenter.getByTestId("command-center-input").fill("Show notes tools");
     await commandCenter.getByRole("button", { name: "Show notes tools", exact: true }).click();
     const tools = page
-      .getByRole("toolbar", { name: "Workspace actions", exact: true })
+      .getByRole("toolbar", { name: "Thread actions", exact: true })
       .getByRole("button", { name: "Notes tools", exact: true });
     await tools.hover();
     await expect(page.getByRole("tooltip")).toContainText("Notes tools");

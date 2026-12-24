@@ -3205,6 +3205,10 @@ export const SetAgentFeatureRequestMessageSchema = z.object({
   agentId: z.string(),
   featureId: z.string(),
   value: z.unknown(),
+  // COMPAT(agentFeatureKeepProfile): added 2026-12-23, advertised by
+  // server_info.features.agentFeatureKeepProfile. The owner is re-applying the thread's own
+  // profile, so the thread stays on that profile. Older Hosts ignore it and detach the thread.
+  keepProfile: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -5248,6 +5252,15 @@ export const ServerInfoStatusPayloadSchema = z
     // `features.ownerCommand`.
     ownerCommandAccount: z.string().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
+    // COMPAT(serverBuildRevision): added 2026-12-23. The source commit the daemon was built
+    // from and, when its builder could count them, the commits it carries after its version's
+    // release commit. Display only; absent on older daemons and on builds without a record.
+    build: z
+      .object({
+        commit: z.string().regex(/^[a-f0-9]{40}$/),
+        ahead: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
       .object({
@@ -5295,6 +5308,12 @@ export const ServerInfoStatusPayloadSchema = z
         executionNodesLiveAttach: z.boolean().optional(),
         // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
         workerNodeSharing: z.boolean().optional(),
+        // COMPAT(workerNodeSharingDefault): added 2026-12-23, remove gate after 2027-06-23. A thread
+        // with no stored nodePolicy shares its Nodes with workers on this Host; older Hosts do not.
+        workerNodeSharingDefault: z.boolean().optional(),
+        // COMPAT(agentFeatureKeepProfile): added 2026-12-23, remove gate after 2027-06-23. The Host
+        // honours set_agent_feature_request.keepProfile.
+        agentFeatureKeepProfile: z.boolean().optional(),
         // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
         // The daemon applies a profile's optional `nodeAccess` (chat-only, or a starting Node selection) to new threads.
         agentProfileNodeAccess: z.boolean().optional(),
@@ -5809,6 +5828,9 @@ export const ServerInfoStatusPayloadSchema = z
         conversationImportCancel: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
+        // COMPAT(workerFreeChoice): added 2026-12-23. An empty list of worker links means free
+        // choice; `delegation: "off"` on the profile is the only way to stop its workers.
+        workerFreeChoice: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: z.boolean().optional(),
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.

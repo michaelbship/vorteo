@@ -1,7 +1,14 @@
 import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect, it } from "vitest";
 import { NO_OPEN_THREAD, type OpenThread } from "@/components/sidebar/thread-outline-model";
-import { buildFolderTree, flattenFolderTree, folderViewThreadKey } from "@/folders-view/model/rows";
+import {
+  buildFolderTree,
+  finishedHelperFolds,
+  flattenFolderTree,
+  foldFinishedHelpers,
+  folderViewThreadKey,
+  hideFoldedThreadRows,
+} from "@/folders-view/model/rows";
 import { readTreeState } from "@/folders-view/model/tree-wire";
 import { sameFolderSidebarThread, type FolderSidebarThread } from "../state/folder-view-threads";
 import { createUnchangedKeeper } from "../state/keep-unchanged";
@@ -21,8 +28,10 @@ function folders() {
   });
 }
 
-/** A thread as every update of the host's agents hands it over: all objects new. */
-function thread(id: string, updatedDay: number, title = id): FolderSidebarThread {
+const ENTERED = new Date(Date.UTC(2026, 11, 1));
+
+/** A thread as every update of the host's agents hands it over: all objects new but its time. */
+function thread(id: string, title = id): FolderSidebarThread {
   return {
     serverId: "host",
     id,
@@ -40,9 +49,13 @@ function thread(id: string, updatedDay: number, title = id): FolderSidebarThread
       title,
       state: "running",
       openQuestions: 0,
-      enteredAt: new Date(Date.UTC(2026, 11, updatedDay)),
+      enteredAt: ENTERED,
     },
   };
+}
+
+function under(starterId: string, of: FolderSidebarThread, state = of.row.state) {
+  return { ...of, starterId, row: { ...of.row, state } };
 }
 
 /** The list from one update to the next, as the sidebar keeps it. */
@@ -55,26 +68,31 @@ function mountedList() {
   return (
     update: FolderSidebarThread[],
     shown: OpenThread = NO_OPEN_THREAD,
-    foldedThreads: Record<string, true> = {},
+    openedThreads: Record<string, true> = {},
   ) => {
     const open: OpenThreadInList = {
       selection: { serverId: "host", workspaceId: "oak" },
       thread: shown,
     };
     const tree = buildFolderTree({ tree: folders(), threads: keepThreads(update) });
+    const finished = finishedHelperFolds(tree, ({ row }) => row.state === "done");
+    const shownRows = hideFoldedThreadRows(
+      flattenFolderTree(tree),
+      (key) => openedThreads[key] !== true,
+    );
     return keepRows(
       drawFolderRows({
-        rows: flattenFolderTree(tree),
+        rows: foldFinishedHelpers(shownRows, finished, () => false),
         levelOffset: 0,
         marks: { folders: new Map(), threads: new Set() },
         rollups: new Map([["kitchen", { state: "running", threadCount: update.length }]]),
         projectNames: new Map(),
         workspaceBySpaceKey: new Map(),
         open,
-        outlines: false,
         folderMenuFacts: () => ({ hasPlace: false, project: undefined, space: undefined }),
         isPlacedByHand: () => false,
-        foldedThreads,
+        starterTitleOf: () => null,
+        openedThreads,
         focusedThread: null,
       }),
     );
@@ -90,36 +108,48 @@ function changedRows(
 
 it("redraws only the row a thread update changes, and none for an update no row shows", () => {
   const list = mountedList();
-  const first = list([thread("sink", 1), thread("tiles", 1)]);
+  const first = list([thread("sink"), thread("tiles")]);
   expect(first.map((row) => row.key)).toEqual([
     "folder:kitchen",
     "thread:host:sink",
     "thread:host:tiles",
   ]);
 
-  const worked = list([thread("sink", 2), thread("tiles", 1)]);
+  const worked = list([thread("sink"), thread("tiles")]);
   expect(worked).toBe(first);
 
-  const renamed = list([thread("sink", 2, "Sink and tap"), thread("tiles", 1)]);
+  const renamed = list([thread("sink", "Sink and tap"), thread("tiles")]);
   expect(changedRows(worked, renamed)).toEqual(["thread:host:sink"]);
 });
 
 it("redraws only the threads left and entered when another one opens", () => {
   const list = mountedList();
-  const threads = [thread("sink", 1), thread("tiles", 1), thread("paint", 1)];
+  const threads = [thread("sink"), thread("tiles"), thread("paint")];
   const onSink = list(threads, { agentId: "sink", ancestorIds: new Set() });
   const onTiles = list(threads, { agentId: "tiles", ancestorIds: new Set() });
   expect(changedRows(onSink, onTiles)).toEqual(["thread:host:sink", "thread:host:tiles"]);
 });
 
-it("redraws a thread that folds over the threads under it, and no other", () => {
+it("redraws a folded thread when one under it starts to wait for the owner, and no other", () => {
   const list = mountedList();
-  const threads = [
-    thread("sink", 1),
-    { ...thread("tap", 1), starterId: "sink" },
-    thread("tiles", 1),
+  const working = [thread("sink"), under("sink", thread("tap")), thread("tiles")];
+  const before = list(working);
+  const after = list([working[0], under("sink", thread("tap"), "needs_input"), working[2]]);
+  // The folder's own mark comes from its roll-up, which this list holds still.
+  expect(changedRows(before, after)).toEqual(["thread:host:sink"]);
+  expect(after[1]).toMatchObject({ fold: "folded", state: "needs_input", count: 1, needYou: 1 });
+});
+
+it("keeps the line of finished threads while another thread works", () => {
+  const list = mountedList();
+  const opened = { "thread:host:sink": true } as const;
+  const update = (title: string) => [
+    thread("sink"),
+    ...["tap", "pipe", "drain"].map((id) => under("sink", thread(id), "done")),
+    thread("tiles", title),
   ];
-  const open = list(threads);
-  const folded = list(threads, NO_OPEN_THREAD, { "thread:host:sink": true });
-  expect(changedRows(open, folded)).toEqual(["thread:host:sink"]);
+  const before = list(update("Tiles"), NO_OPEN_THREAD, opened);
+  expect(before.map((row) => row.kind)).toEqual(["folder", "thread", "finished", "thread"]);
+  const after = list(update("Wall tiles"), NO_OPEN_THREAD, opened);
+  expect(changedRows(before, after)).toEqual(["thread:host:tiles"]);
 });

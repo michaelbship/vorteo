@@ -25,32 +25,22 @@ const FADE_ONLY_STOPS = [
   { offset: "100%", opacity: 1 },
 ] as const;
 
-// The same eased fade, reaching the surface four fifths of the way across: an action laid over it
-// stands on the surface, while what was under its near edge shows through the fade.
-const COVER_STOPS = [
-  { offset: "0%", opacity: 0 },
-  { offset: "13.333%", opacity: 0.074 },
-  { offset: "26.667%", opacity: 0.259 },
-  { offset: "40%", opacity: 0.5 },
-  { offset: "53.333%", opacity: 0.741 },
-  { offset: "66.667%", opacity: 0.926 },
-  { offset: "80%", opacity: 1 },
-  { offset: "100%", opacity: 1 },
-] as const;
-
 export type ScrimVariant = "default" | "fade" | "cover";
 
+// `cover` runs the fade over its first `SCRIM_FADE_WIDTH` pixels whatever its width, then holds
+// the surface, so every action laid past the fade stands on a solid fill.
 export const STOPS_BY_VARIANT = {
   default: DEFAULT_STOPS,
   fade: FADE_ONLY_STOPS,
-  cover: COVER_STOPS,
+  cover: FADE_ONLY_STOPS,
 } as const;
 
 export interface TrailingActionScrimProps {
   backdrop: SurfaceBackdrop;
   /**
    * `"fade"` renders a 24px relative 0→100% fade strip to sit beside a variable-width solid rail.
-   * `"cover"` fills its parent and fades across all of it, behind actions laid over the fade.
+   * `"cover"` fills its parent: a 24px fade, then the solid surface under however many actions
+   * follow. Leave the fade's width clear before the first action.
    */
   variant?: ScrimVariant;
   testID?: string;

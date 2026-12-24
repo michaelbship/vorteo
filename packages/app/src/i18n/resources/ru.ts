@@ -1789,6 +1789,7 @@ export const ru: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "Группа «{{label}}»",
     statusBucket: {
       unfinished: "Не завершено",

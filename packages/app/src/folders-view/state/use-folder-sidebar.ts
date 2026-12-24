@@ -9,6 +9,7 @@ import { markDirectories, type DirectoryMarks } from "@/folders-view/model/direc
 import { rollUpFolders, type FolderRollup } from "@/folders-view/model/rollup";
 import {
   buildFolderTree,
+  finishedHelperFolds,
   flattenFolderTree,
   folderTreeEntries,
   folderViewThreadKey,
@@ -29,7 +30,7 @@ import { commitSidebarPatch } from "@/sidebar-state/local";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { usePinnedThreadOptimisticStore } from "@/hooks/use-sidebar-thread-pins";
 import { useSessionStore, type Agent } from "@/stores/session-store";
-import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
+import { STATUS_KEY_ORDER, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { folderCreations } from "./create-before-file";
 import { rollUpFolderStatus } from "./folder-status";
 import {
@@ -47,6 +48,8 @@ interface FolderSidebarPresentation {
   rows: FolderViewRow<FolderSidebarThread>[];
   rollups: Map<string, FolderRollup<SidebarStatusKeyState>>;
   marks: DirectoryMarks;
+  /** Each starter's finished threads, which the list folds into one line. */
+  finished: ReturnType<typeof finishedHelperFolds>;
 }
 
 export interface FolderSidebar extends FolderSidebarPresentation {
@@ -66,7 +69,17 @@ export function presentFolderSidebar(
       rollUp: rollUpFolderStatus,
     }),
     marks: markDirectories(tree, preferredPlaceKey),
+    finished: finishedHelperFolds(tree, (thread) => thread.row.state === "done"),
   };
+}
+
+/** Under a starter, what needs the owner comes first, then the newest: the order every status list follows. */
+export function byNeedThenNewest(left: FolderSidebarThread, right: FolderSidebarThread): number {
+  return (
+    STATUS_KEY_ORDER.indexOf(left.row.state) - STATUS_KEY_ORDER.indexOf(right.row.state) ||
+    right.row.enteredAt.getTime() - left.row.enteredAt.getTime() ||
+    left.id.localeCompare(right.id)
+  );
 }
 
 function createThreadKeeper() {
@@ -236,7 +249,15 @@ export function useBuiltFolderSidebar({
   // Until the Host says, a list is drawn as a current Host keeps it, so connecting moves nothing.
   const keepsSpots = useSidebarSyncStatus((state) => state.threadSpotSupport !== "unsupported");
   const tree = useMemo(
-    () => buildFolderTree({ tree: treeState, threads, pinnedThreads, threadOrder, keepsSpots }),
+    () =>
+      buildFolderTree({
+        tree: treeState,
+        threads,
+        pinnedThreads,
+        threadOrder,
+        helperOrder: byNeedThenNewest,
+        keepsSpots,
+      }),
     [keepsSpots, pinnedThreads, threadOrder, treeState, threads],
   );
   const projectKeysByPlace = useMemo(() => {

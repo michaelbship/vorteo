@@ -107,18 +107,6 @@ describe("extractThreadOrderTimestamps & orderWorkspaceThreadRows", () => {
     expect(extracted.recentActivityMs).toBe(BASE_TIME - 2 * 60_000);
   });
 
-  it("puts a thread back in its place once it is read, though its row still holds the unread time", () => {
-    const rowMadeWhileUnread = row("a", "running", 0);
-    const extracted = extractThreadOrderTimestamps(rowMadeWhileUnread, {
-      createdAt: new Date(BASE_TIME - 180 * 60_000),
-      updatedAt: new Date(BASE_TIME - 20 * 60_000),
-      lastActivityAt: new Date(BASE_TIME - 30 * 60_000),
-      lastUserMessageAt: null,
-      attentionTimestamp: null,
-    });
-    expect(extracted.recentActivityMs).toBe(BASE_TIME - 20 * 60_000);
-  });
-
   it("orders deterministically in Newest-first (created) and Recent-activity modes with stable tie-breakers", () => {
     const sampleRows: WorkspaceThreadRow[] = [
       row("oldest-urgent", "needs_input", 5),

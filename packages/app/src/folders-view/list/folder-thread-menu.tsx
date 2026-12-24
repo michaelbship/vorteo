@@ -6,22 +6,14 @@ import {
   ChevronDown,
   ChevronRight,
   FolderInput,
+  Unlink,
   MoreVertical,
   Pin,
   PinOff,
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useStoreWithEqualityFn } from "zustand/traditional";
 import { WorkspaceMenuItems } from "@/components/sidebar/sidebar-workspace-menu";
-import {
-  buildWorkspaceSubagentTree,
-  EMPTY_ROOT_SUBAGENT_SUMMARY,
-  resolveThreadLineOutline,
-  sameRootSubagentSummary,
-  useSidebarSubagentFoldStore,
-} from "@/components/sidebar/thread-outline-model";
-import { useOpenThread } from "@/components/sidebar/thread-outline";
 import {
   sidebarTrailingActionStyles,
   useSidebarRowActionFill,
@@ -39,15 +31,14 @@ import {
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
 import { useOpenedOnce } from "@/folders-view/dialogs/use-opened-once";
-import { COLLAPSE_LABEL, EXPAND_LABEL } from "@/folders-view/dialogs/words";
+import { useFolderThreadFoldStore } from "@/folders-view/state/thread-fold-store";
 import type { ThreadRef } from "@/folders-view/model/tree-wire";
-import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useSidebarThreadPinController, useThreadPinState } from "@/hooks/use-sidebar-thread-pins";
 import { useSidebarFocus } from "@/sidebar-focus/context";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
+import { useDetachSubagent } from "@/subagents/use-detach-subagent";
 import { useWorkspaceLabelMenuPages } from "@/workspace-labels/picker";
 import { useWorkspaceMenuActions } from "@/workspace/use-workspace-menu-actions";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
@@ -65,6 +56,7 @@ const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedArchive = withUnistyles(Archive);
+const ThemedUnlink = withUnistyles(Unlink);
 
 const kebabIcon = <ThemedMoreVertical size={14} uniProps={kebabIconMapping} />;
 const moveLeadingIcon = <ThemedFolderInput size={14} uniProps={mutedColorMapping} />;
@@ -73,11 +65,22 @@ const expandLeadingIcon = <ThemedChevronRight size={14} uniProps={mutedColorMapp
 const collapseLeadingIcon = <ThemedChevronDown size={14} uniProps={mutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={mutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={mutedColorMapping} />;
+const detachLeadingIcon = <ThemedUnlink size={14} uniProps={mutedColorMapping} />;
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={mutedColorMapping} />;
 
 const NO_PIN = () => {};
 
 type MenuSurface = "context" | "dropdown";
+
+/** A thread's place among the threads drawn with it in the folder sidebar. */
+export interface FolderThreadFamily {
+  /** The thread's tree entry, which its fold is kept by. */
+  threadKey: string;
+  /** Threads are drawn under this one. */
+  holdsThreads?: boolean;
+  /** The thread this one is drawn under, which it can be detached from. */
+  starter?: { title: string };
+}
 
 export interface FolderThreadMenuProps extends FolderThreadContextMenuInput {
   open: boolean;
@@ -124,6 +127,7 @@ interface FolderThreadContextMenuInput {
   onMoveToFolder: (thread: ThreadRef, title: string) => void;
   /** Set only while the owner's own place holds the thread: lets it sort with the others again. */
   onSortAutomatically?: () => void;
+  family?: FolderThreadFamily;
 }
 
 export function FolderThreadContextMenuBody(props: FolderThreadContextMenuInput): ReactNode {
@@ -164,71 +168,57 @@ function useSortThreadItem(surface: MenuSurface, threadId: string, onSelect?: ()
   );
 }
 
-function useThreadChildrenMenuToggle({
+/** Folds or opens the threads a thread started, and detaches a thread from its starter. */
+function ThreadFamilyItems({
   serverId,
   threadId,
-  workspaceId,
-}: {
-  serverId: string;
-  threadId: string;
-  workspaceId: string;
-}): { expanded: boolean; toggle: () => void } | null {
-  const outlines = Boolean(useSidebarFocus()?.focus);
-  const pending = usePendingArchiveAgentIds(serverId);
-  const helpers = useStoreWithEqualityFn(
-    useSessionStore,
-    (state) => {
-      if (!outlines || !workspaceId) return EMPTY_ROOT_SUBAGENT_SUMMARY;
-      const agents = state.sessions[serverId]?.agents;
-      return agents
-        ? buildWorkspaceSubagentTree(agents, workspaceId, threadId, pending)
-        : EMPTY_ROOT_SUBAGENT_SUMMARY;
-    },
-    sameRootSubagentSummary,
-  );
-  const openThread = useOpenThread({ serverId, workspaceId });
-  const unfolded = useSidebarSubagentFoldStore(
-    (state) => state.overridesByParent.get(threadId) ?? null,
-  );
-  const setParentExpanded = useSidebarSubagentFoldStore((state) => state.setParentExpanded);
-  const { pill, expanded } = resolveThreadLineOutline({
-    agentId: threadId,
-    open: openThread,
-    outlines,
-    unfolded,
-    helperCount: helpers.totalCount,
-  });
-  const toggle = useCallback(
-    () => setParentExpanded(threadId, !expanded),
-    [expanded, setParentExpanded, threadId],
-  );
-  return useMemo(() => (pill ? { expanded, toggle } : null), [expanded, pill, toggle]);
-}
-
-function ThreadChildrenToggleItem({
-  serverId,
-  threadId,
-  workspaceId,
+  family,
   surface,
   testIDPrefix,
 }: {
   serverId: string;
   threadId: string;
-  workspaceId: string;
+  family: FolderThreadFamily | undefined;
   surface: MenuSurface;
   testIDPrefix: string;
 }) {
-  const toggleState = useThreadChildrenMenuToggle({ serverId, threadId, workspaceId });
-  if (!toggleState) return null;
+  const { t } = useTranslation();
+  const threadKey = family?.threadKey ?? "";
+  const expanded = useFolderThreadFoldStore((state) => state.opened[threadKey] === true);
+  const setFolded = useFolderThreadFoldStore((state) => state.setFolded);
+  const focused = useSidebarFocus()?.focus;
+  const isFocusTop = focused?.kind === "thread" && focused.threadKey === threadKey;
+  const toggle = useCallback(
+    () => setFolded(threadKey, expanded),
+    [expanded, setFolded, threadKey],
+  );
+  const detach = useDetachSubagent();
+  const handleDetach = useCallback(
+    () => detach({ serverId, agentId: threadId }),
+    [detach, serverId, threadId],
+  );
+  if (!family) return null;
   const Item = surface === "context" ? ContextMenuItem : DropdownMenuItem;
+  const starterTitle = family.starter?.title;
   return (
-    <Item
-      leading={toggleState.expanded ? collapseLeadingIcon : expandLeadingIcon}
-      onSelect={toggleState.toggle}
-      testID={`${testIDPrefix}-${toggleState.expanded ? "collapse" : "expand"}`}
-    >
-      {toggleState.expanded ? COLLAPSE_LABEL : EXPAND_LABEL}
-    </Item>
+    <>
+      {family.holdsThreads && !isFocusTop ? (
+        <Item
+          leading={expanded ? collapseLeadingIcon : expandLeadingIcon}
+          onSelect={toggle}
+          testID={`${testIDPrefix}-${expanded ? "collapse" : "expand"}`}
+        >
+          {expanded ? t("sidebar.threadFamily.hide") : t("sidebar.threadFamily.show")}
+        </Item>
+      ) : null}
+      {family.starter ? (
+        <Item leading={detachLeadingIcon} onSelect={handleDetach} testID={`${testIDPrefix}-detach`}>
+          {starterTitle
+            ? t("sidebar.threadFamily.detach", { parent: starterTitle })
+            : t("sidebar.threadFamily.detachUntitled")}
+        </Item>
+      ) : null}
+    </>
   );
 }
 
@@ -259,6 +249,7 @@ function WorkspaceBackedThreadMenu({
   canMoveToFolder,
   onMoveToFolder,
   onSortAutomatically,
+  family,
 }: FolderThreadContextMenuInput & { workspace: SidebarWorkspaceEntry }) {
   const { t } = useTranslation();
   const selection = useActiveWorkspaceSelection();
@@ -305,10 +296,10 @@ function WorkspaceBackedThreadMenu({
     <>
       {session.sheet}
       <ThreadMenuContent threadId={threadId} pages={pages} width={260}>
-        <ThreadChildrenToggleItem
+        <ThreadFamilyItems
           serverId={serverId}
           threadId={threadId}
-          workspaceId={workspace.workspaceId}
+          family={family}
           surface="dropdown"
           testIDPrefix={`folder-sidebar-thread-menu-${threadId}`}
         />
@@ -359,6 +350,7 @@ function WorkspaceBackedThreadContextItems({
   canMoveToFolder,
   onMoveToFolder,
   onSortAutomatically,
+  family,
 }: FolderThreadContextMenuInput & { workspace: SidebarWorkspaceEntry }) {
   const { t } = useTranslation();
   const selection = useActiveWorkspaceSelection();
@@ -395,10 +387,10 @@ function WorkspaceBackedThreadContextItems({
   return (
     <>
       {session.sheet}
-      <ThreadChildrenToggleItem
+      <ThreadFamilyItems
         serverId={serverId}
         threadId={threadId}
-        workspaceId={workspace.workspaceId}
+        family={family}
         surface="context"
         testIDPrefix={`sidebar-thread-context-${threadId}`}
       />
@@ -445,6 +437,7 @@ function FallbackThreadMenuItems({
   canMoveToFolder,
   onMoveToFolder,
   onSortAutomatically,
+  family,
   surface,
 }: FolderThreadContextMenuInput & { surface: MenuSurface }) {
   const { t } = useTranslation();
@@ -464,14 +457,12 @@ function FallbackThreadMenuItems({
     () => onMoveToFolder({ serverId, threadId }, title),
     [onMoveToFolder, serverId, threadId, title],
   );
-  const workspaceId =
-    useSessionStore((state) => state.sessions[serverId]?.agents.get(threadId)?.workspaceId) ?? "";
   return (
     <>
-      <ThreadChildrenToggleItem
+      <ThreadFamilyItems
         serverId={serverId}
         threadId={threadId}
-        workspaceId={workspaceId}
+        family={family}
         surface={surface}
         testIDPrefix={`folder-sidebar-thread-menu-${threadId}`}
       />

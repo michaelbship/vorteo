@@ -62,8 +62,7 @@ export function extractThreadOrderTimestamps(
     | undefined,
   liveLastActivityAt?: Date | null,
 ): ThreadOrderTimestamps {
-  // A row is kept while only this time moves, so the agent's own times, which it comes from, win.
-  const enteredMs = agent ? 0 : (safeTimeMs(row.enteredAt) ?? 0);
+  const enteredMs = safeTimeMs(row.enteredAt) ?? 0;
   const createdAtMs = safeTimeMs(agent?.createdAt) ?? 0;
 
   let recentActivityMs = enteredMs;

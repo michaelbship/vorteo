@@ -4,6 +4,7 @@ import { SIDEBAR_INDENT_UNIT, sidebarIndent } from "@/components/sidebar/indent"
 import type { FolderSidebarActions } from "@/folders-view/model/actions";
 import {
   folderTreeEntries,
+  type FolderListRow,
   type FolderTree,
   type FolderViewRow,
   type FolderViewThread,
@@ -25,7 +26,8 @@ import {
 } from "./drop-rules";
 
 interface FolderTreeDropInput<T extends FolderViewThread> {
-  rows: readonly FolderViewRow<T>[];
+  /** The rows as drawn. The line for finished threads is no place to drop and cannot be dragged. */
+  rows: readonly FolderListRow<T>[];
   /** The tree the rows were drawn from; read when a row lands, so a drop is judged against it then. */
   tree: FolderTree<T>;
   /** The focused folder the list's top level stands for, or null for the top. */
@@ -58,7 +60,11 @@ async function dropAndReport(input: {
 export function useFolderTreeDrop<T extends FolderViewThread>(
   input: FolderTreeDropInput<T>,
 ): DraggableListTreeDrop<{ depth: number }, SidebarDropPlacement> {
-  const { rows, baseLevel } = input;
+  const { baseLevel } = input;
+  const rows = useMemo(
+    () => input.rows.filter((row): row is FolderViewRow<T> => row.kind !== "finished"),
+    [input.rows],
+  );
   const latest = useRef(input);
   useLayoutEffect(() => {
     latest.current = input;

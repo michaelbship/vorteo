@@ -5,6 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import {
+  SCRIM_FADE_WIDTH,
   SCRIM_FRAMES,
   SCRIM_STYLE,
   STOPS_BY_VARIANT,
@@ -13,6 +14,15 @@ import {
 } from "./trailing-action-scrim-stops";
 
 export { SCRIM_FADE_WIDTH, SCRIM_WIDTH } from "./trailing-action-scrim-stops";
+
+const PROPORTIONAL_SPAN = { x1: "0%", y1: "0%", x2: "100%", y2: "0%" } as const;
+const COVER_SPAN = {
+  x1: 0,
+  y1: 0,
+  x2: SCRIM_FADE_WIDTH,
+  y2: 0,
+  gradientUnits: "userSpaceOnUse",
+} as const;
 
 function TrailingActionScrimSvg({
   gradientId,
@@ -27,7 +37,10 @@ function TrailingActionScrimSvg({
   return (
     <Svg width="100%" height="100%" preserveAspectRatio="none">
       <Defs>
-        <SvgLinearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
+        <SvgLinearGradient
+          id={gradientId}
+          {...(variant === "cover" ? COVER_SPAN : PROPORTIONAL_SPAN)}
+        >
           {/* Vary opacity rather than interpolating toward `transparent`, which crosses black in
               some engines and leaves a grey fringe. */}
           {stops.map((stop) => (
