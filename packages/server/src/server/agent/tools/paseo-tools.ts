@@ -75,6 +75,7 @@ import {
   type CreateAgentCommandDependencies,
   type CreateAgentFromMcpInput,
 } from "../create-agent/create.js";
+import { logLaunchFailure, type LaunchPath } from "../create-agent/launch-log.js";
 import {
   leadLaunchQuestion,
   type LeadLaunchBinding,
@@ -1007,6 +1008,34 @@ function createToolCatalog(
     component: "paseo-tool-catalog",
   });
   const callerContext = resolveToolCallerContext(callerAgentId, resolveCallerContext);
+  /**
+   * Records a launch tool's failure in the daemon log. The create command records its own with
+   * the stage; this adds what fails before it, such as a provider that is switched off.
+   */
+  const loggingLaunchFailures =
+    <Input, Context, Result>(
+      path: LaunchPath,
+      handler: (input: Input, context: Context) => Promise<Result>,
+    ) =>
+    async (input: Input, context: Context): Promise<Result> => {
+      try {
+        return await handler(input, context);
+      } catch (error) {
+        const requested = (input ?? {}) as { profileId?: unknown; provider?: unknown };
+        logLaunchFailure(
+          childLogger,
+          {
+            path,
+            callerAgentId,
+            profileId: typeof requested.profileId === "string" ? requested.profileId : null,
+            provider: typeof requested.provider === "string" ? requested.provider : null,
+            stage: "request",
+          },
+          error,
+        );
+        throw error;
+      }
+    };
   // Report-only access ceiling (#530): logs, never refuses, never awaited. See admit.ts.
   // Every hook below runs inside guardCeiling, including reading its own arguments.
   const ceilingReport = (operation: CeilingOperation) =>
@@ -2597,7 +2626,7 @@ function createToolCatalog(
         accountChoiceCode: z.string().optional(),
       },
     },
-    async (args: unknown) => {
+    loggingLaunchFailures("create_agent", async (args: unknown) => {
       const resolvedArgs = await resolveCreateAgentToolArgs(args);
       const { parsedArgs } = resolvedArgs;
       // Agent-scoped calls always carry a value; top-level calls default to no notification.
@@ -2668,7 +2697,7 @@ function createToolCatalog(
         }),
       };
       return response;
-    },
+    }),
   );
 
   registerTool(
@@ -2696,82 +2725,96 @@ function createToolCatalog(
         options: z.array(z.object({ optionId: z.string(), label: z.string() })),
       },
     },
-    async ({ workspaceId, profileId, provider, title, initialPrompt, reason }) => {
-      if (!callerAgentId)
-        throw new PaseoToolInputError("request_lead_launch requires an agent-scoped session");
-      const caller = resolveCallerAgent()!;
-      if ((await agentStorage.get(callerAgentId))?.workerGovernance)
-        throw new PaseoToolInputError(
-          "Team workers cannot request lead launches. Ask your supervisor.",
+    loggingLaunchFailures<
+      {
+        workspaceId: string;
+        profileId: string;
+        provider: string;
+        title: string;
+        initialPrompt: string;
+        reason: string;
+      },
+      PaseoToolExecutionContext,
+      PaseoToolResult
+    >(
+      "request_lead_launch",
+      async ({ workspaceId, profileId, provider, title, initialPrompt, reason }) => {
+        if (!callerAgentId)
+          throw new PaseoToolInputError("request_lead_launch requires an agent-scoped session");
+        const caller = resolveCallerAgent()!;
+        if ((await agentStorage.get(callerAgentId))?.workerGovernance)
+          throw new PaseoToolInputError(
+            "Team workers cannot request lead launches. Ask your supervisor.",
+          );
+        const launch = caller.config.profileLaunch;
+        if (delegationDisabled(caller.config))
+          throw new PaseoToolInputError("This profile has delegation turned off.");
+        const worker = launch?.workers?.[0] ?? launch?.worker;
+        if (!worker)
+          throw new PaseoToolInputError(
+            "Your profile links no worker profiles, so create_agent already accepts any profile or provider/model.",
+          );
+        const placement = await resolveCreateAgentWorkspace(
+          { kind: "existing", workspaceId },
+          undefined,
         );
-      const launch = caller.config.profileLaunch;
-      if (delegationDisabled(caller.config))
-        throw new PaseoToolInputError("This profile has delegation turned off.");
-      const worker = launch?.workers?.[0] ?? launch?.worker;
-      if (!worker)
-        throw new PaseoToolInputError(
-          "Your profile links no worker profiles, so create_agent already accepts any profile or provider/model.",
-        );
-      const placement = await resolveCreateAgentWorkspace(
-        { kind: "existing", workspaceId },
-        undefined,
-      );
-      if (!placement.cwd || !placement.workspaceId)
-        throw new PaseoToolInputError(`Workspace ${workspaceId} has no directory`);
-      const launchId = randomUUID();
-      const dependencies = createAgentDependencies();
-      const prepare = (candidateProfileId: string, account: string) =>
-        prepareLeadLaunch(
-          dependencies,
-          leadLaunchCreateInput({
-            callerAgentId,
-            launchId,
-            profileId: candidateProfileId,
-            provider: account,
-            title,
-            initialPrompt,
-            cwd: placement.cwd!,
-            workspaceId: placement.workspaceId!,
-            leadLaunch: { phase: "prepare" },
+        if (!placement.cwd || !placement.workspaceId)
+          throw new PaseoToolInputError(`Workspace ${workspaceId} has no directory`);
+        const launchId = randomUUID();
+        const dependencies = createAgentDependencies();
+        const prepare = (candidateProfileId: string, account: string) =>
+          prepareLeadLaunch(
+            dependencies,
+            leadLaunchCreateInput({
+              callerAgentId,
+              launchId,
+              profileId: candidateProfileId,
+              provider: account,
+              title,
+              initialPrompt,
+              cwd: placement.cwd!,
+              workspaceId: placement.workspaceId!,
+              leadLaunch: { phase: "prepare" },
+            }),
+          );
+        const { launchOptions, workerBinding } = await buildLeadLaunchOptions({
+          worker,
+          profileId,
+          provider,
+          prepare,
+        });
+        const now = new Date().toISOString();
+        const record: LeadLaunchRecord = {
+          id: launchId,
+          callerAgentId,
+          requestedAt: now,
+          title,
+          reason,
+          initialPrompt,
+          options: launchOptions,
+          status: "pending",
+        };
+        await agentManager.requestLeadLaunch(
+          callerAgentId,
+          record,
+          leadLaunchQuestion({
+            record,
+            callerTitle: caller.config.title ?? "A coordinator",
+            workerBinding,
+            workspaceLabel: basename(placement.cwd) || placement.workspaceId,
+            now,
           }),
         );
-      const { launchOptions, workerBinding } = await buildLeadLaunchOptions({
-        worker,
-        profileId,
-        provider,
-        prepare,
-      });
-      const now = new Date().toISOString();
-      const record: LeadLaunchRecord = {
-        id: launchId,
-        callerAgentId,
-        requestedAt: now,
-        title,
-        reason,
-        initialPrompt,
-        options: launchOptions,
-        status: "pending",
-      };
-      await agentManager.requestLeadLaunch(
-        callerAgentId,
-        record,
-        leadLaunchQuestion({
-          record,
-          callerTitle: caller.config.title ?? "A coordinator",
-          workerBinding,
-          workspaceLabel: basename(placement.cwd) || placement.workspaceId,
-          now,
-        }),
-      );
-      return {
-        content: [],
-        structuredContent: ensureValidJson({
-          status: "awaiting_owner",
-          questionId: launchId,
-          options: launchOptions.map(({ optionId, label }) => ({ optionId, label })),
-        }),
-      };
-    },
+        return {
+          content: [],
+          structuredContent: ensureValidJson({
+            status: "awaiting_owner",
+            questionId: launchId,
+            options: launchOptions.map(({ optionId, label }) => ({ optionId, label })),
+          }),
+        };
+      },
+    ),
   );
 
   /**
