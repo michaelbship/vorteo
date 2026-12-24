@@ -284,12 +284,18 @@ function startMergeWatcher(input: {
   const archiveThreadsIfSafe = vi.fn(
     async (): Promise<ArchiveThreadsOutcome> => input.threadsOutcome ?? { kind: "not-eligible" },
   );
-  setupAutoArchiveOnMerge(options, { archiveIfSafe, archiveThreadsIfSafe, resolvePath: resolve });
+  const clock = { now: 0 };
+  setupAutoArchiveOnMerge(options, {
+    archiveIfSafe,
+    archiveThreadsIfSafe,
+    resolvePath: resolve,
+    now: () => clock.now,
+  });
   if (!onSnapshotUpdated) throw new Error("Snapshot listener was not registered");
   const emit: (snapshot: WorkspaceGitRuntimeSnapshot) => void = onSnapshotUpdated;
   emit(createSnapshot("/repo/worktree", "open"));
   emit(createSnapshot("/repo/worktree"));
-  return { archiveIfSafe, archiveThreadsIfSafe, emit, getSnapshot };
+  return { archiveIfSafe, archiveThreadsIfSafe, clock, emit, getSnapshot };
 }
 
 test("K10: with auto-archive off, neither the workspace nor the thread rule runs", async () => {
@@ -336,7 +342,7 @@ test("K23: after a merged pull request archived its threads, a later merged snap
   expect(watcher.archiveThreadsIfSafe).toHaveBeenCalledTimes(1);
 });
 
-test("a workspace kept for its files is not checked again until its head commit changes", async () => {
+test("a workspace kept for its files is checked again only after its head commit changes or ten minutes pass", async () => {
   const watcher = startMergeWatcher({
     autoArchiveAfterMerge: true,
     workspaceOutcome: "kept-for-files",
@@ -352,4 +358,18 @@ test("a workspace kept for its files is not checked again until its head commit 
   const moved = createSnapshot("/repo/worktree");
   watcher.emit({ ...moved, git: { ...moved.git, headSha: "next-head" } });
   await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(2));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+
+  // The stray file may be gone by now: one more check, then the wait starts again.
+  watcher.clock.now = 10 * 60_000 - 1;
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(2);
+  watcher.clock.now = 10 * 60_000;
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await vi.waitFor(() => expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(3));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  watcher.emit(createSnapshot("/repo/worktree"));
+  await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  expect(watcher.archiveIfSafe).toHaveBeenCalledTimes(3);
 });
