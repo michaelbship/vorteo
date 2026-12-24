@@ -13,7 +13,7 @@ import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
-import { FolderMenu } from "@/folders-view/dialogs/folder-menu";
+import { FolderMenu, type FolderMenuState } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
@@ -406,10 +406,7 @@ export interface FolderRequestControls {
   isPlacedByHand: (thread: FolderSidebarThread) => boolean;
   /** The title of the thread a row is drawn under, or null for a row of its own. */
   starterTitleOf: (threadKey: string) => string | null;
-  renderFolderMenu: (
-    row: FolderMenuRow,
-    state?: { open: boolean; onOpenChange: (open: boolean) => void },
-  ) => ReactNode;
+  renderFolderMenu: (row: FolderMenuRow, state?: FolderMenuState) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
   renderThreadMenu: (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => ReactNode;
   renderThreadContextMenu: (
@@ -565,7 +562,7 @@ export function useFolderRequestControls({
   const renderFolderMenu = useCallback(
     (
       { project, space, hasPlace, folder, pinned, hasChildren, collapsed }: FolderMenuRow,
-      state?: { open: boolean; onOpenChange: (open: boolean) => void },
+      state?: FolderMenuState,
     ) => (
       <FolderMenu
         folder={folder}
@@ -578,8 +575,7 @@ export function useFolderRequestControls({
         onFailed={onFailed}
         project={project}
         space={space}
-        open={state?.open}
-        onOpenChange={state?.onOpenChange}
+        state={state}
       />
     ),
     [handlers, menuActions, onFailed],

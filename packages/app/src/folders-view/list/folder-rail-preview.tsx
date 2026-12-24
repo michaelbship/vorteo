@@ -379,12 +379,15 @@ export function FolderRowHoverCard({
   folderId,
   name,
   hasContents,
+  menuOpen = false,
   children,
 }: {
   folderId: string;
   name: string;
   /** False for an empty folder, which has nothing to show. */
   hasContents: boolean;
+  /** The card makes way for the row's open menu. */
+  menuOpen?: boolean;
   /** The folder's row. Optional only so the list can pass it as an element child. */
   children?: ReactElement;
 }): ReactElement | null {
@@ -395,7 +398,7 @@ export function FolderRowHoverCard({
   // A narrow window has no room beside the sidebar.
   if (!isWeb || compact || !classic || !hasContents) return children;
   return (
-    <HoverCard mouseOnly={touch}>
+    <HoverCard mouseOnly={touch} disabled={menuOpen}>
       <HoverCardTrigger>{children}</HoverCardTrigger>
       <FolderRowPreview folderId={folderId} name={name} />
     </HoverCard>
