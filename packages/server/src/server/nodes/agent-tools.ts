@@ -288,7 +288,7 @@ export function registerExecutionNodeTools(
     {
       title: "Execution node status",
       description:
-        "Inspect linked Execution Nodes (vorteo-node daemons): online status, OS/arch, live CPU load, free/reserved RAM, GPU, disk space, installed toolchains, queue depth, and DRF fair-share standing.",
+        "Inspect linked Execution Nodes (vorteo-node daemons): online status, OS/arch, live CPU load, free/reserved RAM, GPU, disk space, installed toolchains, queue depth, power and DRF fair-share standing. Refresh before reporting power. Read power.source separately from power.chargeState. AC with not_charging can mean a charge limit. Only power.batteryPaused confirms a battery pause. Missing power means unknown.",
       inputSchema: {
         nodeId: z
           .string()

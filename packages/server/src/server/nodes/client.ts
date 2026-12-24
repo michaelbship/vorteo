@@ -74,6 +74,7 @@ export interface NodeWireStatus {
   auditHeadSeq: number;
   auditHeadId?: string;
   followHostRelease?: boolean;
+  power?: unknown;
   draining: boolean;
   updateState?: string;
   updateError?: string;

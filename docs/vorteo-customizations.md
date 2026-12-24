@@ -6428,6 +6428,8 @@ Threads with attached Nodes gain an owner-only **Computer Use** toggle (`compute
 
 ### Workers (`vorteo-worker` / `vorteo-node`)
 
+[Node status](nodes.md#agent-tools-packagesserversrcservernodesagent-toolsts) reports power source, battery activity and queue holds separately. Agents can distinguish a plugged-in Mac at a charge limit from one running on battery. Linux requires an online mains reading to confirm AC power.
+
 Owners can [share pinned Nodes](nodes.md) with current and future direct workers. Detached threads can manage access independently. Revocation reaches live and closed descendants until it meets an independent thread.
 
 A Node's owner can [cap job RAM, CPU and disk use as percentages](nodes.md#percentage-caps---max-memory-percent---max-cpu-percent---max-disk-percent) of the machine from the monitor's Preferences. Jobs carry a short title that the monitors show above the command.

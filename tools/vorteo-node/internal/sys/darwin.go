@@ -97,13 +97,28 @@ func CollectPowerStatus() PowerStatus {
 // ParseDarwinPMSetBatt parses the text output of `pmset -g batt`.
 func ParseDarwinPMSetBatt(raw string) PowerStatus {
 	ps := PowerStatus{BatteryPercent: -1}
-	lower := strings.ToLower(raw)
-	if strings.Contains(lower, "battery power") {
+	// The source line is authoritative even when a charge limiter stops charging.
+	header, _, _ := strings.Cut(raw, "\n")
+	switch strings.TrimSpace(header) {
+	case "Now drawing from 'AC Power'":
+		ps.ACOnline = true
+	case "Now drawing from 'Battery Power'":
 		ps.OnBattery = true
+	default:
+		ps.Unknown = true
 	}
 	for _, line := range strings.Split(raw, "\n") {
 		if strings.Contains(line, "InternalBattery") {
 			ps.HasBattery = true
+			for _, part := range strings.Split(line, ";") {
+				state, _, _ := strings.Cut(strings.TrimSpace(part), " present:")
+				switch state {
+				case "not charging":
+					ps.ChargeState = "not_charging"
+				case "charging", "charged", "discharging":
+					ps.ChargeState = state
+				}
+			}
 			if m := darwinBattPercentRe.FindStringSubmatch(line); len(m) == 2 {
 				if pct, err := strconv.Atoi(m[1]); err == nil && pct >= 0 && pct <= 100 {
 					ps.BatteryPercent = pct
@@ -111,9 +126,6 @@ func ParseDarwinPMSetBatt(raw string) PowerStatus {
 			}
 			break
 		}
-	}
-	if !ps.HasBattery {
-		ps.OnBattery = false
 	}
 	return ps
 }
