@@ -3191,6 +3191,8 @@ export class VoiceAssistantWebSocketServer {
         signedOutAccountHold: true,
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
         providerUsageForecast: true,
+        // COMPAT(providerUsageRecentHistory): added 2026-12-23, remove gate after 2027-06-23.
+        providerUsageRecentHistory: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,
         // COMPAT(messageQueueEditHold): added 2026-11-27, remove gate after 2027-05-27.

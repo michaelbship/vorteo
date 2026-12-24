@@ -8434,12 +8434,16 @@ export class DaemonClient {
   async listProviderUsage(options?: {
     requestId?: string;
     forceRefresh?: boolean;
+    /** Ask for each window's last three hours of samples; see `features.providerUsageRecentHistory`. */
+    recentHistory?: boolean;
   }): Promise<ProviderUsageListPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId: options?.requestId,
       message: {
         type: "provider.usage.list.request",
         forceRefresh: options?.forceRefresh,
+        // Left out unless asked for, so daemons that predate the field see the request they know.
+        ...(options?.recentHistory ? { recentHistory: true } : {}),
       },
     });
   }

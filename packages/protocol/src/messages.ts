@@ -2907,6 +2907,11 @@ export const ProviderDiagnosticRequestMessageSchema = z.object({
 export const ProviderUsageListRequestMessageSchema = z.object({
   type: z.literal("provider.usage.list.request"),
   forceRefresh: z.boolean().optional(),
+  /**
+   * Asks for each window's `recentHistory`. Send only to daemons with
+   * `features.providerUsageRecentHistory`, and only while an hour-scale chart is on screen.
+   */
+  recentHistory: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -5581,6 +5586,9 @@ export const ServerInfoStatusPayloadSchema = z
         signedOutAccountHold: z.boolean().optional(),
         // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06; usage windows may carry `forecast`.
         providerUsageForecast: z.boolean().optional(),
+        // COMPAT(providerUsageRecentHistory): added 2026-12-23, remove gate after 2027-06-23; usage
+        // lists asked with `recentHistory` carry each window's last three hours of samples.
+        providerUsageRecentHistory: z.boolean().optional(),
         coordinatorBootstrapReview: z.boolean().optional(),
         // COMPAT(claimedRecovery): added 2026-10-14; keep gates until the daemon floor includes claimed recovery after 2027-04-14.
         coordinatorBootstrapClaimedRecovery: z.boolean().optional(),
@@ -9051,6 +9059,12 @@ export const ProviderUsageWindowSchema = z.object({
    * Sent by daemons that record usage history; absent from older daemons.
    */
   history: z.array(z.object({ at: z.string(), usedPct: z.number() })).optional(),
+  /**
+   * Used percent over the last three hours at the resolution the daemon records, one sample a
+   * minute, oldest first. Sent only when the request asks for it and the daemon has
+   * `features.providerUsageRecentHistory`; empty when nothing was recorded in that time.
+   */
+  recentHistory: z.array(z.object({ at: z.string(), usedPct: z.number() })).optional(),
   /** The window's full length in milliseconds, when the provider states it. */
   lengthMs: z.number().optional(),
   /**
