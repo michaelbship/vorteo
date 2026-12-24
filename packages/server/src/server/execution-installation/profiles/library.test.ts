@@ -5,6 +5,7 @@ import {
   InstallationProfileLibraryPatchSchema,
 } from "@getpaseo/protocol/execution-installation";
 import { describe, expect, test } from "vitest";
+import { launchDelegationOff } from "../../agent/worker-limit.js";
 import {
   profileModelSelection,
   profileModels,
@@ -1665,7 +1666,9 @@ test("only confirmed deletion detaches inherited and later members, preserving d
     "host",
     { installationProfilesAdmitted: true },
   );
-  expect(launch.profileLaunch?.workers).toEqual([]);
+  // No links left: the thread chooses its own workers; only delegation off stops it.
+  expect(launch.profileLaunch?.workers).toBeUndefined();
+  expect(launchDelegationOff(launch.profileLaunch)).toBe(false);
   await expect(service.deleteProfile(confirmed)).rejects.toBeInstanceOf(ProfileSharingConflict);
   const undo = { expectedRevision: saved.revision, operationId: saved.profileUndo!.operationId };
   const restored = await open().undoDeletion(undo);
@@ -1675,7 +1678,6 @@ test("only confirmed deletion detaches inherited and later members, preserving d
   expect(open().admission("host").workflowWorkerBindings).toEqual(
     before.sources.host.projection?.workflowWorkerBindings,
   );
-  expect(launch.profileLaunch?.workers).toEqual([]);
   await expect(open().undoDeletion(undo)).rejects.toBeInstanceOf(ProfileSharingConflict);
 });
 
