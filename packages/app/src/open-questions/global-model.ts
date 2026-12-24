@@ -148,7 +148,7 @@ export interface NextGlobalQuestionTarget {
 }
 
 /**
- * Deterministic FIFO target selector for the sidebar row's "Next ↗" pill and thread-rail
+ * Deterministic FIFO target selector for the minimized desktop "Next ↗" pill and thread-rail
  * queue momentum jumps:
  * 1. Oldest-waiting FIFO open question (`globalQuestions[0]`), opening its thread & question card.
  * 2. Otherwise the first waiting thread permission approval (`approvals[0]`).
