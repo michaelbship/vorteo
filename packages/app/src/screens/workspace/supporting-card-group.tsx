@@ -10,6 +10,24 @@ import { PortalHost } from "@gorhom/portal";
 import { RetainedPanel } from "@/components/retained-panel";
 import { CardColumn } from "@/agent-stream/columns/card-column";
 
+/**
+ * Whether the right-hand card column is on screen. `collapsed` is the single authority on width:
+ * it already folds the column on a narrow window until the toggle asks for it, so a second width
+ * rule here would leave that toggle doing nothing.
+ */
+export function shouldShowSupportingCardGroup({
+  collapsed,
+  supportingViewsVisible,
+  cardsAgentId,
+}: {
+  collapsed?: boolean;
+  supportingViewsVisible: boolean;
+  cardsAgentId: string | null;
+}): boolean {
+  if (collapsed) return false;
+  return supportingViewsVisible || Boolean(cardsAgentId);
+}
+
 /** Keep workspace panels at one React location when the focused conversation changes. */
 export function SupportingCardGroup({
   visible,

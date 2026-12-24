@@ -3,7 +3,7 @@ import React, { act, useCallback, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Portal, PortalProvider } from "@gorhom/portal";
-import { SupportingCardGroup } from "./supporting-card-group";
+import { SupportingCardGroup, shouldShowSupportingCardGroup } from "./supporting-card-group";
 import {
   PanePortal,
   PaneProvider,
@@ -107,6 +107,12 @@ it("preserves the source pane's navigation and focus in contributed cards", () =
   expect(button.disabled).toBe(false);
   act(() => button.click());
   expect(openTab).toHaveBeenCalledWith({ kind: "files" });
+});
+
+it("shows the card column whenever it is not collapsed, so its toggle works on a narrow window", () => {
+  const conversation = { supportingViewsVisible: false, cardsAgentId: "agent" };
+  expect(shouldShowSupportingCardGroup({ ...conversation, collapsed: false })).toBe(true);
+  expect(shouldShowSupportingCardGroup({ ...conversation, collapsed: true })).toBe(false);
 });
 
 function createNavigationPane(openTab: PaneContextValue["openTab"]): PaneContextValue {

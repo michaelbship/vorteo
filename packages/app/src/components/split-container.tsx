@@ -57,8 +57,10 @@ import {
   SupportingViewCards,
 } from "@/screens/workspace/supporting-view-cards";
 import { SupportingCardsContext } from "@/screens/workspace/supporting-cards-context";
-import { COLUMN_BREAKPOINT } from "@/agent-stream/columns/geometry";
-import { SupportingCardGroup } from "@/screens/workspace/supporting-card-group";
+import {
+  SupportingCardGroup,
+  shouldShowSupportingCardGroup,
+} from "@/screens/workspace/supporting-card-group";
 import { resolveRequestedRightSidebarWidth, usePanelStore } from "@/stores/panel-store";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { useIsDockedChrome, useThemeDimension } from "@/appearance/shape";
@@ -289,7 +291,6 @@ export function SplitContainer({
     collapsed: supportingCardsCollapsed,
     supportingViewsVisible,
     cardsAgentId,
-    workspaceShellWidth,
   });
   useEffect(() => {
     onSupportingCardsVisibilityChange?.(renderExplorerSidebarDock);
@@ -1245,22 +1246,3 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
 }));
-
-interface SupportingCardGroupVisibility {
-  collapsed?: boolean;
-  supportingViewsVisible: boolean;
-  cardsAgentId: string | null;
-  workspaceShellWidth: number;
-}
-
-function shouldShowSupportingCardGroup({
-  collapsed,
-  supportingViewsVisible,
-  cardsAgentId,
-  workspaceShellWidth,
-}: SupportingCardGroupVisibility): boolean {
-  if (collapsed) return false;
-  if (supportingViewsVisible) return true;
-  if (!cardsAgentId) return false;
-  return workspaceShellWidth >= COLUMN_BREAKPOINT;
-}
