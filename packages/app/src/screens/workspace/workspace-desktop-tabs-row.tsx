@@ -9,8 +9,10 @@ import { useHostBadges } from "@/hosts/use-host-badges";
 import { Portal } from "@gorhom/portal";
 import { SharedWorkspaceToolbarContext, useSharedToolbarInset } from "./shared-toolbar-context";
 import {
+  WorkspaceMenuMarkedIcon,
   WorkspaceToolbarToggleContext,
   WorkspaceOverflowItemsContext,
+  workspaceMenuLabelKey,
 } from "./workspace-header-menu";
 import { CARD_NO_SHADOW } from "@/styles/depth";
 import { floatingControlSurface } from "@/styles/floating-control";
@@ -355,14 +357,7 @@ function WorkspacePaneToolbarActions({
 
   const menu = (
     <DropdownMenu>
-      <ToolbarButton
-        kind="menu"
-        label={t("workspace.git.actions.moreActions")}
-        style={styles.workspaceMenuTarget}
-        testID="workspace-split-pane-menu"
-      >
-        <ThemedMoreVertical size={14} uniProps={extraMutedColorMapping} />
-      </ToolbarButton>
+      <WorkspacePaneMenuButton />
       <DropdownMenuContent
         side="bottom"
         align="end"
@@ -427,6 +422,22 @@ function WorkspacePaneToolbarActions({
       {!sharedToolbar && paneId === "main" ? sidebarToggle : null}
       {splitActionsVisible ? <SharedToolbarMenu paneId={paneId}>{menu}</SharedToolbarMenu> : null}
     </ToolbarControls>
+  );
+}
+
+function WorkspacePaneMenuButton() {
+  const mark = useContext(WorkspaceOverflowItemsContext)?.mark;
+  const { t } = useTranslation();
+  const icon = <ThemedMoreVertical size={14} uniProps={extraMutedColorMapping} />;
+  return (
+    <ToolbarButton
+      kind="menu"
+      label={t(mark ? workspaceMenuLabelKey(mark) : "workspace.git.actions.moreActions")}
+      style={styles.workspaceMenuTarget}
+      testID="workspace-split-pane-menu"
+    >
+      {mark ? <WorkspaceMenuMarkedIcon mark={mark}>{icon}</WorkspaceMenuMarkedIcon> : icon}
+    </ToolbarButton>
   );
 }
 

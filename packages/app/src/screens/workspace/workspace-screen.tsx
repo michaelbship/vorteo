@@ -49,10 +49,13 @@ import { ScreenHeader } from "@/components/headers/screen-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { StreamTopOverlayProvider, supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
+import { workspaceMenuMark } from "@/screens/workspace/workspace-menu-mark";
 import {
   CompactWorkspaceHeader,
   MobileWorkspaceTabSwitcher,
 } from "@/screens/workspace/compact-workspace-header";
+import { PhoneToolsButton } from "@/screens/workspace/compact-workspace-header/phone-tools-button";
+import { usePhoneTools } from "@/screens/workspace/compact-workspace-header/use-phone-tools";
 import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import {
@@ -3352,6 +3355,8 @@ function WorkspaceScreenContent({
     ],
   );
   const desktopScriptsMenu = useWorkspaceScriptsMenuPages(compactHeaderScripts);
+  // The change count stands beside this menu, so its dot speaks for the scripts alone.
+  const desktopMenuMark = workspaceMenuMark(desktopScriptsMenu.tone, false);
 
   const workspaceMenu = useMemo(
     () => (
@@ -3360,6 +3365,7 @@ function WorkspaceScreenContent({
         normalizedWorkspaceId={normalizedWorkspaceId}
         leadingItems={desktopScriptsMenu.trigger}
         extraPages={desktopScriptsMenu.pages}
+        mark={desktopMenuMark}
       />
     ),
     [
@@ -3367,6 +3373,7 @@ function WorkspaceScreenContent({
       normalizedWorkspaceId,
       desktopScriptsMenu.trigger,
       desktopScriptsMenu.pages,
+      desktopMenuMark,
     ],
   );
 
@@ -3567,6 +3574,15 @@ function WorkspaceScreenContent({
     ],
   );
 
+  const { activeTool: activePhoneTool, selectTool: handleSelectPhoneTool } = usePhoneTools({
+    workspaceKey: persistenceKey,
+    tabs: uiTabs,
+    activeTab: activeTabDescriptor,
+    onSelectTab: navigateToTabId,
+    onCreateThread: handleCreateDraftTab,
+    onCreateTerminal: handleCreateTerminal,
+  });
+
   const compactWorkspaceHeader = useMemo(
     () =>
       isMobile ? (
@@ -3576,6 +3592,8 @@ function WorkspaceScreenContent({
           subtitle={workspaceHeaderSubtitle}
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
+          workspaceId={normalizedWorkspaceId}
+          activeTab={activeTabDescriptor}
         >
           <MobileWorkspaceTabSwitcher
             tabs={tabs}
@@ -3597,6 +3615,14 @@ function WorkspaceScreenContent({
             onCloseTabsBelow={handleCloseTabsToRight}
             onCloseOtherTabs={handleCloseOtherTabs}
           />
+          <PhoneToolsButton
+            serverId={normalizedServerId}
+            workspaceId={normalizedWorkspaceId}
+            activeTool={activePhoneTool}
+            showChanges={isGitCheckout}
+            createTerminalDisabled={createTerminalDisabled}
+            onSelectTool={handleSelectPhoneTool}
+          />
           <WorkspaceHeaderMenuMobile
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
@@ -3611,6 +3637,8 @@ function WorkspaceScreenContent({
         </CompactWorkspaceHeader>
       ) : null,
     [
+      activeTabDescriptor,
+      activePhoneTool,
       activeTabKey,
       compactHeaderScripts,
       createTerminalDisabled,
@@ -3628,7 +3656,9 @@ function WorkspaceScreenContent({
       handleCreateTerminalWithProfile,
       handleReloadAgent,
       handleRenameTab,
+      handleSelectPhoneTool,
       handleSelectSwitcherTab,
+      isGitCheckout,
       isMobile,
       isWorkspaceHeaderLoading,
       isWorkspaceHeaderSubtitleDistinct,
@@ -3651,6 +3681,7 @@ function WorkspaceScreenContent({
         <WorkspaceOverflowProvider
           extraItems={desktopScriptsMenu.trigger}
           extraPages={desktopScriptsMenu.pages}
+          mark={desktopMenuMark}
           normalizedServerId={normalizedServerId}
           normalizedWorkspaceId={normalizedWorkspaceId}
         >
@@ -3702,6 +3733,7 @@ function WorkspaceScreenContent({
     persistenceKey,
     desktopScriptsMenu.trigger,
     desktopScriptsMenu.pages,
+    desktopMenuMark,
     normalizedServerId,
     normalizedWorkspaceId,
     isRouteFocused,

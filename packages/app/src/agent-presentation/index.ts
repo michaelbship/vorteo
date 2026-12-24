@@ -31,7 +31,7 @@ export function resolveAgentLabel(title: string | null | undefined): string | nu
 }
 
 /** A running Rewind keeps the tab active, also when the thread was opened from its details. */
-function isTabTurnActive(
+export function isTabTurnActive(
   session: Parameters<typeof selectAgentTurnPresentation>[0],
   agent: { rewind?: unknown } | null,
   agentId: string,
