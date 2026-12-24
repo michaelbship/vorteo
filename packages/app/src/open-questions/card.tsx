@@ -331,19 +331,35 @@ function OpenQuestionsContent({
     return { pills: [], accessibilityLabel: "0 open questions" };
   }, [open.length, triageQuestions.length]);
   const triage = useMemo(() => <CardTriageStrip summary={summary} />, [summary]);
-  // With nothing waiting there is nothing to unfold: the heading stays, without arrow or full view.
+  // With nothing waiting there is nothing to unfold: the heading stays, without arrow. Answered
+  // questions stay reachable through a quiet heading button that opens the full view on them.
   const hasUnanswered = open.length + triageQuestions.length > 0;
   const bodyVisible = expanded && hasUnanswered;
-  const expandAction = hasUnanswered ? (
-    <TaskCardAction
-      iconOnly
-      leftIcon={Maximize2}
-      onPress={openModal}
-      accessibilityLabel="Expand open questions"
-      tooltipDescription="Open in full-screen focus view"
-      testID="open-questions-expand"
-    />
-  ) : null;
+  let headingAction: ReactNode = null;
+  if (hasUnanswered) {
+    headingAction = (
+      <TaskCardAction
+        iconOnly
+        leftIcon={Maximize2}
+        onPress={openModal}
+        accessibilityLabel="Expand open questions"
+        tooltipDescription="Open in full-screen focus view"
+        testID="open-questions-expand"
+      />
+    );
+  } else if (answered.length > 0) {
+    headingAction = (
+      <TaskCardAction
+        onPress={openModal}
+        accessibilityLabel={`Show ${answered.length} answered ${
+          answered.length === 1 ? "question" : "questions"
+        }`}
+        testID="open-questions-answered-open"
+      >
+        {`Answered (${answered.length})`}
+      </TaskCardAction>
+    );
+  }
   return (
     <>
       <SidebarSurfaceContext.Provider value>
@@ -358,7 +374,7 @@ function OpenQuestionsContent({
               count={triage}
               testID="open-questions-toggle"
             />
-            {expandAction ? <TaskCardActions>{expandAction}</TaskCardActions> : null}
+            {headingAction ? <TaskCardActions>{headingAction}</TaskCardActions> : null}
           </TaskCardHeader>
           {bodyVisible ? (
             <View>
@@ -416,6 +432,7 @@ function OpenQuestionsContent({
         serverId={serverId}
         entries={modalEntries}
         answered={answered}
+        answeredOpen={!hasUnanswered}
         initialFocusedKey={focusedId}
       />
     </>
