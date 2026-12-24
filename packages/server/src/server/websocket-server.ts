@@ -2845,6 +2845,10 @@ export class VoiceAssistantWebSocketServer {
       executionNodesLiveAttach: true,
       // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
       workerNodeSharing: true,
+      // COMPAT(workerNodeSharingDefault): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+      workerNodeSharingDefault: true,
+      // COMPAT(agentFeatureKeepProfile): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+      agentFeatureKeepProfile: true,
       // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
       agentProfileNodeAccess: true,
       // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
@@ -3296,6 +3300,9 @@ export class VoiceAssistantWebSocketServer {
         accountIndependentProfiles: Boolean(this.daemonConfigStore.get().sharedProviderPreferences),
         explicitWorkerAccounts: true,
         workerTeams: true,
+        // COMPAT(workerFreeChoice): an empty list of worker links means free choice, and only
+        // a profile's `delegation: "off"` stops its threads starting workers.
+        workerFreeChoice: true,
         uncappedManagedWorkers: true,
         profileWorkflowAliases: Boolean(this.daemonConfigStore.get().sharedProviderPreferences),
         installationProfileAuthority: Boolean(

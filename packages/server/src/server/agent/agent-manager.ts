@@ -134,7 +134,8 @@ import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/inde
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { hasManagedWorkers, managedWorkerLimit } from "./worker-limit.js";
+import { hasManagedWorkers, launchDelegationOff, managedWorkerLimit } from "./worker-limit.js";
+import { withoutStaleDelegationOff } from "./create-agent/profile.js";
 import { countRunningWorkers } from "./worker-activity.js";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
@@ -11095,7 +11096,11 @@ export class AgentManager {
     if (updates.attachedNodeIds !== undefined || updates.repinnedNodeIds?.length) {
       await this.cascadeNodeChanges(agentId, updates);
     }
-    if (updates.nodePolicy?.shareWithWorkers) await this.shareNodesWithWorkers(agentId);
+    // A sharing parent's new Nodes reach its workers too. The grant reads the parent's stored
+    // choice again inside each worker's lane, so a parent that stopped sharing grants nothing.
+    if (updates.nodePolicy !== undefined || updates.attachedNodeIds !== undefined) {
+      await this.shareNodesWithWorkers(agentId);
+    }
     return outcome;
   }
 
@@ -13342,11 +13347,8 @@ export class AgentManager {
     if (input.dryRun || !evaluated.hasChanges) {
       return { item: evaluated.item, delegationSwitchedOff: false };
     }
-    const hadHelpers = live.config.profileLaunch?.workers?.length !== 0;
-    const delegationSwitchedOff =
-      evaluated.nextHelperCaps?.workers !== undefined &&
-      evaluated.nextHelperCaps.workers.length === 0 &&
-      hadHelpers;
+    const hadHelpers = !launchDelegationOff(live.config.profileLaunch);
+    const delegationSwitchedOff = evaluated.nextHelperCaps?.delegation === "off" && hadHelpers;
     let confirmed: boolean;
     try {
       confirmed = await this.applyEvaluatedUpdateToSession(live, evaluated);
@@ -18514,7 +18516,7 @@ export class AgentManager {
       nodeGuidance,
       this.appendSystemPrompt,
     );
-    const next = { ...config };
+    const next = { ...withoutStaleDelegationOff(config) };
     delete next.daemonAppendSystemPrompt;
 
     return daemonAppendSystemPrompt
@@ -18954,7 +18956,8 @@ function detachOrdinaryProfileAfterEdit(
   const launch = agent.config.profileLaunch;
   if (
     launch?.worker ||
-    launch?.workers ||
+    launch?.workers?.length ||
+    launchDelegationOff(launch) ||
     launch?.profile.workerProfileId?.trim() ||
     launch?.profile.workerProfileIds?.length
   )
