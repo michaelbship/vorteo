@@ -5916,6 +5916,28 @@ test("launch prompt names the owner's effective time zone and follows later chan
   expect(client.createdConfigs[1]?.daemonAppendSystemPrompt).not.toContain("time zone");
 });
 
+test("a Lab installation tells its threads to use the quick checks, except internal sessions", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "lab-launch-guidance-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const client = new TestAgentClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(cwd, "agents"), logger),
+    logger,
+    installationType: "lab",
+  });
+
+  await manager.createAgent({ provider: "codex", cwd }, undefined, { workspaceId: undefined });
+  expect(client.createdConfigs.at(-1)?.daemonAppendSystemPrompt).toContain(
+    "Runtime mode: Vorteo Lab",
+  );
+
+  await manager.createAgent({ provider: "codex", cwd, internal: true }, undefined, {
+    workspaceId: undefined,
+  });
+  expect(client.createdConfigs.at(-1)?.daemonAppendSystemPrompt).toBeUndefined();
+});
+
 test("daemon append system prompt is injected into Pi configs", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");
@@ -7692,6 +7714,7 @@ test("Factory Reviewer authority pins its session across creation, mode changes,
     clients: { claude: client },
     providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
     registry: storage,
+    installationType: "lab",
     logger,
     mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
   });
@@ -7716,6 +7739,7 @@ test("Factory Reviewer authority pins its session across creation, mode changes,
   try {
     await host.createAgent(config, id, { workspaceId });
     expect(client.createdConfigs.at(-1)).toMatchObject({ factoryReviewHead: head, modeId: "plan" });
+    expect(client.createdConfigs.at(-1)?.daemonAppendSystemPrompt).not.toContain("Runtime mode");
     expect(client.createdConfigs.at(-1)?.mcpServers).toBeUndefined();
     await expect(host.getToolAccess(id)).resolves.toBe("none");
     await expect(host.setAgentMode(id, "bypassPermissions")).rejects.toThrow(

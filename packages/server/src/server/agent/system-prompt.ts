@@ -1,3 +1,4 @@
+import type { InstallationType } from "@getpaseo/protocol/installation-type";
 import { JOURNAL_ENTRY_GUIDANCE } from "./journal/model.js";
 import { QUESTION_GUIDANCE } from "./questions/model.js";
 
@@ -51,6 +52,21 @@ export function ownerTimeZoneGuidance(
   }
   const label = abbreviation && abbreviation !== zone ? `${zone} (${abbreviation})` : zone;
   return `Owner's local time zone: ${label}. Give owner-facing times in it.`;
+}
+
+/**
+ * Tells threads on a Lab installation to use the quick checks while they work. A Stable
+ * installation gets nothing, so its threads keep the repository's full checks.
+ */
+export function labRuntimeGuidance(
+  installationType: InstallationType | undefined,
+): string | undefined {
+  if (installationType !== "lab") return undefined;
+  return [
+    "Runtime mode: Vorteo Lab.",
+    "Use fast syntax and lint checks, Fast Refresh, and a ~4s browser smoke check for UI edits. Use focused tests for server edits.",
+    "Leave full builds, whole test suites and pre-PR review until the change moves to a pull request or a Stable release; the full checks apply again then.",
+  ].join("\n");
 }
 
 /** Guidance describing attached and primary remote Execution Nodes for a thread. */

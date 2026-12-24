@@ -11,6 +11,7 @@ import {
 import { collectDashboardSources } from "./dashboard-sources.js";
 import { createNewsletterAudienceCollector } from "./dashboard-newsletter-audience.js";
 import { createDashboardIntervalUsage } from "./dashboard-usage.js";
+import { detectReleaseInstallationType } from "./installation-type-runtime.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
 import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
@@ -1545,6 +1546,7 @@ export async function createPaseoDaemon(
     registry: agentStorage,
     appendSystemPrompt: config.appendSystemPrompt,
     ownerTimeZone: effectiveTimeZoneName(config.timeZone),
+    installationType: await detectReleaseInstallationType(),
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },

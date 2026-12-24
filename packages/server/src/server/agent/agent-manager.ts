@@ -89,6 +89,7 @@ import {
   AGENT_LAUNCH_GUIDANCE,
   composeSystemPromptParts,
   executionNodesGuidance,
+  labRuntimeGuidance,
   ownerTimeZoneGuidance,
 } from "./system-prompt.js";
 import {
@@ -99,6 +100,7 @@ import {
 } from "./task-checklist/model.js";
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
 import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
+import type { InstallationType } from "@getpaseo/protocol/installation-type";
 import type { AgentSnapshotPayload, MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import {
   readInstallationSettingsForLaunch,
@@ -1107,6 +1109,8 @@ export interface AgentManagerOptions {
   appendSystemPrompt?: string;
   /** The owner's effective IANA time zone; launches name it in the prompt. */
   ownerTimeZone?: string | null;
+  /** What the running release was built as; a Lab tells its threads to use the quick checks. */
+  installationType?: InstallationType;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
   beforeSteerUnavailableFallback?: (input: {
@@ -3158,6 +3162,7 @@ export class AgentManager {
   ) => ProviderPaseoToolsPolicy | undefined;
   private appendSystemPrompt: string;
   private ownerTimeZone: string | null;
+  private readonly installationType: InstallationType | undefined;
   private onAgentAttention?: AgentAttentionCallback;
   private onQuestionAsked?: QuestionAskedCallback;
   private ownerCommandRecords: OwnerCommandRecords | null = null;
@@ -3285,6 +3290,7 @@ export class AgentManager {
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.ownerTimeZone = options.ownerTimeZone ?? null;
+    this.installationType = options.installationType;
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = this.resolveRescueTimeouts(options);
     this.beforeSteerUnavailableFallback = options.beforeSteerUnavailableFallback;
@@ -18506,9 +18512,12 @@ export class AgentManager {
 
   private applyDaemonAppendSystemPrompt(config: AgentSessionConfig): AgentSessionConfig {
     const nodeGuidance = config.internal ? undefined : executionNodesGuidance(config);
+    // Factory's sealed review and Codex sessions have no tools to run checks with.
+    const sealed = config.internal || config.factoryReviewHead || config.factoryCodexBoundary;
     const daemonAppendSystemPrompt = composeSystemPromptParts(
       config.internal ? undefined : AGENT_LAUNCH_GUIDANCE,
       config.internal ? undefined : ownerTimeZoneGuidance(this.ownerTimeZone),
+      sealed ? undefined : labRuntimeGuidance(this.installationType),
       nodeGuidance,
       this.appendSystemPrompt,
     );
