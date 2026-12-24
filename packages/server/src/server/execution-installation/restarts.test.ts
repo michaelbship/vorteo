@@ -839,6 +839,10 @@ test("cancellation during durable capture prevents force dispatch", async () => 
   const draining = queue.drain();
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
   queue.decide(request.id, approved.revision, "cancel");
+  // The target hears of it while its save is still running, not once the save ends.
+  await vi.waitFor(() =>
+    expect(release).toHaveBeenCalledExactlyOnceWith("host", request.id, "cancelled"),
+  );
   finishCapture();
   await draining;
   expect(restart).not.toHaveBeenCalled();
