@@ -6411,6 +6411,37 @@ test("retrying a timed-out reload waits for the original close to finish", async
   }
 });
 
+test("a timed-out reload releases the thread once its close finishes", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-late-release-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new HeldReloadCloseClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    rescueTimeouts: { reloadSessionCloseMs: 10 },
+  });
+  try {
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await expect(manager.reloadAgentSession(created.id)).rejects.toThrow("Timed out closing");
+    client.finishClosing();
+    await vi.waitFor(() => expect(manager.getAgent(created.id)).toBeNull());
+    const reopened = await ensureAgentLoaded(created.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    expect(reopened.id).toBe(created.id);
+    await manager.closeAgent(created.id);
+  } finally {
+    client.finishClosing();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("failed reload retains the closed agent for a later resume", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-recovery-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);

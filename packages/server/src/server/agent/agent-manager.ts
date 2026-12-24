@@ -3153,6 +3153,7 @@ export class AgentManager {
   private readonly completeRetainedTimelines = new Set<string>();
   private readonly cachedProviderCommands = new Map<string, CachedProviderCommandsEntry>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
+  private readonly lateCloseReleases = new WeakSet<AgentSession>();
   private readonly runtimeCleanupIdentities = new WeakMap<AgentSession, object>();
   private readonly collectingRuntimes = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
@@ -8988,8 +8989,39 @@ export class AgentManager {
       },
     });
     if (result === "timed_out") {
+      this.releaseAfterLateClose(session, agentId, operation);
       throw new Error("Timed out closing previous session during refresh");
     }
+  }
+
+  /**
+   * A close that outlives the refresh budget leaves the thread holding a session that refuses
+   * every turn. Ownership stays until the close finishes; then the runtime is released so the
+   * next message reopens the thread instead of failing until someone retries the refresh.
+   */
+  private releaseAfterLateClose(
+    session: AgentSession,
+    agentId: string,
+    close: Promise<void>,
+  ): void {
+    if (this.lateCloseReleases.has(session)) return;
+    this.lateCloseReleases.add(session);
+    const stillHeld = () =>
+      this.agents.get(agentId)?.session === session && !this.hasInFlightRun(agentId);
+    void close
+      .then(() =>
+        this.runLifecycleMutation(agentId, async () => {
+          // A retry may already have replaced the session, and a Stop recovery owns its run.
+          if (!stillHeld()) return;
+          // The session is already closed; only the thread's closure remains.
+          await this.closeAgentRuntime(agentId, stillHeld, async () => true);
+          this.logger.info({ agentId }, "Released a thread whose session closed after a timeout");
+        }),
+      )
+      .catch((error) => {
+        this.lateCloseReleases.delete(session);
+        this.logger.warn({ err: error, agentId }, "Could not release a thread after a late close");
+      });
   }
 
   private async waitWithTimeout(options: TimeoutOptions): Promise<TimeoutResult> {
