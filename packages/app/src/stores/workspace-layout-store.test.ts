@@ -1514,6 +1514,62 @@ describe("workspace-layout-store actions", () => {
     expect(state.explorerSidebarPaneIdByWorkspace[workspaceKey]).toBe(explorerSidebarPaneId);
   });
 
+  it("going to a thread replaces the thread navigation showed before and keeps every other tab", async () => {
+    await AsyncStorage.removeItem("workspace-layout-state");
+    const workspaceKey = createWorkspaceKey();
+    const openThreads = (store: ReturnType<typeof createWorkspaceLayoutStore>) =>
+      collectAllTabs(store.getState().layoutByWorkspace[workspaceKey].root).flatMap((tab) =>
+        tab.target.kind === "agent" ? [tab.target.agentId] : [],
+      );
+    const goTo = (store: ReturnType<typeof createWorkspaceLayoutStore>, agentId: string) =>
+      store.getState().openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId },
+        intent: "reveal",
+        slot: "navigation",
+      });
+    const openBeside = (store: ReturnType<typeof createWorkspaceLayoutStore>, agentId: string) =>
+      store
+        .getState()
+        .openTab({ workspaceKey, target: { kind: "agent", agentId }, intent: "reveal" });
+
+    // A layout saved by a build that added a tab for every thread visited.
+    const source = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
+    await source.persist.rehydrate();
+    openBeside(source, "old-1");
+    openBeside(source, "old-2");
+    await vi.waitFor(async () => {
+      expect(await AsyncStorage.getItem("workspace-layout-state")).toContain("old-2");
+    });
+    const upgraded = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
+    await upgraded.persist.rehydrate();
+    expect(openThreads(upgraded)).toEqual(["old-1", "old-2"]);
+
+    // Existing tabs are never closed on a guess; from here visits stop piling up.
+    goTo(upgraded, "a");
+    const tabB = goTo(upgraded, "b");
+    expect(openThreads(upgraded)).toEqual(["old-1", "old-2", "b"]);
+    expect(
+      findPaneById(upgraded.getState().layoutByWorkspace[workspaceKey].root, "main")?.focusedTabId,
+    ).toBe(tabB);
+
+    // A thread opened beside the current one stays, and so does a thread that was already open.
+    openBeside(upgraded, "beside");
+    goTo(upgraded, "c");
+    goTo(upgraded, "old-1");
+    goTo(upgraded, "d");
+    expect(openThreads(upgraded)).toEqual(["old-1", "old-2", "d", "beside"]);
+
+    // The navigation tab is remembered across a reload.
+    await vi.waitFor(async () => {
+      expect(await AsyncStorage.getItem("workspace-layout-state")).toContain('"d"');
+    });
+    const reloaded = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
+    await reloaded.persist.rehydrate();
+    goTo(reloaded, "e");
+    expect(openThreads(reloaded)).toEqual(["old-1", "old-2", "e", "beside"]);
+  });
+
   it("persists and rehydrates independent Changes state through validated storage", async () => {
     await AsyncStorage.removeItem("workspace-layout-state");
     const workspaceKey = createWorkspaceKey();

@@ -11,6 +11,7 @@ import {
   workspaceTabTargetsEqual,
 } from "@/workspace-tabs/identity";
 import { createNewWorkspaceTab } from "@/workspace-tabs/new-tab";
+import { isNavigationTab, NAVIGATION_TAB_STATE } from "@/workspace-tabs/navigation-slot";
 
 export interface SplitPane {
   id: string;
@@ -1543,6 +1544,52 @@ export function revealTargetInLayout(input: CreateTabInLayoutInput): OpenTabInLa
     ...input,
     createTabId: () => buildDeterministicWorkspaceTabId(input.target),
   });
+}
+
+/**
+ * Goes to a thread in the workspace's navigation tab. A thread that is already open is revealed
+ * where it is. Otherwise the new tab takes the place of the thread navigation showed before, so
+ * visiting sibling threads does not pile them up in the strip. Only the tab leaves the layout:
+ * the replaced thread keeps running and keeps its draft.
+ */
+export function openNavigationTabInLayout(
+  input: Omit<CreateTabInLayoutInput, "state" | "createTabId">,
+): OpenTabInLayoutResult | null {
+  const root = asInternalLayout(input.layout).root;
+  if (input.target.kind !== "agent" || findExistingTabForTarget(root, input.target)) {
+    return revealTargetInLayout({
+      ...input,
+      createTabId: () => buildDeterministicWorkspaceTabId(input.target),
+    });
+  }
+  const previous = collectAllTabs(root).find(isNavigationTab) ?? null;
+  const previousPane = previous ? findPaneContainingTab(root, previous.tabId) : null;
+  const opened = createTabInLayout({
+    ...input,
+    ...(previous && previousPane
+      ? {
+          placement: { mode: "pane", paneId: previousPane.id },
+          insertionPosition: { afterTabId: previous.tabId },
+        }
+      : {}),
+    createTabId: () => buildDeterministicWorkspaceTabId(input.target),
+    state: NAVIGATION_TAB_STATE,
+  });
+  if (!opened || !previous) {
+    return opened;
+  }
+  const closed = closeTabInLayout({
+    layout: opened.layout,
+    tabId: previous.tabId,
+    explorerSidebarPaneId: input.explorerSidebarPaneId,
+  });
+  return {
+    tabId: opened.tabId,
+    layout:
+      focusTabInLayout({ layout: closed ?? opened.layout, tabId: opened.tabId }) ??
+      closed ??
+      opened.layout,
+  };
 }
 
 /**

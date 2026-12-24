@@ -6,6 +6,7 @@ import { z } from "zod";
 import { WorkspaceLayoutPersistedStateSchema } from "./workspace-layout-storage";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabSlot } from "@/workspace-tabs/navigation-slot";
 import {
   defaultWorkspaceLayoutIds,
   type WorkspaceLayoutIdSource,
@@ -35,6 +36,7 @@ import {
   moveTabToPaneInLayout,
   normalizeLayout,
   dropEmptyExplorerDraftTabs,
+  openNavigationTabInLayout,
   openTabInLayoutBackground,
   replaceTabTargetInLayout,
   revealTargetInLayout,
@@ -106,6 +108,8 @@ export interface OpenWorkspaceTabInput {
   intent: WorkspaceTabOpenIntent;
   /** Keeps an explicitly opened agent visible even when it is archived. */
   pin?: boolean;
+  /** Going to a thread: it replaces the thread navigation showed before instead of adding a tab. */
+  slot?: WorkspaceTabSlot;
   placement?: WorkspaceTabPlacement;
   insertionPosition?: WorkspaceTabInsertionPosition;
   parentTabId?: string;
@@ -1226,6 +1230,13 @@ export function createWorkspaceLayoutStore(
             });
           } else if (input.intent === "background") {
             result = openTabInLayoutBackground({
+              ...placement,
+              insertionPosition: input.insertionPosition,
+              target: normalizedTarget,
+              now: Date.now(),
+            });
+          } else if (input.slot === "navigation") {
+            result = openNavigationTabInLayout({
               ...placement,
               insertionPosition: input.insertionPosition,
               target: normalizedTarget,

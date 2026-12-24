@@ -42,5 +42,7 @@ export function resolveNavigateToAgent(
     workspaceId,
     target: { kind: "agent", agentId: input.agentId },
     pin: input.pin,
+    // Going to a thread replaces the thread navigation showed before; it never adds a tab.
+    slot: "navigation",
   });
 }
