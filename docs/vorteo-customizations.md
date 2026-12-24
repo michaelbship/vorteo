@@ -2033,7 +2033,7 @@ Image galleries and audio and video players use the same preview header and down
 
 Maintenance review (2026-12-10): Live tweak by media-card-headers: Show the same download arrow and filename spacing on video and image previews, and highlight interactive controls when hovered.
 
-On the web, PWA and desktop clients, adjacent image links and Markdown image embeds form a carousel. Select a thumbnail or use the arrow controls to browse. An unavailable image retains its original link. Expand an image to fit it to the screen. Use the zoom controls, pinch or double tap to enlarge it, then drag to pan. Double tap again or choose Reset view to fit the whole image.
+On the web, PWA and desktop clients, adjacent image links and Markdown image embeds form a carousel. Select a thumbnail or use the arrow controls to browse. An unavailable image retains its original link. Expand an image to fit it to the screen. Use the zoom controls, pinch or double tap to enlarge it, then drag to pan. Double tap again or choose Reset view to fit the whole image. On touch, a tap still counts when the finger moves up to 8 pixels.
 
 Maintenance review (2026-12-10): Live tweak by inline-stills: Preview and expand linked images, compare adjacent stills with thumbnails, and save the selected original directly from the conversation.
 
