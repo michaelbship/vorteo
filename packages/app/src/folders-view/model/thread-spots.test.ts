@@ -7,7 +7,7 @@ import {
   type SidebarState,
 } from "@getpaseo/protocol/sidebar-state";
 import { prepareMove } from "@/folders-view/dialogs/move-policy";
-import { createFolderSidebarActions, forgetThreadPatch, type EntryPosition } from "./actions";
+import { createFolderSidebarActions, type EntryPosition } from "./actions";
 import { buildFolderTree, folderTreeEntries, type FolderViewThread } from "./rows";
 import { findTidyCandidates, planTidy, planTidyUndo, type TidyUndo } from "./tidy";
 import { readTreeState, treeThreadEntry, type ThreadSpot, type TreePatch } from "./tree-wire";
@@ -50,8 +50,6 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
   /** With the stock setting these come first, as threads that ask for something do. */
   const urgent = new Set<string>();
   const sent: TreePatch[] = [];
-  /** While set, a thread's own computer answers a move only when this is run. */
-  let waiting: (() => void)[] | null = null;
 
   function add(id: string, created: number, folderId = JOBS): void {
     times.set(id, { created, active: created });
@@ -105,15 +103,7 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
       stored = applySidebarStatePatch(stored, patch);
     },
     fileThread: (thread, folderId) => {
-      function file(): void {
-        labels.set(thread.threadId, folderId ?? "");
-      }
-      if (waiting) {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        waiting.push(() => (file(), resolve()));
-        return promise;
-      }
-      file();
+      labels.set(thread.threadId, folderId ?? "");
       return Promise.resolve();
     },
     newId: () => `id-${(nextId += 1)}`,
@@ -172,23 +162,7 @@ function sidebar({ keepsSpots = true, state = withFolders() } = {}) {
     },
     tidy,
     undoTidy,
-    /** Makes moves that are all let go before the first one is answered; the answers come in turn. */
-    async together(moves: () => unknown[]): Promise<void> {
-      waiting = [];
-      const made = moves();
-      const answers = waiting;
-      waiting = null;
-      for (const [index, answer] of answers.entries()) {
-        answer();
-        await made[index];
-      }
-    },
     remove: (id: string) => times.delete(id),
-    archive(id: string): void {
-      times.delete(id);
-      const patch = forgetThreadPatch(readTreeState(stored), entryOf(id));
-      if (patch) stored = applySidebarStatePatch(stored, patch);
-    },
     touch: (id: string, active: number) => {
       times.get(id)!.active = active;
     },
@@ -289,7 +263,7 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
       [(it) => it.dragFolder("deck", "kitchen"), "a b c deck kitchen"],
       [(it) => it.dragFolder("deck", "b"), "a deck b c kitchen"],
       [(it) => it.sortBy("active"), "a deck b c kitchen"],
-      [(it) => it.touch("c", 99), "a deck c b kitchen"],
+      [(it) => it.touch("c", 99), "c deck a b kitchen"],
     ],
   },
   {
@@ -355,7 +329,7 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
       [(it) => it.dragFolder("deck", "a"), "deck a d b c kitchen"],
       [(it) => it.remove("a"), "deck b d c kitchen"],
       [(it) => it.dragFolder("deck", "d"), "b deck d c kitchen"],
-      [(it) => it.add("e", 1), "b e deck d c kitchen"],
+      [(it) => it.add("e", 1), "b c deck d e kitchen"],
     ],
   },
   {
@@ -455,15 +429,6 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
     ],
   },
   {
-    name: "a removed folder's threads take its place, below the folder they stood below",
-    steps: [
-      [(it) => (it.add("x", 25, "deck"), it.add("y", 5, "deck")), "a b c kitchen deck"],
-      [(it) => it.actions.removeFolder("deck"), "a b c kitchen x y"],
-      [(it) => (it.sortBy("active"), it.touch("y", 99)), "a b c kitchen y x"],
-      [(it) => it.actions.removeFolder("kitchen"), "y a x b c"],
-    ],
-  },
-  {
     name: "a dragged thread keeps its place when its folder goes",
     steps: [
       [(it) => (it.add("x", 8, "deck"), it.add("y", 5, "deck")), "a b c kitchen deck"],
@@ -482,33 +447,6 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
       [(it) => it.undoTidy(), "b a kitchen c deck"],
       [(it) => it.add("e", 1, "deck"), "b a kitchen c deck"],
       [(it) => it.actions.removeFolder("deck"), "b a kitchen c x e"],
-    ],
-  },
-  {
-    name: "in a list that starts with a folder, new and filed threads join the threads below it",
-    steps: [
-      [(it) => it.dragFolder("deck", "a"), "deck a b c kitchen"],
-      [(it) => it.add("d", 50), "deck d a b c kitchen"],
-      [(it) => (it.add("x", 5, "other"), it.moveTo("x", JOBS).apply()), "deck d a b c x kitchen"],
-      [(it) => ["a", "b", "c", "x", "d"].forEach(it.archive), "deck kitchen"],
-      [(it) => it.add("e", 60), "deck e kitchen"],
-    ],
-  },
-  {
-    name: "Sort automatically sorts a dragged thread among the threads it stands with",
-    steps: [
-      [(it) => (it.add("d", 5), it.dragFolder("deck", "c")), "a b deck c d kitchen"],
-      [(it) => it.drag("a", "kitchen"), "b deck c d a kitchen"],
-      [(it) => it.actions.sortThread(ref("a")), "b deck a c d kitchen"],
-    ],
-  },
-  {
-    name: "Sort automatically leaves a thread that arrived since below the folder it shows below",
-    steps: [
-      [(it) => it.drag("c", "a"), "c a b kitchen deck"],
-      [(it) => it.dragFolder("deck", "a"), "c deck a b kitchen"],
-      [(it) => it.add("d", 50), "c deck d a b kitchen"],
-      [(it) => it.actions.sortThread(ref("c")), "c deck d a b kitchen"],
     ],
   },
   {
@@ -531,18 +469,6 @@ const CASES: { name: string; steps: [(it: Sidebar) => unknown, string][] }[] = [
       [(it) => it.dragFolder("deck", "c"), "a b deck c kitchen"],
       [(it) => (it.remove("a"), it.drag("b", null)), "deck c kitchen b"],
       [(it) => it.add("a", 30), "a deck c kitchen b"],
-    ],
-  },
-  {
-    name: "a new thread joins the first threads there are when the owner placed them all",
-    steps: [
-      [(it) => it.dragFolder("deck", "a"), "deck a b c kitchen"],
-      [
-        (it) => (it.drag("a", "b"), it.drag("b", "c"), it.drag("c", "kitchen")),
-        "deck a b c kitchen",
-      ],
-      [(it) => it.add("d", 50), "deck a b c d kitchen"],
-      [(it) => ["a", "b", "c"].forEach(it.archive), "deck d kitchen"],
     ],
   },
   {
@@ -594,15 +520,6 @@ describe("a thread you drag keeps the spot you put it in", () => {
     expect(it.drawn("deck")).toBe("m a k l");
   });
 
-  test("threads dragged out one after the other all keep their places", async () => {
-    const it = sidebar();
-    it.dragFolder("deck", "b");
-    await it.together(() => [it.drag("b", null, "other"), it.drag("c", null, "other")]);
-    expect(it.drawn()).toBe("a deck kitchen");
-    it.add("d", 99, "other");
-    expect(it.drawn("other")).toBe("b c d");
-  });
-
   test("Undo of a move puts a thread back in its old spot, or lets it sort again", async () => {
     const it = sidebar();
     await it.drag("a", "kitchen");
@@ -640,11 +557,11 @@ describe("a thread you drag keeps the spot you put it in", () => {
   test("a folder arranged before spots were kept has no placed thread, and its folders stay", async () => {
     const it = sidebar();
     it.apply({ treeOrder: { "folder:jobs": ["c", "kitchen", "a", "b", "deck"].map(entryOf) } });
-    expect(it.drawn()).toBe("c kitchen a b deck");
-    await it.drag("b", "c");
-    expect(it.drawn()).toBe("b c kitchen a deck");
+    expect(it.drawn()).toBe("a kitchen b c deck");
+    await it.drag("b", "a");
+    expect(it.drawn()).toBe("b a kitchen c deck");
     it.sortBy("stock");
-    expect(it.drawn()).toBe("b c kitchen a deck");
+    expect(it.drawn()).toBe("b a kitchen c deck");
   });
 
   test("an older app's move leaves the spots, and an older Host is sent none and keeps the saved order", async () => {

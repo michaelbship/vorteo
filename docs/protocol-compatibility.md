@@ -795,10 +795,6 @@ folder and the next, pinned threads aside.
   draws above its number stays as many places short of it, unless a thread that sorts follows it.
 - A spot sent for a list that does not name the thread changes nothing, and the thread keeps the
   spot it had. That is what follows a removal the Host refused.
-- A thread without a spot sorts among the threads `treeOrder` names between the same two folders,
-  so a folder between threads divides them. A thread `treeOrder` does not name joins the first such
-  group that has a thread that sorts, or that has any thread when none sorts. An archived thread
-  keeps its entry while that entry decides which group this is, so none of them passes a folder.
 - A client that knows no spots can drag a placed thread within its folder. It sees that move, while
   a client that knows spots keeps showing the old spot.
 
