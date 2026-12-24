@@ -8765,8 +8765,9 @@ test("create_agent_request rejects unknown node IDs and pins registered fingerpr
 
   // F3: Child inheriting a parent that holds a removed Worker drops the removed ID instead of failing
   createAgent.mockClear();
+  const childMessages: SessionOutboundMessage[] = [];
   const childSession = createSessionForTest({
-    messages: [],
+    messages: childMessages,
     principalId: "owner",
     clientType: "browser",
     executionNodes,
@@ -8813,7 +8814,7 @@ test("create_agent_request rejects unknown node IDs and pins registered fingerpr
     childSource,
   );
   expect(
-    messages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed"),
+    childMessages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed"),
   ).toBeUndefined();
   expect(createAgent).toHaveBeenCalledWith(
     expect.objectContaining({
