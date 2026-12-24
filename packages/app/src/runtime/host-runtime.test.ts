@@ -3409,6 +3409,10 @@ describe("HostRuntimeStore", () => {
       status: "unavailable",
       latencyMs: null,
     });
+    // The status stays "connecting" through every retry; this is what tells it from a first try.
+    await vi.waitFor(() =>
+      expect(store.getSnapshot(host.serverId)?.hasEverFailedToConnect).toBe(true),
+    );
   });
 
   it("renameHost updates label in memory", async () => {

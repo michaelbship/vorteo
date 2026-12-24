@@ -149,7 +149,7 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-test("hides unhydrated orphaned subagents and shows a skeleton until the connecting host hydrates", async () => {
+test("hides unhydrated orphaned subagents and shows no loading bars beside the rows of a loaded host", async () => {
   await page.viewport(1280, 800);
   const hostSpace = makeSpace("ws-host", "Vorteo", "/work/vorteo");
   const devSpace = makeSpace("ws-dev", "Mira", "/work/mira");
@@ -207,12 +207,12 @@ test("hides unhydrated orphaned subagents and shows a skeleton until the connect
 
   await act(async () => componentRoot.render(renderList()));
 
-  // While Host is unhydrated: orphaned subagent must NOT leak, and inline skeleton shows above Dev's loaded thread.
-  await expect.element(page.getByTestId("sidebar-pending-host-skeleton")).toBeVisible();
+  // While Host is unhydrated: orphaned subagent must NOT leak, and Dev's rows stand without bars.
   await expect.element(page.getByText("Mira prototype")).toBeVisible();
+  await expect.element(page.getByTestId("sidebar-agent-list-skeleton")).not.toBeInTheDocument();
   await expect.element(page.getByText("Threads Card Sample One")).not.toBeInTheDocument();
 
-  // Once Host finishes hydrating with the parent present: skeleton clears, parent shows, and subagent stays hidden.
+  // Once Host finishes hydrating with the parent present: parent shows, and subagent stays hidden.
   await act(async () => {
     const nextStore = useSessionStore.getState();
     nextStore.setAgents(
@@ -227,9 +227,48 @@ test("hides unhydrated orphaned subagents and shows a skeleton until the connect
     componentRoot.render(renderList());
   });
 
-  await expect.element(page.getByTestId("sidebar-pending-host-skeleton")).not.toBeInTheDocument();
   await expect.element(page.getByText("Vorteo :: Builds")).toBeVisible();
   await expect.element(page.getByText("Threads Card Sample One")).not.toBeInTheDocument();
+});
+
+test("an empty list shows loading bars whose pulse ends and leaves the page alone", async () => {
+  await page.viewport(1280, 800);
+  modelState.hasPendingHostLoad = true;
+  mount = document.createElement("div");
+  mount.style.cssText = "width:320px;height:640px;display:flex";
+  document.body.appendChild(mount);
+  const componentRoot = createRoot(mount);
+  root = componentRoot;
+  await act(async () =>
+    componentRoot.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastProvider>
+          <FolderSidebarProvider active workspaceEntries={new Map()}>
+            <FolderSidebarList
+              workspaceEntries={new Map()}
+              projects={[]}
+              projectNames={new Map()}
+            />
+          </FolderSidebarProvider>
+        </ToastProvider>
+      </QueryClientProvider>,
+    ),
+  );
+
+  const bars = page.getByTestId("sidebar-agent-list-skeleton");
+  await expect.element(bars).toBeVisible();
+  // A pulse the browser runs itself costs no script and no style pass per frame.
+  const effects = bars
+    .element()
+    .getAnimations({ subtree: true })
+    .map((animation) => animation.effect as KeyframeEffect);
+  expect(effects.length).toBeGreaterThan(0);
+  for (const effect of effects) {
+    expect(effect.getComputedTiming().endTime).toBeLessThan(30_000);
+    const described = new Set(["offset", "computedOffset", "easing", "composite"]);
+    const animated = effect.getKeyframes().flatMap((frame) => Object.keys(frame));
+    expect(new Set(animated.filter((key) => !described.has(key)))).toEqual(new Set(["opacity"]));
+  }
 });
 
 test("a thread with threads under it folds them away and can be focused, as a folder can", async () => {
@@ -277,11 +316,13 @@ test("a thread with threads under it folds them away and can be focused, as a fo
       <QueryClientProvider client={new QueryClient()}>
         <PortalProvider>
           <ToastProvider>
-            <FolderSidebarList
-              workspaceEntries={workspaceEntries}
-              projects={[]}
-              projectNames={new Map()}
-            />
+            <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
+              <FolderSidebarList
+                workspaceEntries={workspaceEntries}
+                projects={[]}
+                projectNames={new Map()}
+              />
+            </FolderSidebarProvider>
           </ToastProvider>
         </PortalProvider>
       </QueryClientProvider>,

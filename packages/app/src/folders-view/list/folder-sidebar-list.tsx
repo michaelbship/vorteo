@@ -95,8 +95,8 @@ interface FolderSidebarRowsProps extends FolderSidebarRenderers {
   projectNames: ReadonlyMap<string, string>;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
   listTopComponent?: ReactNode;
-  /** True while one or more registered hosts are still connecting or hydrating their directory. */
-  pendingHostLoad?: boolean;
+  /** True while a Host is still connecting or loading and no row stands in the list yet. */
+  showLoadingBars?: boolean;
   onBeforeNavigate?: () => void;
   setFolderCollapsed: (input: FolderCollapseInput) => void;
 }
@@ -197,7 +197,7 @@ function FolderSidebarRows({
   projectNames,
   workspaceEntries,
   listTopComponent,
-  pendingHostLoad = false,
+  showLoadingBars = false,
   folderMenuFacts = noMenuFacts,
   isPlacedByHand = notPlacedByHand,
   renderFolderMenu,
@@ -302,12 +302,7 @@ function FolderSidebarRows({
         persistentActions={focused ? renderNewButton?.(focused.folder.id) : undefined}
       />
     );
-  const loadingSkeleton = pendingHostLoad ? (
-    <SidebarAgentListSkeleton
-      sections={rows.length === 0 ? 3 : 1}
-      testID={rows.length === 0 ? "sidebar-agent-list-skeleton" : "sidebar-pending-host-skeleton"}
-    />
-  ) : null;
+  const loadingSkeleton = showLoadingBars ? <SidebarAgentListSkeleton /> : null;
   const header =
     listTopComponent == null &&
     newButton === null &&
@@ -359,8 +354,9 @@ export function FolderSidebarList({
 }: FolderSidebarListProps) {
   const setupInFlight = useFolderSetupInFlight();
   const { hasPendingHostLoad } = useSidebarModel();
-  const pendingHostLoad = hasPendingHostLoad === true;
   const sidebar = useFolderSidebar();
+  // Rows of one Host are enough to show that the list works; a Host still connecting adds its own.
+  const showLoadingBars = hasPendingHostLoad === true && sidebar.rows.length === 0;
   useRevealOnOpen({ tree: sidebar.tree, treeState: sidebar.treeState, setupInFlight });
   const focus = useFolderFocus({
     tree: sidebar.tree,
@@ -402,7 +398,7 @@ export function FolderSidebarList({
           projectNames={projectNames}
           workspaceEntries={workspaceEntries}
           listTopComponent={listTopComponent}
-          pendingHostLoad={pendingHostLoad}
+          showLoadingBars={showLoadingBars}
           onBeforeNavigate={onBeforeNavigate}
           folderMenuFacts={controls.folderMenuFacts}
           isPlacedByHand={controls.isPlacedByHand}
