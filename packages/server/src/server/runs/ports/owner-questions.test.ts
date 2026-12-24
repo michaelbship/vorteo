@@ -1,11 +1,15 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { QuestionMutationSchema, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { mutateQuestions, answerQuestion } from "../../agent/questions/model.js";
 import type { QuestionToAsk, StepToStart } from "../engine/driver.js";
 import type { FinishCall } from "../engine/decide.js";
 import { graphSchema } from "../graph/schema.js";
 import type { RunStart, TroubleAnswer } from "../record/moves.js";
-import { createOwnerQuestions, type QuestionHost } from "./owner-questions.js";
+import {
+  createOwnerQuestions,
+  OwnerUnreachableError,
+  type QuestionHost,
+} from "./owner-questions.js";
 
 const now = "2026-12-23T12:00:00.000Z";
 const run: RunStart = {
@@ -51,6 +55,8 @@ const trouble: QuestionToAsk = {
   paths: [],
 };
 
+type Port = ReturnType<typeof createOwnerQuestions>;
+
 function setup(refusal?: string) {
   let questions: AgentQuestion[] = [];
   let changed: Parameters<QuestionHost["onChange"]>[0] | undefined;
@@ -58,6 +64,8 @@ function setup(refusal?: string) {
   const finishes: FinishCall[] = [];
   const stops: string[] = [];
   const problems: unknown[] = [];
+  const refused = { ask: null as Error | null };
+  const beforeFinish = { wait: Promise.resolve() };
   const host: QuestionHost = {
     async read(target, id) {
       expect(target.run.startedBy.agentId).toBe("starter");
@@ -65,6 +73,7 @@ function setup(refusal?: string) {
       return questions.find((q) => q.id === id) ?? null;
     },
     async ask(target, mutation) {
+      if (refused.ask) throw refused.ask;
       const context = {
         now,
         askedBy: target.key,
@@ -105,6 +114,8 @@ function setup(refusal?: string) {
           return { kind: "accepted" };
         },
         async finish(_id, call) {
+          await beforeFinish.wait;
+          if (refusal) return { kind: "refused", reason: refusal };
           finishes.push(call);
           return { kind: "accepted", body: { move: "finished", ...call } };
         },
@@ -131,9 +142,28 @@ function setup(refusal?: string) {
     }).questions;
     await changed?.("starter", q.id);
   }
+  async function write(answer: string) {
+    const q = current();
+    questions = answerQuestion(questions, {
+      questionId: q.id,
+      answer,
+      now,
+      answeredBy: "owner",
+    }).questions;
+    await changed?.("starter", q.id);
+  }
+  async function dismiss() {
+    const q = current();
+    withdraw(q);
+    await changed?.("starter", q.id);
+  }
   return {
     port,
     current,
+    write,
+    dismiss,
+    beforeFinish,
+    refused,
     choose,
     withdraw,
     list: () => questions,
@@ -240,4 +270,61 @@ it("reports a refused answer instead of silently dropping it", async () => {
   await env.port().askYou(trouble);
   await env.choose("redo");
   expect(env.problems).toEqual([new Error("This step already ended.")]);
+});
+
+it("asks again when a saved answer names no option", async () => {
+  const env = setup();
+  const link = await env.port().start(start);
+  await env.write("yes, go ahead");
+  expect(env.finishes).toEqual([]);
+  expect(env.current().status).toBe("open");
+  expect(env.current().id).not.toBe(link.kind === "question" && link.questionId);
+  await env.choose("outcome-0");
+  expect(env.finishes.map((call) => call.outcome)).toEqual(["Approve"]);
+});
+
+it("tries an answer the driver refused again at the next look", async () => {
+  const env = setup("The run is busy.");
+  const port = env.port();
+  const link = await port.start(start);
+  await env.choose("outcome-0");
+  await port.check({ ...start, link });
+  expect(env.problems).toHaveLength(2);
+});
+
+it("returns the link of an answered step before it hands the answer over", async () => {
+  const env = setup();
+  const before = env.port();
+  await before.start(start);
+  await before.close();
+  await env.choose("outcome-0");
+
+  // The driver takes a finish only once the start it belongs to has returned.
+  const started = Promise.withResolvers<void>();
+  env.beforeFinish.wait = started.promise;
+  const port = env.port();
+  expect((await port.start(start)).kind).toBe("question");
+  started.resolve();
+  await vi.waitFor(() => {
+    expect(env.finishes.map((call) => call.outcome)).toEqual(["Approve"]);
+  });
+});
+
+it.each([
+  ["a question about trouble", (port: Port) => port.askYou(trouble)],
+  ["a step", (port: Port) => port.start(start)],
+])("stops the run when the owner can no longer be asked %s", async (_name, ask) => {
+  const env = setup();
+  env.refused.ask = new OwnerUnreachableError("The thread is archived.");
+  await ask(env.port());
+  expect(env.stops).toEqual([run.runId]);
+  expect(env.problems).toEqual([env.refused.ask]);
+});
+
+it("stops the run once the owner has dismissed the question every time", async () => {
+  const env = setup();
+  await env.port().askYou(trouble);
+  for (let asked = 1; asked <= 6; asked++) await env.dismiss();
+  expect(env.list()).toHaveLength(6);
+  expect(env.stops).toEqual([run.runId]);
 });

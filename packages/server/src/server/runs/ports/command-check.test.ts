@@ -49,7 +49,7 @@ function check(text: string): StepToStart {
   };
 }
 
-function setup() {
+function setup(options: { maxOutputBytes?: number; refusal?: string } = {}) {
   const { stepDirectory } = createRunRecordStore({ home: directory, now: () => new Date() });
   const log = join(stepDirectory(runId, ticket), "output.log");
   const done = Promise.withResolvers<void>();
@@ -59,6 +59,7 @@ function setup() {
   let delay = 0;
   const runner = createCheckRunner({
     stepDirectory,
+    maxOutputBytes: options.maxOutputBytes,
     schedule(ms, expire) {
       delay = ms;
       timer.resolve(expire);
@@ -66,6 +67,7 @@ function setup() {
     },
     report: {
       async finish(_id, call) {
+        if (options.refusal) return { kind: "refused", reason: options.refusal };
         finishes.push(call);
         done.resolve();
         return { kind: "accepted", body: { move: "finished", ...call } };
@@ -190,5 +192,44 @@ it.skipIf(process.platform === "win32")(
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/), { timeout: 5_000 });
     expect(await readFile(join(directory, "count"), "utf8")).toBe("xx");
     expect(fresh.finishes[0]?.result.summary).toBe("resumed");
+  },
+);
+
+it("reports trouble when the driver refuses its finish", async () => {
+  const { runner, done, troubles } = setup({ refusal: "The result must carry: files." });
+  runner.start(check("true"));
+  await done;
+  expect(troubles).toEqual([["failed", "The result must carry: files.", "output.log"]]);
+});
+
+it("ends a check that writes too much, and keeps the log at the limit", async () => {
+  const { runner, log, done, finishes, troubles } = setup({ maxOutputBytes: 1000 });
+  runner.start(check("while :; do printf '%0100d' 0; sleep 0.01; done"));
+  await done;
+  expect(finishes).toEqual([]);
+  expect(troubles).toEqual([["failed", expect.stringMatching(/\S/), "output.log"]]);
+  expect(await readFile(log, "utf8")).toHaveLength(1000);
+});
+
+it("ends what a passed check left running", async () => {
+  const { runner, log, done, finishes } = setup();
+  runner.start(check(`sleep 60 & printf '%s\\n' "$!"`));
+  await done;
+  expect(finishes).toHaveLength(1);
+  const pid = Number(await readFile(log, "utf8"));
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/), { timeout: 5_000 });
+});
+
+it.skipIf(process.platform === "win32")(
+  "stops a check that an earlier daemon started and never ended",
+  async () => {
+    const old = setup();
+    old.runner.start(check(sleep));
+    const pid = await sleepingChild(old.log);
+    const record = join(dirname(old.log), "process.json");
+    await expect.poll(() => readFile(record, "utf8"), { timeout: 20_000 }).toContain("startedAt");
+
+    await setup().runner.stop(ticket, runId);
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/), { timeout: 5_000 });
   },
 );

@@ -28,6 +28,8 @@ export interface ThreadHostOptions {
   create: CreateAgentCommandDependencies & { serverId: string };
   /** A turn that went on in the session host through a restart and is not loaded here yet. */
   pendingAdoption(agentId: string): boolean;
+  /** Settles once restart recovery has resumed the thread's turn, or given up on it. */
+  waitForResume(agentId: string, signal: AbortSignal): Promise<void>;
 }
 
 /** The port refuses a thread that starts on the account to avoid, in case it is not honoured. */
@@ -50,10 +52,16 @@ function hasLabels(record: StoredAgentRecord, labels: Record<string, string>): b
 
 function holdOf(config: ManagedAgent["config"] | StoredAgentRecord["config"]): string | null {
   if (config?.usageLimitHold && !config.usageLimitHold.releasedAt) return "usage limit";
+  // The only manual stop the daemon writes down, and only for a thread under a quota reserve.
+  if (config?.quotaReserve?.state.kind === "stopped") return "stopped";
   return config?.quotaPausedAt ? "quota pause" : null;
 }
 
-export function createThreadHost({ create, pendingAdoption }: ThreadHostOptions): ThreadHost {
+export function createThreadHost({
+  create,
+  pendingAdoption,
+  waitForResume,
+}: ThreadHostOptions): ThreadHost {
   const { agentManager, agentStorage, logger, serverId } = create;
 
   function load(agentId: string): Promise<ManagedAgent> {
@@ -70,8 +78,9 @@ export function createThreadHost({ create, pendingAdoption }: ThreadHostOptions)
       );
   }
 
-  async function send(message: ThreadMessage): Promise<Delivery> {
+  async function send(message: ThreadMessage, signal: AbortSignal): Promise<Delivery> {
     const { agentId, fromAgentId, messageId, text } = message;
+    await waitForResume(agentId, signal);
     // The envelope carries the message id in its text, so the id is still there when a provider
     // gives the history back after a restart.
     const { prompt } = prepareAgentMessage(
@@ -88,13 +97,22 @@ export function createThreadHost({ create, pendingAdoption }: ThreadHostOptions)
     );
     if (wasSent) return "already";
     if (agentManager.hasInFlightRun(agentId) || agent.pendingPermissions.size > 0) return "busy";
+    signal.throwIfAborted();
     const { disposition } = await startAgentRun(agentManager, agentId, prompt, logger, {
       deferWhenBusy: true,
       runOptions: { origin: "agent", clientMessageId: messageId },
     });
     if (disposition !== "turn_started") return "busy";
-    await waitForAgentRunStartWithTimeout(agentManager, agentId);
+    await waitForAgentRunStartWithTimeout(agentManager, agentId, signal);
     return "sent";
+  }
+
+  /** Also true when the provider cannot tell right now, as while it is still settling. */
+  async function mayRunInBackground(agentId: string): Promise<boolean> {
+    // A thread that is not loaded runs nothing, and some plugin providers can never tell. Both
+    // would be unknown at every look, and then a reminder is the only way on.
+    if (!agentManager.getAgent(agentId)?.session?.canStopRuntime) return false;
+    return (await agentManager.backgroundWork(agentId)) !== "none";
   }
 
   async function look(agentId: string): Promise<ThreadState> {
@@ -113,10 +131,7 @@ export function createThreadHost({ create, pendingAdoption }: ThreadHostOptions)
       return { kind: "held", why: "open question" };
     }
     if (hasBusyWorker(agentId)) return { kind: "held", why: "worker" };
-    // A provider that cannot tell says "unknown", and then a reminder is the only way on.
-    if ((await agentManager.backgroundWork(agentId)) === "live") {
-      return { kind: "held", why: "background work" };
-    }
+    if (await mayRunInBackground(agentId)) return { kind: "held", why: "background work" };
     return { kind: "idle" };
   }
 
@@ -141,7 +156,8 @@ export function createThreadHost({ create, pendingAdoption }: ThreadHostOptions)
   return {
     async findThread(labels) {
       const records = await agentStorage.list();
-      return records.find((record) => hasLabels(record, labels))?.id ?? null;
+      const found = records.find((record) => hasLabels(record, labels));
+      return found ? { agentId: found.id, provider: found.provider } : null;
     },
 
     createThread({ parentAgentId, profileId, title, directory, labels, avoidProvider }) {
@@ -163,7 +179,7 @@ export function createThreadHost({ create, pendingAdoption }: ThreadHostOptions)
       });
     },
 
-    deliver: (message) => sayingNoRoom(() => send(message)),
+    deliver: (message, signal) => sayingNoRoom(() => send(message, signal)),
 
     async stopTurn(agentId) {
       const record = await agentStorage.get(agentId);

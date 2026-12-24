@@ -51,11 +51,14 @@ export type TurnEnd = "ended" | "stopped";
  * refuses only for now, and any other error when asking again would not help.
  */
 export interface ThreadHost {
-  findThread(labels: Record<string, string>): Promise<string | null>;
+  findThread(labels: Record<string, string>): Promise<CreatedThread | null>;
   /** Makes a thread that has been told nothing yet. */
   createThread(thread: ThreadToCreate): Promise<CreatedThread>;
-  /** Returns once the thread's turn has begun, so a message the provider refused throws. */
-  deliver(message: ThreadMessage): Promise<Delivery>;
+  /**
+   * Returns once the thread's turn has begun, so a message the provider refused throws. An abort
+   * that lands before the message is given to the thread wins, and throws the signal's reason.
+   */
+  deliver(message: ThreadMessage, signal: AbortSignal): Promise<Delivery>;
   /** Does nothing for a thread that is at rest, not loaded or gone. */
   stopTurn(agentId: string): Promise<void>;
   look(agentId: string): Promise<ThreadState>;
@@ -86,6 +89,18 @@ export class SharedAccountError extends Error {
   ) {
     super(`The step "${stepName}" must not share an account with "${otherStep}", but it would.`);
     this.name = "SharedAccountError";
+  }
+}
+
+export class UnknownAccountError extends Error {
+  constructor(
+    readonly stepName: string,
+    readonly otherStep: string,
+  ) {
+    super(
+      `The step "${stepName}" must not share an account with "${otherStep}", but the account that did "${otherStep}" is not known.`,
+    );
+    this.name = "UnknownAccountError";
   }
 }
 
@@ -137,6 +152,8 @@ interface WatchedStep {
   cancelLook: () => void;
   cancelLimit: () => void;
   unwatch: () => void;
+  /** Aborted once nobody waits for this thread, so a message on its way to it is not given. */
+  released: AbortController;
 }
 
 const FIRST_RETRY_MS = 5_000;
@@ -148,9 +165,14 @@ const AFTER_RESTART_MS = 30_000;
 /** A turn that ended while nobody listened, or a hold that ended without a turn, is found here. */
 const LOOK_AGAIN_MS = 5 * 60_000;
 const MOST_REMINDERS = 2;
+/** How long a step waits for room when it has no time limit of its own. */
+const LONGEST_WAIT_MINUTES = 60;
+
+/** A longer delay overflows the timer, which then fires at once. */
+const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
 
 function scheduleTimeout(delayMs: number, expire: () => void) {
-  const timer = setTimeout(expire, delayMs);
+  const timer = setTimeout(expire, Math.min(delayMs, LONGEST_TIMEOUT_MS));
   return () => clearTimeout(timer);
 }
 
@@ -206,28 +228,44 @@ export function createAgentStepPort({
     });
   }
 
-  /** Waiting is not failing: a refusal for now is tried again until there is room. */
-  async function whenRoom<T>(signal: AbortSignal, action: () => Promise<T>): Promise<T> {
+  /** Waiting is not failing: a refusal for now is tried again, until `overdue` aborts. */
+  async function whenRoom<T>(
+    signal: AbortSignal,
+    overdue: AbortSignal,
+    action: () => Promise<T>,
+  ): Promise<T> {
+    const waiting = AbortSignal.any([signal, overdue]);
+    let refusal: unknown = null;
     for (let delayMs = FIRST_RETRY_MS; ; delayMs = Math.min(delayMs * 2, LONGEST_RETRY_MS)) {
       signal.throwIfAborted();
+      // Nothing is tried once the wait is over. The last refusal says what the step waited for.
+      if (overdue.aborted) throw refusal ?? overdue.reason;
       try {
         return await action();
       } catch (error) {
-        if (!(error instanceof NoRoomYetError)) throw error;
+        if (!(error instanceof NoRoomYetError) || overdue.aborted) throw error;
+        refusal = error;
       }
-      await pause(delayMs, signal);
+      await pause(delayMs, waiting);
     }
   }
 
-  function deliver({ input, agentId }: WatchedStep, part: string, text: string) {
+  function deliver(
+    { input, agentId, released }: WatchedStep,
+    part: string,
+    text: string,
+    until: AbortSignal = released.signal,
+  ) {
     const fromAgentId = input.run.startedBy.agentId;
-    return host.deliver({ agentId, fromAgentId, messageId: messageId(input, part), text });
+    const message = { agentId, fromAgentId, messageId: messageId(input, part), text };
+    return host.deliver(message, until);
   }
 
   function release(entry: WatchedStep): void {
     entry.cancelLook();
     entry.cancelLimit();
     entry.unwatch();
+    entry.released.abort(new StepStoppedError());
     if (watched.get(entry.key) === entry) watched.delete(entry.key);
   }
 
@@ -323,6 +361,7 @@ export function createAgentStepPort({
       cancelLook: () => {},
       cancelLimit: () => {},
       unwatch: () => {},
+      released: new AbortController(),
     };
     watched.set(entry.key, entry);
     entry.unwatch = host.watch(agentId, (end) => {
@@ -346,41 +385,72 @@ export function createAgentStepPort({
     });
   }
 
-  async function findOrCreate(input: StepToStart, signal: AbortSignal): Promise<string> {
+  async function findOrCreate(
+    input: StepToStart,
+    signal: AbortSignal,
+    overdue: AbortSignal,
+  ): Promise<string> {
     const { run, ticket, step } = input;
     const { profile, otherAccountThan } = agentDoer(input);
     const labels = stepLabels(run.runId, ticket);
     const avoidProvider =
       otherAccountThan === null ? null : await accountOfStep(run.runId, otherAccountThan);
-    return whenRoom(signal, async () => {
-      const found = await host.findThread(labels);
-      if (found) return found;
-      const created = await host.createThread({
-        parentAgentId: run.startedBy.agentId,
-        profileId: profile,
-        title: step.name,
-        directory: run.directory,
-        labels,
-        avoidProvider,
-      });
-      if (otherAccountThan !== null && created.provider === avoidProvider) {
+    if (otherAccountThan !== null && avoidProvider === null) {
+      throw new UnknownAccountError(step.name, otherAccountThan);
+    }
+    return whenRoom(signal, overdue, async () => {
+      const thread =
+        (await host.findThread(labels)) ??
+        (await host.createThread({
+          parentAgentId: run.startedBy.agentId,
+          profileId: profile,
+          title: step.name,
+          directory: run.directory,
+          labels,
+          avoidProvider,
+        }));
+      // Also for a thread found again: a crash may have come before this was looked at.
+      if (otherAccountThan !== null && thread.provider === avoidProvider) {
         throw new SharedAccountError(step.name, otherAccountThan);
       }
-      return created.agentId;
+      return thread.agentId;
     });
   }
 
   async function begin(input: StepToStart, signal: AbortSignal): Promise<StepLink> {
-    const agentId = await findOrCreate(input, signal);
+    const overdue = new AbortController();
+    const minutes = input.step.timeLimitMinutes ?? LONGEST_WAIT_MINUTES;
+    const cancelWait = schedule(minutes * 60_000, () => {
+      overdue.abort(new Error(`The step waited ${minutes} minutes and could not begin.`));
+    });
+    try {
+      return await beginBefore(overdue.signal, input, signal);
+    } finally {
+      cancelWait();
+    }
+  }
+
+  async function beginBefore(
+    overdue: AbortSignal,
+    input: StepToStart,
+    signal: AbortSignal,
+  ): Promise<StepLink> {
+    const agentId = await findOrCreate(input, signal, overdue);
     signal.throwIfAborted();
     const entry = watch(input, agentId);
+    // The wait for room ends a brief still on its way, as a stop does: the host may be holding it
+    // until the thread is carried on after a restart.
+    const untilGiven = AbortSignal.any([entry.released.signal, overdue]);
     try {
-      const delivery = await whenRoom(signal, async () => {
-        const result = await deliver(entry, "brief", stepBrief(input));
+      const delivery = await whenRoom(signal, overdue, async () => {
+        const result = await deliver(entry, "brief", stepBrief(input), untilGiven);
         if (result === "busy") throw new NoRoomYetError("The thread is in the middle of a turn.");
         return result;
       });
       signal.throwIfAborted();
+      // A brief the thread took just as the wait ran out: the step failed, so the catch below
+      // stops the turn it began.
+      if (overdue.aborted) throw overdue.reason;
       entry.briefed = true;
       // Briefed before a crash: its turn may have ended while nobody was listening.
       if (delivery === "already") lookIn(entry, AFTER_RESTART_MS);
@@ -430,10 +500,12 @@ export function createAgentStepPort({
       const entry = watched.get(key);
       if (entry) release(entry);
       await beginning?.over;
+      // A reminder given just before the release has begun its turn by now, and is stopped below.
+      await entry?.looking;
       const agentId =
         link?.kind === "thread"
           ? link.agentId
-          : await host.findThread(stepLabels(run.runId, ticket));
+          : (await host.findThread(stepLabels(run.runId, ticket)))?.agentId;
       if (agentId) await host.stopTurn(agentId);
     },
 

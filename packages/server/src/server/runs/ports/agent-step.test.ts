@@ -61,8 +61,11 @@ class FakeThreads implements ThreadHost {
   state: ThreadState = { kind: "idle" };
   endTurn: (end: TurnEnd) => void = () => {};
 
-  async findThread(): Promise<string | null> {
-    return this.created.length ? link.agentId : null;
+  /** The next message waits here, as while the daemon loads the thread. */
+  loading: Promise<void> = Promise.resolve();
+
+  async findThread() {
+    return this.created.length ? { agentId: link.agentId, provider: "account-1" } : null;
   }
   async createThread(thread: ThreadToCreate) {
     const refusal = this.refusals.shift();
@@ -70,7 +73,9 @@ class FakeThreads implements ThreadHost {
     this.created.push(thread);
     return { agentId: link.agentId, provider: "account-1" };
   }
-  async deliver(message: ThreadMessage): Promise<Delivery> {
+  async deliver(message: ThreadMessage, signal: AbortSignal): Promise<Delivery> {
+    await this.loading;
+    signal.throwIfAborted();
     if (this.messages.some(({ messageId }) => messageId === message.messageId)) return "already";
     this.messages.push(message);
     return "sent";
@@ -171,20 +176,59 @@ it("throws when the thread cannot be made", async () => {
   expect(timers.size).toBe(0);
 });
 
+function buildReview(otherAccountThan: string): StepToStart {
+  return buildStep({
+    name: "Review",
+    doer: { by: "agent-profile", profile: "reviewer", otherAccountThan, oneAtATime: false },
+  });
+}
+
 it("refuses a thread on the account of the step it must differ from", async () => {
   const { port, threads } = setup();
-  const review = buildStep({
-    name: "Review",
-    doer: {
-      by: "agent-profile",
-      profile: "reviewer",
-      otherAccountThan: "Build",
-      oneAtATime: false,
-    },
-  });
+  const review = buildReview("Build");
   await expect(port.start(review)).rejects.toThrow('must not share an account with "Build"');
   expect(threads.created[0]?.avoidProvider).toBe("account-1");
   expect(threads.messages).toEqual([]);
+
+  // A daemon that went down after making the thread and before looking at its account.
+  await expect(setup(threads).port.start(review)).rejects.toThrow("must not share an account");
+  expect(threads.created).toHaveLength(1);
+  expect(threads.messages).toEqual([]);
+
+  const unknown = setup();
+  await expect(unknown.port.start(buildReview("Plan"))).rejects.toThrow("is not known");
+  expect(unknown.threads.created).toEqual([]);
+});
+
+it("gives up on a step that never gets room, and says what it waited for", async () => {
+  const { port, threads, timers, fireNext } = setup();
+  const createThread = threads.createThread.bind(threads);
+  threads.createThread = async (thread) => {
+    threads.refusals.push(new NoRoomYetError("No other account is free."));
+    return createThread(thread);
+  };
+  const started = expect(port.start(buildStep())).rejects.toThrow("No other account is free.");
+  await settle();
+  const deadline = [...timers].find(({ delayMs }) => delayMs === 60 * 60_000);
+  await fireNext();
+  if (deadline) timers.delete(deadline);
+  deadline?.expire();
+  await started;
+  expect(timers.size).toBe(0);
+});
+
+it("does not give a reminder that was on its way when the step was stopped", async () => {
+  const { port, threads, endTurn, sentIds, troubles } = setup();
+  const step = buildStep();
+  await port.start(step);
+  const loaded = Promise.withResolvers<void>();
+  threads.loading = loaded.promise;
+  await endTurn();
+  const stopped = port.stop({ run: step.run, ticket, step: step.step, why: "stop", link });
+  loaded.resolve();
+  await stopped;
+  expect(sentIds()).toEqual([BRIEF_ID]);
+  expect(troubles).toEqual([]);
 });
 
 it("reminds a quiet thread twice, then reports trouble, but leaves a held one alone", async () => {

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { GRAPH_RUN_LABEL, GRAPH_TICKET_LABEL, ticketOfLabel } from "./daemon/labels.js";
 import { decide, stepAt, type FinishVerdict } from "./engine/decide.js";
-import { createRunDriver, type RunDriver } from "./engine/driver.js";
+import { createRunDriver, stopsOwed, type RunDriver } from "./engine/driver.js";
 import type { SavedGraph } from "./graph/schema.js";
 import { createGraphStore, type SaveVerdict } from "./graph/store.js";
 import type { Move, RunStart, StepLink, StepResult, Ticket } from "./record/moves.js";
@@ -14,7 +15,13 @@ import {
   type RunRecordProblem,
   type RunRecordStore,
 } from "./record/store.js";
-import { createRunPorts, stepsWithoutDoer, type DoerName, type DoerPort } from "./ports/router.js";
+import {
+  commandSteps,
+  createRunPorts,
+  stepsWithoutDoer,
+  type DoerName,
+  type DoerPort,
+} from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
 
 /**
@@ -53,6 +60,8 @@ export interface RunServiceOptions {
   ): RunOutside;
   /** Something went wrong that no caller is waiting to hear about. */
   onProblem(problem: RunProblem): void;
+  /** Runs `work` after the delay. Returns a way to call it off. */
+  schedule?: (delayMs: number, work: () => void) => () => void;
 }
 
 export type RunProblem =
@@ -63,10 +72,22 @@ export interface StartRunInput {
   /** The thread that asks. A run's questions reach You through it. */
   callerAgentId: string;
   graphId: string;
+  /**
+   * The version the caller read. Saved graphs are shared by every thread on this Host, so "the
+   * latest" could be one another thread saved a moment ago.
+   */
+  graphVersion: number;
   request: string;
   /** The same caller and key always name the same run, so a repeated call starts nothing new. */
   runKey: string;
   directory: string;
+  /** The caller's own directory. The run must work inside it. */
+  callerDirectory: string;
+  /**
+   * Whether the caller may already run any command without being asked. A command step runs in
+   * a shell as the daemon's user, so a run must not hand a thread more than it has.
+   */
+  callerRunsCommandsFreely: boolean;
 }
 
 export type StartRunVerdict =
@@ -120,6 +141,18 @@ export interface RunService {
   close(): Promise<void>;
 }
 
+/**
+ * How long to wait before making again what could not be made for a run. After the last wait the
+ * run is left as it is until the daemon next starts.
+ */
+const TRY_AGAIN_AFTER_MS = [5_000, 30_000, 2 * 60_000, 10 * 60_000, 30 * 60_000];
+
+function scheduleTimer(delayMs: number, work: () => void): () => void {
+  const timer = setTimeout(work, delayMs);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
 /** A run that ended longer ago than this has nothing left to close. */
 const CLOSE_AGAIN_FOR_MS = 24 * 60 * 60 * 1000;
 const SHUTTING_DOWN = "Vorteo is shutting down. Try again once it is back.";
@@ -127,6 +160,20 @@ const SHUTTING_DOWN = "Vorteo is shutting down. Try again once it is back.";
 function runIdFor(callerAgentId: string, runKey: string): string {
   const digest = createHash("sha256").update(`${callerAgentId}\n${runKey}`).digest("hex");
   return `run-${digest.slice(0, 32)}`;
+}
+
+/**
+ * The directory as the disk has it, when it is inside the parent as the disk has that. Null
+ * otherwise. The run keeps this path, so a link changed later cannot lead it outside.
+ */
+async function pathInside(directory: string, parent: string): Promise<string | null> {
+  try {
+    const [inner, outer] = await Promise.all([realpath(directory), realpath(parent)]);
+    return inner === outer || inner.startsWith(outer + path.sep) ? inner : null;
+  } catch {
+    // A directory that does not exist, or cannot be read, is inside nothing.
+    return null;
+  }
 }
 
 function sameTicket(left: Ticket, right: Ticket): boolean {
@@ -159,7 +206,9 @@ function isPaused(moves: Move[]): boolean {
 }
 
 export function createRunService(options: RunServiceOptions): RunService {
-  const { home, now, onProblem } = options;
+  const { home, now, onProblem, schedule = scheduleTimer } = options;
+  const tries = new Map<string, number>();
+  const waiting = new Map<string, () => void>();
   const graphs = createGraphStore({ home, actions: options.actions });
   const records = createRunRecordStore({ home, now });
   let closed = false;
@@ -204,9 +253,40 @@ export function createRunService(options: RunServiceOptions): RunService {
       doers: outside.doers,
       questions: outside.questions,
     }),
-    onError: (runId, error) => onProblem({ kind: "run-failed", runId, error }),
+    onError: (runId, error) => failed(runId, error),
   });
   const runs = driver;
+
+  /**
+   * A move is on disk and what follows from it could not be made: a question not asked, a step
+   * not stopped. Nothing else would make it again before the next daemon start, so the run would
+   * sit waiting for an answer nobody was asked for.
+   */
+  function failed(runId: string, error: unknown): void {
+    onProblem({ kind: "run-failed", runId, error });
+    const tried = tries.get(runId) ?? 0;
+    if (closed || !runId || waiting.has(runId) || tried >= TRY_AGAIN_AFTER_MS.length) return;
+    tries.set(runId, tried + 1);
+    waiting.set(
+      runId,
+      schedule(TRY_AGAIN_AFTER_MS[tried], () => {
+        waiting.delete(runId);
+        if (closed) return;
+        tryAgain(runId, tried + 1).catch((again: unknown) => failed(runId, again));
+      }),
+    );
+  }
+
+  /**
+   * The waits count failures in a row. Once everything owed has been made, the next failure is a
+   * new one and starts from the shortest wait. A failure while this is still at work is counted
+   * by `failed` first, and then the count is left alone.
+   */
+  async function tryAgain(runId: string, tried: number): Promise<void> {
+    await recoverRun(runId);
+    await runs.settled(runId);
+    if (tries.get(runId) === tried && !waiting.has(runId)) tries.delete(runId);
+  }
 
   async function readRun(runId: string) {
     try {
@@ -224,7 +304,8 @@ export function createRunService(options: RunServiceOptions): RunService {
     if (ended !== null) {
       const endedAt = record.moves.findLast((move) => move.move === "ended")?.at;
       const age = endedAt ? now().getTime() - Date.parse(endedAt) : 0;
-      if (age > CLOSE_AGAIN_FOR_MS) return;
+      // A step still to be stopped is stopped however long ago the run ended.
+      if (age > CLOSE_AGAIN_FOR_MS && !stopsOwed(record.moves).length) return;
     }
     await runs.recover(runId);
   }
@@ -234,14 +315,31 @@ export function createRunService(options: RunServiceOptions): RunService {
       return graphs.save(draft);
     },
 
-    async startRun({ callerAgentId, graphId, request, runKey, directory }) {
+    async startRun(input) {
+      const { callerAgentId, graphId, graphVersion, request, runKey } = input;
       if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
-      if (!path.isAbsolute(directory)) {
+      if (!path.isAbsolute(input.directory)) {
         return { kind: "refused", reason: "The directory must be a full path." };
       }
+      const directory = await pathInside(input.directory, input.callerDirectory);
+      if (directory === null) {
+        return { kind: "refused", reason: "A run must work inside your own directory." };
+      }
       if (!runKey.trim()) return { kind: "refused", reason: "Give the run a key." };
-      const graph = await graphs.latest(graphId).catch(() => null);
-      if (!graph) return { kind: "refused", reason: `No graph is saved as "${graphId}".` };
+      const graph = await graphs.load(graphId, graphVersion).catch(() => null);
+      if (!graph) {
+        return {
+          kind: "refused",
+          reason: `No graph is saved as "${graphId}" version ${graphVersion}.`,
+        };
+      }
+      const commands = commandSteps(graph);
+      if (commands.length && !input.callerRunsCommandsFreely) {
+        return {
+          kind: "refused",
+          reason: `These steps run commands, which this thread may not do without being asked: ${commands.join(", ")}.`,
+        };
+      }
       const undoable = stepsWithoutDoer(graph);
       if (undoable.length) {
         return {
@@ -275,7 +373,13 @@ export function createRunService(options: RunServiceOptions): RunService {
       const record = await readRun(runId);
       if (!record) return null;
       const startedIt = record.start.startedBy.agentId === caller.agentId;
-      const doesAStep = caller.labels[GRAPH_RUN_LABEL] === runId;
+      // The record must know the thread. A label alone is not enough to look at a run.
+      const doesAStep = record.moves.some(
+        (move) =>
+          move.move === "started" &&
+          move.link.kind === "thread" &&
+          move.link.agentId === caller.agentId,
+      );
       if (!startedIt && !doesAStep) return null;
       const { start, moves } = record;
       const graph = await graphs.load(start.graph.id, start.graph.version);
@@ -351,7 +455,7 @@ export function createRunService(options: RunServiceOptions): RunService {
             try {
               await recoverRun(runId);
             } catch (error) {
-              onProblem({ kind: "run-failed", runId, error });
+              failed(runId, error);
             }
           }),
         );
@@ -362,6 +466,8 @@ export function createRunService(options: RunServiceOptions): RunService {
 
     async close() {
       closed = true;
+      for (const callOff of waiting.values()) callOff();
+      waiting.clear();
       await outside.close();
     },
   };

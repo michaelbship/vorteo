@@ -563,6 +563,13 @@ function describeProfileEndpoint(
   };
 }
 
+/** How a question a graph run asked through its starting thread names its asker. */
+export const RUN_ASKED_BY_PREFIX = `${DAEMON_ASKED_BY_PREFIX}run:`;
+
+function isRunQuestion(question: { askedBy: string } | undefined): boolean {
+  return question?.askedBy.startsWith(RUN_ASKED_BY_PREFIX) === true;
+}
+
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
     return prompt;
@@ -12902,11 +12909,12 @@ export class AgentManager {
     const existing = (await this.readQuestions(agentId)).find(
       (item) => item.id === input.questionId,
     );
-    if (launch && existing?.status === "open") {
-      // A launch answer must name exactly one stored option; free text is never interpreted.
+    if ((launch || isRunQuestion(existing)) && existing?.status === "open") {
+      // Such an answer must name exactly one stored option; free text is never interpreted.
       try {
         input = { ...input, optionIds: [chosenOptionId(existing, input)], source: "option" };
       } catch (error) {
+        if (!launch) throw new QuestionError("invalid", "Choose one of the listed options.");
         throw new QuestionError("invalid", (error as Error).message);
       }
     }
@@ -13014,6 +13022,8 @@ export class AgentManager {
     }
     let message = answerMessage(question, mediaPaths);
     if (outcome) message = expired ? outcome : `${message}\n\n${outcome}`;
+    if (isRunQuestion(question))
+      message = `The owner answered "${question.question}" for a graph run that this thread started: ${question.answer}\n\nThe run is acting on this answer. Do nothing about it yourself.`;
     // Delivery must use the saved answer's mark instead of inheriting the owner's whole request.
     const hooks = fromOwnerApp
       ? { afterCommit: () => this.noteOwnerQueuedMessage(agentId, messageId) }
@@ -13925,9 +13935,8 @@ export class AgentManager {
       ).length;
       const limit = managedWorkerLimit(launch.profile);
       if (limit !== null && running >= limit) {
-        throw new WorkerLaunchRefusal(
+        throw new Error(
           "Worker limit reached. Wait for a worker to finish before starting another.",
-          "worker-limit",
         );
       }
     }

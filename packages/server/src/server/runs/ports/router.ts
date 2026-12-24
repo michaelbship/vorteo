@@ -32,7 +32,8 @@ export interface RunPortsOptions {
 /** Null for a doer nothing can do yet. */
 export function doerNameOf(step: GraphStep): DoerName | null {
   const { doer } = step;
-  if (doer.by === "agent-profile") return "agent";
+  // One at a time needs a queue per profile, which is not built.
+  if (doer.by === "agent-profile") return doer.oneAtATime ? null : "agent";
   if (doer.by === "you") return "you";
   if (doer.by === "command" && doer.command.kind === "check") return "check";
   return null;
@@ -48,11 +49,20 @@ function doerNameOfLink(link: StepLink | null): DoerName | null {
 
 /** The steps of a graph that no doer here can do, by name. */
 export function stepsWithoutDoer(graph: SavedGraph): string[] {
+  return stepNames(graph, (step) => !doerNameOf(step));
+}
+
+/** The steps of a graph that run a command, by name. */
+export function commandSteps(graph: SavedGraph): string[] {
+  return stepNames(graph, (step) => step.doer.by === "command");
+}
+
+function stepNames(graph: SavedGraph, wanted: (step: GraphStep) => boolean): string[] {
   const names: string[] = [];
   const visit = (items: SavedGraph["items"]): void => {
     for (const item of items) {
       if (item.kind === "step") {
-        if (!doerNameOf(item)) names.push(item.name);
+        if (wanted(item)) names.push(item.name);
       } else if (item.kind === "choose") {
         for (const path of item.paths) visit(path.items);
       } else if (item.kind === "together") {
