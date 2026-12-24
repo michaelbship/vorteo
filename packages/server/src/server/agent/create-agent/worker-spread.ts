@@ -53,6 +53,12 @@ export class WorkerSpreadLedger {
     if (entry && sameReading(entry, readingAt, nowMs)) entry.count += 1;
     else this.placements.set(provider, { readingAt, firstAt: nowMs, count: 1 });
   }
+
+  /** Gives back one placement taken against the same reading; a newer reading already forgot it. */
+  release(provider: string, readingAt: number | null, nowMs: number): void {
+    const entry = this.placements.get(provider);
+    if (entry && entry.count > 0 && sameReading(entry, readingAt, nowMs)) entry.count -= 1;
+  }
 }
 
 function sameReading(entry: Placement, readingAt: number | null, nowMs: number): boolean {
@@ -113,8 +119,21 @@ type RouteFacts = Awaited<ReturnType<ReadProfileRouteFacts>>;
 
 export interface WorkerSpread {
   readFacts: ReadProfileRouteFacts;
-  /** Counts the account the router chose, so the next launch in a burst sees it as taken. */
+  /** The account the router chose. Moves the reservation when it is not the one ranked first. */
   record(provider: string): void;
+  /** The launch failed before a thread was registered: its reservation is given back. */
+  release(): void;
+}
+
+const heldByLaunch = new WeakMap<object, WorkerSpread>();
+
+/** Ties a launch's spread to its request, so a failure anywhere in the create can release it. */
+export function holdWorkerSpread(launch: object, spread: WorkerSpread | null): void {
+  if (spread) heldByLaunch.set(launch, spread);
+}
+
+export function releaseWorkerSpread(launch: object): void {
+  heldByLaunch.get(launch)?.release();
 }
 
 /**
@@ -132,24 +151,58 @@ export function spreadWorkerLaunch(input: {
 }): WorkerSpread {
   const ledger = input.ledger ?? workerSpreadLedger;
   const now = input.now ?? Date.now;
-  let seen: readonly WorkerSpreadCandidate[] = [];
+  // The reading time of each account as first seen, so a reservation is taken, moved and given
+  // back against one value; recomputing it later would look like a new reading.
+  const readingTimes = new Map<string, number | null>();
+  let held: { provider: string; readingAt: number | null } | null = null;
+  const drop = () => {
+    if (held) ledger.release(held.provider, held.readingAt, now());
+    held = null;
+  };
+  const take = (provider: string) => {
+    held = { provider, readingAt: readingTimes.get(provider) ?? null };
+    ledger.record(provider, held.readingAt, now());
+  };
   return {
     readFacts: async (request) => {
       const facts = await input.readFacts(request);
       if (request.explicitAccount) return facts;
       const candidates = await input.readCandidates(request.choices[0]).catch(() => undefined);
       if (!candidates?.length) return facts;
-      seen = candidates;
-      return reorder(facts, candidates, ledger, now());
+      // From here to the return nothing awaits: launches that start together each see the
+      // reservations of those that ranked before them.
+      const nowMs = now();
+      for (const candidate of candidates)
+        readingTimes.set(candidate.provider, readingTimeOf(candidate, nowMs));
+      const spread = reorder(facts, candidates, ledger, nowMs);
+      drop();
+      const first = firstUsable(spread, candidates);
+      if (first) take(first);
+      return spread;
     },
     record: (provider) => {
       // Nothing was spread (an owner pick, or no picker answer): there is nothing to count.
-      if (seen.length === 0) return;
-      const candidate = seen.find((entry) => entry.provider === provider);
-      const nowMs = now();
-      ledger.record(provider, candidate ? readingTimeOf(candidate, nowMs) : null, nowMs);
+      if (readingTimes.size === 0 || held?.provider === provider) return;
+      drop();
+      take(provider);
     },
+    release: drop,
   };
+}
+
+/** The account the reordered walk reaches first that the picker has not ruled out. */
+function firstUsable(
+  facts: RouteFacts,
+  candidates: readonly WorkerSpreadCandidate[],
+): string | undefined {
+  const usable = new Set(
+    candidates.filter((candidate) => candidate.exclusionReason === null).map((c) => c.provider),
+  );
+  const providerByRef = new Map(facts.accounts.map((account) => [account.ref, account.providerId]));
+  const walk = facts.order
+    ? facts.order.rows.map((row) => providerByRef.get(row.account) ?? row.account)
+    : facts.accounts.map((account) => account.providerId);
+  return walk.find((provider) => usable.has(provider));
 }
 
 function reorder(

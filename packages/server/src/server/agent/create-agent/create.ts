@@ -84,6 +84,8 @@ import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { checkPresetFence } from "../lead-launch/fence.js";
 import { launchDelegationOff, linkedWorkers } from "../worker-limit.js";
 import {
+  holdWorkerSpread,
+  releaseWorkerSpread,
   spreadWorkerLaunch,
   type WorkerSpread,
   type WorkerSpreadCandidate,
@@ -668,6 +670,8 @@ export async function createAgentCommand(
 ): Promise<CreateAgentCommandResult> {
   const admitted = await admitAndCreateAgent(dependencies, input).catch((error: unknown) => {
     logRefusedWorkerLaunch(dependencies, input, error);
+    // No thread was registered: an account reserved for this worker is free again.
+    releaseWorkerSpread(input);
     throw error;
   });
   const { resolved, snapshot } = admitted;
@@ -881,7 +885,10 @@ export async function prepareLeadLaunch(
 ): Promise<LeadLaunchBinding> {
   if (input.leadLaunch?.phase !== "prepare" || !input.workspaceId || input.worktree)
     throw new Error("A lead launch preview needs an existing workspace and no new worktree.");
-  const { resolved } = await admitAgent(dependencies, input);
+  // A preview starts nothing, so it must not count against an account.
+  const { resolved } = await admitAgent(dependencies, input).finally(() =>
+    releaseWorkerSpread(input),
+  );
   return resolvedBinding(input, resolved);
 }
 
@@ -1169,9 +1176,9 @@ function sessionRouteFacts(
   const callerId = input.nodeLaunch?.callerAgentId;
   const caller = callerId ? dependencies.agentManager.getAgent(callerId) : undefined;
   if (!caller || input.routeProfile === true) return unspread;
-  return (
-    workerSpreadFor(dependencies, settings, input.config.provider, caller.provider) ?? unspread
-  );
+  const spread = workerSpreadFor(dependencies, settings, input.config.provider, caller.provider);
+  holdWorkerSpread(input, spread);
+  return spread ?? unspread;
 }
 
 async function resolveSessionCreateAgent(
@@ -1429,6 +1436,7 @@ async function routeHelperProfile(
     caller && !input.scheduledProfile
       ? workerSpreadFor(dependencies, settings, profile.provider, caller.provider)
       : null;
+  holdWorkerSpread(input, spread);
   const routed = await routeNewThreadProfile({
     config: { profileId: profile.id, provider: profile.provider },
     built,
