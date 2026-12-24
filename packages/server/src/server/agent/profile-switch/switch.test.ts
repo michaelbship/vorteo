@@ -727,6 +727,23 @@ test.each([
   },
 );
 
+test("a thread that never chose shares its Nodes with workers, and an explicit Off stays Off", async () => {
+  const { sharedWorkerBinding } = await import("../node-sharing.js");
+  const parent = {
+    attachedNodeIds: ["node_a"],
+    attachedNodeFingerprints: { node_a: "a".repeat(64) },
+  };
+  expect(sharedWorkerBinding(parent, {})?.attachedNodeIds).toEqual(["node_a"]);
+  expect(
+    sharedWorkerBinding(
+      { ...parent, nodePolicy: { independent: false, shareWithWorkers: false } },
+      {},
+    ),
+  ).toBeNull();
+  // A worker launched with its own selection keeps it.
+  expect(sharedWorkerBinding(parent, { nodeSelectionAtCreate: true })).toBeNull();
+});
+
 test.each([
   { configured: undefined, runtime: "high" },
   { configured: "high", runtime: null },

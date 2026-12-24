@@ -2833,6 +2833,9 @@ function createToolCatalog(
       agentStorage,
       pickTeamWorkerAccount: options.pickTeamWorkerAccount,
       readProfileRouteFacts: options.readProfileRouteFacts,
+      // Read on each call: the registry belongs to the websocket server, which starts after
+      // these tools are registered. A worker on a profile with Nodes cannot start without it.
+      executionNodes: options.executionNodes?.(),
       finishSubscriptions: options.finishSubscriptions?.(),
       logger: childLogger,
       paseoHome: options.paseoHome,
