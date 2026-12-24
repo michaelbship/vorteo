@@ -2,7 +2,7 @@
 
 The graph engine runs a saved graph of steps: agents, commands, questions for you and other graphs, arranged with Choose, Repeat, Together and For each. It is the planned base for the third Factory and for Vorteo's own delivery.
 
-**Status: source only.** The foundations below are written and tested. Nothing in the daemon calls them yet, so no behavior has changed. Planned work is listed under [Build order](#build-order).
+**Status: source only.** The parts below are written and tested. Nothing in the daemon calls them yet, so no behavior has changed. The setting `daemon.graphRuns` exists and starts off; nothing reads it yet. Planned work is listed under [Build order](#build-order).
 
 Ideas set aside for later live in [graph engine ideas](graph-engine-ideas.md). Add to that list whenever you defer something while building.
 
@@ -19,6 +19,9 @@ All of it is under `packages/server/src/server/runs/`.
 | Record store       | `record/store.ts`  | One directory per run under `$PASEO_HOME/runs/`, with an append-only list of moves                      |
 | Engine core        | `engine/decide.ts` | Reads a graph and a record, and returns what to do next. No input or output of its own                  |
 | Run driver         | `engine/driver.ts` | Writes each move, then makes it through ports for threads, commands and questions. No port is wired yet |
+| Port router        | `ports/router.ts`  | Sends each step to the port for its doer, and names the steps of a graph nothing can do yet             |
+| Thread labels      | `daemon/labels.ts` | The two labels that tie a thread to one start of one step                                               |
+| Run service        | `service.ts`       | Puts the stores, the driver and the ports together for the daemon and the agent tools                   |
 
 ## How a run works
 
@@ -43,6 +46,18 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 - **A step that cannot start is trouble.** The driver writes "failed" for it, so the graph or you decide what happens next.
 - **A command that changes something outside the worktree is never cut off half way.** The stop port receives the step, lets such a command end and drops its result.
 - **One reader-then-writer per run at a time.** Two finishes that arrive together cannot both decide from the same record.
+- **A call returns once its own move is on disk.** Starting, finishing, answering and stopping do not wait for what follows. The thread that finishes a step still holds its place under the worker limit until its call returns, so waiting inside the call for the next step to start could wait for ever. `settled` waits for what follows, and a failure there goes to `onError`.
+
+## The run service
+
+`createRunService` is the one thing the daemon and the agent tools talk to. It opens both stores, builds the driver, and hands the ports a way to report back.
+
+- **The same thread and key always name the same run.** A start call that is repeated starts nothing new.
+- **A graph with a step nothing can do yet is refused at the start**, not at that step. Today that is a step done by an existing thread or by another graph, and every command except a check.
+- **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread.
+- **Only the thread that started a run can stop it.** That thread, and the threads doing its steps, can look at it.
+- **After a daemon start, `recover` carries on every run that has not ended.** A run that ended within the last day is closed again, in case the daemon stopped before it finished closing. Damaged runs are reported, not passed over.
+- **Before a shutdown, `close` stops the ports watching.** A thread that closes because the daemon is stopping is not a failed step.
 
 ## The record on disk
 
@@ -60,6 +75,12 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - `list()` returns the runs that open and, separately, the runs whose start is damaged or missing. Report the damaged ones to the owner when the driver is wired in. It does not read the moves.
 - Removing `moves.jsonl` whole makes a run look new. Nothing detects that yet.
 - There is no snapshot file. Reading the list of moves is the only way to learn a run's state.
+
+## The setting
+
+`daemon.graphRuns` in the Host's configuration file. Absent or `false` means off. It is read at startup, has no switch in the app and is not advertised to clients.
+
+- **Remove the key before installing an older daemon.** The daemon's configuration refuses keys it does not know, so a daemon from before this setting may not start with it present. Not tested; check it before the first rollback plan that depends on it.
 
 ## Known gaps in the formats
 
@@ -92,11 +113,13 @@ Provisional design. The Lean Factory claim becomes the engine's lock between mac
 
 1. A claim is keyed by a work item, not an issue number.
 2. The engine takes, renews and releases the claim. A graph cannot skip it.
-3. Every effect outside the machine, such as a push, a merge or a comment, checks the claim's current holder first.
+3. Every effect outside the machine, such as a push, a merge or a comment, is tied to the claim. A push goes out in one atomic Git push together with the claim ref, the way Lean's `compareAndSwapWork` does it today, so a Host that lost the claim cannot land it. Checking the holder and then acting is not enough: the claim can change between the two. An effect that cannot share a Git push, such as a comment or an API merge, checks the holder first and must be safe to repeat.
 4. Taking over an expired claim starts a new run from the pushed commit. It never resumes another machine's run.
 5. One-at-a-time jobs such as merge and release are claims by name.
 6. The check for two pieces of work touching the same files sits behind an interface, so it can later read other Hosts' plans.
 7. Limits that concern one machine stay in delegation.
+
+Build this by lifting the take, renew, release and takeover logic out of `factory/lean/machines/claims.ts` into a part both Lean and the engine use. Do not write a second claim beside it. Lean's claim is tied to an issue number and its work branch in three places that need generalizing: the ref name, the signed payload and `prepare`. A run that loses its claim closes its open steps and ends. It never carries on without the claim.
 
 ## Differences from the Threads and Graphs specification
 

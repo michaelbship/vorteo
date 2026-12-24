@@ -110,8 +110,30 @@ function outside(): Outside {
   return seen;
 }
 
+/** Every call waits for what follows from it, so a test reads in the order things happen. */
 function driverFor(seen: Outside): RunDriver {
-  return createRunDriver({ store, ports: seen.ports });
+  const driver = createRunDriver({ store, ports: seen.ports });
+  const settling = <Args extends [string, ...unknown[]], Result>(
+    call: (...args: Args) => Promise<Result>,
+  ) => {
+    return async (...args: Args): Promise<Result> => {
+      const result = await call(...args);
+      await driver.settled(args[0]);
+      return result;
+    };
+  };
+  return {
+    ...driver,
+    async start(run) {
+      await driver.start(run);
+      await driver.settled(run.runId);
+    },
+    finish: settling(driver.finish),
+    trouble: settling(driver.trouble),
+    answer: settling(driver.answer),
+    resume: settling(driver.resume),
+    stop: settling(driver.stop),
+  };
 }
 
 function ticketOf(seen: Outside, name: string): Ticket {
@@ -209,6 +231,28 @@ describe("run driver", () => {
     seen.broken.clear();
     expect((await driver.answer(RUN, "0", { choice: "redo" })).kind).toBe("accepted");
     expect(ticketOf(seen, "Plan")).toEqual({ place: "0", try: 1, attempt: 2 });
+  });
+
+  it("answers a finish while the next step is still waiting for room to start", async () => {
+    const seen = outside();
+    const room = Promise.withResolvers<void>();
+    const startStep = seen.ports.startStep;
+    seen.ports.startStep = async (start) => {
+      if (start.step.name !== "Plan") await room.promise;
+      return startStep(start);
+    };
+    const driver = createRunDriver({ store, ports: seen.ports });
+    await driver.start(runStart);
+    await driver.settled(RUN);
+
+    // The finishing step holds the room the next steps need until its own call returns.
+    const call = { ticket: ticketOf(seen, "Plan"), outcome: "done", result: RESULT };
+    expect((await driver.finish(RUN, call)).kind).toBe("accepted");
+    expect(names(seen)).toEqual(["Plan"]);
+
+    room.resolve();
+    await driver.settled(RUN);
+    expect(names(seen).toSorted()).toEqual(["Plan", "Review A", "Review B"]);
   });
 
   it("stops the step at work, ends the run and refuses a late finish", async () => {

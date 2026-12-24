@@ -73,8 +73,14 @@ export interface RunPorts {
 
 export type AnswerVerdict = { kind: "accepted" } | { kind: "refused"; reason: string };
 
+/**
+ * `start`, `finish`, `trouble`, `answer`, `resume` and `stop` return once their own move is on
+ * disk. What follows from the move is made afterwards, and `settled` waits for it. A caller is
+ * often the step that just finished, and the next step may need the room that caller still holds,
+ * so waiting for the next step inside the call would wait for ever.
+ */
 export interface RunDriver {
-  start(run: RunStart): Promise<Decision>;
+  start(run: RunStart): Promise<void>;
   /** Makes every move that is due. Safe to call at any time, and more than once. */
   advance(runId: string): Promise<Decision>;
   finish(runId: string, call: FinishCall): Promise<FinishVerdict>;
@@ -84,6 +90,7 @@ export interface RunDriver {
     ticket: Ticket,
     outcome: "failed" | "timed out",
     summary: string,
+    attachments?: string[],
   ): Promise<void>;
   answer(runId: string, place: string, answer: TroubleAnswer): Promise<AnswerVerdict>;
   pause(runId: string): Promise<void>;
@@ -91,11 +98,18 @@ export interface RunDriver {
   stop(runId: string): Promise<void>;
   /** After a restart: makes again every effect whose move is in the record, then carries on. */
   recover(runId: string): Promise<Decision>;
+  /** Waits until nothing more is being made for the run. */
+  settled(runId: string): Promise<void>;
 }
 
 export interface RunDriverOptions {
   store: RunRecordStore;
   ports: RunPorts;
+  /**
+   * Told when what follows from a move could not be made. The move is on disk, so `recover` or
+   * the next `advance` makes it again. Without this, `settled` throws the failure.
+   */
+  onError?: (runId: string, error: unknown) => void;
 }
 
 type StartAction = Extract<Action, { kind: "start-step" }>;
@@ -151,8 +165,10 @@ function actionsBefore(graph: SavedGraph, moves: Move[], n: number): Action[] {
   ).actions;
 }
 
-export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
+export function createRunDriver({ store, ports, onError }: RunDriverOptions): RunDriver {
   const turns = new Map<string, Promise<void>>();
+  const following = new Map<string, Set<Promise<void>>>();
+  const failures = new Map<string, unknown>();
 
   /** One reader-then-writer of a run's record at a time, so no two decide from the same record. */
   function inTurn<T>(runId: string, action: () => Promise<T>): Promise<T> {
@@ -213,6 +229,7 @@ export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
     ticket: Ticket,
     outcome: "failed" | "timed out",
     summary: string,
+    attachments: string[] = [],
   ): Promise<boolean> {
     const record = await store.read(runId);
     const { open } = decide(await graphOf(record), record.moves);
@@ -221,7 +238,7 @@ export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
       move: "finished",
       ticket,
       outcome,
-      result: { summary, values: {}, commit: null, attachments: [] },
+      result: { summary, values: {}, commit: null, attachments },
     });
     return true;
   }
@@ -272,6 +289,25 @@ export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
       await Promise.all(effects.map((effect) => perform(runId, effect)));
     }
     throw new Error(`Run ${runId} kept making moves without getting anywhere.`);
+  }
+
+  /** Makes what follows from a move just written, without keeping the caller waiting for it. */
+  function follow(runId: string): void {
+    const work = advance(runId).then(
+      () => undefined,
+      (error: unknown) => {
+        if (onError) onError(runId, error);
+        else failures.set(runId, error);
+      },
+    );
+    const set = following.get(runId) ?? new Set();
+    following.set(runId, set);
+    set.add(work);
+    void work.then(() => {
+      set.delete(work);
+      if (!set.size && following.get(runId) === set) following.delete(runId);
+      return undefined;
+    });
   }
 
   /** Call in turn. Writes one move when `guard` allows it on the record as it stands. */
@@ -342,7 +378,7 @@ export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
   return {
     async start(run) {
       await store.create(run);
-      return advance(run.runId);
+      follow(run.runId);
     },
     advance,
     async finish(runId, call) {
@@ -352,16 +388,18 @@ export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
         if (judged.kind === "accepted") await store.append(runId, judged.body);
         return judged;
       });
-      if (verdict.kind === "accepted") await advance(runId);
+      if (verdict.kind === "accepted") follow(runId);
       return verdict;
     },
-    async trouble(runId, ticket, outcome, summary) {
-      const written = await inTurn(runId, () => writeTrouble(runId, ticket, outcome, summary));
+    async trouble(runId, ticket, outcome, summary, attachments) {
+      const written = await inTurn(runId, () =>
+        writeTrouble(runId, ticket, outcome, summary, attachments),
+      );
       if (!written) return;
       if (outcome === "timed out") {
         await ports.stopStep(await stopOf(await store.read(runId), ticket, "timed out"));
       }
-      await advance(runId);
+      follow(runId);
     },
     async answer(runId, place, answer) {
       const verdict = await inTurn(runId, async (): Promise<AnswerVerdict> => {
@@ -392,7 +430,7 @@ export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
         await store.append(runId, { move: "you-answered", place, answer });
         return { kind: "accepted" };
       });
-      if (verdict.kind === "accepted") await advance(runId);
+      if (verdict.kind === "accepted") follow(runId);
       return verdict;
     },
     async pause(runId) {
@@ -412,7 +450,7 @@ export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
           (record, decision) => decision.ended === null && isPaused(record.moves),
         ),
       );
-      if (resumed) await advance(runId);
+      if (resumed) follow(runId);
     },
     async stop(runId) {
       await inTurn(runId, () =>
@@ -423,13 +461,22 @@ export function createRunDriver({ store, ports }: RunDriverOptions): RunDriver {
             decision.ended === null && !record.moves.some((move) => move.move === "stop-pressed"),
         ),
       );
-      await advance(runId);
+      follow(runId);
     },
     async recover(runId) {
       const { effects, checks } = await inTurn(runId, () => owed(runId));
       await Promise.all(effects.map((effect) => perform(runId, effect)));
       await Promise.all(checks.map((check) => ports.checkStep(check)));
       return advance(runId);
+    },
+    async settled(runId) {
+      for (let work = following.get(runId); work?.size; work = following.get(runId)) {
+        await Promise.all(work);
+      }
+      if (!failures.has(runId)) return;
+      const failure = failures.get(runId);
+      failures.delete(runId);
+      throw failure;
     },
   };
 }

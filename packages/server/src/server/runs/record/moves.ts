@@ -22,6 +22,7 @@ export const stepResultSchema = z.strictObject({
   /** Named values the step hands on. A list value is an array of strings. */
   values: z.record(z.string(), z.union([z.string(), z.array(z.string())])),
   commit: z.string().nullable(),
+  /** Files the step left behind, named from the step's own directory in the record. */
   attachments: z.array(z.string()),
 });
 export type StepResult = z.infer<typeof stepResultSchema>;

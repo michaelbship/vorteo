@@ -591,6 +591,8 @@ export interface PaseoDaemonConfig {
   autoArchiveAfterMerge?: boolean;
   /** `false` stops the Host advertising `threadFolders`. Absent means on. */
   threadFolders?: boolean;
+  /** `true` lets the Host run saved graphs. Absent means off. */
+  graphRuns?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
