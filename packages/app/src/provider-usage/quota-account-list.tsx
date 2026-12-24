@@ -47,9 +47,10 @@ import {
   LANE_NOW,
   RUNWAY_HORIZON_MS,
   runwayDescription,
-  runwayNext,
+  runwayLabels,
   runwaySummary,
   type DayTick,
+  type LaneLabel,
 } from "./runway";
 import { DayAxis, LANE_ROW_HEIGHT, RunwayLane } from "./runway-lane";
 import { usageTone } from "./tone";
@@ -78,15 +79,19 @@ const ROW_HOVER_BLEED = 8;
 const CARET_GAP = 4;
 /** Room reserved in the name column for the trailing disclosure arrow. */
 const CARET_ROOM = ICON_SIZE.sm + CARET_GAP;
-/** The list width from which a row has room to say what comes next beside the reading. */
-const ROOMY_WIDTH = 420;
+/** The list width from which a row holds the whole name and what comes next beside its lane. */
+const ROOMY_WIDTH = 640;
+/** Room for a reset with its window, such as "5-hour window resets 3:26 PM", on one line. */
+const NEXT_WIDTH = 172;
 
 /**
  * A row's fixed columns. The name and the trailing text never size to their content, so every
- * row's lane spans the same stretch and sits under the one axis.
+ * row's lane spans the same stretch and sits under the one axis. Two accounts of one provider
+ * differ only at the end of the name, so a narrow list gives the name a line of its own above
+ * the lane instead of cutting it.
  */
 interface RowColumns {
-  /** Room for what comes next, not only the reading. */
+  /** Room beside the lane for the name and for what comes next; else they stand above and below. */
   roomy: boolean;
   name: ViewStyle;
   trail: ViewStyle;
@@ -96,14 +101,14 @@ interface RowColumns {
 function rowColumns(width: number): RowColumns {
   // Unmeasured counts as roomy: the popover is, and a narrow host settles a frame later.
   const roomy = width === 0 || width >= ROOMY_WIDTH;
-  const name = CARET_ROOM + (roomy ? 104 : 84);
-  const trail = roomy ? 164 : 38;
+  const name = CARET_ROOM + 184;
+  const trail = roomy ? NEXT_WIDTH + COLUMN_GAP + 84 : 56;
   return {
     roomy,
-    name: { width: name },
+    name: { width: roomy ? name : "100%" },
     trail: { width: trail },
     axis: {
-      paddingLeft: TASK_CARD_BODY_INSET + name + COLUMN_GAP,
+      paddingLeft: TASK_CARD_BODY_INSET + (roomy ? name + COLUMN_GAP : 0),
       paddingRight: TASK_CARD_BODY_INSET + trail + COLUMN_GAP,
     },
   };
@@ -295,7 +300,15 @@ function AccountRow({
     () => deriveAccountMultiLimit(account, runway, now),
     [account, runway, now],
   );
-  const next = runwayNext(account, runway, now);
+  const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
+  const next =
+    labels.length > 0 ? (
+      <ComingNext
+        labels={labels}
+        beside={columns.roomy}
+        testID={`global-quota-next-${account.providerId}`}
+      />
+    ) : null;
   const past = useMemo(() => accountPast(account, runway, now), [account, runway, now]);
   const summary = runwaySummary(account, runway, now);
   const description = [
@@ -317,11 +330,12 @@ function AccountRow({
   const rowToggleStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.rowToggle,
+      !columns.roomy && styles.rowToggleStacked,
       !reconnectBeside && styles.rowToggleFullBleed,
       styles.rowToggleHoverable,
       pressed && styles.rowTogglePressed,
     ],
-    [reconnectBeside],
+    [columns.roomy, reconnectBeside],
   );
   return (
     <View
@@ -340,7 +354,7 @@ function AccountRow({
           testID={`global-quota-toggle-${account.providerId}`}
         >
           <View style={[styles.nameCell, columns.name]}>
-            <Text style={styles.name} numberOfLines={1}>
+            <Text style={styles.name} numberOfLines={2}>
               {account.name}
             </Text>
             {shortLabel ? (
@@ -368,26 +382,17 @@ function AccountRow({
           </View>
           {reconnectBeside ? null : (
             <View style={[styles.trail, columns.trail]}>
-              {columns.roomy && next ? (
-                <Text
-                  style={[
-                    styles.next,
-                    next.tone === "warning" && styles.warning,
-                    next.tone === "muted" && styles.nextMuted,
-                  ]}
-                  numberOfLines={1}
-                  testID={`global-quota-next-${account.providerId}`}
-                >
-                  {next.text}
-                </Text>
-              ) : null}
-              <MultiLimitBadges
-                reading={multiLimit}
-                compact={!columns.roomy}
-                testIDPrefix={`global-quota-${account.providerId}`}
-              />
+              {columns.roomy ? next : null}
+              <View style={styles.reading}>
+                <MultiLimitBadges
+                  reading={multiLimit}
+                  compact={!columns.roomy}
+                  testIDPrefix={`global-quota-${account.providerId}`}
+                />
+              </View>
             </View>
           )}
+          {columns.roomy ? null : next}
         </Pressable>
         {reconnectBeside ? <View style={[styles.trail, columns.trail]}>{reconnect}</View> : null}
       </View>
@@ -397,6 +402,40 @@ function AccountRow({
       {expanded ? (
         <AccountDetail account={account} now={now} serverId={serverId} canReset={!action} />
       ) : null}
+    </View>
+  );
+}
+
+/** When each limit resets or runs out: beside the lane, or on a line of its own below it. */
+function ComingNext({
+  labels,
+  beside,
+  testID,
+}: {
+  labels: readonly LaneLabel[];
+  beside: boolean;
+  testID: string;
+}) {
+  return (
+    <View style={beside ? styles.nextBeside : styles.nextBelow} testID={testID}>
+      {labels.map((label) => (
+        <Text
+          key={`${label.at}-${label.parts[0]?.text}`}
+          style={[styles.next, beside && styles.nextTextBeside]}
+        >
+          {label.parts.map((part) => (
+            <Text
+              key={part.text}
+              style={[
+                part.tone === "warning" && styles.warning,
+                part.tone === "muted" && styles.nextMuted,
+              ]}
+            >
+              {part.text}
+            </Text>
+          ))}
+        </Text>
+      ))}
     </View>
   );
 }
@@ -736,9 +775,10 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: ROW_HOVER_BLEED,
     borderRadius: theme.borderRadius.md,
   },
+  // The name takes the first line whole; the lane and the reading wrap under it.
+  rowToggleStacked: { flexWrap: "wrap", rowGap: 0, paddingTop: theme.spacing[1] },
   shortTag: {
-    flexShrink: 2,
-    minWidth: 0,
+    flexShrink: 0,
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm - 2,
     fontWeight: theme.fontWeight.medium,
@@ -765,10 +805,18 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "flex-end",
     gap: COLUMN_GAP,
   },
+  reading: { flex: 1, minWidth: 0, alignItems: "flex-end" },
+  nextBeside: { width: NEXT_WIDTH },
+  nextTextBeside: { textAlign: "right" },
+  // Two times share the line where they fit, and wrap whole where they do not.
+  nextBelow: {
+    width: "100%",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    columnGap: theme.spacing[3],
+    paddingBottom: theme.spacing[1],
+  },
   next: {
-    flexShrink: 1,
-    minWidth: 0,
-    textAlign: "right",
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm - 1,
     fontVariant: ["tabular-nums"],

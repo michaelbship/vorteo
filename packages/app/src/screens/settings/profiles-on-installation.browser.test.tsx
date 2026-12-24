@@ -15,6 +15,8 @@ import { i18n } from "@/i18n/i18next";
 
 // One stable list, as the real registry returns, so effects keyed on it do not repeat.
 const HOSTS = vi.hoisted(() => [{ serverId: "demo-host", label: "Host", connections: [] }]);
+const PLUGIN_SETTINGS_HOSTS = vi.hoisted(() => new Map([["demo-host", true]]));
+const NO_HOSTS = vi.hoisted(() => new Map<string, boolean>());
 const routes = vi.hoisted(() => ({
   router: { push: vi.fn(), replace: vi.fn(), navigate: vi.fn(), back: vi.fn() },
 }));
@@ -152,7 +154,8 @@ vi.mock("@/execution-installation/policy", () => ({
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (serverId: string, feature: string) =>
     serverId === "demo-host" && feature === "accountOrderStatus",
-  useHostFeatureMap: () => new Map(),
+  useHostFeatureMap: (_serverIds: readonly string[], feature: string) =>
+    feature === "pluginSettings" ? PLUGIN_SETTINGS_HOSTS : NO_HOSTS,
   useHostFeatureAvailabilityMap: () => new Map(),
   useHostProjectsRootMap: () => new Map(),
   hostSupportsFeature: () => false,
@@ -253,6 +256,10 @@ import {
   withProfileModels,
   type ProfileLibrary,
 } from "@getpaseo/protocol/agent-profile";
+import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
+import { pluginRegistry } from "@/plugins/registry";
+import { buildPluginSettingsRoute } from "@/plugins/settings/routes";
+import type { InstalledPlugin } from "@/plugins/types";
 import SettingsScreen from "@/screens/settings-screen";
 import type { SettingsView } from "@/navigation/settings-navigation";
 import { AddHostProvider } from "@/hosts/add-host";
@@ -406,6 +413,7 @@ afterEach(() => {
   unmount?.();
   unmount = undefined;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   routes.router.push.mockClear();
 });
 
@@ -549,6 +557,47 @@ test("addresses open and leave the pages behind Tools & Skills", async () => {
   await act(async () => show({ kind: "section", section: "profiles" }, null));
   await expect.element(skills).not.toBeInTheDocument();
   await expect.element(page.getByTestId("profile-library")).toBeVisible();
+});
+
+test("settings search finds a plugin's settings screen and opens it", async () => {
+  resetCoordinator();
+  const i18nRuntime = new PluginTranslationRuntime({
+    getLocale: () => "en",
+    subscribe: () => () => {},
+  });
+  const plugins = [
+    {
+      serverId: "demo-host",
+      id: "sample-provider",
+      locale: "en",
+      i18n: i18nRuntime,
+      settingsScreens: [
+        { id: "filters", title: "Feed filters", icon: "Search", Component: () => null },
+      ],
+      surfaces: [],
+      sidebarItems: { header: [], footer: [] },
+      legacySidebarItems: [],
+      workspacePanels: [],
+      commandCenterItems: [],
+      attachmentSources: [],
+      clientSlashCommands: [],
+      filePanels: [],
+      timelineRenderers: [],
+      timelineTransformers: [],
+      themes: [],
+    } as unknown as InstalledPlugin,
+  ];
+  vi.spyOn(pluginRegistry, "getSnapshot").mockReturnValue(plugins);
+  await openSettings("providers", 1280, 900);
+  await page.getByTestId("settings-search-input").fill("feed filters");
+  await page
+    .getByTestId("settings-search-results")
+    .getByText("Feed filters", { exact: true })
+    .click();
+  expect(routes.router.push).toHaveBeenCalledWith(
+    buildPluginSettingsRoute("demo-host", "sample-provider", "filters"),
+  );
+  i18nRuntime.dispose();
 });
 
 test("the provider page lists its profiles read only and cannot save a profile", async () => {
