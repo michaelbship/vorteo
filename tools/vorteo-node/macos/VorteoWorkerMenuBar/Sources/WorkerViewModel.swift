@@ -127,6 +127,11 @@ final class WorkerViewModel: ObservableObject {
         performControlPost(path: "/local/preferences", payload: ["pauseOnBattery": enabled])
     }
 
+    /// key is one of maxMemoryPercent, maxCpuPercent or maxDiskPercent.
+    func setResourceCap(_ key: String, percent: Int) {
+        performControlPost(path: "/local/preferences", payload: [key: percent])
+    }
+
     func setKeepAwakeOnAC(_ enabled: Bool) {
         performControlPost(path: "/local/preferences", payload: ["keepAwakeOnAC": enabled])
     }
