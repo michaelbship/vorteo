@@ -36,7 +36,7 @@ function UnlockedInstallationNameSection() {
   const name = useInstallationName();
   if (!readExecutionInstallation()) return null;
   return (
-    <SettingsSection title="Installation" testID="settings-installation-name">
+    <SettingsSection title="Host Identity" testID="settings-installation-name">
       <SettingsCard testID="settings-about-installation">
         <SettingsRow
           label="Installation name"

@@ -254,6 +254,7 @@ import {
   type ProfileLibrary,
 } from "@getpaseo/protocol/agent-profile";
 import SettingsScreen from "@/screens/settings-screen";
+import type { SettingsView } from "@/navigation/settings-navigation";
 import { AddHostProvider } from "@/hosts/add-host";
 
 const uuid = (n: number) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
@@ -408,7 +409,12 @@ afterEach(() => {
   routes.router.push.mockClear();
 });
 
-async function openSettings(section: "profiles" | "providers", width: number, height: number) {
+async function openSettings(
+  section: "profiles" | "providers" | "tools" | "skills",
+  width: number,
+  height: number,
+  settingId: string | null = null,
+) {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", fakeOwnerRoutes(fetch));
@@ -417,7 +423,8 @@ async function openSettings(section: "profiles" | "providers", width: number, he
   await expect.poll(() => window.innerWidth).toBe(width);
   window.dispatchEvent(new Event("resize"));
   await expect.poll(() => Dimensions.get("window").width).toBe(width);
-  window.history.replaceState(null, "", `/settings/${section}`);
+  const address = settingId ? `${section}?setting=${settingId}` : section;
+  window.history.replaceState(null, "", `/settings/${address}`);
   const element = document.createElement("div");
   element.style.height = `${height}px`;
   element.style.display = "flex";
@@ -426,7 +433,7 @@ async function openSettings(section: "profiles" | "providers", width: number, he
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  await act(async () =>
+  const show = (next: SettingsView, nextSettingId: string | null) =>
     root.render(
       <SafeAreaProvider
         initialMetrics={{
@@ -436,18 +443,22 @@ async function openSettings(section: "profiles" | "providers", width: number, he
       >
         <QueryClientProvider client={cache}>
           <AddHostProvider>
-            <SettingsScreen view={{ kind: "section", section }} />
+            <SettingsScreen view={next} settingId={nextSettingId} />
           </AddHostProvider>
         </QueryClientProvider>
       </SafeAreaProvider>,
-    ),
-  );
+    );
+  await act(async () => show({ kind: "section", section }, settingId));
   unmount = () => {
     act(() => root.unmount());
     cache.clear();
     element.remove();
   };
+  return { show };
 }
+
+const pageBack = () =>
+  page.getByTestId("screen-header").getByRole("button", { name: "Back", exact: true });
 
 function resetCoordinator() {
   coordinator.library = seed();
@@ -497,6 +508,47 @@ test("settings search finds Profiles on an installation and opens the editor", a
   await page.getByTestId("settings-search-input").fill("profiles");
   await results.getByText("Profiles", { exact: true }).first().click();
   await expect.element(page.getByTestId("profile-library-editor")).toBeVisible();
+});
+
+test("a Libraries row shown by a search opens its page and clears the search", async () => {
+  resetCoordinator();
+  await openSettings("profiles", 1280, 900);
+  const search = page.getByTestId("settings-search-input");
+  await search.fill("plugins");
+  await page.getByTestId("settings-tools-open-plugins").click();
+  await expect.element(page.getByTestId("settings-tools-drillin-plugins")).toBeVisible();
+  await expect.element(search).toHaveValue("");
+  // Back goes to Tools & Skills, not to the page the search was opened on.
+  await pageBack().click();
+  await expect.element(page.getByTestId("settings-tools-drillin-plugins")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("settings-tools-libraries")).toBeVisible();
+});
+
+test("addresses open and leave the pages behind Tools & Skills", async () => {
+  resetCoordinator();
+  const skills = page.getByTestId("settings-tools-drillin-skills");
+  const plugins = page.getByTestId("settings-tools-drillin-plugins");
+
+  // A link to one setting on the Plugins page; Back must not leave an address that reopens it.
+  await openSettings("tools", 1280, 900, "plugins.enable");
+  await expect.element(plugins).toBeVisible();
+  await pageBack().click();
+  await expect.element(plugins).not.toBeInTheDocument();
+  expect(window.location.pathname + window.location.search).toBe("/settings/tools");
+  unmount?.();
+
+  const { show } = await openSettings("skills", 1280, 900);
+  await expect.element(skills).toBeVisible();
+  await pageBack().click();
+  await expect.element(skills).not.toBeInTheDocument();
+  expect(window.location.pathname).toBe("/settings/tools");
+
+  // Another address closes a page opened by hand.
+  await page.getByTestId("settings-tools-open-skills").click();
+  await expect.element(skills).toBeVisible();
+  await act(async () => show({ kind: "section", section: "profiles" }, null));
+  await expect.element(skills).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("profile-library")).toBeVisible();
 });
 
 test("the provider page lists its profiles read only and cannot save a profile", async () => {
