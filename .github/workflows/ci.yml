@@ -94,7 +94,7 @@ jobs:
           token: ""
 
       - name: Test Vorteo versions and commit checks
-        run: node --test scripts/vorteo-version.test.mjs scripts/vorton-version.test.mjs
+        run: node --test scripts/vorteo-version.test.mjs scripts/vorton-version.test.mjs scripts/precommit-gate.test.mjs
 
       - name: Detect installer job edits
         id: installer_job
@@ -807,6 +807,9 @@ jobs:
       - name: Build app dependencies
         if: ${{ env.PASEO_PREBUILT_SERVER_STACK != '1' }}
         run: npm run build:app-deps
+
+      - name: Check anonymous browser startup and crash detection
+        run: node --test scripts/live-dev-boot-smoke.test.mjs
 
       - name: Run app unit tests
         run: npm run test --workspace=@getpaseo/app
