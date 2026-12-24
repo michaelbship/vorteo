@@ -68,6 +68,14 @@ nor send it, and updated clients ignore it from older daemons. A request from an
 workspace records that carry the flag still load, and the next write drops it. Remove the field
 after 2027-06-23 once the supported daemon and app floors omit it.
 
+### Daemon build revision
+
+`COMPAT(serverBuildRevision)`, added 2026-12-23: the optional `server_info.build` object carries
+the source `commit` a daemon was built from and, when its builder could count them, `ahead`, the
+commits it carries after the commit that set its version. It is display only and gates nothing:
+clients show the commit or count beside the Host version when present. Older daemons, checkouts
+and installer-built releases omit it, and older clients strip the unknown field. Keep it optional.
+
 ### Optional worker links and explicit delegation off
 
 `COMPAT(workerFreeChoice)`, added 2026-12-23: the optional `server_info.features.workerFreeChoice`
