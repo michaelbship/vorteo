@@ -4,4 +4,4 @@
 
 ## Maintenance review
 
-Updated the Live dev mode inventory entry and guide. The coordinator's marker is unchanged, so a page that cannot start keeps its way to the static interface. `live-dev-identity.browser.test.tsx` covers the hover and the panel that replaces it. README overview and onboarding are unchanged.
+Updated the Live dev mode inventory entry and guide. The coordinator's marker is unchanged, so a page that cannot start keeps its way to the static interface. `live-dev-identity.browser.test.tsx` covers the hover and the panel that replaces it, at desktop width, because the tests stub out the phone's bottom sheet. README overview and onboarding are unchanged.

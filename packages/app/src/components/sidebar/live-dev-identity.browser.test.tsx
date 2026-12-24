@@ -25,6 +25,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 it("names the build on hover, and a press opens the panel in its place", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // Below the compact width the panel is a bottom sheet, which these tests stub out.
+  await page.viewport(1280, 900);
   const mark = resolveLiveDevMark(
     { source: "live", marker: null, detail: null, local: false },
     null,
