@@ -85,8 +85,10 @@ import { checkPresetFence } from "../lead-launch/fence.js";
 import { launchDelegationOff, linkedWorkers } from "../worker-limit.js";
 import {
   holdWorkerSpread,
+  placeByHeadroom,
   releaseWorkerSpread,
   spreadWorkerLaunch,
+  workerSpreadLedger,
   type WorkerSpread,
   type WorkerSpreadCandidate,
   type WorkerSpreadLedger,
@@ -1648,10 +1650,58 @@ async function resolveMcpProfileInput(
     );
   const team = linkedWorkers(launch);
   if (caller && team) return await resolveTeamWorkerInput(dependencies, input, team, caller);
-  return (
-    (await routeHelperProfile(dependencies, input, caller, launch?.worker)) ??
-    resolvePinnedMcpProfile(dependencies, input, caller, launch?.worker, confirmedLead)
-  );
+  const routed = await routeHelperProfile(dependencies, input, caller, launch?.worker);
+  if (routed) return routed;
+  const named = await onAccountOfSwitchedOffType(dependencies, input, caller, launch?.worker);
+  return resolvePinnedMcpProfile(dependencies, named, caller, launch?.worker, confirmedLead);
+}
+
+/**
+ * A thread names a provider type and model with no profile, on an installation where that type
+ * is switched off because its accounts are separate providers ("claude" off, "claude-account-…"
+ * on). The launch goes to the usable account of that type with the most room for the model; a
+ * named account, a profile and a type that is on all stay as they were. Only the account is
+ * chosen here: every later check on the launch still runs against it.
+ */
+async function onAccountOfSwitchedOffType(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  caller: ManagedAgent | null,
+  worker: AgentProfile | undefined,
+): Promise<CreateAgentFromMcpInput> {
+  if (!caller || worker || input.profileId || input.leadLaunch || !input.provider) return input;
+  const settings = dependencies.getSharedProviderConfig?.();
+  const providers = settings?.providers ?? {};
+  const { provider: type, model } = resolveProviderModel(input.provider);
+  if (providers[type]?.enabled !== false || resolveProviderType(type, providers) !== type)
+    return input;
+  const account = await accountOfType(dependencies, settings, { type, model }, caller.provider);
+  if (!account)
+    throw new WorkerLaunchRefusal(
+      `No ${type} account can start this worker right now. Pass a profileId from list_profiles, or an account id from list_providers with the model.`,
+      "no-account-of-type",
+    );
+  return { ...input, provider: model ? `${account}/${model}` : account };
+}
+
+/** The picker's usable account of a type with the most room per worker placed, else its own pick. */
+async function accountOfType(
+  dependencies: CreateAgentCommandDependencies,
+  settings: MutableDaemonConfig | undefined,
+  named: { type: string; model: string | undefined },
+  supervisorProvider: string,
+): Promise<string | null> {
+  const choice = await dependencies.pickTeamWorkerAccount?.({
+    settings,
+    worker: { id: "provider-type", name: named.type, provider: named.type },
+    launchModel: named.model,
+    supervisorProvider,
+  });
+  if (!choice) return null;
+  const ledger = dependencies.workerSpread?.ledger ?? workerSpreadLedger;
+  const nowMs = (dependencies.workerSpread?.now ?? Date.now)();
+  const placed = choice.candidates ? placeByHeadroom(choice.candidates, ledger, nowMs) : null;
+  return placed ?? choice.provider;
 }
 
 /** A launch that names its provider/model, or a supervisor's configured worker. */
