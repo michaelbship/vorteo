@@ -358,12 +358,12 @@ export function useStage1NodeSelection({
   const sendLiveNodeUpdate = useCallback(
     async (next: Omit<LiveNodeChoice, "agentId"> & { repinNodeIds?: string[] }) => {
       if (!hostClient || !activeAgentId || !canMutateLiveNodes) return;
-      // A thread that never chose follows the Host's default. Another Node change does not store
-      // that default as if the owner had chosen it.
+      // A thread that never chose follows its Host, whichever way that Host defaults. Another Node
+      // change does not store the default as a choice: an Off stored on a Host that does not share
+      // yet would outlast the update that makes it share.
       const followsHostDefault =
-        sharesByDefault &&
         !storedNodePolicy &&
-        next.nodePolicy?.shareWithWorkers === true &&
+        next.nodePolicy?.shareWithWorkers === sharesByDefault &&
         !next.nodePolicy.independent;
       setNodeUpdateBusy(true);
       try {

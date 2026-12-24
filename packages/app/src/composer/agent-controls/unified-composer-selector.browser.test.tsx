@@ -368,24 +368,30 @@ test("applies Home off with the thread's current Nodes", async () => {
   });
 });
 
-test("shows the Host's sharing default and stores a choice only once the owner makes one", async () => {
-  await renderChooser({ nodePolicy: null, sharesByDefault: true });
-  await page.getByTestId("agent-preset-selector").click();
-  const sharing = page.getByRole("switch", { name: "Share Nodes with workers" });
-  await expect.element(sharing).toBeChecked();
+test.each([true, false])(
+  "stores a sharing choice only once the owner makes one (Host default %s)",
+  async (sharesByDefault) => {
+    await renderChooser({ nodePolicy: null, sharesByDefault });
+    await page.getByTestId("agent-preset-selector").click();
+    const sharing = page.getByRole("switch", { name: "Share Nodes with workers" });
+    if (sharesByDefault) await expect.element(sharing).toBeChecked();
+    else await expect.element(sharing).not.toBeChecked();
 
-  await page.getByTestId("preset-node-survey").click();
-  await page.getByTestId("unified-execution-nodes-apply").click();
-  const nodes = { attachedNodeIds: ["shop", "survey"], primaryNodeId: null, hostExcluded: false };
-  expect(fixtures.updateAgent).toHaveBeenLastCalledWith(agentId, nodes);
+    await page.getByTestId("preset-node-survey").click();
+    await page.getByTestId("unified-execution-nodes-apply").click();
+    const nodes = { attachedNodeIds: ["shop", "survey"], primaryNodeId: null, hostExcluded: false };
+    expect(fixtures.updateAgent).toHaveBeenLastCalledWith(agentId, nodes);
 
-  await sharing.click();
-  await page.getByTestId("unified-execution-nodes-apply").click();
-  expect(fixtures.updateAgent).toHaveBeenLastCalledWith(
-    agentId,
-    expect.objectContaining({ nodePolicy: { independent: false, shareWithWorkers: false } }),
-  );
-});
+    await sharing.click();
+    await page.getByTestId("unified-execution-nodes-apply").click();
+    expect(fixtures.updateAgent).toHaveBeenLastCalledWith(
+      agentId,
+      expect.objectContaining({
+        nodePolicy: { independent: false, shareWithWorkers: !sharesByDefault },
+      }),
+    );
+  },
+);
 
 test.each(["running", "loading"] as const)(
   "leaves draft Nodes alone when the thread is %s",
