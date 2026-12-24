@@ -106,7 +106,8 @@ export function claudeMeasuredSubscription(reading: ProviderUsage | undefined): 
   return (
     reading?.status === "available" &&
     /^(?:Pro|Max)(?: |$)/.test(reading.planLabel ?? "") &&
-    reading.details?.some(({ id, value }) => id === "extra_usage" && value === "Disabled") === true
+    // Silence on extra usage is the usual reply; only a reading that says it is on refuses.
+    !reading.details?.some(({ id, value }) => id === "extra_usage" && value !== "Disabled")
   );
 }
 
