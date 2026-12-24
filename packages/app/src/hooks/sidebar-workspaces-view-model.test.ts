@@ -1201,9 +1201,9 @@ function workerSidebarFixture() {
 }
 
 describe("managed worker sidebar placement", () => {
-  it.each(["protected", "standing"] as const)("keeps a %s worker in its native project", (flag) => {
+  it("keeps a protected worker in its native project", () => {
     const fixture = workerSidebarFixture();
-    fixture.execution[flag] = true;
+    fixture.execution.protected = true;
     const managed = collectManagedWorkspacePlacements({
       projects: fixture.projects,
       sessions: [fixture.session],
@@ -1531,7 +1531,6 @@ it("places exact native Factory members once when the host supports membership",
     serverId: "one",
     workspace: {
       ...base,
-      standing: true,
       factoryMembership: {
         installationId: "project-factory:installation",
         projectId: base.projectId,
@@ -1561,7 +1560,6 @@ it("rejects Factory placement for a relationship from another host or project", 
       serverId: "one",
       workspace: {
         ...base,
-        standing: true,
         factoryMembership: {
           installationId: "installation",
           ...identity,
@@ -1678,7 +1676,6 @@ it("does not treat a custom Factory label as built-in Factory membership", () =>
     workspace: {
       ...base,
       labels: [" factory "],
-      standing: true,
       protected: true,
     },
   });
@@ -1735,7 +1732,6 @@ it("orders project Factory roles and places the system Mechanic after Releases",
         ...base,
         id: name,
         title: `Project :: ${name}`,
-        standing: true,
         factoryMembership: {
           installationId: "project-factory:project",
           projectId: base.projectId,
@@ -1751,7 +1747,6 @@ it("orders project Factory roles and places the system Mechanic after Releases",
       ...base,
       id: "mechanic",
       title: "Mechanic",
-      standing: true,
       systemMembership: { role: "optimization-runner" },
     },
   });
@@ -1783,10 +1778,8 @@ it("orders project Factory roles and places the system Mechanic after Releases",
       },
     ],
   );
-  expect(ordered.factory.map((entry) => entry.workspaceId)).toEqual([
-    ...daemonOrder.map((entry) => entry.workspaceId),
-    "worker",
-  ]);
+  expect(ordered.factory).toEqual(daemonOrder);
+  expect(ordered.work.map((entry) => entry.workspaceId)).toEqual(["worker"]);
   const withoutMembers = splitFactoryWorkspaces([mechanic], entries, new Map([["one", true]]));
   expect(withoutMembers.factory).toEqual([]);
   expect(withoutMembers.work).toEqual([mechanic]);
@@ -1798,7 +1791,6 @@ it("orders project Factory roles and places the system Mechanic after Releases",
       ...base,
       id: "system-builds",
       title: "Vorteo :: Builds",
-      standing: true,
       systemMembership: { role: "builds-runner" },
     },
   });
@@ -1827,26 +1819,26 @@ it("orders project Factory roles and places the system Mechanic after Releases",
   expect(fallbackFactoryRoleForSystemRole("unknown")).toBeNull();
 });
 
-it("consolidates standing workspaces after daemon roles, including an adopted non-standing Mechanic", () => {
+it("keeps only reported roles in Factory, including an adopted Mechanic", () => {
   const base = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
   const mechanic = createSidebarWorkspaceEntry({
     serverId: "one",
-    workspace: { ...base, id: "adopted", title: "Maintenance", standing: false },
+    workspace: { ...base, id: "adopted", title: "Maintenance" },
   });
-  const standing = createSidebarWorkspaceEntry({
+  const other = createSidebarWorkspaceEntry({
     serverId: "one",
-    workspace: { ...base, id: "standing", standing: true },
+    workspace: { ...base, id: "other" },
   });
   const work = createSidebarWorkspaceEntry({
     serverId: "one",
-    workspace: { ...base, id: "work", standing: false },
+    workspace: { ...base, id: "work" },
   });
   const otherHost = createSidebarWorkspaceEntry({
     serverId: "two",
-    workspace: { ...base, id: "standing", standing: true },
+    workspace: { ...base, id: "other" },
   });
   const entries = new Map(
-    [standing, work, mechanic, otherHost].map((entry) => [entry.workspaceKey, entry]),
+    [other, work, mechanic, otherHost].map((entry) => [entry.workspaceKey, entry]),
   );
   const states = [
     {
@@ -1857,9 +1849,9 @@ it("consolidates standing workspaces after daemon roles, including an adopted no
     },
   ];
   expect(
-    splitFactoryWorkspaces([standing, work, mechanic, otherHost], entries, new Map(), states),
-  ).toEqual({ factory: [mechanic, standing, otherHost], work: [work] });
-  expect(factoryOverviewTargets([standing, mechanic], entries, new Set(["one"]), states)).toEqual([
+    splitFactoryWorkspaces([other, work, mechanic, otherHost], entries, new Map(), states),
+  ).toEqual({ factory: [mechanic], work: [other, work, otherHost] });
+  expect(factoryOverviewTargets([other, mechanic], entries, new Set(["one"]), states)).toEqual([
     {
       serverId: "one",
       projectId: base.projectId,
@@ -1874,20 +1866,20 @@ it("consolidates standing workspaces after daemon roles, including an adopted no
       roles: [{ workspaceId: mechanic.workspaceId }],
     },
   ];
-  expect(splitFactoryWorkspaces([standing, work, mechanic], entries, new Map(), offState)).toEqual({
+  expect(splitFactoryWorkspaces([other, work, mechanic], entries, new Map(), offState)).toEqual({
     factory: [],
-    work: [standing, work, mechanic],
+    work: [other, work, mechanic],
   });
-  expect(factoryOverviewTargets([standing, mechanic], entries, new Set(["one"]), offState)).toEqual(
+  expect(factoryOverviewTargets([other, mechanic], entries, new Set(["one"]), offState)).toEqual(
     [],
   );
-  expect(splitFactoryWorkspaces([standing, work, mechanic], entries, new Map())).toEqual({
+  expect(splitFactoryWorkspaces([other, work, mechanic], entries, new Map())).toEqual({
     factory: [],
-    work: [standing, work, mechanic],
+    work: [other, work, mechanic],
   });
 });
 
-it("puts a legacy standing controller after per-project Factory members", () => {
+it("keeps an older Factory controller out of the crew", () => {
   const base = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
   const member = createSidebarWorkspaceEntry({
     serverId: "one",
@@ -1895,7 +1887,6 @@ it("puts a legacy standing controller after per-project Factory members", () => 
       ...base,
       id: "foreman",
       title: "Project :: Foreman",
-      standing: true,
       factoryMembership: {
         installationId: "project-factory:project",
         projectId: base.projectId,
@@ -1909,7 +1900,6 @@ it("puts a legacy standing controller after per-project Factory members", () => 
     workspace: {
       ...base,
       id: "old",
-      standing: true,
       factoryMembership: {
         installationId: "legacy",
         projectId: base.projectId,
@@ -1920,8 +1910,8 @@ it("puts a legacy standing controller after per-project Factory members", () => 
   });
   const entries = new Map([legacy, member].map((entry) => [entry.workspaceKey, entry]));
   expect(splitFactoryWorkspaces([legacy, member], entries, new Map([["one", true]]))).toEqual({
-    factory: [member, legacy],
-    work: [],
+    factory: [member],
+    work: [legacy],
   });
   expect(factoryOverviewTargets([legacy, member], entries, new Set(["one"]))).toEqual([
     { serverId: "one", projectId: base.projectId, installationId: "project-factory:project" },
@@ -2024,65 +2014,23 @@ it("lists every workspace of one Factory issue, opening the newest from its Runn
   expect(rows.idle).toEqual([first]);
 });
 
-it("keeps non-role long-lived workspaces in the project list for Lean Factory projects", () => {
+it("folds only reported roles into Factory, leaving a system workspace visible in its project", () => {
   const base = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/275");
-  const lead = createSidebarWorkspaceEntry({
-    serverId: "one",
-    workspace: { ...base, id: "lead", title: "Mira :: Lead", standing: true },
-  });
-  const mechanic = createSidebarWorkspaceEntry({
-    serverId: "one",
-    workspace: { ...base, id: "mechanic", title: "Mira :: Mechanic", standing: true },
-  });
-  const scheduled = createSidebarWorkspaceEntry({
-    serverId: "one",
-    workspace: { ...base, id: "perf-tuning", title: "Performance Tuning", standing: true },
-  });
-  const remoteStanding = createSidebarWorkspaceEntry({
-    serverId: "two",
-    workspace: { ...base, id: "remote-standing", title: "Remote Standing", standing: true },
-  });
-  const ordinary = createSidebarWorkspaceEntry({
-    serverId: "one",
-    workspace: { ...base, id: "ordinary", title: "Ordinary", standing: false },
-  });
-  const entries = new Map(
-    [lead, mechanic, scheduled, remoteStanding, ordinary].map((entry) => [
-      entry.workspaceKey,
-      entry,
-    ]),
-  );
-  const leanStates = [
-    {
-      serverId: "one",
-      projectId: base.projectId,
-      state: "on" as const,
-      mode: "lean",
-      roles: [{ workspaceId: lead.workspaceId }, { workspaceId: mechanic.workspaceId }],
-    },
-  ];
-  expect(
-    splitFactoryWorkspaces(
-      [lead, mechanic, scheduled, remoteStanding, ordinary],
-      entries,
-      new Map([["one", true]]),
-      leanStates,
-    ),
-  ).toEqual({
-    factory: [lead, mechanic],
-    work: [scheduled, remoteStanding, ordinary],
-  });
-  // Crew-mode Factories keep folding standing workspaces into Factory Crew.
-  const crewStates = [{ ...leanStates[0], mode: "crew" }];
-  expect(
-    splitFactoryWorkspaces(
-      [lead, mechanic, scheduled, remoteStanding, ordinary],
-      entries,
-      new Map([["one", true]]),
-      crewStates,
-    ),
-  ).toEqual({
-    factory: [lead, mechanic, scheduled, remoteStanding],
-    work: [ordinary],
-  });
+  const member = (id: string, fields: Partial<typeof base> = {}) =>
+    createSidebarWorkspaceEntry({ serverId: "one", workspace: { ...base, id, ...fields } });
+  const lead = member("lead");
+  const mechanic = member("mechanic", { systemMembership: { role: "optimization-runner" } });
+  // A system role no Factory role claims has no chip, so it must stay in the list.
+  const builds = member("builds", { systemMembership: { role: "builds-runner" }, protected: true });
+  const ordinary = member("ordinary");
+  const members = [lead, mechanic, builds, ordinary];
+  const entries = new Map(members.map((row) => [row.workspaceKey, row]));
+  const roles = [lead, mechanic].map(({ workspaceId }) => ({ workspaceId }));
+  // The Factory may run on this host or on another host of the same project.
+  for (const serverId of ["one", "two"]) {
+    const states = [{ serverId, projectId: base.projectId, state: "on" as const, roles }];
+    const groups = splitFactoryWorkspaces(members, entries, new Map([["one", true]]), states);
+    expect(new Set(groups.factory)).toEqual(new Set([lead, mechanic]));
+    expect(groups.work).toEqual([builds, ordinary]);
+  }
 });

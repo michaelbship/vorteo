@@ -353,8 +353,10 @@ const StoredWorkspaceSchema = z.strictObject({
   factoryMembership: WorkspaceFactoryMembershipSchema.optional(),
   projectSystem: ProjectSystemMarkerSchema.optional(),
   systemMembership: WorkspaceSystemMembershipSchema.optional(),
-  // Require lifecycle fields so older lossy rows invalidate only the workspace cursor.
-  standing: z.boolean(),
+  // COMPAT(workspaceStanding): rows cached before 2026-12-23 carry it. Accept and ignore it so an app
+  // update keeps the cached sidebar; remove after 2027-06-23.
+  standing: z.boolean().optional(),
+  // Require protection so older lossy rows invalidate only the workspace cursor.
   protected: z.boolean(),
   projectDisplayName: z.string(),
   projectCustomName: z.string().nullable(),
@@ -859,7 +861,6 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     factoryMembership: workspace.factoryMembership,
     projectSystem: workspace.projectSystem,
     systemMembership: workspace.systemMembership,
-    standing: workspace.standing ?? false,
     protected: workspace.protected ?? false,
     projectDisplayName: workspace.projectDisplayName,
     projectCustomName: workspace.projectCustomName ?? null,

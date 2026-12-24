@@ -59,6 +59,15 @@ avoiding unknown sync fields on older daemons. Clients hide the Edit project col
 `projectColors` is absent and fall back to deterministic local assignment.
 `COMPAT(projectColors)`, added 2026-12-19; drop optional gates after 2027-06-19.
 
+### Retired workspace `standing` flag
+
+`COMPAT(workspaceStanding)`, deprecated 2026-12-23: the workspace descriptor and
+`workspace.lifecycle.set.request` keep an optional `standing` field. Updated daemons neither store
+nor send it, and updated clients ignore it from older daemons. A request from an older client with
+`standing: true` still protects the workspace; `standing: false` changes nothing. Stored and cached
+workspace records that carry the flag still load, and the next write drops it. Remove the field
+after 2027-06-23 once the supported daemon and app floors omit it.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
