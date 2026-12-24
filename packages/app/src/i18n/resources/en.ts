@@ -3886,7 +3886,7 @@ export const en = {
       },
     },
     metadataGeneration: {
-      title: "Metadata generation",
+      title: "Auto-name threads",
       description:
         "Choose the model Vorteo uses for thread titles, branch names, commit messages, and pull request drafts",
       selection: "Model selection",
@@ -3900,10 +3900,10 @@ export const en = {
       fallbackHint: "If it is unavailable, Vorteo falls back to another available model",
       modelHint: "Vorteo tries this model first, then any other configured models in order.",
       docs: "Docs",
-      saveError: "Unable to update metadata generation",
+      saveError: "Unable to update Auto-name threads",
       writtenBy: "Written by {{model}} on {{account}}",
       writtenByAccount: "Written by {{account}}",
-      namesSource: "Names come from the model set in Metadata generation",
+      namesSource: "Names come from the model set in Auto-name threads",
       change: "Change",
     },
     voice: {

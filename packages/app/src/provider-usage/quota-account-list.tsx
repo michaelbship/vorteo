@@ -51,11 +51,13 @@ import {
   LANE_NOW,
   RUNWAY_HORIZON_MS,
   runwayDescription,
-  runwayNext,
+  runwayLabels,
   runwaySummary,
   type DayTick,
+  type LaneLabel,
 } from "./runway";
 import { DayAxis, LANE_ROW_HEIGHT, RunwayLane } from "./runway-lane";
+import { useIsStrataTheme } from "@/styles/use-is-strata-theme";
 import { usageTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 import { resetAccountIds, useExpiringResets } from "./use-reset-expiry";
@@ -96,14 +98,26 @@ const WIDE_WIDTH = 640;
 const NO_RECENT_NOTE = "No recent readings";
 const COARSE_NOTE =
   "This Host sends readings far apart, so the last 3 hours are approximate until it is updated.";
+/** The same for whole-name rows, which also hold the whole name beside the lane. */
+const WHOLE_NAME_ROOMY_WIDTH = 640;
+/** Room for a reset with its window, such as "5-hour window resets 3:26 PM", on one line. */
+const NEXT_WIDTH = 172;
 
 /**
  * A row's fixed columns. The name and the trailing text never size to their content, so every
  * row's lane spans the same stretch and sits under the one axis.
+ *
+ * Every theme but Strata's keeps one line per account: a short name column and the nearest
+ * thing ahead. The Strata plugin's themes show the whole name on up to two lines and every reset
+ * time, and a narrow list there gives the name a line of its own above the lane.
  */
 interface RowColumns {
-  /** Room for what comes next, not only the reading. */
+  /** The Strata layout: whole names and every reset time. */
+  wholeNames: boolean;
+  /** Room beside the lane for what comes next and, in whole-name rows, for the name. */
   roomy: boolean;
+  /** Whole-name rows without that room: the name above the lane, the times below it. */
+  stacked: boolean;
   name: ViewStyle;
   trail: ViewStyle;
   axis: ViewStyle;
@@ -111,22 +125,32 @@ interface RowColumns {
   lane: number;
 }
 
-function rowColumns(width: number, expirySlot: boolean): RowColumns {
+/** The name and trailing columns of one layout, before the arrow and the hourglass are added. */
+function columnSizes(wholeNames: boolean, roomy: boolean, wide: boolean) {
+  if (wholeNames) return { name: 184, trail: roomy ? NEXT_WIDTH + COLUMN_GAP + 84 : 56 };
+  if (!roomy) return { name: 84, trail: 38 };
+  return { name: 104, trail: wide ? 236 : 164 };
+}
+
+function rowColumns(width: number, expirySlot: boolean, wholeNames: boolean): RowColumns {
   // Unmeasured counts as roomy: the popover is, and a narrow host settles a frame later.
-  const roomy = width === 0 || width >= ROOMY_WIDTH;
-  const name = CARET_ROOM + (roomy ? 104 : 84);
+  const roomy = width === 0 || width >= (wholeNames ? WHOLE_NAME_ROOMY_WIDTH : ROOMY_WIDTH);
+  const stacked = wholeNames && !roomy;
+  const sizes = columnSizes(wholeNames, roomy, width >= WIDE_WIDTH);
+  const name = CARET_ROOM + sizes.name;
   // The hourglass slot is added to every row at once, so the readings stay in one column.
-  let trailText = 38;
-  if (roomy) trailText = width >= WIDE_WIDTH ? 236 : 164;
-  const trail = trailText + (expirySlot ? EXPIRY_SLOT : 0);
-  const lane = Math.max(0, width - 2 * TASK_CARD_BODY_INSET - name - trail - 2 * COLUMN_GAP);
+  const trail = sizes.trail + (expirySlot ? EXPIRY_SLOT : 0);
+  const beside = trail + COLUMN_GAP + (stacked ? 0 : name + COLUMN_GAP);
+  const lane = Math.max(0, width - 2 * TASK_CARD_BODY_INSET - beside);
   return {
+    wholeNames,
     roomy,
     lane,
-    name: { width: name },
+    stacked,
+    name: { width: stacked ? "100%" : name },
     trail: { width: trail },
     axis: {
-      paddingLeft: TASK_CARD_BODY_INSET + name + COLUMN_GAP,
+      paddingLeft: TASK_CARD_BODY_INSET + (stacked ? 0 : name + COLUMN_GAP),
       paddingRight: TASK_CARD_BODY_INSET + trail + COLUMN_GAP,
     },
   };
@@ -181,7 +205,12 @@ export function QuotaAccountList({
   const resetIds = useMemo(() => resetAccountIds(accounts), [accounts]);
   const expiring = useExpiringResets(serverId, resetIds, now);
   const expirySlot = expiring.size > 0;
-  const columns = useMemo(() => rowColumns(width, expirySlot), [width, expirySlot]);
+  // The owner keeps one line per account everywhere but on the Strata plugin's own themes.
+  const wholeNames = useIsStrataTheme();
+  const columns = useMemo(
+    () => rowColumns(width, expirySlot, wholeNames),
+    [width, expirySlot, wholeNames],
+  );
   // Quarter hours where an hour of lane has room for them, half hours below that, else hours only.
   const minorMinutes = minorTickMinutes(columns.lane);
   const ticks = useMemo(
@@ -401,8 +430,15 @@ function AccountRow({
     () => deriveAccountMultiLimit(account, runway, now),
     [account, runway, now],
   );
-  const weekNext = shortNext(account, runwayNext(account, runway, now));
-  const next = hour ? hour.next : weekNext;
+  const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
+  const shownLabels = rowLabels(account, labels, columns.wholeNames, hour);
+  const next = (
+    <ComingNext
+      labels={shownLabels}
+      columns={columns}
+      testID={`global-quota-next-${account.providerId}`}
+    />
+  );
   const lane = laneView(hour, runway, limits, multiLimit.burstNotch);
   const past = useMemo(
     () => (scale === "hour" ? [] : accountPast(account, runway, now)),
@@ -433,11 +469,12 @@ function AccountRow({
   const rowToggleStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.rowToggle,
+      columns.stacked && styles.rowToggleStacked,
       !reconnectBeside && styles.rowToggleFullBleed,
       styles.rowToggleHoverable,
       pressed && styles.rowTogglePressed,
     ],
-    [reconnectBeside],
+    [columns.stacked, reconnectBeside],
   );
   return (
     <View
@@ -456,12 +493,12 @@ function AccountRow({
           testID={`global-quota-toggle-${account.providerId}`}
         >
           <View style={[styles.nameCell, columns.name]}>
-            <Text style={styles.name} numberOfLines={1}>
+            <Text style={styles.name} numberOfLines={columns.wholeNames ? 2 : 1}>
               {account.name}
             </Text>
             {shortLabel ? (
               <Text
-                style={styles.shortTag}
+                style={[styles.shortTag, columns.wholeNames && styles.shortTagWhole]}
                 numberOfLines={1}
                 testID={`global-quota-tag-${account.providerId}`}
               >
@@ -486,24 +523,14 @@ function AccountRow({
           </View>
           {reconnectBeside ? null : (
             <View style={[styles.trail, columns.trail]}>
-              {columns.roomy && next ? (
-                <Text
-                  style={[
-                    styles.next,
-                    next.tone === "warning" && styles.warning,
-                    next.tone === "muted" && styles.nextMuted,
-                  ]}
-                  numberOfLines={1}
-                  testID={`global-quota-next-${account.providerId}`}
-                >
-                  {next.text}
-                </Text>
-              ) : null}
-              <MultiLimitBadges
-                reading={multiLimit}
-                compact={!columns.roomy}
-                testIDPrefix={`global-quota-${account.providerId}`}
-              />
+              {columns.roomy ? next : null}
+              <View style={columns.wholeNames ? styles.reading : styles.readingOneLine}>
+                <MultiLimitBadges
+                  reading={multiLimit}
+                  compact={!columns.roomy}
+                  testIDPrefix={`global-quota-${account.providerId}`}
+                />
+              </View>
               {expirySlot ? (
                 <ResetExpirySlot
                   expiring={expiring}
@@ -513,6 +540,7 @@ function AccountRow({
               ) : null}
             </View>
           )}
+          {columns.stacked ? next : null}
         </Pressable>
         {reconnectBeside ? <View style={[styles.trail, columns.trail]}>{reconnect}</View> : null}
       </View>
@@ -524,20 +552,6 @@ function AccountRow({
       ) : null}
     </View>
   );
-}
-
-/**
- * What comes next with its window named in short, "5h resets Thu 2:42 AM" for "5-hour window
- * resets Thu 2:42 AM", so the row's trailing column can say it whole.
- */
-function shortNext(
-  account: QuotaAccount,
-  next: ReturnType<typeof runwayNext>,
-): ReturnType<typeof runwayNext> {
-  if (!next) return next;
-  const named = account.windows.find((window) => next.text.startsWith(`${window.label} `));
-  if (!named) return next;
-  return { ...next, text: `${shortWindowTag(named)}${next.text.slice(named.label.length)}` };
 }
 
 /**
@@ -578,6 +592,80 @@ function hourDescription(
     ...notes,
     ...limits.chips.map((chip) => chip.text),
   ].join(". ");
+}
+
+/**
+ * What a row says is ahead. The Hour view names what its plotted limit does next. In the week,
+ * whole-name rows list every reset and one-line rows only the nearest thing ahead.
+ */
+function rowLabels(
+  account: QuotaAccount,
+  labels: readonly LaneLabel[],
+  wholeNames: boolean,
+  hour: HourPlot | null,
+): readonly LaneLabel[] {
+  if (hour) return hourLabels(hour);
+  return wholeNames ? labels : nearestOnly(account, labels);
+}
+
+/** The Hour view's next moment, in the shape a row lists what is ahead. */
+function hourLabels(hour: HourPlot): readonly LaneLabel[] {
+  return hour.next ? [{ at: LANE_NOW, parts: [hour.next] }] : [];
+}
+
+/**
+ * The nearest thing ahead with its window named in short, "5h resets Thu 2:42 AM" for "5-hour
+ * window resets Thu 2:42 AM", so a one-line row's trailing column can say it whole.
+ */
+function nearestOnly(account: QuotaAccount, labels: readonly LaneLabel[]): readonly LaneLabel[] {
+  const first = labels[0];
+  const next = first?.parts[0];
+  if (!first || !next) return [];
+  const named = account.windows.find((window) => next.text.startsWith(`${window.label} `));
+  const text = named ? `${shortWindowTag(named)}${next.text.slice(named.label.length)}` : next.text;
+  return [{ ...first, parts: [{ ...next, text }] }];
+}
+
+/**
+ * When each limit resets or runs out: beside the lane, or on a line of its own below it. A
+ * one-line row gives it what the reading leaves of the trail, cut short where it must be.
+ */
+function ComingNext({
+  labels,
+  columns,
+  testID,
+}: {
+  labels: readonly LaneLabel[];
+  columns: RowColumns;
+  testID: string;
+}) {
+  if (labels.length === 0) return null;
+  const oneLine = !columns.wholeNames;
+  const beside = columns.roomy;
+  const besideStyle = oneLine ? styles.nextOneLine : styles.nextBeside;
+  return (
+    <View style={beside ? besideStyle : styles.nextBelow} testID={testID}>
+      {labels.map((label) => (
+        <Text
+          key={`${label.at}-${label.parts[0]?.text}`}
+          style={[styles.next, beside && styles.nextTextBeside]}
+          numberOfLines={oneLine ? 1 : undefined}
+        >
+          {label.parts.map((part) => (
+            <Text
+              key={part.text}
+              style={[
+                part.tone === "warning" && styles.warning,
+                part.tone === "muted" && styles.nextMuted,
+              ]}
+            >
+              {part.text}
+            </Text>
+          ))}
+        </Text>
+      ))}
+    </View>
+  );
 }
 
 /** Signed-out accounts show Reconnect in their header instead of reset credits. */
@@ -916,6 +1004,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: ROW_HOVER_BLEED,
     borderRadius: theme.borderRadius.md,
   },
+  // The name takes the first line whole; the lane and the reading wrap under it.
+  rowToggleStacked: { flexWrap: "wrap", rowGap: 0, paddingTop: theme.spacing[1] },
   shortTag: {
     flexShrink: 2,
     minWidth: 0,
@@ -945,10 +1035,23 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "flex-end",
     gap: COLUMN_GAP,
   },
+  // A whole name leaves its short tag uncut.
+  shortTagWhole: { flexShrink: 0 },
+  reading: { flex: 1, minWidth: 0, alignItems: "flex-end" },
+  // In a one-line row the reading keeps its size and what comes next takes the rest.
+  readingOneLine: { flexShrink: 0 },
+  nextBeside: { width: NEXT_WIDTH },
+  nextOneLine: { flexShrink: 1, minWidth: 0 },
+  nextTextBeside: { textAlign: "right" },
+  // Two times share the line where they fit, and wrap whole where they do not.
+  nextBelow: {
+    width: "100%",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    columnGap: theme.spacing[3],
+    paddingBottom: theme.spacing[1],
+  },
   next: {
-    flexShrink: 1,
-    minWidth: 0,
-    textAlign: "right",
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm - 1,
     fontVariant: ["tabular-nums"],

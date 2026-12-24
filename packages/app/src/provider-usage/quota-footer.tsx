@@ -54,7 +54,7 @@ function setQuotaScale(scale: QuotaScale) {
 }
 
 const WEEK_NOTE =
-  "The line down the rows is now: recorded usage behind it, the projection ahead, 3.5 days each way. Height is what is left, and a reset is where it steps back up.";
+  "The line down the rows is now: recorded usage behind it, the projection ahead, 3.5 days each way. Height is what is left, and a pinned line is a reset.";
 const HOUR_NOTE =
   "The line down the rows is now: readings from the last 3 hours behind it, the projection for the next 3 ahead. A row plots its 5-hour session limit where the account has one, with its other limits as dashed lines; otherwise its weekly limit, zoomed to a 20-point band with a broken floor. The number at the right is always the true amount left. A stretch with no reading is left empty.";
 
