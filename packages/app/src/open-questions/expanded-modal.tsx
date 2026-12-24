@@ -574,11 +574,13 @@ function EmptyQuestionsState({
 function AnsweredSection({
   serverId,
   answered,
+  origins,
   open,
   active,
 }: {
   serverId?: string;
   answered: readonly AgentQuestion[];
+  origins?: ReadonlyMap<string, string>;
   open?: boolean;
   active: boolean;
 }) {
@@ -593,6 +595,7 @@ function AnsweredSection({
       <AnsweredQuestions
         serverId={serverId}
         answered={answered}
+        origins={origins}
         visible={visible}
         onToggle={toggle}
       />
@@ -777,6 +780,7 @@ export function ExpandedOpenQuestionsWorkspace({
   entries,
   answered = EMPTY_ANSWERED,
   answeredOpen,
+  answeredOrigins,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
@@ -792,6 +796,8 @@ export function ExpandedOpenQuestionsWorkspace({
   answered?: readonly AgentQuestion[];
   /** Opens with the answered list unfolded, for a view opened to read answers. */
   answeredOpen?: boolean;
+  /** The asking thread's title by question id, for answers that came from another thread. */
+  answeredOrigins?: ReadonlyMap<string, string>;
   leadingContent?: ReactNode;
   leadingCount?: number;
   initialFocusedKey?: string | null;
@@ -905,6 +911,7 @@ export function ExpandedOpenQuestionsWorkspace({
             <AnsweredSection
               serverId={answeredServerId}
               answered={answered}
+              origins={answeredOrigins}
               open={answeredOpen}
               active={active}
             />
@@ -937,6 +944,7 @@ export function ExpandedOpenQuestionsModal({
   entries,
   answered = EMPTY_ANSWERED,
   answeredOpen,
+  answeredOrigins,
   leadingContent,
   leadingCount = 0,
   initialFocusedKey,
@@ -952,6 +960,7 @@ export function ExpandedOpenQuestionsModal({
   entries: readonly ExpandedQuestionEntry[];
   answered?: readonly AgentQuestion[];
   answeredOpen?: boolean;
+  answeredOrigins?: ReadonlyMap<string, string>;
   /** Optional leading items rendered above questions (e.g. pending approvals in global mode). */
   leadingContent?: ReactNode;
   leadingCount?: number;
@@ -1048,6 +1057,7 @@ export function ExpandedOpenQuestionsModal({
         entries={entries}
         answered={answered}
         answeredOpen={answeredOpen}
+        answeredOrigins={answeredOrigins}
         leadingContent={leadingContent}
         leadingCount={leadingCount}
         initialFocusedKey={initialFocusedKey}
