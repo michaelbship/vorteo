@@ -75,7 +75,12 @@ export type DifferenceField =
   | "browser"
   | "model"
   | "effort"
-  | "permission";
+  | "permission"
+  | "worker-links"
+  | "instructions"
+  | "skills"
+  | "reserve"
+  | "settings";
 
 export interface Difference {
   field: DifferenceField;
@@ -381,7 +386,93 @@ export interface FixPlan {
     nodePolicy?: NodePolicy;
   };
   browserAccess?: boolean;
+  /** Saved profile rules the Host re-applies to the thread, from its next message. */
+  profileRules?: ProfileRules;
   changes: PlannedChange[];
+}
+
+/** The profile rules a Host can re-apply to a running thread without changing its model. */
+export interface ProfileRules {
+  workerLinks: boolean;
+  instructions: boolean;
+  skills: boolean;
+  reserve: boolean;
+}
+
+/** What the Host reports changed between a thread's launch copy of its profile and the saved one. */
+export interface ProfileRuleDrift extends ProfileRules {
+  /** Default effort or permission level: reported, never changed from the review. */
+  settings: boolean;
+}
+
+const RULE_FIELDS = ["worker-links", "instructions", "skills", "reserve"] as const;
+
+/** Adds the Host's own drift report to a review. Rule drift is fixable; settings drift is not. */
+export function withProfileRuleDrift(
+  review: ThreadReview,
+  drift: ProfileRuleDrift | undefined,
+): ThreadReview {
+  if (!drift) return review;
+  const flags: Record<(typeof RULE_FIELDS)[number], boolean> = {
+    "worker-links": drift.workerLinks,
+    instructions: drift.instructions,
+    skills: drift.skills,
+    reserve: drift.reserve,
+  };
+  const added: Difference[] = RULE_FIELDS.filter((field) => flags[field]).map((field) => ({
+    field,
+    actual: null,
+    expected: null,
+    fixable: true,
+  }));
+  const settingsKnown = review.differences.some(
+    (difference) => difference.field === "effort" || difference.field === "permission",
+  );
+  if (drift.settings && !settingsKnown) {
+    added.push({ field: "settings", actual: null, expected: null, fixable: false });
+  }
+  if (added.length === 0) return review;
+  return { ...review, differences: [...review.differences, ...added], needsAttention: true };
+}
+
+/** Nodes each profile lists now that it did not list before, by profile id. */
+export function nodesAddedToProfiles(
+  before: readonly AgentProfile[],
+  after: readonly AgentProfile[],
+): Map<string, string[]> {
+  const listed = (profile: AgentProfile | undefined): string[] => {
+    const access = profile?.nodeAccess ? resolveProfileNodeAccess(profile.nodeAccess) : null;
+    return access?.mode === "selected" ? access.nodeIds : [];
+  };
+  const added = new Map<string, string[]>();
+  for (const profile of after) {
+    const previous = before.find((entry) => entry.id === profile.id);
+    // A profile seen for the first time has no earlier list to compare with.
+    if (!previous) continue;
+    const had = new Set(listed(previous));
+    const gained = listed(profile).filter((id) => !had.has(id));
+    if (gained.length > 0) added.set(profile.id, gained);
+  }
+  return added;
+}
+
+/**
+ * Grants for threads on a profile that just gained Nodes: only those Nodes, only where the thread
+ * can hold them now, and never a Node the owner took off the thread before the profile changed.
+ */
+export function planFollowAddedNodes(
+  reviews: readonly ThreadReview[],
+  added: ReadonlyMap<string, readonly string[]>,
+): FixPlan[] {
+  const plans: FixPlan[] = [];
+  for (const review of reviews) {
+    const gained = review.profile ? (added.get(review.profile.id) ?? []) : [];
+    const grant = review.missingNodeIds.filter((id) => gained.includes(id));
+    if (grant.length === 0) continue;
+    const plan = planFix({ ...review, missingNodeIds: grant }, "grant-missing");
+    if (plan) plans.push(plan);
+  }
+  return plans;
 }
 
 export interface PlannedChange {
@@ -394,7 +485,11 @@ export interface PlannedChange {
     | "share-on"
     | "share-off"
     | "browser-on"
-    | "browser-off";
+    | "browser-off"
+    | "worker-links"
+    | "instructions"
+    | "skills"
+    | "reserve";
   nodeId?: string;
 }
 
@@ -421,6 +516,7 @@ interface Draft {
   primary: string | null;
   share: boolean;
   browser?: boolean;
+  rules?: ProfileRules;
   nodesTouched: boolean;
   changes: PlannedChange[];
 }
@@ -455,6 +551,22 @@ function draftProfileSetting(draft: Draft, difference: Difference, options: Plan
     draft.browser = difference.expected === "on";
     draft.changes.push({ kind: draft.browser ? "browser-on" : "browser-off" });
   }
+}
+
+function draftProfileRules(draft: Draft, review: ThreadReview): void {
+  const fields = new Set(
+    review.differences
+      .filter((difference) => difference.fixable)
+      .map((difference) => difference.field),
+  );
+  const rules: ProfileRules = {
+    workerLinks: fields.has("worker-links"),
+    instructions: fields.has("instructions"),
+    skills: fields.has("skills"),
+    reserve: fields.has("reserve"),
+  };
+  for (const field of RULE_FIELDS) if (fields.has(field)) draft.changes.push({ kind: field });
+  if (Object.values(rules).some(Boolean)) draft.rules = rules;
 }
 
 function draftSharing(draft: Draft, kind: FixKind, thread: CapabilityThread): void {
@@ -518,6 +630,7 @@ export function planFix(
   }
   if (matching) {
     for (const difference of review.differences) draftProfileSetting(draft, difference, options);
+    draftProfileRules(draft, review);
   }
   draftSharing(draft, kind, thread);
   if (kind === "browser") draftBrowserChoice(draft, thread, options.browserAccess);
@@ -527,6 +640,7 @@ export function planFix(
     serverId: thread.serverId,
     ...(draft.nodesTouched ? { nodes: draftedNodes(draft, thread, kind) } : {}),
     ...(draft.browser !== undefined ? { browserAccess: draft.browser } : {}),
+    ...(draft.rules ? { profileRules: draft.rules } : {}),
     changes: draft.changes,
   };
 }
