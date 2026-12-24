@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { gotoAppShell } from "./app";
+import { DESKTOP_SETTINGS_URL, gotoAppShell } from "./app";
 import { addConnectedHostsAndReload, waitForConnectedHost } from "./hosts";
 import {
   expectNewWorkspaceHost,
@@ -121,7 +121,7 @@ export async function openGroupedProjectSettings(
   input: { serverId: string; projectName: string },
 ): Promise<void> {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page).toHaveURL(/\/settings\/general$/);
+  await expect(page).toHaveURL(DESKTOP_SETTINGS_URL);
   await openSettingsHostSection(page, input.serverId, "projects");
   await openProjectSettings(page, input.projectName);
 }

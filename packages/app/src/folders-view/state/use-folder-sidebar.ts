@@ -195,7 +195,7 @@ export function useFolderSidebar({
       entries: (folderId) => folderTreeEntries(latest.current.tree, folderId),
       pinned: () => latest.current.tree.pinned,
       keepsSpots: threadSpotsSupported,
-      sortsAroundSpots: () => latest.current.tree.sorted && threadSpotsSupported(),
+      sorts: () => latest.current.tree.sorted,
       folderOfThread: (ref) =>
         latest.current.tree.folderOfThread.get(treeThreadEntry(ref.serverId, ref.threadId)) ?? null,
       labelOfThread(ref) {
