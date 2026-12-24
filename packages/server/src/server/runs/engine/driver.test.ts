@@ -313,6 +313,66 @@ describe("run driver", () => {
     expect(names(seen).toSorted()).toEqual(["Plan", "Review A", "Review B"]);
   });
 
+  it("stops a step whose start got through after Stop, before the stop is written down", async () => {
+    const seen = outside();
+    const stopAsked = Promise.withResolvers<void>();
+    const startStep = seen.ports.startStep;
+    const stopStep = seen.ports.stopStep;
+    // A port that cannot give the start up: the thread exists by the time it hears of the stop.
+    seen.ports.startStep = async (start) => {
+      await stopAsked.promise;
+      return startStep(start);
+    };
+    seen.ports.stopStep = async (stop) => {
+      await stopStep(stop);
+      stopAsked.resolve();
+    };
+    const driver = createRunDriver({ store, ports: seen.ports });
+    await driver.start(runStart);
+    await driver.stop(RUN);
+    await driver.settled(RUN);
+
+    const link = { kind: "thread", agentId: "thread-Plan" };
+    expect(seen.stops.map((stop) => stop.link)).toEqual([null, link]);
+    const { moves } = await store.read(RUN);
+    // The run may end before the stop is written down. The stop never comes before the tie.
+    const order = moves.map((move) => move.move);
+    expect(order.slice(0, 4)).toEqual(["about-to-start", "stop-pressed", "closed", "started"]);
+    expect(order.slice(4).toSorted()).toEqual(["ended", "stop-made"]);
+  });
+
+  it("makes one start for two recoveries, and holds a finish until that start is written", async () => {
+    await store.create(runStart);
+    const plan: Ticket = { place: "0", try: 1, attempt: 1 };
+    await store.append(RUN, { move: "about-to-start", ticket: plan });
+
+    const seen = outside();
+    // The first recovery is still finding what is owed when the finish and the second arrive.
+    const graphRead = Promise.withResolvers<void>();
+    let reads = 0;
+    seen.ports.loadGraph = async () => {
+      reads += 1;
+      if (reads === 1) await graphRead.promise;
+      return reviewed;
+    };
+    const driver = createRunDriver({ store, ports: seen.ports });
+    const recoveries = [driver.recover(RUN)];
+    const finish = driver.finish(RUN, { ticket: plan, outcome: "done", result: RESULT });
+    recoveries.push(driver.recover(RUN));
+    graphRead.resolve();
+    await Promise.all(recoveries);
+    expect((await finish).kind).toBe("accepted");
+    await driver.settled(RUN);
+
+    expect(names(seen).filter((name) => name === "Plan")).toEqual(["Plan"]);
+    const { moves } = await store.read(RUN);
+    expect(moves.slice(0, 3).map((move) => move.move)).toEqual([
+      "about-to-start",
+      "started",
+      "finished",
+    ]);
+  });
+
   it("stops the step at work, ends the run and refuses a late finish", async () => {
     const seen = outside();
     const driver = driverFor(seen);

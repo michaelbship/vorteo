@@ -162,14 +162,17 @@ function runIdFor(callerAgentId: string, runKey: string): string {
   return `run-${digest.slice(0, 32)}`;
 }
 
-/** Both paths as the disk has them, so a link cannot lead a run outside. */
-async function isInside(directory: string, parent: string): Promise<boolean> {
+/**
+ * The directory as the disk has it, when it is inside the parent as the disk has that. Null
+ * otherwise. The run keeps this path, so a link changed later cannot lead it outside.
+ */
+async function pathInside(directory: string, parent: string): Promise<string | null> {
   try {
     const [inner, outer] = await Promise.all([realpath(directory), realpath(parent)]);
-    return inner === outer || inner.startsWith(outer + path.sep);
+    return inner === outer || inner.startsWith(outer + path.sep) ? inner : null;
   } catch {
     // A directory that does not exist, or cannot be read, is inside nothing.
-    return false;
+    return null;
   }
 }
 
@@ -269,9 +272,20 @@ export function createRunService(options: RunServiceOptions): RunService {
       schedule(TRY_AGAIN_AFTER_MS[tried], () => {
         waiting.delete(runId);
         if (closed) return;
-        recoverRun(runId).catch((again: unknown) => failed(runId, again));
+        tryAgain(runId, tried + 1).catch((again: unknown) => failed(runId, again));
       }),
     );
+  }
+
+  /**
+   * The waits count failures in a row. Once everything owed has been made, the next failure is a
+   * new one and starts from the shortest wait. A failure while this is still at work is counted
+   * by `failed` first, and then the count is left alone.
+   */
+  async function tryAgain(runId: string, tried: number): Promise<void> {
+    await recoverRun(runId);
+    await runs.settled(runId);
+    if (tries.get(runId) === tried && !waiting.has(runId)) tries.delete(runId);
   }
 
   async function readRun(runId: string) {
@@ -301,12 +315,13 @@ export function createRunService(options: RunServiceOptions): RunService {
     },
 
     async startRun(input) {
-      const { callerAgentId, graphId, graphVersion, request, runKey, directory } = input;
+      const { callerAgentId, graphId, graphVersion, request, runKey } = input;
       if (closed) return { kind: "refused", reason: SHUTTING_DOWN };
-      if (!path.isAbsolute(directory)) {
+      if (!path.isAbsolute(input.directory)) {
         return { kind: "refused", reason: "The directory must be a full path." };
       }
-      if (!(await isInside(directory, input.callerDirectory))) {
+      const directory = await pathInside(input.directory, input.callerDirectory);
+      if (directory === null) {
         return { kind: "refused", reason: "A run must work inside your own directory." };
       }
       if (!runKey.trim()) return { kind: "refused", reason: "Give the run a key." };

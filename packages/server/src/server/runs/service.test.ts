@@ -40,6 +40,7 @@ interface Daemon {
   deaf: number;
   questions: string[];
   later: (() => void)[];
+  waits: number[];
 }
 
 let home: string;
@@ -62,6 +63,7 @@ function boot(): Daemon {
     deaf: 0,
     questions: [],
     later: [],
+    waits: [],
   } as unknown as Daemon;
   const doer = (link: (start: StepToStart) => ReturnType<DoerPort["start"]>): DoerPort => ({
     start(start) {
@@ -78,7 +80,8 @@ function boot(): Daemon {
     now: () => new Date("2026-01-02T03:04:05.000Z"),
     actions: new Set(),
     onProblem: (problem) => daemon.problems.push(problem),
-    schedule(_delayMs, work) {
+    schedule(delayMs, work) {
+      daemon.waits.push(delayMs);
       daemon.later.push(work);
       return () => {};
     },
@@ -118,7 +121,15 @@ function threadOf(start: StepToStart): StepThread {
 
 async function started(daemon: Daemon, name: string): Promise<StepToStart> {
   await expect.poll(() => daemon.starts.map((start) => start.step.name)).toContain(name);
-  return daemon.starts.findLast((start) => start.step.name === name)!;
+  const start = daemon.starts.findLast((candidate) => candidate.step.name === name)!;
+  // The tie is written down after the doer gives it.
+  await expect
+    .poll(async () => {
+      const view = await daemon.service.viewRun(start.run.runId, STARTER);
+      return view?.atWork.find((step) => step.step === name)?.link ?? null;
+    })
+    .not.toBeNull();
+  return start;
 }
 
 const STARTER: StepThread = { agentId: "starter", labels: {} };
@@ -231,4 +242,14 @@ it("asks again when a question could not be put to You the first time", async ()
   // The question is in the record, so nothing but this would ever ask it before a restart.
   daemon.later.shift()?.();
   await expect.poll(() => daemon.questions).toEqual(["0"]);
+
+  // That failure was made good, so the next one is a new one and waits no longer than the first.
+  expect((await daemon.report.answer(verdict.runId, "0", { choice: "redo" })).kind).toBe(
+    "accepted",
+  );
+  await expect.poll(() => daemon.starts.length).toBe(2);
+  daemon.deaf = 1;
+  const again = daemon.starts[1].ticket;
+  await daemon.report.trouble(verdict.runId, again, "failed", "The account signed out.");
+  await expect.poll(() => daemon.waits).toEqual([5_000, 5_000]);
 });

@@ -1370,7 +1370,7 @@ function createToolCatalog(
 
   const threadRunsCommandsFreely = (agentId: string): boolean => {
     const thread = agentManager.getAgent(agentId);
-    const providers = daemonConfigStore?.get().providers ?? {};
+    const providers = daemonConfigStore?.get().providers ?? null;
     return thread ? runsCommandsFreely(thread, providers) : false;
   };
   const resolveCallerAgent = () => {

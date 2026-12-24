@@ -235,22 +235,30 @@ export function createAgentStepPort({
     action: () => Promise<T>,
   ): Promise<T> {
     const waiting = AbortSignal.any([signal, overdue]);
+    let refusal: unknown = null;
     for (let delayMs = FIRST_RETRY_MS; ; delayMs = Math.min(delayMs * 2, LONGEST_RETRY_MS)) {
       signal.throwIfAborted();
+      // Nothing is tried once the wait is over. The last refusal says what the step waited for.
+      if (overdue.aborted) throw refusal ?? overdue.reason;
       try {
         return await action();
       } catch (error) {
-        // The last refusal says what the step waited for.
         if (!(error instanceof NoRoomYetError) || overdue.aborted) throw error;
+        refusal = error;
       }
       await pause(delayMs, waiting);
     }
   }
 
-  function deliver({ input, agentId, released }: WatchedStep, part: string, text: string) {
+  function deliver(
+    { input, agentId, released }: WatchedStep,
+    part: string,
+    text: string,
+    until: AbortSignal = released.signal,
+  ) {
     const fromAgentId = input.run.startedBy.agentId;
     const message = { agentId, fromAgentId, messageId: messageId(input, part), text };
-    return host.deliver(message, released.signal);
+    return host.deliver(message, until);
   }
 
   function release(entry: WatchedStep): void {
@@ -412,7 +420,9 @@ export function createAgentStepPort({
   async function begin(input: StepToStart, signal: AbortSignal): Promise<StepLink> {
     const overdue = new AbortController();
     const minutes = input.step.timeLimitMinutes ?? LONGEST_WAIT_MINUTES;
-    const cancelWait = schedule(minutes * 60_000, () => overdue.abort());
+    const cancelWait = schedule(minutes * 60_000, () => {
+      overdue.abort(new Error(`The step waited ${minutes} minutes and could not begin.`));
+    });
     try {
       return await beginBefore(overdue.signal, input, signal);
     } finally {
@@ -428,9 +438,12 @@ export function createAgentStepPort({
     const agentId = await findOrCreate(input, signal, overdue);
     signal.throwIfAborted();
     const entry = watch(input, agentId);
+    // The wait for room ends a brief still on its way, as a stop does: the host may be holding it
+    // until the thread is carried on after a restart.
+    const untilGiven = AbortSignal.any([entry.released.signal, overdue]);
     try {
       const delivery = await whenRoom(signal, overdue, async () => {
-        const result = await deliver(entry, "brief", stepBrief(input));
+        const result = await deliver(entry, "brief", stepBrief(input), untilGiven);
         if (result === "busy") throw new NoRoomYetError("The thread is in the middle of a turn.");
         return result;
       });

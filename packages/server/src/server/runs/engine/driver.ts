@@ -64,8 +64,16 @@ export interface StepToCheck {
 /** The outside of a run: threads, commands, questions and saved graphs. */
 export interface RunPorts {
   loadGraph(id: string, version: number): Promise<SavedGraph>;
-  /** Begins the step. Called again with the same ticket after a crash, and must not begin it twice. */
+  /**
+   * Begins the step. Called again with the same ticket after a crash, and must not begin it twice.
+   * It must not wait for `finish` on the same ticket: that finish waits for this start to be
+   * written down, so each would wait for the other.
+   */
   startStep(start: StepToStart): Promise<StepLink>;
+  /**
+   * May come while `startStep` for the same ticket is still being made, and must then give that
+   * start up if it can. It is called a second time, with the link, when the start got through.
+   */
   stopStep(stop: StepToStop): Promise<void>;
   askYou(question: QuestionToAsk): Promise<void>;
   /** After a restart: a step that was at work. The port looks at it and gets it going again. */
@@ -147,6 +155,16 @@ function startKey(runId: string, ticket: Ticket): string {
   return JSON.stringify([runId, ticket.place, ticket.try, ticket.attempt]);
 }
 
+function noop(): void {}
+
+interface PendingStart {
+  /** Lets the start be made. Calling it again does nothing. */
+  go(): void;
+  work: Promise<void>;
+  /** `work` that never throws. */
+  done: Promise<void>;
+}
+
 function stopMade(moves: Move[], ticket: Ticket): boolean {
   return moves.some((move) => move.move === "stop-made" && sameTicket(move.ticket, ticket));
 }
@@ -191,9 +209,48 @@ function actionsBefore(graph: SavedGraph, moves: Move[], n: number): Action[] {
 export function createRunDriver({ store, ports, onError }: RunDriverOptions): RunDriver {
   const turns = new Map<string, Promise<void>>();
   const following = new Map<string, Set<Promise<void>>>();
-  /** Starts being made now, by run and ticket. A finish waits for its own, so the link is known. */
-  const starting = new Map<string, Promise<void>>();
+  /**
+   * Starts owed or being made now, by run and ticket. One is set down in the same turn that finds
+   * it is owed, so a finish or a stop that comes next in turn always sees it. A finish waits for
+   * its own, so the link is known. A stop waits for its own, so no step begins after its stop.
+   */
+  const starting = new Map<string, PendingStart>();
+  /** Stops being made now, by run and ticket, so two recoveries make one stop. */
+  const stopping = new Map<string, Promise<void>>();
   const failures = new Map<string, unknown>();
+
+  function fail(runId: string, error: unknown): void {
+    if (onError) onError(runId, error);
+    else failures.set(runId, error);
+  }
+
+  /**
+   * Call in turn, with nothing awaited between finding the start is owed and this. Gives the one
+   * start for the ticket: a second recovery shares the first's instead of making its own.
+   */
+  function reserveStart(runId: string, action: StartAction): PendingStart {
+    const key = startKey(runId, action.ticket);
+    const existing = starting.get(key);
+    if (existing) return existing;
+    let go: () => void = noop;
+    const gate = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    const work = gate.then(() => makeStart(runId, action));
+    const pending: PendingStart = { go, work, done: work.then(noop, noop) };
+    starting.set(key, pending);
+    void pending.done.then(() => {
+      if (starting.get(key) === pending) starting.delete(key);
+      return undefined;
+    });
+    return pending;
+  }
+
+  function reserveStarts(runId: string, effects: Effect[]): void {
+    for (const effect of effects) {
+      if (effect.kind === "start") reserveStart(runId, effect.action);
+    }
+  }
 
   /** One reader-then-writer of a run's record at a time, so no two decide from the same record. */
   function inTurn<T>(runId: string, action: () => Promise<T>): Promise<T> {
@@ -243,7 +300,10 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
         const effect = await write(runId, action);
         if (effect) effects.push(effect);
       }
-      if (effects.length || !decision.actions.length) return { decision, effects };
+      if (effects.length || !decision.actions.length) {
+        reserveStarts(runId, effects);
+        return { decision, effects };
+      }
     }
     throw new Error(`Run ${runId} kept writing moves without getting anywhere.`);
   }
@@ -269,6 +329,13 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
   }
 
   async function perform(runId: string, effect: Effect): Promise<void> {
+    if (effect.kind === "start") {
+      // Nothing may be awaited before `go`, or a start set down in turn could be left for ever.
+      const pending = reserveStart(runId, effect.action);
+      pending.go();
+      await pending.work;
+      return;
+    }
     const record = await store.read(runId);
     const run = record.start;
     if (effect.kind === "end") {
@@ -285,35 +352,34 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       await ports.askYou({ run, askedN: effect.askedN, place, outcome, summary, options, paths });
       return;
     }
-    if (effect.kind === "stop") {
-      await makeStop(runId, record, effect.ticket, effect.why);
-      return;
-    }
-    const key = startKey(runId, effect.action.ticket);
-    const work = (starting.get(key) ?? Promise.resolve()).then(() =>
-      makeStart(runId, run, effect.action),
-    );
-    const done = work.then(
-      () => undefined,
-      () => undefined,
-    );
-    starting.set(key, done);
-    void done.then(() => {
-      if (starting.get(key) === done) starting.delete(key);
-      return undefined;
-    });
-    await work;
+    await makeStop(runId, effect.ticket, effect.why);
   }
 
-  async function makeStart(runId: string, run: RunStart, action: StartAction): Promise<void> {
+  async function makeStart(runId: string, action: StartAction): Promise<void> {
     const { ticket, step, given } = action;
-    // Stop may have been pressed, or the ticket closed, since the start was written.
-    const before = await store.read(runId);
-    const { open } = decide(await graphOf(before), before.moves);
-    if (!open.some((candidate) => sameTicket(candidate, ticket))) return;
+    // The last look and the call to the port are in one turn. A stop written after this turn
+    // finds the port already asked, and waits for the link before it says the stop was made.
+    const begun = await inTurn(runId, async () => {
+      const record = await store.read(runId);
+      // Another start may have tied the ticket since this one was found to be owed.
+      if (linkOf(record.moves, ticket)) return null;
+      // Stop may have been pressed, or the ticket closed, since the start was written.
+      const { open } = decide(await graphOf(record), record.moves);
+      if (!open.some((candidate) => sameTicket(candidate, ticket))) return null;
+      let link: Promise<StepLink>;
+      try {
+        link = ports.startStep({ run: record.start, ticket, step, given });
+      } catch (error) {
+        link = Promise.reject(error);
+      }
+      link.catch(noop);
+      // In an object, so the turn does not wait for the step to begin.
+      return { link };
+    });
+    if (!begun) return;
     let link: StepLink;
     try {
-      link = await ports.startStep({ run, ticket, step, given });
+      link = await begun.link;
     } catch (error) {
       // A step that could not begin is trouble like any other, so the graph or You decide.
       await inTurn(runId, () =>
@@ -321,6 +387,7 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       );
       return;
     }
+    // Written even when the ticket has closed meanwhile, so its stop knows what to stop.
     await inTurn(runId, async () => {
       const latest = await store.read(runId);
       if (linkOf(latest.moves, ticket)) return;
@@ -329,13 +396,32 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
   }
 
   /** Stops what the ticket is tied to, then writes that down so it is never stopped again. */
-  async function makeStop(
-    runId: string,
-    record: RunRecord,
-    ticket: Ticket,
-    why: StopReason,
-  ): Promise<void> {
-    await ports.stopStep(await stopOf(record, ticket, why));
+  function makeStop(runId: string, ticket: Ticket, why: StopReason): Promise<void> {
+    const key = startKey(runId, ticket);
+    const existing = stopping.get(key);
+    if (existing) return existing;
+    const work = stopOnce(runId, ticket, why);
+    stopping.set(key, work);
+    const clear = (): void => {
+      if (stopping.get(key) === work) stopping.delete(key);
+    };
+    void work.then(clear, clear);
+    return work;
+  }
+
+  async function stopOnce(runId: string, ticket: Ticket, why: StopReason): Promise<void> {
+    const record = await store.read(runId);
+    if (stopMade(record.moves, ticket)) return;
+    const first = await stopOf(record, ticket, why);
+    await ports.stopStep(first);
+    // The step's start may be at the port now. The stop above lets the port give it up, and a
+    // start that got through all the same has a link by the time this wait is over.
+    const pending = starting.get(startKey(runId, ticket));
+    if (pending) {
+      await pending.done;
+      const after = await stopOf(await store.read(runId), ticket, why);
+      if (after.link && !first.link) await ports.stopStep(after);
+    }
     await inTurn(runId, async () => {
       const latest = await store.read(runId);
       if (stopMade(latest.moves, ticket)) return;
@@ -361,10 +447,7 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
   function follow(runId: string, make: () => Promise<unknown> = () => advance(runId)): void {
     const work = make().then(
       () => undefined,
-      (error: unknown) => {
-        if (onError) onError(runId, error);
-        else failures.set(runId, error);
-      },
+      (error: unknown) => fail(runId, error),
     );
     const set = following.get(runId) ?? new Set();
     following.set(runId, set);
@@ -440,6 +523,7 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       if (link) checks.push({ run, ticket, step: action.step, given: action.given, link });
       else effects.push({ kind: "start", action });
     }
+    reserveStarts(runId, effects);
     return { effects, checks };
   }
 
@@ -450,16 +534,25 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
     },
     advance,
     async finish(runId, call) {
-      // The step's own start may still be writing down what it is tied to.
-      await starting.get(startKey(runId, call.ticket));
-      const verdict = await inTurn(runId, async () => {
-        const record = await store.read(runId);
-        const judged = judgeFinish(await graphOf(record), record.moves, call);
-        if (judged.kind === "accepted") await store.append(runId, judged.body);
-        return judged;
-      });
-      if (verdict.kind === "accepted") follow(runId);
-      return verdict;
+      const key = startKey(runId, call.ticket);
+      for (;;) {
+        const turn = await inTurn(runId, async () => {
+          // The step's own start may still be writing down what it is tied to. Looked for in
+          // turn, where every owed start is set down, and waited for outside it.
+          const pending = starting.get(key);
+          if (pending) return { wait: pending.done };
+          const record = await store.read(runId);
+          const judged = judgeFinish(await graphOf(record), record.moves, call);
+          if (judged.kind === "accepted") await store.append(runId, judged.body);
+          return { verdict: judged };
+        });
+        if ("wait" in turn) {
+          await turn.wait;
+          continue;
+        }
+        if (turn.verdict.kind === "accepted") follow(runId);
+        return turn.verdict;
+      }
     },
     async trouble(runId, ticket, outcome, summary, attachments) {
       const written = await inTurn(runId, () =>
@@ -467,9 +560,10 @@ export function createRunDriver({ store, ports, onError }: RunDriverOptions): Ru
       );
       if (!written) return;
       try {
-        if (outcome === "timed out") {
-          await makeStop(runId, await store.read(runId), ticket, "timed out");
-        }
+        if (outcome === "timed out") await makeStop(runId, ticket, "timed out");
+      } catch (error) {
+        // The stop is owed in the record, so whoever hears of this can have it made again.
+        fail(runId, error);
       } finally {
         // The outcome is on disk, so a stop that failed must not hold up what follows from it.
         follow(runId);
