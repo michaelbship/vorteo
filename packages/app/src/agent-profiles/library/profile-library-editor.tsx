@@ -116,7 +116,11 @@ function profileProblem(
 
 /** The editor's own fields, and the profile's optional worker links. */
 type DraftFields = Partial<
-  ProfileWideFields & Pick<AgentProfile, "workerProfileId" | "workerProfileIds">
+  ProfileWideFields &
+    Pick<AgentProfile, "workerProfileId" | "workerProfileIds"> & {
+      /** "off" stops the profile's threads from starting workers; anything else allows it. */
+      delegation: string;
+    }
 >;
 
 interface Draft {
@@ -514,6 +518,10 @@ function AgentProfileEditor({
     (profileId: string) => patch(withWorkerLink(profile, profileId)),
     [patch, profile],
   );
+  const setDelegation = useCallback(
+    (allowed: boolean) => patch({ delegation: allowed ? "on" : "off" }),
+    [patch],
+  );
   const linkCandidates = useMemo(() => workerCandidates(profile), [workerCandidates, profile]);
   const freeChoice = useWorkerFreeChoice(serverId);
   const setLevel = useCallback(
@@ -655,7 +663,9 @@ function AgentProfileEditor({
               candidates={linkCandidates}
               emptyListSaved={profile.workerProfileIds !== undefined}
               freeChoice={freeChoice}
+              delegationOff={profile.delegation === "off"}
               disabled={disabled}
+              onDelegationChange={setDelegation}
               onAdd={addLink}
               onRemove={removeLink}
             />

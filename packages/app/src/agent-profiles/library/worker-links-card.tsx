@@ -9,11 +9,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { Switch } from "@/components/ui/switch";
 import { useSessionStore } from "@/stores/session-store";
 import { hoverStyle } from "@/styles/hover";
 import { settingsStyles } from "@/styles/settings";
 
 const TITLE = "Worker links";
+const DELEGATION_LABEL = "Let this profile's threads start workers";
 
 /**
  * COMPAT(workerFreeChoice): whether the Host reads an empty saved list of links as free choice.
@@ -46,9 +48,11 @@ export function WorkerLinksCard({
   candidates,
   emptyListSaved,
   freeChoice,
+  delegationOff,
   disabled,
   onAdd,
   onRemove,
+  onDelegationChange,
 }: {
   links: string[];
   nameOf: (reference: string) => string | undefined;
@@ -57,13 +61,77 @@ export function WorkerLinksCard({
   /** The profile holds a saved, empty list of links (its last link was removed). */
   emptyListSaved: boolean;
   freeChoice: boolean;
+  /** The profile's own setting stops its threads from starting workers. */
+  delegationOff: boolean;
   disabled: boolean;
   onAdd: (profileId: string) => void;
   onRemove: (reference: string) => void;
+  onDelegationChange: (allowed: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // COMPAT(workerFreeChoice): an older Host ignores the setting, so the switch is not offered.
+  const off = freeChoice && delegationOff;
   return (
     <View style={styles.group} testID="profile-worker-links">
+      {freeChoice ? (
+        <View style={styles.delegation}>
+          <Text style={styles.delegationLabel}>{DELEGATION_LABEL}</Text>
+          <Switch
+            value={!delegationOff}
+            onValueChange={onDelegationChange}
+            disabled={disabled}
+            accessibilityLabel={DELEGATION_LABEL}
+            testID="profile-worker-delegation"
+          />
+        </View>
+      ) : null}
+      {off ? (
+        <Text style={settingsStyles.rowHint} testID="profile-worker-links-note">
+          Threads on this profile cannot start workers.
+        </Text>
+      ) : (
+        <WorkerLinks
+          links={links}
+          nameOf={nameOf}
+          candidates={candidates}
+          emptyListSaved={emptyListSaved}
+          freeChoice={freeChoice}
+          disabled={disabled}
+          open={open}
+          onOpenChange={setOpen}
+          onAdd={onAdd}
+          onRemove={onRemove}
+        />
+      )}
+    </View>
+  );
+}
+
+function WorkerLinks({
+  links,
+  nameOf,
+  candidates,
+  emptyListSaved,
+  freeChoice,
+  disabled,
+  open,
+  onOpenChange,
+  onAdd,
+  onRemove,
+}: {
+  links: string[];
+  nameOf: (reference: string) => string | undefined;
+  candidates: readonly AgentProfile[];
+  emptyListSaved: boolean;
+  freeChoice: boolean;
+  disabled: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onAdd: (profileId: string) => void;
+  onRemove: (reference: string) => void;
+}) {
+  return (
+    <>
       <View style={styles.heading}>
         <Text style={styles.label} accessibilityRole="header">
           {TITLE}
@@ -88,7 +156,7 @@ export function WorkerLinksCard({
         {linksNote(links.length, emptyListSaved, freeChoice)}
       </Text>
       {candidates.length > 0 ? (
-        <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenu open={open} onOpenChange={onOpenChange}>
           <DropdownMenuTrigger
             accessibilityRole="button"
             accessibilityLabel="Add worker link"
@@ -105,7 +173,7 @@ export function WorkerLinksCard({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-    </View>
+    </>
   );
 }
 
@@ -167,6 +235,19 @@ function WorkerLinkRow({
 const styles = StyleSheet.create((theme) => ({
   group: { gap: theme.spacing[2] },
   heading: { flexDirection: "row", alignItems: "baseline", gap: theme.spacing[2] },
+  delegation: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[3],
+    minHeight: 44,
+  },
+  delegationLabel: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
   label: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
