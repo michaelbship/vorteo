@@ -1675,7 +1675,7 @@ async function onAccountOfSwitchedOffType(
   const { provider: type, model } = resolveProviderModel(input.provider);
   if (providers[type]?.enabled !== false || resolveProviderType(type, providers) !== type)
     return input;
-  const account = await accountOfType(dependencies, settings, { type, model }, caller.provider);
+  const account = await accountOfType(dependencies, input, settings, { type, model }, caller);
   if (!account)
     throw new WorkerLaunchRefusal(
       `No ${type} account can start this worker right now. Pass a profileId from list_profiles, or an account id from list_providers with the model.`,
@@ -1687,21 +1687,24 @@ async function onAccountOfSwitchedOffType(
 /** The picker's usable account of a type with the most room per worker placed, else its own pick. */
 async function accountOfType(
   dependencies: CreateAgentCommandDependencies,
+  /** The request as createAgentCommand received it: a failed launch gives its place back by it. */
+  launch: CreateAgentFromMcpInput,
   settings: MutableDaemonConfig | undefined,
   named: { type: string; model: string | undefined },
-  supervisorProvider: string,
+  caller: ManagedAgent,
 ): Promise<string | null> {
   const choice = await dependencies.pickTeamWorkerAccount?.({
     settings,
     worker: { id: "provider-type", name: named.type, provider: named.type },
     launchModel: named.model,
-    supervisorProvider,
+    supervisorProvider: caller.provider,
   });
   if (!choice) return null;
   const ledger = dependencies.workerSpread?.ledger ?? workerSpreadLedger;
   const nowMs = (dependencies.workerSpread?.now ?? Date.now)();
   const placed = choice.candidates ? placeByHeadroom(choice.candidates, ledger, nowMs) : null;
-  return placed ?? choice.provider;
+  holdWorkerSpread(launch, placed);
+  return placed?.provider ?? choice.provider;
 }
 
 /** A launch that names its provider/model, or a supervisor's configured worker. */

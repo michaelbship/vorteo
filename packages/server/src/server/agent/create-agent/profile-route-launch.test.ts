@@ -1309,6 +1309,8 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
     spread?: { used: Used; ledger: WorkerSpreadLedger; gate?: () => Promise<void> };
     /** The bare "claude" provider is switched off; its accounts are separate providers. */
     claudeOff?: boolean;
+    /** The launch fails after its account is chosen, before a thread exists. */
+    failsAfterRouting?: boolean;
   }) {
     const options = helperWorld(input.workOut, input.claudeOut, input.spread?.used);
     const workdir = mkdtempSync(join(tmpdir(), "profile-route-helper-"));
@@ -1346,10 +1348,10 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
       logger,
     });
     const snapshots = createProviderSnapshotManagerStub();
-    snapshots.resolveCreateConfig.mockImplementation(async ({ requestedMode, featureValues }) => ({
-      modeId: requestedMode,
-      featureValues,
-    }));
+    snapshots.resolveCreateConfig.mockImplementation(async ({ requestedMode, featureValues }) => {
+      if (input.failsAfterRouting) throw new Error("The account is not ready.");
+      return { modeId: requestedMode, featureValues };
+    });
     const dependencies: CreateAgentCommandDependencies = {
       agentManager,
       agentStorage,
@@ -1522,6 +1524,16 @@ describe("helpers: a saved profile with no provider, and the owner's default pro
       // No profile: the thread names "claude" and a model, as the tool description allows.
       const named = { profileId: undefined, provider: `claude/${OPUS}`, claudeOff: true };
       expect(await worker(named)).toMatchObject({ provider: "claude-home", model: OPUS });
+      // A launch that fails after its account was chosen leaves no count behind. Opus left:
+      // Work 50%, Home 80%; a count left on Home would rank it below Work.
+      const close = {
+        used: { work: [50, 10], home: [20, 10] } as Used,
+        ledger: new WorkerSpreadLedger(),
+      };
+      expect(await worker({ ...named, spread: close, failsAfterRouting: true })).toMatchObject({
+        error: "The account is not ready.",
+      });
+      expect(await worker({ ...named, spread: close })).toMatchObject({ provider: "claude-home" });
       // A named account is still that account.
       expect(await worker({ ...named, provider: `claude-work/${OPUS}` })).toMatchObject({
         provider: "claude-work",

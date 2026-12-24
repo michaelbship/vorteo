@@ -2257,6 +2257,16 @@ export class DaemonClient {
     return this.lastServerInfoMessage?.features?.workerNodeSharing === true;
   }
 
+  // COMPAT(workerNodeSharingDefault): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+  sharesWorkerNodesByDefault(): boolean {
+    return this.lastServerInfoMessage?.features?.workerNodeSharingDefault === true;
+  }
+
+  // COMPAT(agentFeatureKeepProfile): added 2026-12-23, remove gate after 2027-06-23 when all supported Hosts advertise it.
+  supportsAgentFeatureKeepProfile(): boolean {
+    return this.lastServerInfoMessage?.features?.agentFeatureKeepProfile === true;
+  }
+
   // COMPAT(agentProfileNodeAccess): added 2026-12-19, remove gate after 2027-06-19 when all supported Hosts advertise it.
   supportsAgentProfileNodeAccess(): boolean {
     return this.lastServerInfoMessage?.features?.agentProfileNodeAccess === true;
@@ -6170,13 +6180,23 @@ export class DaemonClient {
     return result.state;
   }
 
-  async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+  async setAgentFeature(
+    agentId: string,
+    featureId: string,
+    value: unknown,
+    options?: { keepProfile?: boolean },
+  ): Promise<void> {
+    // An older Host would ignore the flag and detach the thread from its profile.
+    if (options?.keepProfile && !this.supportsAgentFeatureKeepProfile()) {
+      throw new Error("Update the Host to change this setting without leaving the profile.");
+    }
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "set_agent_feature_request",
       agentId,
       featureId,
       value,
+      ...(options?.keepProfile ? { keepProfile: true } : {}),
       requestId,
     });
     const payload = await this.sendRequest({

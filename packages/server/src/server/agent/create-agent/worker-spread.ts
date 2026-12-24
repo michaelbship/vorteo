@@ -83,7 +83,7 @@ export function placeByHeadroom(
   candidates: readonly WorkerSpreadCandidate[],
   ledger: WorkerSpreadLedger,
   nowMs: number,
-): string | null {
+): { provider: string; release(): void } | null {
   const usable = candidates.filter(
     (candidate) => candidate.exclusionReason === null && candidate.eligibility === "eligible",
   );
@@ -95,8 +95,16 @@ export function placeByHeadroom(
     nowMs,
   );
   if (!first) return null;
-  ledger.record(first.provider, readingTimeOf(first, nowMs), nowMs);
-  return first.provider;
+  const readingAt = readingTimeOf(first, nowMs);
+  ledger.record(first.provider, readingAt, nowMs);
+  let held = true;
+  return {
+    provider: first.provider,
+    release: () => {
+      if (held) ledger.release(first.provider, readingAt, nowMs);
+      held = false;
+    },
+  };
 }
 
 function readingTimeOf(candidate: WorkerSpreadCandidate, nowMs: number): number | null {
@@ -150,10 +158,13 @@ export interface WorkerSpread {
   release(): void;
 }
 
-const heldByLaunch = new WeakMap<object, WorkerSpread>();
+const heldByLaunch = new WeakMap<object, Pick<WorkerSpread, "release">>();
 
 /** Ties a launch's spread to its request, so a failure anywhere in the create can release it. */
-export function holdWorkerSpread(launch: object, spread: WorkerSpread | null): void {
+export function holdWorkerSpread(
+  launch: object,
+  spread: Pick<WorkerSpread, "release"> | null,
+): void {
   if (spread) heldByLaunch.set(launch, spread);
 }
 
