@@ -16,7 +16,7 @@ Everything inside a mocked app frame (tabs, sidebar rows, top bar, cards, badges
 | -------------------------- | ---------------------------------------- | --------------------------------------------------------------- |
 | Thread or tab title        | `Tab`, `Active Tab`, `Tab 1`             | `Cabinet measurements`, `Tile grout colors`                     |
 | Sidebar project, workspace | `Project`, `Sidebar Header`, `Row`       | `Redwood Homes`, `Oak St Kitchen`, `Elm Ave Bathroom`           |
-| Card and badge             | `Card Title`, `NEW CARD`, `Status Badge` | `Setup & skills`, `4 active`, `Site Planner`                    |
+| Card and badge             | `Card Title`, `NEW CARD`, `Status Badge` | `Delivery checklist`, `4 active`, `Site Planner`                |
 | Settings and profile rows  | `Option A`, `Profile 1`, `Extra gate`    | `Site Planner`, `Estimator`, `Permit Helper`                    |
 | Message or question        | `Example Question`, `Owner Prompt`       | `"Which oak stain should we order for the island cabinets?"`    |
 | Attached files             | `settings.tsx`, `config.json`            | `north-wall-plan.pdf`, `cabinet-quote.xlsx`, `tile-samples.jpg` |
@@ -48,7 +48,7 @@ Use these names everywhere, so every drawing tells one story. Never use software
 
 1. **Follow the project's design rules inside the frame.** For Vorteo's own screens, copy the current app: its type sizes, spacing, row heights and chevrons, in the theme the owner uses.
 2. **Render sharp pictures.**
-   - Render at twice the size (`--headless=new --force-device-scale-factor=2`), with the page at `100vw` by `100vh` so bottom borders are not cut off.
+   - Render with a Chrome or Chromium already installed on the machine, at twice the size (`--headless=new --force-device-scale-factor=2`), with the page at `100vw` by `100vh` so bottom borders are not cut off. If there is none, say so; do not install a browser or send the page to an outside rendering service.
    - Use inline `<svg>` icons, not emoji. A headless browser on Linux may draw emoji as empty boxes.
    - Keep text large enough to read on a phone.
 3. **Look at every picture before you share it.** Open each PNG and check it before you attach it to a question or publish it with `publish_artifact`: no part names inside the frame, no overlapping text, no cut-off borders or badges, no empty boxes, no private paths or code terms, and the change is obvious within five seconds.

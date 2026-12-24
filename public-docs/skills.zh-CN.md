@@ -14,7 +14,7 @@ nav: 技能
 | `/paseo-handoff`     | 把任务及其上下文移交给另一个 Agent。               |
 | `/paseo-committee`   | 对一个难题获取两份独立分析。                       |
 | `/paseo-advisor`     | 对你当前的工作获取第二意见。                       |
-| `/paseo-coordinator` | 主导跨多个线程和工作区的工作。                     |
+| `/paseo-coordinator` | 主导跨多个线程的工作。                             |
 | `/vorteo-drawing`    | 制作选项图、界面模型和前后对比图。                 |
 
 ## 安装 {#installation}

@@ -16,7 +16,7 @@ Skills give your agents reusable instructions for delegation, handoffs, and revi
 | `/paseo-handoff`     | Transfer a task and its context to another agent.                    |
 | `/paseo-committee`   | Get two independent analyses of a difficult problem.                 |
 | `/paseo-advisor`     | Get a second opinion on your current work.                           |
-| `/paseo-coordinator` | Lead work that spans several threads and workspaces.                 |
+| `/paseo-coordinator` | Lead work that spans several threads.                                |
 | `/vorteo-drawing`    | Make option pictures, mockups and Before/After comparisons.          |
 
 ## Installation
