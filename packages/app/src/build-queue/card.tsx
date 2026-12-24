@@ -5,11 +5,7 @@ import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { CardDisclosure } from "@/agent-stream/card-disclosure";
-import {
-  CardTriageStrip,
-  type CardHeaderSummary,
-  type CardTriagePill,
-} from "@/agent-stream/card-triage-strip";
+import { CardTriageStrip } from "@/agent-stream/card-triage-strip";
 import {
   TaskCard,
   TaskCardAction,
@@ -31,6 +27,7 @@ import {
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { formatTimeOfDay } from "@/utils/time";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { buildQueueCountSummary } from "./count-summary";
 import type {
   BuildQueueCapacity,
   BuildQueueEnvironment,
@@ -93,31 +90,11 @@ function BuildQueueCardContent({
     running: view.runningCount,
     waiting: view.waitingCount,
   });
-  const summary = useMemo<CardHeaderSummary>(() => {
-    const pills: CardTriagePill[] = [];
-    if (view.runningCount > 0) {
-      pills.push({
-        tone: "running",
-        mark: "running",
-        label: String(view.runningCount),
-        accessibilityLabel: `${view.runningCount} running`,
-        testID: "build-queue-running-count",
-      });
-    }
-    if (view.waitingCount > 0) {
-      pills.push({
-        tone: "waiting",
-        mark: "waiting",
-        label: String(view.waitingCount),
-        accessibilityLabel: `${view.waitingCount} waiting`,
-        testID: "build-queue-waiting-count",
-      });
-    }
-    return {
-      pills,
-      accessibilityLabel: countsText,
-    };
-  }, [countsText, view.runningCount, view.waitingCount]);
+  const { runningCount, waitingCount } = view;
+  const summary = useMemo(
+    () => buildQueueCountSummary({ runningCount, waitingCount }, countsText, "build-queue"),
+    [countsText, runningCount, waitingCount],
+  );
   const triage = useMemo(
     () => <CardTriageStrip summary={summary} testID="build-queue-count" />,
     [summary],
