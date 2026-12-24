@@ -31,11 +31,7 @@ import Animated, {
 import { StyleSheet } from "react-native-unistyles";
 import { ResizeHandle } from "@/components/resize-handle";
 import { RetainedPanel } from "@/components/retained-panel";
-import {
-  hasMultipleVisiblePanes,
-  isRightPanelVisible,
-  splitNodeContainsPane,
-} from "@/components/split-container-panes";
+import { hasMultipleVisiblePanes, splitNodeContainsPane } from "@/components/split-container-panes";
 import { shouldFocusPaneFromEventTarget } from "@/components/split-container-pane-focus";
 import {
   WindowChromeRegion,
@@ -61,7 +57,11 @@ import {
   SupportingViewCards,
 } from "@/screens/workspace/supporting-view-cards";
 import { SupportingCardsContext } from "@/screens/workspace/supporting-cards-context";
-import { SupportingCardGroup } from "@/screens/workspace/supporting-card-group";
+import {
+  SupportingCardGroup,
+  resolveCardsAgentId,
+  shouldShowSupportingCardGroup,
+} from "@/screens/workspace/supporting-card-group";
 import { resolveRequestedRightSidebarWidth, usePanelStore } from "@/stores/panel-store";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { useIsDockedChrome, useThemeDimension } from "@/appearance/shape";
@@ -278,19 +278,20 @@ export function SplitContainer({
       ),
     [explorerSidebarPane, uiTabs],
   );
+  const supportingViewsVisible = Boolean(
+    explorerSidebarPane && explorerSidebarPane.hidden !== true && hasExplorerSupportingTabs,
+  );
   const focusedMainPane = mainRoot ? findPaneById(mainRoot, layout.focusedPaneId) : null;
   const focusedTarget = deriveWorkspacePaneState({
     pane: focusedMainPane,
     tabs: uiTabs,
   }).activeTab?.descriptor.target;
-  const cardsAgentId = focusedTarget?.kind === "agent" ? focusedTarget.agentId : null;
+  const cardsAgentId = useCardsAgentId(focusedTarget, uiTabs);
   const cardHostName = `workspace-cards-${useId()}`;
-  const renderExplorerSidebarDock = isRightPanelVisible({
+  const renderExplorerSidebarDock = shouldShowSupportingCardGroup({
     collapsed: supportingCardsCollapsed,
-    opened: explorerSidebarPane !== null && explorerSidebarPane.hidden !== true,
-    hasPanelCards: hasExplorerSupportingTabs,
-    hasThreadCards: cardsAgentId !== null,
-    workspaceShellWidth,
+    supportingViewsVisible,
+    cardsAgentId,
   });
   useEffect(() => {
     onSupportingCardsVisibilityChange?.(renderExplorerSidebarDock);
@@ -1130,6 +1131,23 @@ function SharedToolbarActions({
   visible: boolean;
 }) {
   return renderActions?.(visible);
+}
+
+/** A file or terminal tab has no cards of its own, so the column keeps the thread last looked at. */
+function useCardsAgentId(
+  focusedTarget: WorkspaceTab["target"] | undefined,
+  uiTabs: WorkspaceTab[],
+): string | null {
+  const focusedAgentId = focusedTarget?.kind === "agent" ? focusedTarget.agentId : null;
+  const [lastFocusedAgentId, setLastFocusedAgentId] = useState(focusedAgentId);
+  if (focusedAgentId && focusedAgentId !== lastFocusedAgentId) {
+    setLastFocusedAgentId(focusedAgentId);
+  }
+  const openAgentIds = useMemo(
+    () => uiTabs.flatMap(({ target }) => (target.kind === "agent" ? [target.agentId] : [])),
+    [uiTabs],
+  );
+  return resolveCardsAgentId({ focusedAgentId, lastFocusedAgentId, openAgentIds });
 }
 
 const renderToolbarSpacer = () => null;

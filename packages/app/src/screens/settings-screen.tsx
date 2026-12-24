@@ -22,7 +22,11 @@ import { useScrollOverflow } from "@/components/sidebar/list-reach";
 import { InstallationNameSection } from "@/screens/settings/general/installation-name-section";
 import { HelpSection } from "@/screens/settings/general/help-section";
 import { SystemPane } from "@/screens/settings/system/system-pane";
-import { InstallationSystemAdvanced } from "@/execution-installation/panel";
+import {
+  InstallationLiveDevelopment,
+  InstallationSystemAdvanced,
+  useIsLabInstallation,
+} from "@/execution-installation/panel";
 import { UpstreamUpdatesSection } from "@/vorton-updates/upstream-section";
 import { SystemProjectCard } from "@/execution-installation/system-project-card";
 import { InstallationConnectionCheck } from "@/execution-installation/connection-check-wrapper";
@@ -69,6 +73,7 @@ import {
   ChevronRight,
   ExternalLink,
   Info,
+  FlaskConical,
 } from "lucide-react-native";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -140,6 +145,9 @@ import {
 import { PluginSettingsContent } from "@/plugins/settings";
 import { useInstalledPlugins } from "@/plugins/registry";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
+import { FolderSettingsScreen } from "@/folders-view/settings/folder-settings-screen";
+import { useProjectScreensShown } from "@/projects/project-screens";
+import { ProjectScreensSection } from "@/projects/project-screens-section";
 import { SETTINGS_DESKTOP_SIDEBAR_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useEnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { buildSettingsHostSectionRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
@@ -196,6 +204,7 @@ const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   chat: MessageSquare,
   connection: Plug,
   system: Settings,
+  development: FlaskConical,
   about: Info,
 };
 
@@ -214,7 +223,7 @@ function initialToolsDrillIn(view: SettingsView): ToolsDrillIn | null {
 
 /** The section a drill-in page belongs to, for the sidebar highlight. */
 function sectionForView(view: SettingsView): SettingsSectionId | null {
-  if (view.kind === "project") return "projects";
+  if (view.kind === "project" || view.kind === "folder") return "projects";
   if (view.kind === "plugin") return "tools";
   return null;
 }
@@ -234,8 +243,12 @@ function useAvailabilityContext(): SettingsAvailabilityContext {
   const isDesktopApp = isElectronRuntime();
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
   const hasInstallation = readExecutionInstallation() !== null;
+  const isLab = useIsLabInstallation();
+  const projectScreens = useProjectScreensShown();
   return useMemo(
     () => ({
+      isLab,
+      projectScreens,
       isDesktopApp,
       hardwareKeyboardPresent,
       isWeb,
@@ -243,7 +256,7 @@ function useAvailabilityContext(): SettingsAvailabilityContext {
       hasHosts: hosts.length > 0,
       hasInstallation,
     }),
-    [hasInstallation, hosts.length, isDesktopApp, hardwareKeyboardPresent],
+    [hasInstallation, hosts.length, isDesktopApp, hardwareKeyboardPresent, isLab, projectScreens],
   );
 }
 
@@ -601,7 +614,7 @@ function ConnectedHostsSection({ context }: { context: PaneContext }) {
   );
 }
 
-/** This device's diagnostics, inside Host & Updates' Advanced group. */
+/** This device's diagnostics, on About & Help beside the Help row that opens them. */
 function DiagnosticsSection({
   context,
   scriptAccess,
@@ -631,36 +644,18 @@ function DiagnosticsSection({
   );
 }
 
-/**
- * The end of Host & Updates, in line with the rest of the page: automation, domain and live
- * development, upstream merges and the system project when an installation exists, then this
- * device's diagnostics.
- */
+/** The end of Host & Updates: automation and the custom domain, when an installation exists. */
 const SYSTEM_MORE_PANE = "maintenance.installation";
 // System overview rows that the pane above draws rather than the overview itself.
-const SYSTEM_MORE_SETTINGS = [
-  "system.overview.customDomain",
-  "system.overview.domain",
-  "maintenance.installation.deliveryMode",
-  "maintenance.upstream.merge",
-] as const;
-function SystemMoreSettings({
-  context,
-  installationControls,
-}: {
-  context: PaneContext;
-  installationControls: boolean;
-}) {
+const SYSTEM_MORE_SETTINGS = ["system.overview.customDomain", "system.overview.domain"] as const;
+
+/** Lab only: what the live checkout serves, upstream merges and the system project. */
+function DevelopmentPane() {
   return (
-    <View testID="settings-system-more">
-      {installationControls ? (
-        <>
-          <InstallationSystemAdvanced />
-          <UpstreamUpdatesSection />
-          <SystemProjectCard />
-        </>
-      ) : null}
-      <DiagnosticsSection context={context} scriptAccess={installationControls} />
+    <View testID="settings-development">
+      <InstallationLiveDevelopment />
+      <UpstreamUpdatesSection />
+      <SystemProjectCard />
     </View>
   );
 }
@@ -1323,6 +1318,11 @@ function withReset(group: SettingsResetGroup, pane: ReactNode): ReactNode {
   );
 }
 
+function SystemOverviewPane({ context }: { context: PaneContext }) {
+  const health = useMemo(() => <SystemHealthSection onFix={context.onJump} />, [context.onJump]);
+  return <SystemPane restartRequestId={context.restartRequestId} health={health} />;
+}
+
 /** Each catalog pane's body. Panes reuse the existing settings components. */
 const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   "general.notifications": () => (
@@ -1415,6 +1415,7 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   ),
   "workspaces.importConversations": () => <ImportConversationsSection />,
   "workspaces.workspaces": installationPane("workspaces"),
+  "workspaces.projectScreens": () => <ProjectScreensSection />,
   // Unified Nodes section under Work (retires the colliding Workers / legacy Environments labels).
   // The section title already reads "Nodes", so the pane body needs no duplicate heading.
   "environments.environments": (context) => (
@@ -1426,18 +1427,24 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   // Plugins renders as a drill-in from the Libraries card in Tools & Skills (`agents.skills`).
   "plugins.plugins": () => null,
   "plugins.integrations": () => <IntegrationsSection />,
-  "maintenance.installation": (context) => (
-    <SystemMoreSettings context={context} installationControls={context.hasInstallation} />
+  "maintenance.installation": () => (
+    <View testID="settings-system-more">
+      <InstallationSystemAdvanced />
+    </View>
   ),
-  "system.health": (context) => (
+  "about.diagnostics": (context) => (
+    <DiagnosticsSection context={context} scriptAccess={context.hasInstallation} />
+  ),
+  "development.development": () => <DevelopmentPane />,
+  "system.health": () => (
     <>
       <OwnerLockNotice />
-      <SystemHealthSection onFix={context.onJump} />
       <PrimaryConnectionSection />
     </>
   ),
-  // One view of Host and Dev status, restarts, updates and their technical details.
-  "system.overview": (context) => <SystemPane restartRequestId={context.restartRequestId} />,
+  // One status card: the Host, restarts, updates and, only when there are any, what needs the
+  // owner. The health list keeps its own anchor inside the card, so its address still lands on it.
+  "system.overview": (context) => <SystemOverviewPane context={context} />,
 };
 
 // ---------------------------------------------------------------------------
@@ -1472,6 +1479,8 @@ function SettingsDetailOverlay({
         onBackToProjects={onClose}
       />
     );
+  if (view.kind === "folder")
+    return <FolderSettingsScreen folderId={view.folderId} onClose={onClose} />;
   if (!shortcutsOpen && view.kind !== "plugin") return null;
   return (
     <AdaptiveModalSheet

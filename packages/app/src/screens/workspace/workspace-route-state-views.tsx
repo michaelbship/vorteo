@@ -31,10 +31,12 @@ const MAX_KEPT_NAMES = 3;
 export function renderWorkspaceRouteGate(input: {
   state: WorkspaceRouteState;
   actions: WorkspaceRouteStateActions;
+  /** False when the route is known to open something other than a thread. */
+  opensThread?: boolean;
 }): React.ReactNode {
   switch (input.state.kind) {
     case "loading":
-      return <WorkspaceConnecting hostName={input.state.hostName} />;
+      return <WorkspaceConnecting opensThread={input.opensThread ?? true} />;
     case "missing":
       return (
         <WorkspaceEmptyState
@@ -88,20 +90,13 @@ export function renderWorkspaceRouteGate(input: {
   }
 }
 
-function WorkspaceConnecting({ hostName }: { hostName: string }) {
-  const { t } = useTranslation();
-
+function WorkspaceConnecting({ opensThread }: { opensThread: boolean }) {
+  if (opensThread) {
+    return <StartupStatus phase="workspace" skeleton="thread" />;
+  }
   return (
     <View style={styles.emptyState}>
-      <StartupStatus phase="workspace">
-        <>
-          <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
-          <View style={styles.textStack}>
-            <Text style={styles.title}>{t("workspace.route.loading")}</Text>
-            <Text style={styles.description}>{hostName}</Text>
-          </View>
-        </>
-      </StartupStatus>
+      <StartupStatus phase="workspace" />
     </View>
   );
 }
