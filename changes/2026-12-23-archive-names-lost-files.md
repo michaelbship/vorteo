@@ -1,0 +1,10 @@
+### Fixes
+
+- Archiving no longer deletes files that exist nowhere else, such as a `.env` that Git ignores, without a word. The archive dialog names them, and archives that nobody confirmed keep them on disk.
+- `paseo workspace archive`, `paseo worktree archive` and the `archive_workspace` agent tool refuse, and name the files, when archiving would lose some. `--force` or `discardFiles` deletes them too.
+- Removing a project now leaves its worktrees on disk, as its dialog says.
+- An archived workspace whose files were kept says so on its page.
+
+## Maintenance review
+
+The check that kept a worktree when its last thread was archived is now `worktree-loss.ts`, and every archive uses it inside `archiveByScope`, immediately before the directory is deleted. It also finds commits on no branch, edits hidden by `skip-worktree` or `assume-unchanged`, the autostash of an unfinished rebase or merge, a repository of its own in place of the worktree's link, and files left by an interrupted removal. It never follows a link while comparing, stops at 10,000 entries or 32 MB, and treats whatever it could not check as lost; one step that fails does not hide what the others find. If the Host does not answer the app in time, a yes in the dialog still leaves the decision to the Host's own check. Ignored files below a directory named `generated`, `coverage` or a test report, ignored logs and tool caches, and ignored directories that carry a tool's own mark (`CACHEDIR.TAG` with the standard signature, as in Cargo's `target`, or a Python environment's `pyvenv.cfg`) count as rebuildable, so a key someone keeps in such a place goes without a warning. Wire: an optional `worktreeFiles` on both archive requests and the read-only `workspace.archive.inspect.request`, gated by `COMPAT(archiveLossCheck)`; without the field the daemon keeps files that would be lost, so older clients cannot delete them. The merge test's expected request changed on purpose. The inventory, compatibility, design, CLI and agent tool documents are updated; the README overview is unaffected.

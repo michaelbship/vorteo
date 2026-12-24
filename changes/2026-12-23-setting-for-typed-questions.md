@@ -1,6 +1,6 @@
 ### Improvements
 
-- Settings, System has a new switch, **Find questions typed in a reply**. It is on by default: a question an agent asks only in its reply is added to your open questions. Switch it off to save the short model call this takes.
+- Settings, Host & Updates has a new switch in its Threads card, **Find questions typed in a reply**. It is on by default: a question an agent asks only in its reply is added to your open questions. Switch it off to save the short model call this takes.
 
 ## Maintenance review
 
