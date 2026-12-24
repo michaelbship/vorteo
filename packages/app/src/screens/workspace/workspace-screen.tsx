@@ -64,6 +64,7 @@ import {
 } from "@/components/ui/floating-panel-portal";
 import { SplitContainer } from "@/components/split-container";
 import { RetainedPanel } from "@/components/retained-panel";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { WorkspaceActions } from "@/git/workspace-actions";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import { WorkspaceDiffCounter } from "@/screens/workspace/workspace-diff-counter";
@@ -3377,6 +3378,8 @@ function WorkspaceScreenContent({
     ],
   );
 
+  // A docked theme keeps Commit in the Changes pane, beside what it commits.
+  const commitInToolbar = !useIsDockedChrome();
   const desktopToolbarActions = useMemo(
     () => (
       <View style={styles.headerRight}>
@@ -3393,7 +3396,7 @@ function WorkspaceScreenContent({
             hideLabels
           />
         ) : null}
-        {!isMobile && workspaceDirectory ? (
+        {!isMobile && commitInToolbar && workspaceDirectory ? (
           <WorkspaceActions serverId={normalizedServerId} cwd={workspaceDirectory} />
         ) : null}
       </View>
@@ -3405,6 +3408,7 @@ function WorkspaceScreenContent({
       workspaceDirectory,
       activeFileLocation,
       isMobile,
+      commitInToolbar,
     ],
   );
 
