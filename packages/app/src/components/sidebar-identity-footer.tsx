@@ -135,6 +135,8 @@ export function SidebarIdentityFooter({
 const styles = StyleSheet.create((theme) => ({
   footer: {
     flexDirection: "row",
+    // The account charts take a row of their own when they do not fit beside the name.
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[1],
