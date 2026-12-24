@@ -2033,7 +2033,7 @@ test("the daemon adapter probes continuation support and releases older targets'
       true,
     );
     expect(restartServer).toHaveBeenLastCalledWith(undefined, undefined, {
-      timeout: 5000,
+      timeout: 60_000,
       idleMode: "cancel-drain",
       restartDrainId: id,
     });
@@ -2041,7 +2041,7 @@ test("the daemon adapter probes continuation support and releases older targets'
     expect(await executor.restartContinuationAvailable!("container-daemon")).toBe(true);
     await executor.releaseRestartContinuation!("container-daemon", id, "ready");
     expect(restartServer).toHaveBeenLastCalledWith(undefined, undefined, {
-      timeout: 5000,
+      timeout: 60_000,
       idleMode: "cancel-drain",
       restartDrainId: id,
       restartContinuation: "ready",
