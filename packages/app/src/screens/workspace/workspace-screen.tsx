@@ -23,7 +23,6 @@ import {
 } from "@/composer/editing-session";
 import { SheetHostScope } from "@/components/ui/isolated-bottom-sheet-modal";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import {
   memo,
   useCallback,
@@ -71,7 +70,6 @@ import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { useToast } from "@/contexts/toast-context";
 import { PhoneThreadCardsSheet } from "@/phone-layout/thread-cards-sheet";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
-import { getOrCreateClientId } from "@/utils/client-id";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
 import { toggleDesktopSidebarsWithCheckoutIntent } from "@/utils/desktop-sidebar-toggle";
 import {
@@ -149,7 +147,11 @@ import { getDesktopHost } from "@/desktop/host";
 import { buildProviderCommand } from "@/utils/provider-command-templates";
 import { generateDraftId } from "@/stores/draft-keys";
 import { resolveWorkspaceRouteId } from "@/utils/workspace-identity";
-import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
+import { OpenTabLabelOfflineError } from "@/subagents/open-tab-labels";
+import {
+  clearOpenAgentTabLabel,
+  useOpenAgentTabLabels,
+} from "@/subagents/use-open-agent-tab-labels";
 import { WorkspaceTabPresentationResolver } from "@/screens/workspace/workspace-tab-presentation";
 import {
   useWorkspaceTabRename,
@@ -2097,19 +2099,20 @@ function WorkspaceScreenContent({
 
         if (closePolicy.kind === "layout-only") {
           const sessionClient = useSessionStore.getState().sessions[executionServerId]?.client;
-          if (!sessionClient) {
-            toast.error(t("common.errors.daemonClientUnavailable"));
-            return;
-          }
           try {
-            const clientId = await getOrCreateClientId();
-            await sessionClient.updateAgent(agentId, {
-              labels: { [getOpenAgentTabLabel(clientId)]: "false" },
+            await clearOpenAgentTabLabel({
+              client: sessionClient,
+              serverId: executionServerId,
+              agentId,
             });
             const latestAgent =
               useSessionStore.getState().sessions[executionServerId]?.agents?.get(agentId) ?? null;
             closePolicy = resolveCloseAgentTabPolicy(latestAgent);
           } catch (error) {
+            if (error instanceof OpenTabLabelOfflineError) {
+              toast.error(t("common.errors.daemonClientUnavailable"));
+              return;
+            }
             console.error("[WorkspaceScreen] Failed to close subagent tab", { error, agentId });
             toast.error(t("workspace.tabs.toasts.failedToCloseAgent"));
             return;
@@ -2381,13 +2384,11 @@ function WorkspaceScreenContent({
         closeTerminal: closeTerminalInEnvironment,
         closeAgent: (agentId) => archiveAgent({ serverId: agentEnvironment(agentId), agentId }),
         closeLayoutOnlyAgent: async (agentId) => {
-          const agentClient = getHostRuntimeStore().getClient(agentEnvironment(agentId));
-          if (!agentClient) {
-            throw new Error(t("common.errors.daemonClientUnavailable"));
-          }
-          const clientId = await getOrCreateClientId();
-          await agentClient.updateAgent(agentId, {
-            labels: { [getOpenAgentTabLabel(clientId)]: "false" },
+          const executionServerId = agentEnvironment(agentId);
+          await clearOpenAgentTabLabel({
+            client: getHostRuntimeStore().getClient(executionServerId),
+            serverId: executionServerId,
+            agentId,
           });
           const latestAgent =
             useSessionStore.getState().sessions[agentEnvironment(agentId)]?.agents?.get(agentId) ??

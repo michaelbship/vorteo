@@ -63,6 +63,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -740,9 +741,7 @@ function TabHandleContent({
               {workspaceName}
             </Text>
           ) : null}
-          <Text style={tabLabelStyle} selectable={false} numberOfLines={1} ellipsizeMode="tail">
-            {presentation.label}
-          </Text>
+          <FadingSingleLineText style={tabLabelStyle}>{presentation.label}</FadingSingleLineText>
         </View>
       ) : null}
       {/* The dot is a laid-out sibling of the label, not an overlay, so a truncated label ends
