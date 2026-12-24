@@ -11096,7 +11096,11 @@ export class AgentManager {
     if (updates.attachedNodeIds !== undefined || updates.repinnedNodeIds?.length) {
       await this.cascadeNodeChanges(agentId, updates);
     }
-    if (updates.nodePolicy?.shareWithWorkers) await this.shareNodesWithWorkers(agentId);
+    // A sharing parent's new Nodes reach its workers too. The grant reads the parent's stored
+    // choice again inside each worker's lane, so a parent that stopped sharing grants nothing.
+    if (updates.nodePolicy !== undefined || updates.attachedNodeIds !== undefined) {
+      await this.shareNodesWithWorkers(agentId);
+    }
     return outcome;
   }
 
