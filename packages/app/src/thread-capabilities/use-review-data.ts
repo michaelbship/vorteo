@@ -11,6 +11,7 @@ import {
   reviewThreads,
   type CapabilityThread,
   type FixPlan,
+  type ProfileRuleDrift,
   type ThreadReview,
 } from "./model";
 
@@ -28,6 +29,10 @@ export interface HostAbilities {
   sharesByDefault: boolean;
   /** The Host keeps a thread on its profile when browser access changes from the review. */
   keepsProfileOnBrowserChange: boolean;
+  /** The Host reports and re-applies drift from the saved profile: worker links, skills and more. */
+  reportsProfileDrift: boolean;
+  /** The Host can apply a profile's Node changes from the thread's own launch copy. */
+  followsNodeAccess: boolean;
 }
 
 export interface HostReview {
@@ -39,6 +44,8 @@ export interface HostReview {
   /** Thread id to the folder it is listed under. */
   folders: Record<string, string>;
   nodeLabels: Record<string, string>;
+  /** The Host's saved profiles as last read; null until they arrive. */
+  profiles: readonly AgentProfile[] | null;
 }
 
 function rawFeature(features: unknown, key: string): boolean {
@@ -120,6 +127,7 @@ export function buildHostReview(input: {
     }),
     folders,
     nodeLabels: Object.fromEntries(input.nodes.map((node) => [node.nodeId, node.label])),
+    profiles: input.profiles,
   };
 }
 
@@ -161,6 +169,8 @@ export function HostReviewCollector(props: {
         supportsSharing: client?.supportsWorkerNodeSharing() === true,
         sharesByDefault: rawFeature(features, "workerNodeSharingDefault"),
         keepsProfileOnBrowserChange: rawFeature(features, "agentFeatureKeepProfile"),
+        reportsProfileDrift: rawFeature(features, "agentProfileApplyUpdates"),
+        followsNodeAccess: rawFeature(features, "agentProfileApplyNodeAccess"),
       },
     });
   }, [serverId, client, agents, details, workspaces, features, profiles, nodes, loading]);
@@ -193,4 +203,80 @@ export async function applyFixPlan(plan: FixPlan, abilities: HostAbilities): Pro
     const setFeature = client.setAgentFeature.bind(client) as FeatureSetter;
     await setFeature(plan.threadId, BROWSER_FEATURE_ID, plan.browserAccess, { keepProfile: true });
   }
+  if (plan.profileRules) {
+    const { items } = await client.applyProfileUpdates({
+      agentIds: [plan.threadId],
+      dryRun: false,
+      applyHelperCaps: plan.profileRules.workerLinks,
+      applyInstructions: plan.profileRules.instructions,
+      applySkills: plan.profileRules.skills,
+      applyQuotaReserve: plan.profileRules.reserve,
+      // Effort and permission level are never changed from the review.
+      applyEffortAndPermissions: false,
+    });
+    const item = items.find((entry) => entry.agentId === plan.threadId);
+    if (!item || item.outcome === "error" || item.outcome === "skipped") {
+      throw new Error(item?.error ?? "The Host did not apply the profile to this thread.");
+    }
+  }
+}
+
+/** Asks the Host how each thread drifted from its saved profile, without changing anything. */
+export async function readProfileRuleDrift(
+  serverId: string,
+  threadIds: readonly string[],
+): Promise<Record<string, ProfileRuleDrift>> {
+  const client = getHostRuntimeStore().getSnapshot(serverId)?.client;
+  if (!client || threadIds.length === 0) return {};
+  const { items } = await client.applyProfileUpdates({ agentIds: threadIds, dryRun: true });
+  const drift: Record<string, ProfileRuleDrift> = {};
+  for (const item of items) {
+    if (item.outcome !== "would-update") continue;
+    drift[item.agentId] = {
+      workerLinks: item.helperCapsChanged === true,
+      instructions: item.instructionsChanged,
+      skills: item.skillsChanged,
+      reserve: item.quotaReserveChanged === true,
+      settings: item.effortAndPermissionsChanged === true,
+    };
+  }
+  return drift;
+}
+
+type NodeAccessFollower = (input: {
+  agentIds: readonly string[];
+  dryRun: boolean;
+  applyInstructions: boolean;
+  applySkills: boolean;
+  applyHelperCaps: boolean;
+  applyQuotaReserve: boolean;
+  applyEffortAndPermissions: boolean;
+  applyNodeAccess: boolean;
+}) => Promise<{ items: { nodeAccessChanged?: boolean; nodeAccessError?: string }[] }>;
+
+/**
+ * Asks the Host to bring these threads' Nodes in step with their saved profiles, from each
+ * thread's own launch copy. Nothing else about the threads changes.
+ */
+export async function followNodeAccessOnHost(
+  serverId: string,
+  threadIds: readonly string[],
+): Promise<{ granted: number; failed: number }> {
+  const client = getHostRuntimeStore().getSnapshot(serverId)?.client;
+  if (!client || threadIds.length === 0) return { granted: 0, failed: 0 };
+  const follow = client.applyProfileUpdates.bind(client) as unknown as NodeAccessFollower;
+  const { items } = await follow({
+    agentIds: threadIds,
+    dryRun: false,
+    applyInstructions: false,
+    applySkills: false,
+    applyHelperCaps: false,
+    applyQuotaReserve: false,
+    applyEffortAndPermissions: false,
+    applyNodeAccess: true,
+  });
+  return {
+    granted: items.filter((item) => item.nodeAccessChanged).length,
+    failed: items.filter((item) => item.nodeAccessError).length,
+  };
 }

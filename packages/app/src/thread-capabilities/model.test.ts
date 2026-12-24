@@ -2,11 +2,14 @@ import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import { describe, expect, it } from "vitest";
 import {
   filterReviews,
+  nodesAddedToProfiles,
   planBulk,
+  planFollowAddedNodes,
   planFix,
   reviewThread,
   reviewThreads,
   sharesNodesWithWorkers,
+  withProfileRuleDrift,
   type CapabilityContext,
   type CapabilityThread,
 } from "./model";
@@ -195,5 +198,66 @@ describe("fix plans", () => {
       "worker",
     ]);
     expect(filterReviews(reviews, "attention", "n1")).toEqual([]);
+  });
+});
+
+describe("following a profile", () => {
+  const drift = { workerLinks: true, instructions: false, skills: false, reserve: false };
+
+  it("re-applies drifted worker links through Match profile and leaves settings alone", () => {
+    const subject = thread();
+    const review = withProfileRuleDrift(reviewThread(subject, context([subject])), {
+      ...drift,
+      settings: true,
+    });
+    expect(review.needsAttention).toBe(true);
+    const plan = planFix(review, "match-profile");
+    expect(plan?.profileRules).toEqual(drift);
+    expect(plan?.nodes).toBeUndefined();
+    expect(review.differences.find((entry) => entry.field === "settings")?.fixable).toBe(false);
+  });
+
+  it("grants only the Node a profile gained, and not one taken off the thread earlier", () => {
+    const before = [profile({ nodeAccess: { mode: "selected", nodeIds: ["n1", "n3"] } })];
+    const after = [profile({ nodeAccess: { mode: "selected", nodeIds: ["n1", "n2", "n3"] } })];
+    const added = nodesAddedToProfiles(before, after);
+    expect(added.get("p1")).toEqual(["n2"]);
+    const subject = thread();
+    const ctx = context([subject], { profiles: after, registeredNodeIds: ["n1", "n2", "n3"] });
+    const plans = planFollowAddedNodes(reviewThreads(ctx), added);
+    expect(plans.map((plan) => plan.nodes?.attachedNodeIds)).toEqual([["n1", "n2"]]);
+    expect(planFollowAddedNodes(reviewThreads(ctx), nodesAddedToProfiles(after, after))).toEqual(
+      [],
+    );
+  });
+
+  it("tries each thread once for a Node its profile gained, and only when changes are allowed", async () => {
+    const { createProfileFollower } = await import("./follow-profile");
+    const before = [profile()];
+    const after = [profile({ nodeAccess: { mode: "selected", nodeIds: ["n1", "n2"] } })];
+    const subject = thread();
+    const host = (profiles: AgentProfile[]) => ({
+      serverId: "host",
+      ready: true,
+      abilities: {} as never,
+      reviews: reviewThreads(context([subject], { profiles })),
+      folders: {},
+      nodeLabels: {},
+      profiles,
+    });
+    const applied: string[] = [];
+    const reports: unknown[] = [];
+    const follow = createProfileFollower({
+      apply: async (plan) => void applied.push(plan.threadId),
+      report: (outcome) => void reports.push(outcome),
+    });
+    follow(host(before), true);
+    follow(host(after), false);
+    expect(applied).toEqual([]);
+    follow(host(after), true);
+    follow(host(after), true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(applied).toEqual(["t1"]);
+    expect(reports).toEqual([{ granted: 1, failed: 0 }]);
   });
 });

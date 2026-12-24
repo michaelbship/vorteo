@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
@@ -7,23 +7,29 @@ import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
+import { useOptionalToast } from "@/contexts/toast-context";
 import { useOwnerAccess } from "@/execution-installation/owner-access";
+import { createProfileFollower } from "./follow-profile";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import {
   filterReviews,
   planBulk,
   planFix,
+  withProfileRuleDrift,
   type Difference,
   type FixKind,
   type FixPlan,
   type PlannedChange,
+  type ProfileRuleDrift,
   type ReviewFilter,
   type ThreadReview,
 } from "./model";
 import {
   applyFixPlan,
+  followNodeAccessOnHost,
   HostReviewCollector,
+  readProfileRuleDrift,
   type HostAbilities,
   type HostReview,
 } from "./use-review-data";
@@ -63,6 +69,10 @@ function describeChange(change: PlannedChange, name: NodeNamer): string {
     "share-off": "Stop sharing nodes with new workers",
     "browser-on": "Turn browser access on",
     "browser-off": "Turn browser access off",
+    "worker-links": "Update worker links from its profile",
+    instructions: "Update profile instructions, from its next message",
+    skills: "Update skills from its profile",
+    reserve: "Update usage reserve from its profile",
   };
   return text[change.kind];
 }
@@ -79,6 +89,14 @@ function summarizePlans(plans: readonly FixPlan[], name: NodeNamer): string[] {
     ([line, count]) => `${line}: ${count} ${count === 1 ? "thread" : "threads"}`,
   );
 }
+
+const FIXED_DIFFERENCE_TEXT: Partial<Record<Difference["field"], string>> = {
+  "worker-links": "Worker links differ from its profile.",
+  instructions: "Its profile's instructions changed since it started.",
+  skills: "Its profile's skills changed since it started.",
+  reserve: "Usage reserve differs from its profile.",
+  settings: "Its profile's default effort or permission level changed. Not changed from here.",
+};
 
 function describeDifference(difference: Difference, review: ThreadReview, name: NodeNamer): string {
   const names = (ids: readonly string[]) => ids.map(name).join(", ");
@@ -116,6 +134,8 @@ function describeDifference(difference: Difference, review: ThreadReview, name: 
       return `Effort is ${difference.actual ?? "the default"}; its profile sets ${difference.expected}. Change it in the thread's own profile menu.`;
     case "permission":
       return `Permission mode is ${difference.actual}; its profile sets ${difference.expected}. Not changed from here.`;
+    default:
+      return FIXED_DIFFERENCE_TEXT[difference.field] ?? "";
   }
 }
 
@@ -361,9 +381,50 @@ export function ThreadCapabilitiesReviewModal(props: {
     () => (demo ? [] : connected.split("|").filter(Boolean)),
     [connected, demo],
   );
-  const hostReviews = useMemo(
+  const rawReviews = useMemo(
     () => demo ?? serverIds.flatMap((id) => (collected[id] ? [collected[id]] : [])),
     [demo, serverIds, collected],
+  );
+  const [drift, setDrift] = useState<Record<string, ProfileRuleDrift>>({});
+  const [driftRound, setDriftRound] = useState(0);
+  // Which threads to ask about: a short signature, so a thread's ordinary updates do not re-ask.
+  const driftAsk = useMemo(
+    () =>
+      rawReviews
+        .filter((host) => host.ready && host.abilities.reportsProfileDrift)
+        .map((host) => {
+          const ids = host.reviews.filter((entry) => entry.profile).map((entry) => entry.thread.id);
+          return `${host.serverId}=${ids.join(",")}`;
+        })
+        .join(";"),
+    [rawReviews],
+  );
+  useEffect(() => {
+    if (demo || !driftAsk) return undefined;
+    let cancelled = false;
+    void (async () => {
+      const next: Record<string, ProfileRuleDrift> = {};
+      for (const entry of driftAsk.split(";")) {
+        const [serverId, ids] = entry.split("=");
+        // A Host that cannot answer leaves its threads without this part of the review.
+        const read = await readProfileRuleDrift(serverId, ids ? ids.split(",") : []).catch(
+          () => ({}),
+        );
+        Object.assign(next, read);
+      }
+      if (!cancelled) setDrift(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [demo, driftAsk, driftRound]);
+  const hostReviews = useMemo(
+    () =>
+      rawReviews.map((host) => ({
+        ...host,
+        reviews: host.reviews.map((entry) => withProfileRuleDrift(entry, drift[entry.thread.id])),
+      })),
+    [rawReviews, drift],
   );
   const hostLabels = useMemo(
     () => Object.fromEntries(hosts.map((host) => [host.serverId, host.label])),
@@ -428,6 +489,7 @@ export function ThreadCapabilitiesReviewModal(props: {
       }
       setProgress(null);
       setBusy(false);
+      setDriftRound((round) => round + 1);
     },
     [abilitiesOf, demo],
   );
@@ -678,20 +740,50 @@ function MissingNodesWatcher(props: { onCount: (count: number) => void }) {
   const connected = useSessionStore((state) => Object.keys(state.sessions).join("|"));
   const [tick, setTick] = useState(0);
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const owner = useOwnerAccess();
+  const ownerOpen = owner.status === "unlocked" || owner.status === "none";
+  const toast = useOptionalToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const [follow] = useState(() =>
+    createProfileFollower({
+      apply: applyFixPlan,
+      catchUp: followNodeAccessOnHost,
+      report: ({ granted, failed }) => {
+        if (granted > 0) {
+          toastRef.current?.show(
+            `Updated the nodes of ${granted} ${granted === 1 ? "thread" : "threads"} to follow their profile.`,
+          );
+        }
+        if (failed > 0) {
+          toastRef.current?.error(
+            `${failed} ${failed === 1 ? "thread" : "threads"} could not follow their profile's nodes. Open Review thread capabilities for details.`,
+          );
+        }
+      },
+    }),
+  );
   useEffect(() => {
     const timer = setInterval(() => setTick((value) => value + 1), WATCH_REFRESH_MS);
     return () => clearInterval(timer);
   }, []);
-  const collect = useCallback((review: HostReview) => {
-    // A Host still loading its nodes would read as nothing missing; keep the last full reading.
-    if (!review.ready) return;
-    const lacking = review.reviews.filter(
-      (entry) => entry.missingNodeIds.length + entry.blockedNodeIds.length > 0,
-    ).length;
-    setCounts((current) =>
-      current[review.serverId] === lacking ? current : { ...current, [review.serverId]: lacking },
-    );
-  }, []);
+  const collect = useCallback(
+    (review: HostReview) => {
+      // A Host still loading its nodes would read as nothing missing; keep the last full reading.
+      if (!review.ready) return;
+      follow(
+        review,
+        ownerOpen && review.abilities.supportsNodeChanges && review.abilities.mayChangeNodes,
+      );
+      const lacking = review.reviews.filter(
+        (entry) => entry.missingNodeIds.length + entry.blockedNodeIds.length > 0,
+      ).length;
+      setCounts((current) =>
+        current[review.serverId] === lacking ? current : { ...current, [review.serverId]: lacking },
+      );
+    },
+    [follow, ownerOpen],
+  );
   const serverIds = useMemo(() => connected.split("|").filter(Boolean), [connected]);
   const total = serverIds.reduce((sum, id) => sum + (counts[id] ?? 0), 0);
   useEffect(() => onCount(total), [onCount, total]);
@@ -720,10 +812,13 @@ export function useThreadCapabilitiesReview(options?: { watch?: boolean }): {
   const watch = options?.watch === true;
   // One stable result, so a menu that holds it is not rebuilt on every render.
   return useMemo(() => {
-    // The review is mounted only while open, and then does the reading itself.
-    let modal: ReactNode = null;
-    if (visible) modal = <ThreadCapabilitiesReviewModal visible onClose={close} />;
-    else if (watch) modal = <MissingNodesWatcher onCount={setMissingCount} />;
+    // The watcher stays mounted while the review is open, so it never misses a profile change.
+    const modal = (
+      <>
+        {watch ? <MissingNodesWatcher onCount={setMissingCount} /> : null}
+        {visible ? <ThreadCapabilitiesReviewModal visible onClose={close} /> : null}
+      </>
+    );
     return { open, modal, missingCount };
   }, [visible, watch, open, close, missingCount]);
 }

@@ -23,6 +23,8 @@ export interface FollowOutcome {
  */
 export function createProfileFollower(options: {
   apply: (plan: FixPlan, abilities: HostAbilities) => Promise<void>;
+  /** Asks a Host that can to follow Node access from each thread's own launch copy. */
+  catchUp?: (serverId: string, threadIds: readonly string[]) => Promise<FollowOutcome>;
   report: (outcome: FollowOutcome) => void;
   now?: () => number;
 }) {
@@ -45,8 +47,31 @@ export function createProfileFollower(options: {
     return merged;
   }
 
+  const caughtUp = new Map<string, readonly AgentProfile[]>();
+
+  /** Once per reading of a Host's profiles, also for changes made while no interface was open. */
+  function askHost(review: HostReview): boolean {
+    const { catchUp } = options;
+    const profiles = review.profiles;
+    if (!catchUp || !profiles || !review.abilities.followsNodeAccess) return false;
+    if (caughtUp.get(review.serverId) === profiles) return true;
+    caughtUp.set(review.serverId, profiles);
+    const threadIds = review.reviews
+      .filter((entry) => entry.profile)
+      .map((entry) => entry.thread.id);
+    const earlier = queue;
+    queue = (async () => {
+      await earlier;
+      const outcome = await catchUp(review.serverId, threadIds).catch(() => null);
+      if (outcome && outcome.granted + outcome.failed > 0) options.report(outcome);
+    })();
+    return true;
+  }
+
   return function observe(review: HostReview, mayChange: boolean): void {
     if (!review.ready || !review.profiles) return;
+    // A Host that follows from the launch copy does the whole job; the rest is for older Hosts.
+    if (mayChange && askHost(review)) return;
     const previous = known.get(review.serverId);
     known.set(review.serverId, review.profiles);
     if (previous && previous !== review.profiles) {
