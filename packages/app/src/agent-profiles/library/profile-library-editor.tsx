@@ -44,6 +44,8 @@ import {
   removeModelBlocker,
   replaceProfile,
   withoutWorkerLink,
+  withWorkerLink,
+  workerLinkCandidates,
   workerLinks,
   workerLinkTarget,
   type ProfileWideFields,
@@ -56,6 +58,7 @@ import {
 } from "./profiles-flow-details";
 import { previewProfileDeletion } from "@/execution-installation/profile-library-request";
 import { DeleteProfileDialog } from "./delete-profile-dialog";
+import { useWorkerFreeChoice, WorkerLinksCard } from "./worker-links-card";
 import { FlowList, type FlowRow } from "./profiles-flow-list";
 import {
   deletionDetails,
@@ -76,8 +79,6 @@ import {
 } from "./unified-model-picker-model";
 import { ProfilePermissionsRow } from "./profile-permissions-row";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
-import { PressHighlight } from "@/components/ui/press-highlight";
-import { hoverStyle } from "@/styles/hover";
 import { ICON_SIZE } from "@/styles/theme";
 import {
   linesForSave,
@@ -113,7 +114,7 @@ function profileProblem(
   return existing ? undefined : validateUnifiedNewProfile({ name, models }).reason;
 }
 
-/** The editor's own fields, and the worker links it can only remove. */
+/** The editor's own fields, and the profile's optional worker links. */
 type DraftFields = Partial<
   ProfileWideFields & Pick<AgentProfile, "workerProfileId" | "workerProfileIds">
 >;
@@ -396,87 +397,6 @@ function EditorActions({
   );
 }
 
-/**
- * Worker links saved on the profile by an earlier editor. This page cannot add them, so it only
- * lists them and lets each be removed; a link whose profile is gone says so.
- */
-function WorkerLinks({
-  links,
-  nameOf,
-  disabled,
-  onRemove,
-}: {
-  links: string[];
-  nameOf: (reference: string) => string | undefined;
-  disabled: boolean;
-  onRemove: (reference: string) => void;
-}) {
-  if (links.length === 0) return null;
-  return (
-    <View style={styles.group} testID="profile-worker-links">
-      <Text style={styles.label} accessibilityRole="header">
-        Worker links
-      </Text>
-      <View style={styles.links}>
-        {links.map((reference, index) => (
-          <WorkerLinkRow
-            key={reference}
-            reference={reference}
-            name={nameOf(reference)}
-            last={index === links.length - 1}
-            disabled={disabled}
-            onRemove={onRemove}
-          />
-        ))}
-      </View>
-      <Text style={settingsStyles.rowHint}>
-        Threads on this profile start their workers on these profiles. Removing a link takes effect
-        when you save.
-      </Text>
-    </View>
-  );
-}
-
-function WorkerLinkRow({
-  reference,
-  name,
-  last,
-  disabled,
-  onRemove,
-}: {
-  reference: string;
-  name: string | undefined;
-  last: boolean;
-  disabled: boolean;
-  onRemove: (reference: string) => void;
-}) {
-  const remove = useCallback(() => onRemove(reference), [onRemove, reference]);
-  return (
-    <View style={last ? styles.link : styles.linkDivided}>
-      <View style={styles.linkText}>
-        <Text style={styles.linkName} numberOfLines={1}>
-          {name ?? "Profile no longer exists"}
-        </Text>
-        {name ? null : (
-          <Text style={settingsStyles.rowHint} numberOfLines={1}>
-            {reference}
-          </Text>
-        )}
-      </View>
-      <PressHighlight
-        accessibilityRole="button"
-        accessibilityLabel={`Remove worker link to ${name ?? reference}`}
-        disabled={disabled}
-        onPress={remove}
-        style={styles.linkRemove}
-        testID={`profile-worker-link-remove-${reference}`}
-      >
-        <Text style={styles.linkRemoveText}>Remove</Text>
-      </PressHighlight>
-    </View>
-  );
-}
-
 function AgentProfileEditor({
   serverId,
   entries,
@@ -491,6 +411,7 @@ function AgentProfileEditor({
   stale,
   message,
   workerName,
+  workerCandidates,
   onEdit,
   onStep,
   onBack,
@@ -512,6 +433,7 @@ function AgentProfileEditor({
   stale: boolean;
   message?: string;
   workerName: (reference: string) => string | undefined;
+  workerCandidates: (profile: AgentProfile) => AgentProfile[];
   onEdit: (next: Draft) => void;
   onStep: (next: Step) => void;
   onBack: () => void;
@@ -588,6 +510,12 @@ function AgentProfileEditor({
     (reference: string) => patch(withoutWorkerLink(profile, reference)),
     [patch, profile],
   );
+  const addLink = useCallback(
+    (profileId: string) => patch(withWorkerLink(profile, profileId)),
+    [patch, profile],
+  );
+  const linkCandidates = useMemo(() => workerCandidates(profile), [workerCandidates, profile]);
+  const freeChoice = useWorkerFreeChoice(serverId);
   const setLevel = useCallback(
     (permissionLevel: ProfilePermissionLevel) =>
       onEdit({
@@ -721,10 +649,14 @@ function AgentProfileEditor({
                 disabled={disabled}
               />
             </View>
-            <WorkerLinks
+            <WorkerLinksCard
               links={links}
               nameOf={workerName}
+              candidates={linkCandidates}
+              emptyListSaved={profile.workerProfileIds !== undefined}
+              freeChoice={freeChoice}
               disabled={disabled}
+              onAdd={addLink}
               onRemove={removeLink}
             />
             <ProfileDetailsSections
@@ -885,6 +817,10 @@ export function ProfileLibraryEditor({
   }, [draft, current, changeStep]);
   const workerName = useCallback(
     (reference: string) => workerLinkTarget(library, reference)?.name,
+    [library],
+  );
+  const workerCandidates = useCallback(
+    (profile: AgentProfile) => workerLinkCandidates(library, profile),
     [library],
   );
   const add = useCallback(() => void change(edit()), [change]);
@@ -1144,6 +1080,7 @@ export function ProfileLibraryEditor({
           onReload={reload}
           onDiscard={discard}
           workerName={workerName}
+          workerCandidates={workerCandidates}
           onDefault={makePrimary}
           onSave={saveDraft}
         />
@@ -1187,39 +1124,6 @@ const styles = StyleSheet.create((theme) => {
       flexWrap: "wrap",
     },
     group: { gap: theme.spacing[2] },
-    links: {
-      borderRadius: theme.borderRadius.md,
-      borderWidth: 1,
-      borderColor: theme.colors.controlBorder,
-      backgroundColor: theme.appearance ? theme.colors.surface2 : "transparent",
-      overflow: "hidden",
-    },
-    link: { flexDirection: "row", alignItems: "center", minHeight: 44 },
-    linkDivided: {
-      flexDirection: "row",
-      alignItems: "center",
-      minHeight: 44,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.colors.border,
-    },
-    linkText: {
-      flex: 1,
-      minWidth: 0,
-      paddingHorizontal: theme.spacing[3],
-      paddingVertical: theme.spacing[2],
-    },
-    linkName: {
-      color: theme.colors.foreground,
-      fontSize: theme.fontSize.base,
-      fontWeight: theme.fontWeight.medium,
-    },
-    linkRemove: {
-      minHeight: 44,
-      justifyContent: "center",
-      paddingHorizontal: theme.spacing[3],
-      ...hoverStyle({ backgroundColor: theme.colors.hoverFill }),
-    },
-    linkRemoveText: { color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
     badge: {
       color: theme.colors.accentText ?? theme.colors.accent,
       fontSize: theme.fontSize.sm,
