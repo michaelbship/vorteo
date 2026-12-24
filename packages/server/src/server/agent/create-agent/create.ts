@@ -84,6 +84,12 @@ import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
 import { checkPresetFence } from "../lead-launch/fence.js";
 import { launchDelegationOff, linkedWorkers } from "../worker-limit.js";
 import {
+  spreadWorkerLaunch,
+  type WorkerSpread,
+  type WorkerSpreadCandidate,
+  type WorkerSpreadLedger,
+} from "./worker-spread.js";
+import {
   LEAD_LAUNCH_ID_LABEL,
   LEAD_LAUNCH_REQUESTED_BY_LABEL,
   launchBinding,
@@ -115,10 +121,14 @@ export interface TeamWorkerAccountChoice {
   reason: string;
   earliestResetAt: string | null;
   droppedLowProviders?: string[];
+  /** Every account the picker assessed; a thread's unlinked worker launch spreads by these. */
+  candidates?: readonly WorkerSpreadCandidate[];
 }
 
 export interface CreateAgentCommandDependencies {
   pickTeamWorkerAccount?: (input: TeamWorkerAccountRequest) => Promise<TeamWorkerAccountChoice>;
+  /** Tests only. The daemon counts placed workers in one shared ledger (worker-spread.ts). */
+  workerSpread?: { ledger: WorkerSpreadLedger; now: () => number };
   getAgentProfiles?: () => readonly AgentProfile[];
   getSharedProviderConfig?: () => MutableDaemonConfig;
   /**
@@ -1143,6 +1153,27 @@ function followsProfileOrder(
   return Boolean(caller) && !launch?.worker && !linkedWorkers(launch);
 }
 
+/**
+ * The facts reader a routed session create uses. A thread starting a thread through a session
+ * request spreads like create_agent; the owner's own new thread (routeProfile) keeps "my account
+ * order first". Having a facts reader is not a reason to route; only followsProfileOrder is.
+ */
+function sessionRouteFacts(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromSessionInput,
+  settings: MutableDaemonConfig | undefined,
+  routed: boolean,
+): Pick<WorkerSpread, "record"> & { readFacts: ReadProfileRouteFacts | undefined } {
+  const unspread = { readFacts: dependencies.readProfileRouteFacts, record: () => undefined };
+  if (!routed) return { ...unspread, readFacts: undefined };
+  const callerId = input.nodeLaunch?.callerAgentId;
+  const caller = callerId ? dependencies.agentManager.getAgent(callerId) : undefined;
+  if (!caller || input.routeProfile === true) return unspread;
+  return (
+    workerSpreadFor(dependencies, settings, input.config.provider, caller.provider) ?? unspread
+  );
+}
+
 async function resolveSessionCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromSessionInput & { expectedQuotaModel?: string },
@@ -1161,6 +1192,7 @@ async function resolveSessionCreateAgent(
       (id) => dependencies.agentManager.getRegisteredProviderIds().includes(id),
     );
   const routed = followsProfileOrder(dependencies, input);
+  const sessionFacts = sessionRouteFacts(dependencies, input, profileSettings, routed);
   const builtSessionConfig = await routeNewThreadProfile({
     config: {
       profileId: input.config.profileId,
@@ -1179,12 +1211,12 @@ async function resolveSessionCreateAgent(
       },
     ),
     settings: profileSettings,
-    // Having a facts reader is not a reason to route; only followsProfileOrder is.
-    readFacts: routed ? dependencies.readProfileRouteFacts : undefined,
+    readFacts: sessionFacts.readFacts,
     readExclusions: (cwd) =>
       readProjectExclusions(profileSettings, dependencies.installationSettingsReader, cwd),
     logger: dependencies.logger,
   });
+  sessionFacts.record(builtSessionConfig.provider);
   const resolvedCreateConfig = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: builtSessionConfig.cwd,
     provider: builtSessionConfig.provider,
@@ -1334,6 +1366,39 @@ interface McpProfileInput {
  * that names neither gets the owner's default profile. The profile comes from this launch's one
  * admitted settings read, and that object is what launches.
  */
+/**
+ * A thread starting a thread on a profile, naming no account: the router walks the accounts by
+ * headroom for the model instead of the owner's order (worker-spread.ts). Null when the daemon
+ * has no picker or facts reader; the owner's order then stands.
+ */
+function workerSpreadFor(
+  dependencies: CreateAgentCommandDependencies,
+  settings: MutableDaemonConfig | undefined,
+  profileProvider: string,
+  supervisorProvider: string,
+): WorkerSpread | null {
+  const { readProfileRouteFacts: readFacts, pickTeamWorkerAccount: pick } = dependencies;
+  if (!readFacts || !pick) return null;
+  return spreadWorkerLaunch({
+    readFacts,
+    ledger: dependencies.workerSpread?.ledger,
+    now: dependencies.workerSpread?.now,
+    readCandidates: async (choice) => {
+      const { candidates } = await pick({
+        settings,
+        worker: {
+          id: "worker-spread",
+          name: "Worker",
+          provider: choice?.provider ?? profileProvider,
+        },
+        launchModel: choice?.model,
+        supervisorProvider,
+      });
+      return candidates;
+    },
+  });
+}
+
 async function routeHelperProfile(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromMcpInput,
@@ -1359,16 +1424,22 @@ async function routeHelperProfile(
       deferLineCheck: Boolean(dependencies.readProfileRouteFacts),
     },
   );
+  // A schedule's run is not a thread's worker; it keeps the owner's order.
+  const spread =
+    caller && !input.scheduledProfile
+      ? workerSpreadFor(dependencies, settings, profile.provider, caller.provider)
+      : null;
   const routed = await routeNewThreadProfile({
     config: { profileId: profile.id, provider: profile.provider },
     built,
     settings,
-    readFacts: dependencies.readProfileRouteFacts,
+    readFacts: spread?.readFacts ?? dependencies.readProfileRouteFacts,
     readExclusions: (cwd) =>
       readProjectExclusions(settings, dependencies.installationSettingsReader, cwd),
     logger: dependencies.logger,
   });
   if (!routed.model) throw new Error("MCP launches require a preset with an explicit model.");
+  spread?.record(routed.provider);
   const { cwd: _cwd, ...config } = withScheduleProviderOptions(routed, input, settings);
   return {
     defaultProfile: !input.profileId,
