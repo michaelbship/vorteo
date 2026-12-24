@@ -8127,6 +8127,9 @@ export class AgentManager {
       );
     }
     for (const [id, value] of entries) {
+      // The daemon adds Computer Use to a thread with Nodes (withHostFeatures); no provider lists
+      // it, and it does not depend on the account, so the thread keeps its value.
+      if (id === COMPUTER_USE_FEATURE_ID && typeof value === "boolean") continue;
       const feature = features.find((candidate) => candidate.id === id);
       // Without a catalog entry the provider cannot say what a kept model offers; off stays off.
       if (keptModel && !feature && value === false) continue;
