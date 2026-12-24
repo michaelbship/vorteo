@@ -46,9 +46,11 @@ interface Daemon {
 }
 
 let home: string;
+let clock: number;
 
 beforeEach(async () => {
   home = await mkdtemp(path.join(os.tmpdir(), "paseo-run-service-"));
+  clock = Date.parse("2026-01-02T03:04:05.000Z");
 });
 
 afterEach(async () => {
@@ -79,7 +81,7 @@ function boot(claims?: WorkClaims): Daemon {
   });
   daemon.service = createRunService({
     home,
-    now: () => new Date("2026-01-02T03:04:05.000Z"),
+    now: () => new Date(clock),
     actions: new Set(),
     claimsFor: claims ? () => claims : undefined,
     onProblem: (problem) => daemon.problems.push(problem),
@@ -308,20 +310,22 @@ it("starts a run only with its lock, and ends it when the lock is lost", async (
   // A shutdown gives nothing back, so the next daemon finds the lock still held.
   expect(state.released).toEqual([]);
 
-  // After a restart the lock cannot be read: the run neither ends nor is taken for lost.
+  // After a restart the lock cannot be read: the run neither ends nor is taken for lost, and
+  // no step is begun or looked at, since looking at a command runs it again.
   state.unreadable = true;
   const next = boot(claims);
   await next.service.recover();
   expect(next.problems.map((problem) => problem.kind)).toEqual(["claim-problem"]);
   expect((await next.service.viewRun(verdict.runId, STARTER))?.ended).toBeNull();
-
-  // Asked again, the answer is that another Host took it meanwhile.
-  state.unreadable = false;
-  state.held.set(workItemKey(workItem), "another-host");
+  expect(next.checks).toEqual([]);
   expect(next.waits).toEqual([5 * 60_000]);
+
+  // Still not known after as long as a claim lasts: nothing renewed it, so it has run out.
+  clock += 2 * 60 * 60_000;
   next.later.shift()?.();
   await expect
     .poll(async () => (await next.service.viewRun(verdict.runId, STARTER))?.ended)
     .toBe("Lost the claim");
-  expect(state.held.get(workItemKey(workItem))).toBe("another-host");
+  // The ended run gives its claim back, and does not renew it.
+  await expect.poll(() => state.released).toEqual([workItemKey(workItem)]);
 });

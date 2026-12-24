@@ -30,6 +30,7 @@ import {
   type DoerPort,
 } from "./ports/router.js";
 import type { RunQuestions } from "./ports/router.js";
+import { CLAIM_TTL_MS } from "./locks/claim-lock.js";
 import { createRunLocks, type RunClaim } from "./locks/run-locks.js";
 import { createNoOverlapCheck, type OverlapCheck } from "./locks/overlap.js";
 import type { WorkClaims } from "./locks/work-claims.js";
@@ -276,6 +277,15 @@ export function createRunService(options: RunServiceOptions): RunService {
   const waiting = new Map<string, () => void>();
   /** Runs whose lock could not be read, and the way to call off asking again. */
   const unsure = new Map<string, () => void>();
+  /** When a run's lock first could not be read, by this daemon's clock. */
+  const unsureSince = new Map<string, number>();
+  /**
+   * Runs known, by this daemon, to hold their lock now. A run that names a work item begins and
+   * looks at steps only while it is here. After a restart it is empty until each lock is read.
+   */
+  const holding = new Set<string>();
+  /** Start calls under way for a run that takes a lock, so the same call made twice is one. */
+  const startingRuns = new Map<string, Promise<StartRunVerdict>>();
   const graphs = createGraphStore({ home, actions: options.actions });
   const records = createRunRecordStore({ home, now });
   let closed = false;
@@ -317,6 +327,7 @@ export function createRunService(options: RunServiceOptions): RunService {
     claimsFor: options.claimsFor ?? (() => null),
     now,
     onLost(claim) {
+      holding.delete(claim.runId);
       // The move is what ends the run. Should it not be written, the next recovery reads the
       // claim again and writes it then.
       built()
@@ -335,13 +346,19 @@ export function createRunService(options: RunServiceOptions): RunService {
     ports: {
       ...ports,
       async runEnded(run, end) {
-        await ports.runEnded(run, end);
-        // Given back last, and again after a restart: a lock already given back stays so.
-        const claim = claimOf(run);
-        if (claim) await locks.release(claim);
+        try {
+          await ports.runEnded(run, end);
+        } finally {
+          // Given back whatever else failed, and again after a restart: a lock already given
+          // back stays so. An ended run must never go on renewing.
+          holding.delete(run.runId);
+          const claim = claimOf(run);
+          if (claim) await locks.release(claim);
+        }
       },
     },
     onError: (runId, error) => failed(runId, error),
+    mayWork: (run) => !run.workItem || holding.has(run.runId),
   });
   const runs = driver;
 
@@ -386,7 +403,10 @@ export function createRunService(options: RunServiceOptions): RunService {
         return `Other work under way plans to change the same files: ${clash.files.join(", ")}.`;
       }
       const verdict = await locks.take(claim);
-      if (verdict.kind === "taken") return null;
+      if (verdict.kind === "taken") {
+        holding.add(claim.runId);
+        return null;
+      }
       if (verdict.kind === "refused") return verdict.reason;
       return "Another run, or another Host, is already at work on this.";
     } catch (error) {
@@ -424,17 +444,24 @@ export function createRunService(options: RunServiceOptions): RunService {
   /**
    * Finds out whether the run still holds its lock before it carries on. Held: it is renewed from
    * here on. Lost: the run ends. Not known, as when GitHub does not answer: the run begins no
-   * step, steps at work carry on, and this asks again until it knows. The lock runs out by
-   * itself, so "not known" always ends.
+   * step and looks at none, and this asks again until it knows. Once it has not known for as long
+   * as a claim lasts, nothing can have renewed the claim, so it has run out and the run ends.
    */
   async function confirmClaim(claim: RunClaim): Promise<void> {
     const { runId } = claim;
+    if (holding.has(runId)) return;
     let held: boolean;
     try {
       held = await locks.resume(claim);
     } catch (error) {
-      runs.holdStarts(runId);
       onProblem({ kind: "claim-problem", runId, error });
+      const since = unsureSince.get(runId) ?? now().getTime();
+      unsureSince.set(runId, since);
+      if (now().getTime() - since >= CLAIM_TTL_MS) {
+        unsureSince.delete(runId);
+        await runs.loseClaim(runId);
+        return;
+      }
       if (closed || unsure.has(runId)) return;
       unsure.set(
         runId,
@@ -446,8 +473,71 @@ export function createRunService(options: RunServiceOptions): RunService {
       );
       return;
     }
-    runs.letStart(runId);
-    if (!held) await runs.loseClaim(runId);
+    unsureSince.delete(runId);
+    if (held) holding.add(runId);
+    else await runs.loseClaim(runId);
+  }
+
+  /** The same start call made twice at once is one start, so only one of them takes the lock. */
+  function startHolding(start: RunStart, claim: RunClaim): Promise<StartRunVerdict> {
+    const { runId } = claim;
+    const pending = startingRuns.get(runId);
+    if (pending) {
+      return pending.then((verdict) =>
+        verdict.kind === "started" ? { kind: "already", runId } : verdict,
+      );
+    }
+    const work = takeAndStart(start, claim);
+    startingRuns.set(runId, work);
+    const clear = (): void => {
+      if (startingRuns.get(runId) === work) startingRuns.delete(runId);
+    };
+    void work.then(clear, clear);
+    return work;
+  }
+
+  async function takeAndStart(start: RunStart, claim: RunClaim): Promise<StartRunVerdict> {
+    const { runId } = claim;
+    // Before the lock is asked for: a repeated call must not take a lock for a run that ended.
+    if (await runExists(runId)) return { kind: "already", runId };
+    const refusal = await takeClaim(claim, start.expectedFiles ?? []);
+    if (refusal) return { kind: "refused", reason: refusal };
+    try {
+      await runs.start(start);
+    } catch (error) {
+      // A run that is at work under this id holds this same claim, so it keeps it. In every
+      // other case the claim taken here has no run, and is given back.
+      const live = error instanceof RunAlreadyExistsError && (await isAtWork(runId));
+      if (!live) {
+        holding.delete(runId);
+        await locks.release(claim).catch((problem: unknown) => {
+          onProblem({ kind: "claim-problem", runId, error: problem });
+        });
+      }
+      if (error instanceof RunAlreadyExistsError) return { kind: "already", runId };
+      throw error;
+    }
+    return { kind: "started", runId, graphVersion: start.graph.version };
+  }
+
+  /** True also for a record that cannot be read: a run was made under this id. */
+  async function runExists(runId: string): Promise<boolean> {
+    try {
+      await records.read(runId);
+      return true;
+    } catch (error) {
+      return !(error instanceof RunNotFoundError);
+    }
+  }
+
+  /** Whether the run can be read and has not ended. */
+  async function isAtWork(runId: string): Promise<boolean> {
+    try {
+      const { start, moves } = await records.read(runId);
+      return decide(await graphs.load(start.graph.id, start.graph.version), moves).ended === null;
+    } catch {
+      return false;
+    }
   }
 
   return {
@@ -476,13 +566,9 @@ export function createRunService(options: RunServiceOptions): RunService {
       const reason = whyNotStart(graph, input);
       if (reason) return { kind: "refused", reason };
       const runId = runIdFor(callerAgentId, runKey);
-      // Before the lock is asked for: a repeated call must not take a lock for a run that ended.
-      if (await readRun(runId)) return { kind: "already", runId };
-      const claim = input.workItem ? { runId, item: input.workItem } : null;
-      if (claim) {
-        const refusal = await takeClaim(claim, input.expectedFiles ?? []);
-        if (refusal) return { kind: "refused", reason: refusal };
-      }
+      // Planned files are kept only with a work item, which no Host can supply yet. A run
+      // without one is stored exactly as before, so an older daemon can still read it.
+      const { workItem, expectedFiles = [] } = input;
       const start: RunStart = {
         format: 1,
         runId,
@@ -494,19 +580,14 @@ export function createRunService(options: RunServiceOptions): RunService {
         inner: null,
         graph: { id: graph.id, version: graph.version },
         spendingLimitTokens: graph.spendingLimitTokens,
-        ...(input.workItem ? { workItem: input.workItem } : {}),
-        ...(input.expectedFiles?.length ? { expectedFiles: input.expectedFiles } : {}),
+        ...(workItem ? { workItem } : {}),
+        ...(workItem && expectedFiles.length ? { expectedFiles } : {}),
       };
+      if (workItem) return startHolding(start, { runId, item: workItem });
       try {
         await runs.start(start);
       } catch (error) {
-        // The same call made twice at once: the other one holds the same lock for the same run.
         if (error instanceof RunAlreadyExistsError) return { kind: "already", runId };
-        if (claim) {
-          await locks.release(claim).catch((problem: unknown) => {
-            onProblem({ kind: "claim-problem", runId, error: problem });
-          });
-        }
         throw error;
       }
       return { kind: "started", runId, graphVersion: graph.version };
@@ -610,6 +691,7 @@ export function createRunService(options: RunServiceOptions): RunService {
     async close() {
       closed = true;
       for (const callOff of [...waiting.values(), ...unsure.values()]) callOff();
+      holding.clear();
       waiting.clear();
       unsure.clear();
       await outside.close();

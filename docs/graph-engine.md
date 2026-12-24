@@ -135,7 +135,7 @@ Also unverified: creating, briefing, stopping and watching a real thread; whethe
 - **A run whose starting thread is archived cannot reach you.** The problem is logged and the run waits.
 
 - **Expected files.** A run can carry the files it plans to change, given when it starts. A step done by a graph cannot, and a step cannot yet supply that list to a later one, so the save check for it is still missing. Nothing writes the list where another Host could read it.
-- **An older daemon cannot read a run that names a work item, or one that lost its claim.** The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
+- **An older daemon cannot read a run that names a work item, or one that lost its claim.** A run that names none is stored exactly as before. The record's format refuses fields and moves it does not know, so such a run is reported as damaged after a rollback. No run can name a work item until a Host supplies claims.
 - **A step done by a graph names the graph without a version.** Which version an inner run uses is not decided. Settle it before graphs inside graphs are built.
 - **A For each entry is bound by name only.** No structured field reads it yet, so the save checks have nothing to verify.
 
@@ -199,7 +199,8 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 - **"Could not find out" is neither held nor lost.** Renewal starts an hour before the end and tries again every five minutes. Only when the claim runs out is it reported lost. `resume` throws when the claim cannot be read; ask again.
 - **A run that loses its claim closes its open steps and ends** with "Lost the claim". It never carries on without the claim. The record gets a `claim-lost` move, which stops the run exactly as Stop does.
 - **A run starts only once it holds its claim.** "Could not find out" is a refusal here: nothing starts on a claim that may be somebody else's. A repeated start call for a run that already exists takes nothing.
-- **After a restart a run finds out about its claim before it carries on.** Held: it is renewed from then on. Lost: the run ends. Not known: the run begins no new step, steps at work carry on, and the question is asked again every five minutes. The claim runs out by itself, so this always ends.
+- **After a restart a run finds out about its claim before it carries on.** Until this daemon knows the run holds its claim, the run begins no step and looks at none, since looking at a command step runs it again. Threads already at work are left alone. Held: it is renewed from then on. Lost: the run ends. Not known: the question is asked again every five minutes, and after two hours of not knowing the run ends, since nothing can have renewed the claim in that time. The two hours start again if the daemon restarts.
+- **The same start call made twice at once is one start**, so only one of them takes the claim. An ended run always gives its claim back, also when closing its questions failed.
 - **A crash between taking a claim and writing the run down leaves a claim with no run.** The same start call made again takes it up. Otherwise it runs out after two hours.
 - **A daemon shutdown gives nothing back**, so the next daemon finds its claims still held. It waits five seconds at most for a lock call that is under way.
 - **A run hears that its claim is lost at the latest when the claim runs out**, even if a renewal or a push is still waiting for an answer.
@@ -207,6 +208,7 @@ All of it is under `packages/server/src/server/runs/locks/`, except the issue cl
 - **An effect outside Git starts only with at least ten minutes left on the claim.** The claim is renewed first if needed.
 - **A job claim states how long it lasts**, and every Host goes by that. A Host may take it over only after it has run out and been seen unchanged for that long.
 - **New facts go into a job claim's `extensions`**, which older Hosts ignore. The version is raised only for a change an older Host must not ignore; it then leaves the claim alone.
+- **Renaming a repository makes its job claims unreadable.** The repair function clears them.
 - **A job claim this Host cannot read is never taken over.** A person can remove it with the repair function, after making sure its holder has stopped. A claim from a newer Vorteo can look the same. Nothing calls the repair function yet.
 
 ### Before a Host supplies claims
@@ -215,9 +217,10 @@ No Host supplies claims today, so none of this can go wrong yet. Each must be se
 
 - **Lean and a run must not share an issue on one Host.** Lean treats any claim of its own Host as its own, so it would push on, renew and release a run's claim. `claimsFor` must refuse issue items while Lean is on for that repository on this Host, and turning Lean on must be refused while a run holds an issue there.
 - **Planned files need a size limit** before anything writes them onto a claim. Git output is read up to 64 KB.
-- **Renaming a repository makes its job claims unreadable.** The repair function clears them.
+- **The repair must tell "invalid" from "could not check".** If the key list fails to load, a live claim counts as unreadable and the repair would delete it.
+- **A claim dated far ahead must be refused.** A Host whose clock was set years ahead writes a claim nobody can take over, and the repair calls it readable.
 - **Not tried:** real GitHub, including whether it accepts refs under `refs/vorteo/jobs/`, and two real Hosts.
-- **A run can name the files it plans to change.** They are kept in the run's record, and `OverlapCheck` is asked about them before the claim is taken. The only check today answers that nothing is known to overlap.
+- **A run can name the files it plans to change.** They are kept in the run's record only when it also names a work item, and `OverlapCheck` is asked about them before the claim is taken. The only check today answers that nothing is known to overlap.
 - **A job's push never drops commits.** It is refused unless the new commit contains the branch's current one. An issue's push leaves that check to its caller, as before.
 - **Without machine keys, claims are unsigned.** Anyone who can push to the repository could then write one. A Host with keys refuses unsigned job claims.
 

@@ -207,13 +207,14 @@ describe("run driver", () => {
     await store.append(RUN, { move: "about-to-start", ticket: plan });
 
     const seen = outside();
-    const driver = driverFor(seen);
     // While its lock is in doubt the run begins nothing.
-    driver.holdStarts(RUN);
-    await driver.recover(RUN);
+    let holdsLock = false;
+    const unsure = createRunDriver({ store, ports: seen.ports, mayWork: () => holdsLock });
+    await unsure.recover(RUN);
+    await unsure.settled(RUN);
     expect(seen.starts).toEqual([]);
-    driver.letStart(RUN);
-    await driver.recover(RUN);
+    holdsLock = true;
+    await driverFor(seen).recover(RUN);
 
     expect(seen.starts.map((start) => start.ticket)).toEqual([plan]);
     expect(seen.checks).toEqual([]);

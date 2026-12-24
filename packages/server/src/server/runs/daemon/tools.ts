@@ -59,7 +59,9 @@ const startRunInput = z.strictObject({
     .array(plannedFileSchema)
     .max(200)
     .optional()
-    .describe("Paths from the repository's root that the run plans to change, when you know."),
+    .describe(
+      "Paths from the repository's root that the run plans to change, when you know. Kept only with a workItem.",
+    ),
 });
 
 const runInput = z.strictObject({ runId: z.string().min(1) });
