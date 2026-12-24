@@ -77,6 +77,8 @@ export function FolderPlaceIcon({
 
 interface FolderRowProps {
   folder: TreeFolder;
+  /** A Project's own folder, which offers Focus on its row; the others have it in their menu. */
+  isProject: boolean;
   collapsed: boolean;
   /** Something is drawn under the folder; an empty one offers no arrow. */
   hasChildren: boolean;
@@ -93,6 +95,7 @@ interface FolderRowProps {
 
 export function FolderRow({
   folder,
+  isProject,
   collapsed,
   hasChildren,
   depth,
@@ -151,7 +154,7 @@ export function FolderRow({
   const menuNode = renderMenu?.({ open: menuOpen, onOpenChange: setMenuOpen }) ?? null;
   const actionButtons = (
     <>
-      {rowFocus.buttonAction ? (
+      {isProject && rowFocus.buttonAction ? (
         <SidebarFocusButton
           name={folder.name}
           onPress={rowFocus.buttonAction}

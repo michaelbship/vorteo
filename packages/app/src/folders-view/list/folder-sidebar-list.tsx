@@ -172,6 +172,7 @@ const FolderListRow = memo(function FolderListRow({
     const { id } = row.folder;
     const folderRow = createElement(FolderRow, {
       folder: row.folder,
+      isProject: row.isProject,
       collapsed: row.collapsed,
       hasChildren: row.hasChildren,
       depth: row.level,
@@ -275,6 +276,7 @@ function FolderSidebarRows({
           marks,
           rollups,
           projectNames,
+          projectFolders: focus.projectFolders,
           workspaceBySpaceKey,
           open,
           folderMenuFacts,
@@ -285,6 +287,7 @@ function FolderSidebarRows({
         }),
       ),
     [
+      focus.projectFolders,
       focus.thread,
       openedThreads,
       folderMenuFacts,

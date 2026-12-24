@@ -56,6 +56,8 @@ interface PlacedRow extends DrawnRow {
 
 export interface DrawnFolderRow extends PlacedRow, FolderMenuRow {
   kind: "folder";
+  /** A Project's own folder. */
+  isProject: boolean;
   state: SidebarStatusKeyState | null;
   threadCount: number;
 }
@@ -113,6 +115,8 @@ interface DrawFolderRowsInput {
   marks: DirectoryMarks;
   rollups: ReadonlyMap<string, FolderRollup<SidebarStatusKeyState>>;
   projectNames: ReadonlyMap<string, string>;
+  /** Each Project's folder, by the Project's key. */
+  projectFolders: ReadonlyMap<string, string>;
   workspaceBySpaceKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   open: OpenThreadInList;
   folderMenuFacts: (folderId: string) => FolderMenuFacts;
@@ -159,6 +163,7 @@ function openThreadOf(
 
 export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[] {
   const { marks, rollups, projectNames } = input;
+  const projectFolderIds = new Set(input.projectFolders.values());
   const nameOf = (key: string | null) => (key === null ? "" : (projectNames.get(key) ?? ""));
   return input.rows.map((row) => {
     const { key, depth } = row;
@@ -175,6 +180,7 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
         placeKey,
         placeName: nameOf(placeKey),
         folder,
+        isProject: projectFolderIds.has(folder.id),
         pinned,
         collapsed,
         hasChildren: children.length > 0,
