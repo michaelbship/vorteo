@@ -3214,7 +3214,7 @@ export const ptBR: TranslationResources = {
     },
     plugins: pluginSettings["pt-BR"],
     metadataGeneration: {
-      title: "Geração de metadados",
+      title: "Nomear threads automaticamente",
       description:
         "Escolha o modelo usado pelo Vorteo para títulos de espaços de trabalho, nomes de branches, mensagens de commit e rascunhos de pull request",
       selection: "Seleção de modelo",
@@ -3229,10 +3229,10 @@ export const ptBR: TranslationResources = {
       modelHint:
         "O Vorteo tenta este modelo primeiro e depois os demais modelos configurados na ordem definida.",
       docs: "Documentação",
-      saveError: "Não foi possível atualizar a geração de metadados",
+      saveError: "Não foi possível atualizar “Nomear threads automaticamente”",
       writtenBy: "Escrito por {{model}} em {{account}}",
       writtenByAccount: "Escrito por {{account}}",
-      namesSource: "Os nomes vêm do modelo definido em Geração de metadados",
+      namesSource: "Os nomes vêm do modelo definido em “Nomear threads automaticamente”",
       change: "Alterar",
     },
     voice: {

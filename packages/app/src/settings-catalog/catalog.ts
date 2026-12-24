@@ -417,7 +417,7 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
   {
     id: "agents.metadata",
     section: "tools",
-    label: "Metadata generation",
+    label: "Auto-name threads",
     legacySlugs: ["agents.metadata", "metadata"],
     keywords: ["metadata", "generation", "titles", "branches", "pull requests"],
     requiresHost: true,
@@ -1441,8 +1441,8 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   {
     id: "environments.exceptions",
     pane: "environments.environments",
-    label: "Environment exceptions",
-    keywords: ["exclusions", "excluded profiles", "availability"],
+    label: "Node exceptions",
+    keywords: ["environment exceptions", "exclusions", "excluded profiles", "availability"],
     scope: installation,
   },
   {

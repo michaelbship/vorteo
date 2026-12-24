@@ -3190,7 +3190,7 @@ export const ar: TranslationResources = {
     },
     plugins: pluginSettings.ar,
     metadataGeneration: {
-      title: "إنشاء البيانات الوصفية",
+      title: "تسمية المحادثات تلقائيًا",
       description:
         "اختر النموذج الذي يستخدمه Vorteo لعناوين مساحات العمل وأسماء الفروع ورسائل الالتزام ومسودات طلبات السحب",
       selection: "اختيار النموذج",
@@ -3204,10 +3204,10 @@ export const ar: TranslationResources = {
       fallbackHint: "إذا لم يكن متاحًا، يستخدم Vorteo نموذجًا آخر متاحًا",
       modelHint: "يجرّب Vorteo هذا النموذج أولًا، ثم بقية النماذج التي أعددتها بالترتيب.",
       docs: "الوثائق",
-      saveError: "تعذر تحديث إنشاء البيانات الوصفية",
+      saveError: "تعذر تحديث «تسمية المحادثات تلقائيًا»",
       writtenBy: "كتبه {{model}} على {{account}}",
       writtenByAccount: "كتبه {{account}}",
-      namesSource: "تأتي الأسماء من النموذج المحدد في إنشاء البيانات الوصفية",
+      namesSource: "تأتي الأسماء من النموذج المحدد في «تسمية المحادثات تلقائيًا»",
       change: "تغيير",
     },
     voice: {

@@ -24382,11 +24382,10 @@ test("a profile switch whose stop times out during the queue read after the stop
     second.spy.mockRestore();
     expect(await manager.releaseIdleSession(agent.id)).toBe(false);
     expect(fixture.close).toHaveBeenCalledTimes(1);
-    // Once the first stop settles, a later pass may release the thread again.
+    // Once the first stop settles, the thread is released by itself, without a second stop.
     stopping.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(await manager.releaseIdleSession(agent.id)).toBe(true);
-    expect(fixture.close).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)).toBeNull());
+    expect(fixture.close).toHaveBeenCalledTimes(1);
   } finally {
     second.finish();
     stopping.resolve();

@@ -3162,7 +3162,7 @@ export const ja: TranslationResources = {
     },
     plugins: pluginSettings.ja,
     metadataGeneration: {
-      title: "メタデータ生成",
+      title: "スレッドの自動命名",
       description:
         "ワークスペースのタイトル、ブランチ名、コミットメッセージ、プルリクエストの下書きに使用するモデルを選択します",
       selection: "モデル選択",
@@ -3176,10 +3176,10 @@ export const ja: TranslationResources = {
       fallbackHint: "利用できない場合、Vorteo は別の利用可能なモデルを使用します",
       modelHint: "Vorteo はこのモデルを最初に試し、次に他の設定済みモデルを順番に試します。",
       docs: "ドキュメント",
-      saveError: "メタデータ生成を更新できません",
+      saveError: "「スレッドの自動命名」を更新できません",
       writtenBy: "{{account}} の {{model}} が作成",
       writtenByAccount: "{{account}} が作成",
-      namesSource: "名前は「メタデータ生成」で設定したモデルが作成します",
+      namesSource: "名前は「スレッドの自動命名」で設定したモデルが作成します",
       change: "変更",
     },
     voice: {
