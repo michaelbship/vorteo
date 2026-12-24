@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
+import { useOpenedOnce } from "@/folders-view/dialogs/use-opened-once";
 import { COLLAPSE_LABEL, EXPAND_LABEL } from "@/folders-view/dialogs/words";
 import type { ThreadRef } from "@/folders-view/model/tree-wire";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
@@ -78,17 +79,7 @@ const NO_PIN = () => {};
 
 type MenuSurface = "context" | "dropdown";
 
-export interface FolderThreadMenuProps {
-  serverId: string;
-  threadId: string;
-  title: string;
-  workspace?: SidebarWorkspaceEntry;
-  projectKey: string | null;
-  projectName: string;
-  canMoveToFolder: boolean;
-  onMoveToFolder: (thread: ThreadRef, title: string) => void;
-  /** Set only while the owner's own place holds the thread: lets it sort with the others again. */
-  onSortAutomatically?: () => void;
+export interface FolderThreadMenuProps extends FolderThreadContextMenuInput {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -98,11 +89,28 @@ export interface FolderThreadMenuProps {
  * sidebar workspace actions alongside thread-specific Move to folder, Pin, and Archive, with the
  * current project's badge and name shown on Move to project.
  */
-export function FolderThreadMenu(props: FolderThreadMenuProps): ReactNode {
-  if (props.workspace) {
-    return <WorkspaceBackedThreadMenu {...props} workspace={props.workspace} />;
+export function FolderThreadMenu({
+  open,
+  onOpenChange,
+  ...props
+}: FolderThreadMenuProps): ReactNode {
+  const { workspace, threadId } = props;
+  const opened = useOpenedOnce(open);
+  let content: ReactNode = null;
+  if (opened && workspace) {
+    content = <WorkspaceBackedThreadMenu {...props} workspace={workspace} />;
+  } else if (opened) {
+    content = (
+      <ThreadMenuContent threadId={threadId} width={220}>
+        <FallbackThreadMenuItems {...props} surface="dropdown" />
+      </ThreadMenuContent>
+    );
   }
-  return <FallbackThreadMenu {...props} />;
+  return (
+    <ThreadMenuShell threadId={threadId} open={open} onOpenChange={onOpenChange}>
+      {content}
+    </ThreadMenuShell>
+  );
 }
 
 interface FolderThreadContextMenuInput {
@@ -251,9 +259,7 @@ function WorkspaceBackedThreadMenu({
   canMoveToFolder,
   onMoveToFolder,
   onSortAutomatically,
-  open,
-  onOpenChange,
-}: FolderThreadMenuProps & { workspace: SidebarWorkspaceEntry }) {
+}: FolderThreadContextMenuInput & { workspace: SidebarWorkspaceEntry }) {
   const { t } = useTranslation();
   const selection = useActiveWorkspaceSelection();
   const selected =
@@ -298,13 +304,7 @@ function WorkspaceBackedThreadMenu({
   return (
     <>
       {session.sheet}
-      <ThreadMenuShell
-        threadId={threadId}
-        open={open}
-        onOpenChange={onOpenChange}
-        pages={pages}
-        width={260}
-      >
+      <ThreadMenuContent threadId={threadId} pages={pages} width={260}>
         <ThreadChildrenToggleItem
           serverId={serverId}
           threadId={threadId}
@@ -344,7 +344,7 @@ function WorkspaceBackedThreadMenu({
         >
           {t("sidebar.threads.archive")}
         </DropdownMenuItem>
-      </ThreadMenuShell>
+      </ThreadMenuContent>
     </>
   );
 }
@@ -438,19 +438,6 @@ function WorkspaceBackedThreadContextItems({
   );
 }
 
-function FallbackThreadMenu(props: FolderThreadMenuProps) {
-  return (
-    <ThreadMenuShell
-      threadId={props.threadId}
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      width={220}
-    >
-      <FallbackThreadMenuItems {...props} surface="dropdown" />
-    </ThreadMenuShell>
-  );
-}
-
 function FallbackThreadMenuItems({
   serverId,
   threadId,
@@ -523,15 +510,12 @@ function ThreadMenuShell({
   threadId,
   open,
   onOpenChange,
-  pages,
-  width,
   children,
 }: {
   threadId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  pages?: readonly MenuPageDefinition[];
-  width: number;
+  /** The menu's content, or null until it first opens. */
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -565,16 +549,33 @@ function ThreadMenuShell({
           <TooltipText label={menuLabel} />
         </TooltipContent>
       </Tooltip>
-      <DropdownMenuContent
-        align="end"
-        width={width}
-        pages={pages}
-        sheetTitle={menuLabel}
-        testID={`folder-sidebar-thread-menu-content-${threadId}`}
-      >
-        {children}
-      </DropdownMenuContent>
+      {children}
     </DropdownMenu>
+  );
+}
+
+function ThreadMenuContent({
+  threadId,
+  pages,
+  width,
+  children,
+}: {
+  threadId: string;
+  pages?: readonly MenuPageDefinition[];
+  width: number;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <DropdownMenuContent
+      align="end"
+      width={width}
+      pages={pages}
+      sheetTitle={t("sidebar.workspace.actions.menu")}
+      testID={`folder-sidebar-thread-menu-content-${threadId}`}
+    >
+      {children}
+    </DropdownMenuContent>
   );
 }
 

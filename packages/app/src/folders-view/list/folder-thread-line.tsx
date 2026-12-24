@@ -5,11 +5,8 @@ import { StyleSheet } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { SIDEBAR_LEADING_HOVER_GROUP } from "@/components/sidebar/leading-slot";
-import {
-  ThreadOutlineRow,
-  useOpenThread,
-  type ThreadRowDisclosure,
-} from "@/components/sidebar/thread-outline";
+import { ThreadOutlineRow, type ThreadRowDisclosure } from "@/components/sidebar/thread-outline";
+import type { OpenThread } from "@/components/sidebar/thread-outline-model";
 import {
   SidebarRowFullHeightActions,
   sidebarTrailingActionStyles,
@@ -30,7 +27,6 @@ import { useLayoutSetting } from "@/layout-settings/use-layout-setting";
 import { useSidebarFocusAction } from "@/sidebar-focus/context";
 import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
-import { useSessionStore } from "@/stores/session-store";
 import {
   followRowSurface,
   hoverGroup,
@@ -100,6 +96,10 @@ export interface FolderThreadMenuState {
 
 interface FolderThreadLineProps {
   serverId: string;
+  /** The workspace the thread runs in. */
+  workspaceId: string;
+  /** The thread on screen, where it changes how this line is drawn. */
+  open: OpenThread;
   row: WorkspaceThreadRow;
   indentLevel: number;
   placeKey: string | null;
@@ -116,7 +116,6 @@ interface FolderThreadLineProps {
   /** Optional shared right-click context menu matching the hover ⋮ menu. */
   renderContextMenu?: (title: string) => {
     content: ReactNode;
-    workspace?: SidebarWorkspaceEntry;
     width?: number;
   };
 }
@@ -131,7 +130,7 @@ function useThreadContextMenu({
     () => (renderContextMenu ? renderContextMenu(title) : undefined),
     [renderContextMenu, title],
   );
-  const pages = useFolderThreadContextPages(contextMenu?.workspace ?? workspace);
+  const pages = useFolderThreadContextPages(workspace);
   return useMemo(() => (contextMenu ? { ...contextMenu, pages } : undefined), [contextMenu, pages]);
 }
 
@@ -156,6 +155,8 @@ const CLOSED_MENU: FolderThreadMenuState = { open: false, onOpenChange: () => {}
  */
 function DockedFolderThreadLine({
   serverId,
+  workspaceId,
+  open,
   row,
   indentLevel,
   placeKey,
@@ -187,7 +188,13 @@ function DockedFolderThreadLine({
   const line = { serverId, row, indentLevel, onBeforeNavigate, contextMenu };
   if (outlined) {
     return (
-      <DockedOutlinedThread {...line} nested={nested} fold={fold}>
+      <DockedOutlinedThread
+        {...line}
+        workspaceId={workspaceId}
+        open={open}
+        nested={nested}
+        fold={fold}
+      >
         {controls}
       </DockedOutlinedThread>
     );
@@ -202,13 +209,18 @@ function DockedFolderThreadLine({
   );
 }
 
-/** The docked line as an outline row; only this one follows which thread is on screen. */
+/** The docked line as an outline row. */
 function DockedOutlinedThread({
+  workspaceId,
+  open,
   nested,
   fold,
   children,
   ...line
-}: Pick<FolderThreadLineProps, "serverId" | "row" | "indentLevel" | "onBeforeNavigate"> & {
+}: Pick<
+  FolderThreadLineProps,
+  "serverId" | "workspaceId" | "open" | "row" | "indentLevel" | "onBeforeNavigate"
+> & {
   contextMenu: ReturnType<typeof useThreadContextMenu>;
   nested: boolean;
   fold: ThreadRowDisclosure | null;
@@ -216,17 +228,13 @@ function DockedOutlinedThread({
   children: ReactNode;
 }) {
   const { serverId, row, indentLevel, onBeforeNavigate } = line;
-  const workspaceId =
-    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
-    "";
-  const openThread = useOpenThread({ serverId, workspaceId });
   return (
     <ThreadOutlineRow
       serverId={serverId}
       workspaceId={workspaceId}
       agentId={row.agentId}
       indentLevel={indentLevel}
-      open={openThread}
+      open={open}
       rail={nested}
       trailing={children}
       rowStyle={styles.leadingGroup}
@@ -247,6 +255,8 @@ function DockedOutlinedThread({
  */
 function FloatingFolderThreadLine({
   serverId,
+  workspaceId,
+  open,
   row,
   indentLevel,
   placeName,
@@ -265,11 +275,7 @@ function FloatingFolderThreadLine({
   const [menuOpen, setMenuOpen] = useState(false);
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const outlined = useLayoutSetting("sidebarRows") === "mark";
-  const workspaceId =
-    useSessionStore((state) => state.sessions[serverId]?.agents.get(row.agentId)?.workspaceId) ??
-    "";
-  const openThread = useOpenThread({ serverId, workspaceId });
-  const selected = openThread.agentId === row.agentId;
+  const selected = open.agentId === row.agentId;
   const { isPinned } = useThreadPinState(serverId, row.agentId);
   const inlineMenu = touch || compact || isNative;
   let scrimBackdrop: SidebarSurfaceBackdrop = "surfaceSidebarHover";
@@ -307,7 +313,7 @@ function FloatingFolderThreadLine({
     [inlineMenu, menuNode, row.agentId, serverId, touch],
   );
   const classic = useIsClassicTheme();
-  const rename = useThreadRename({
+  const { ref: renameRef, dialog: renameDialog } = useThreadRename({
     serverId,
     agentId: row.agentId,
     title: resolveAgentLabel(row.title) ?? "",
@@ -382,7 +388,7 @@ function FloatingFolderThreadLine({
       workspaceId={workspaceId}
       agentId={row.agentId}
       indentLevel={indentLevel}
-      open={openThread}
+      open={open}
       rail={nested}
       trailing={inlineControls}
       overlay={overlayMenu}
@@ -391,14 +397,14 @@ function FloatingFolderThreadLine({
       onBeforeNavigate={onBeforeNavigate}
     >
       {({ lit, disclosure }) => (
-        <View ref={rename.ref} style={RENAME_TARGET}>
+        <View ref={renameRef} style={RENAME_TARGET}>
           <WorkspaceThreadLine {...line} lit={lit} disclosure={fold ?? disclosure} rowOwnsSurface />
         </View>
       )}
     </ThreadOutlineRow>
   ) : (
     <View testID={`folder-thread-row-${row.agentId}`} style={rowStyle}>
-      <View ref={rename.ref} style={styles.line}>
+      <View ref={renameRef} style={styles.line}>
         <WorkspaceThreadLine {...line} selected={selected} disclosure={fold} rowOwnsSurface />
       </View>
       {inlineControls}
@@ -409,7 +415,7 @@ function FloatingFolderThreadLine({
     return (
       <>
         {content}
-        {rename.dialog}
+        {renameDialog}
       </>
     );
   }
@@ -424,7 +430,7 @@ function FloatingFolderThreadLine({
       >
         {content}
       </WorkspaceHoverCard>
-      {rename.dialog}
+      {renameDialog}
     </>
   );
 }

@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -6,7 +6,9 @@ import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { SidebarCanExpandContext } from "@/components/sidebar/sidebar-width";
+import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { FolderRail } from "./folder-rail";
+import { FolderPreviewProvider, FolderRowHoverCard } from "./folder-rail-preview";
 
 vi.mock("expo-router", () => {
   const router = { push: () => undefined, replace: () => undefined, back: () => undefined };
@@ -171,4 +173,64 @@ it("keeps the plain folder tooltip in Strata themes", async () => {
     .poll(() => document.querySelector('[role="tooltip"]')?.textContent)
     .toContain("Kitchen");
   expect(document.querySelector('[data-testid="folder-rail-preview-kitchen"]')).toBeNull();
+});
+
+it("a folder row stays still while threads change, its open card follows, and Enter still folds", async () => {
+  await page.viewport(1280, 800);
+  let draws = 0;
+  const fold = vi.fn();
+  function Row() {
+    draws += 1;
+    return (
+      <button type="button" onClick={fold}>
+        Kitchen row
+      </button>
+    );
+  }
+  const HoverRow = memo(function HoverRow() {
+    return (
+      <FolderRowHoverCard folderId="kitchen" name="Kitchen" hasContents>
+        <Row />
+      </FolderRowHoverCard>
+    );
+  });
+  function show(subfolder: string) {
+    const [pantry] = previewFolderNode.children;
+    const node = {
+      ...previewFolderNode,
+      children: [{ ...pantry, folder: { ...pantry.folder, name: subfolder } }],
+    };
+    act(() =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <PortalProvider>
+            <FolderPreviewProvider {...previewData} folders={new Map([["kitchen", node]])}>
+              <HoverRow />
+            </FolderPreviewProvider>
+            <FloatingPanelPortalHost />
+          </PortalProvider>
+        </QueryClientProvider>,
+      ),
+    );
+  }
+  const card = () =>
+    document.querySelector('[data-testid="folder-row-preview-kitchen"]')?.textContent;
+
+  show("Pantry");
+  const drawn = draws;
+  show("Cellar");
+  expect(draws).toBe(drawn);
+
+  await userEvent.hover(page.getByText("Kitchen row"));
+  await expect.poll(card).toContain("Cellar");
+  show("Attic");
+  await expect.poll(card).toContain("Attic");
+
+  await userEvent.unhover(page.getByText("Kitchen row"));
+  await expect.poll(card).toBeUndefined();
+  await userEvent.tab();
+  await expect.poll(card).toContain("Attic");
+  await userEvent.keyboard("{Enter}");
+  expect(fold).toHaveBeenCalledOnce();
+  expect(document.activeElement?.textContent).toBe("Kitchen row");
 });

@@ -6,6 +6,7 @@ import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@/contexts/toast-context";
 import { FolderSidebarList } from "@/folders-view/list/folder-sidebar-list";
+import { FolderSidebarProvider } from "@/folders-view/state/folder-sidebar-provider";
 import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -193,11 +194,13 @@ test("hides unhydrated orphaned subagents and shows a skeleton until the connect
   const renderList = () => (
     <QueryClientProvider client={new QueryClient()}>
       <ToastProvider>
-        <FolderSidebarList
-          workspaceEntries={workspaceEntries}
-          projects={[]}
-          projectNames={new Map()}
-        />
+        <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
+          <FolderSidebarList
+            workspaceEntries={workspaceEntries}
+            projects={[]}
+            projectNames={new Map()}
+          />
+        </FolderSidebarProvider>
       </ToastProvider>
     </QueryClientProvider>
   );

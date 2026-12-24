@@ -13,7 +13,7 @@ import { useToast } from "@/contexts/toast-context";
 import type { ToastApi } from "@/components/toast-host";
 import { useIsDockedChrome } from "@/appearance/shape";
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
-import { FolderMenu, ProjectFolderMenu } from "@/folders-view/dialogs/folder-menu";
+import { FolderMenu } from "@/folders-view/dialogs/folder-menu";
 import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import { NewButton } from "@/folders-view/dialogs/new-button";
 import { tidyBlockedReason } from "@/folders-view/dialogs/tidy-dialog-model";
@@ -25,7 +25,7 @@ import {
   setAllFoldersCollapsedPatch,
   type FolderSidebarActions,
 } from "@/folders-view/model/actions";
-import type { FolderTree, FolderTreeFolderNode } from "@/folders-view/model/rows";
+import type { FolderTree } from "@/folders-view/model/rows";
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
@@ -39,6 +39,7 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   readThreadPinnedAtLabel,
   resolveEffectiveThreadPinnedAt,
@@ -65,6 +66,7 @@ import { isDaemonFullyLoaded } from "../state/fully-loaded";
 import { waitForSidebarSynced } from "../state/sidebar-acknowledgement";
 import { keepTidyUndo, readLastTidyUndo } from "../state/tidy-undo-store";
 import { isFolderSetupInFlight, whenFolderSetupSettled } from "../state/use-folder-setup";
+import type { DrawnThreadRow, FolderMenuFacts, FolderMenuRow } from "./drawn-rows";
 import {
   FolderDialogHost,
   PausedEditsLine,
@@ -202,29 +204,27 @@ function useStartThreadInFolder(onBeforeNavigate?: () => void) {
   const useWorkspaceContext = Boolean(
     workspace && (multiplicity || canCreateWorktreeForProjectKind(workspace.projectKind)),
   );
-  return useCallback(
-    (parentId: string | null) => {
-      onBeforeNavigate?.();
-      const folder = parentId === null ? {} : { folderId: parentId };
-      if (!serverId) {
-        router.push(buildNewWorkspaceRoute(folder));
-        return;
-      }
-      router.push(
-        buildNewWorkspaceRoute(
-          workspace && useWorkspaceContext
-            ? {
-                serverId,
-                sourceDirectory: workspace.projectRootPath,
-                projectId: workspace.projectId,
-                ...folder,
-              }
-            : { serverId, ...folder },
-        ),
-      );
-    },
-    [onBeforeNavigate, serverId, useWorkspaceContext, workspace],
-  );
+  // Read when pressed: a callback that changed with the open Space redrew every row at each switch.
+  return useStableEvent((parentId: string | null) => {
+    onBeforeNavigate?.();
+    const folder = parentId === null ? {} : { folderId: parentId };
+    if (!serverId) {
+      router.push(buildNewWorkspaceRoute(folder));
+      return;
+    }
+    router.push(
+      buildNewWorkspaceRoute(
+        workspace && useWorkspaceContext
+          ? {
+              serverId,
+              sourceDirectory: workspace.projectRootPath,
+              projectId: workspace.projectId,
+              ...folder,
+            }
+          : { serverId, ...folder },
+      ),
+    );
+  });
 }
 
 /** A thread's daemon is not connected, so its title cannot be written now. */
@@ -392,25 +392,23 @@ interface FolderRequestControlsInput {
   setupInFlight: boolean;
   /** Every Project, filtered or not, so a Project's folder offers its settings under a filter. */
   projects: readonly SidebarProjectEntry[];
-  projectNames: ReadonlyMap<string, string>;
   onBeforeNavigate?: () => void;
 }
 
 export interface FolderRequestControls {
+  /** What each row's menu depends on, which the list keeps with the row. */
+  folderMenuFacts: (folderId: string) => FolderMenuFacts;
+  isPlacedByHand: (thread: FolderSidebarThread) => boolean;
   renderFolderMenu: (
-    node: FolderTreeFolderNode<FolderSidebarThread>,
+    row: FolderMenuRow,
     state?: { open: boolean; onOpenChange: (open: boolean) => void },
   ) => ReactNode;
   renderNewButton: (parentId: string | null) => ReactNode;
-  renderThreadMenu: (
-    thread: FolderSidebarThread,
-    title: string,
-    state: FolderThreadMenuState,
-  ) => ReactNode;
+  renderThreadMenu: (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => ReactNode;
   renderThreadContextMenu: (
-    thread: FolderSidebarThread,
+    row: DrawnThreadRow,
     title: string,
-  ) => { content: ReactNode; workspace?: SidebarWorkspaceEntry; width?: number };
+  ) => { content: ReactNode; width?: number };
   /** The tidy notice and the paused-edits line, drawn under the top New button. */
   notices: ReactNode;
 }
@@ -434,7 +432,6 @@ export function useFolderRequestControls({
   actions,
   setupInFlight,
   projects,
-  projectNames,
   onBeforeNavigate,
 }: FolderRequestControlsInput): FolderRequestControls {
   const toast = useToast();
@@ -475,23 +472,22 @@ export function useFolderRequestControls({
     }
     return { collapsibleIds, anyExpanded };
   }, [tree.folders]);
-  const setAllFoldersCollapsed = useCallback(
-    (collapsed: boolean) => {
-      if (isFolderSetupInFlight()) return;
-      const patch = setAllFoldersCollapsedPatch(
-        readTreeState(useSidebarFolderStore.getState()),
-        collapseAllSummary.collapsibleIds,
-        collapsed,
-      );
-      if (patch) commitSidebarPatch(patch);
-      useSidebarSubagentFoldStore.getState().setAllOverrides(!collapsed);
-      if (!collapsed) useFolderThreadFoldStore.getState().clear();
-      if (collapsed) {
-        useSidebarThreadFoldStore.getState().clearAllWorkspaceThreads();
-      }
-    },
-    [collapseAllSummary.collapsibleIds],
-  );
+  // The same function for the list's whole life: the sidebar around the list follows it, and would
+  // draw again for every thread update if it changed with the tree.
+  const setAllFoldersCollapsed = useStableEvent((collapsed: boolean) => {
+    if (isFolderSetupInFlight()) return;
+    const patch = setAllFoldersCollapsedPatch(
+      readTreeState(useSidebarFolderStore.getState()),
+      collapseAllSummary.collapsibleIds,
+      collapsed,
+    );
+    if (patch) commitSidebarPatch(patch);
+    useSidebarSubagentFoldStore.getState().setAllOverrides(!collapsed);
+    if (!collapsed) useFolderThreadFoldStore.getState().clear();
+    if (collapsed) {
+      useSidebarThreadFoldStore.getState().clearAllWorkspaceThreads();
+    }
+  });
   const publishCollapseAll = useFolderCollapseAllState((state) => state.publish);
   const clearCollapseAll = useFolderCollapseAllState((state) => state.clear);
   useEffect(() => {
@@ -527,54 +523,65 @@ export function useFolderRequestControls({
     () => spacesByFolderId(allWorkspaceEntriesByKey.values()),
     [allWorkspaceEntriesByKey],
   );
-  const workspaceBySpaceKey = useMemo(() => {
-    const map = new Map<string, SidebarWorkspaceEntry>();
-    for (const entry of allWorkspaceEntriesByKey.values()) {
-      map.set(`${entry.serverId}:${entry.workspaceId}`, entry);
-    }
-    return map;
-  }, [allWorkspaceEntriesByKey]);
+  const { folderPlaces } = treeState;
+  const folderMenuFacts = useCallback(
+    (folderId: string): FolderMenuFacts => ({
+      hasPlace: folderPlaces[folderId] !== undefined,
+      project: projectOfFolder.get(folderId),
+      space: spaceFolders.get(folderId),
+    }),
+    [folderPlaces, projectOfFolder, spaceFolders],
+  );
   const renderFolderMenu = useCallback(
     (
-      node: FolderTreeFolderNode<FolderSidebarThread>,
+      { project, space, hasPlace, folder, pinned, hasChildren, collapsed }: FolderMenuRow,
       state?: { open: boolean; onOpenChange: (open: boolean) => void },
-    ) => {
-      const menu = {
-        node,
-        hasPlace: treeState.folderPlaces[node.folder.id] !== undefined,
-        actions: menuActions,
-        onRequest: handlers.onMenuRequest,
-        onFailed,
-        space: spaceFolders.get(node.folder.id),
-        open: state?.open,
-        onOpenChange: state?.onOpenChange,
-      };
-      const project = projectOfFolder.get(node.folder.id);
-      return project ? <ProjectFolderMenu {...menu} project={project} /> : <FolderMenu {...menu} />;
-    },
-    [handlers, menuActions, onFailed, projectOfFolder, spaceFolders, treeState.folderPlaces],
+    ) => (
+      <FolderMenu
+        folder={folder}
+        pinned={pinned}
+        hasPlace={hasPlace}
+        hasChildren={hasChildren}
+        collapsed={collapsed}
+        actions={menuActions}
+        onRequest={handlers.onMenuRequest}
+        onFailed={onFailed}
+        project={project}
+        space={space}
+        open={state?.open}
+        onOpenChange={state?.onOpenChange}
+      />
+    ),
+    [handlers, menuActions, onFailed],
   );
   const renderNewButton = useCallback(
     (parentId: string | null) => <NewButton parentId={parentId} onNew={handlers.onNew} />,
     [handlers],
   );
-  const threadSorter = useCallback(
-    (thread: FolderSidebarThread) => {
-      const ref = { serverId: thread.serverId, threadId: thread.id };
-      const entry = treeThreadEntry(ref.serverId, ref.threadId);
-      const container = treeContainerKey(tree.folderOfThread.get(entry) ?? null);
+  const { treeSpots } = treeState;
+  const isPlacedByHand = useCallback(
+    ({ serverId, id }: FolderSidebarThread) => {
+      const entry = treeThreadEntry(serverId, id);
       // A pinned thread stands first whatever its spot; the spot waits until it is unpinned.
-      if (tree.pinned.has(entry) || treeState.treeSpots[entry]?.container !== container)
-        return undefined;
+      if (tree.pinned.has(entry)) return false;
+      const container = treeContainerKey(tree.folderOfThread.get(entry) ?? null);
+      return treeSpots[entry]?.container === container;
+    },
+    [tree, treeSpots],
+  );
+  const sortAutomatically = useCallback(
+    ({ thread, placedByHand }: DrawnThreadRow) => {
+      if (!placedByHand) return undefined;
       return () => {
-        if (!actions.sortThread(ref)) onFailed();
+        if (!actions.sortThread({ serverId: thread.serverId, threadId: thread.id })) onFailed();
       };
     },
-    [actions, onFailed, tree, treeState.treeSpots],
+    [actions, onFailed],
   );
   const docked = useIsDockedChrome();
   const renderThreadMenu = useCallback(
-    (thread: FolderSidebarThread, title: string, state: FolderThreadMenuState) => {
+    (row: DrawnThreadRow, title: string, state: FolderThreadMenuState) => {
+      const { thread } = row;
       if (thread.archived) return null;
       if (docked) {
         return threadFoldersSupported ? (
@@ -586,34 +593,28 @@ export function useFolderRequestControls({
           />
         ) : null;
       }
-      const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
-      const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
-      const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
       return (
         <FolderThreadMenu
           serverId={thread.serverId}
           threadId={thread.id}
           title={title}
-          workspace={workspace}
-          projectKey={projectKey}
-          projectName={projectName}
+          workspace={row.workspace}
+          projectKey={row.projectKey}
+          projectName={row.projectName}
           canMoveToFolder={threadFoldersSupported}
           onMoveToFolder={handlers.onMoveThread}
-          onSortAutomatically={threadSorter(thread)}
+          onSortAutomatically={sortAutomatically(row)}
           open={state.open}
           onOpenChange={state.onOpenChange}
         />
       );
     },
-    [docked, handlers, projectNames, threadFoldersSupported, threadSorter, workspaceBySpaceKey],
+    [docked, handlers, sortAutomatically, threadFoldersSupported],
   );
   const renderThreadContextMenu = useCallback(
-    (thread: FolderSidebarThread, title: string) => {
-      const workspace = workspaceBySpaceKey.get(`${thread.serverId}:${thread.spaceId}`);
-      const projectKey = thread.projectKey ?? workspace?.projectViewKey ?? null;
-      const projectName = projectKey ? (projectNames.get(projectKey) ?? "") : "";
+    (row: DrawnThreadRow, title: string) => {
+      const { thread, workspace } = row;
       return {
-        workspace,
         width: workspace ? 260 : 220,
         content: (
           <FolderThreadContextMenuBody
@@ -621,19 +622,21 @@ export function useFolderRequestControls({
             threadId={thread.id}
             title={title}
             workspace={workspace}
-            projectKey={projectKey}
-            projectName={projectName}
+            projectKey={row.projectKey}
+            projectName={row.projectName}
             canMoveToFolder={threadFoldersSupported && !thread.archived}
             onMoveToFolder={handlers.onMoveThread}
-            onSortAutomatically={threadSorter(thread)}
+            onSortAutomatically={sortAutomatically(row)}
           />
         ),
       };
     },
-    [handlers, projectNames, threadFoldersSupported, threadSorter, workspaceBySpaceKey],
+    [handlers, sortAutomatically, threadFoldersSupported],
   );
   const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
   return {
+    folderMenuFacts,
+    isPlacedByHand,
     renderFolderMenu,
     renderNewButton,
     renderThreadMenu,

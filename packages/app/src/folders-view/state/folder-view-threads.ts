@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import {
   folderViewThreadKey,
   type FolderViewThread,
@@ -17,6 +18,8 @@ import {
 } from "@/utils/workspace-agent-activity";
 
 export interface FolderSidebarThread extends FolderViewThread {
+  /** The workspace the thread runs in: its Space's, or one that Space's row also lists. */
+  workspaceId: string;
   row: WorkspaceThreadRow;
 }
 
@@ -45,9 +48,9 @@ export function toFolderSidebarThreads({
     ];
     const pending = pendingArchiveByServer?.get(entry.serverId);
     const rows = workspaceIds.flatMap((workspaceId) =>
-      buildWorkspaceThreadRows(agents, workspaceId, pending),
+      buildWorkspaceThreadRows(agents, workspaceId, pending).map((row) => ({ workspaceId, row })),
     );
-    for (const row of rows) {
+    for (const { workspaceId, row } of rows) {
       const agent = agents.get(row.agentId);
       if (!agent) continue;
       threads.push({
@@ -61,11 +64,27 @@ export function toFolderSidebarThreads({
         worktree: entry.workspaceKind === "worktree",
         starterId: agent.parentAgentId,
         archived: false,
+        workspaceId,
         row,
       });
     }
   }
   return threads;
+}
+
+/**
+ * Whether a thread is filed and drawn the same. Its time in the state is left out: it moves with
+ * every update of a working thread, no line shows it, and the threads arrive sorted by it.
+ */
+export function sameFolderSidebarThread(
+  { row, labels, ...thread }: FolderSidebarThread,
+  { row: otherRow, labels: otherLabels, ...other }: FolderSidebarThread,
+): boolean {
+  return (
+    shallow(thread, other) &&
+    shallow(labels, otherLabels) &&
+    shallow({ ...row, enteredAt: null }, { ...otherRow, enteredAt: null })
+  );
 }
 
 /**
