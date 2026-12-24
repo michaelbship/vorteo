@@ -1,13 +1,16 @@
-import React, { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { THREAD_FOLDER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { ToastProvider } from "@/contexts/toast-context";
+import type { PinnedSidebarThread } from "@/hooks/use-sidebar-thread-pins";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { EMPTY_SIDEBAR_FOLDER_STATE, useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSidebarFocusStore } from "@/sidebar-focus/store";
+import { PinnedGroups } from "./pinned-rows";
 import { SidebarNavRows } from "./sidebar-nav-rows";
 import { SidebarGlobalCards } from "./global-cards";
 
@@ -52,6 +55,8 @@ vi.mock("@/runtime/host-runtime", () => ({
 let mount: HTMLDivElement | undefined;
 let root: Root | undefined;
 const initialSessions = useSessionStore.getState().sessions;
+const NO_PINS: never[] = [];
+const onPinnedDrawn = vi.fn();
 const initialExpanded = { ...usePanelStore.getState().supportingCardExpanded };
 
 afterEach(async () => {
@@ -131,6 +136,101 @@ async function renderSidebarTop() {
     ),
   );
 }
+
+const treeFolder = (id: string, name: string) => ({
+  id,
+  name,
+  parentId: null,
+  createdAt: "2026-12-20T00:00:00.000Z",
+});
+
+/** What a message does to a thread's record: new objects, whether or not they say something new. */
+function receiveThread(labels: Record<string, string>): void {
+  const at = new Date("2026-12-22T00:00:00.000Z");
+  const agent: Agent = {
+    serverId: "host-1",
+    id: "agent-1",
+    workspaceId: "ws-1",
+    parentAgentId: null,
+    provider: "claude",
+    status: "idle",
+    turn: { phase: "idle", cancellationRequestId: null },
+    createdAt: at,
+    updatedAt: at,
+    lastUserMessageAt: null,
+    lastActivityAt: at,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Plan the beds",
+    cwd: "/work",
+    model: null,
+    labels,
+  };
+  useSessionStore.getState().setAgents("host-1", new Map([["agent-1", agent]]));
+}
+
+test("Pinned is not drawn again by a message, and follows its thread to another folder", async () => {
+  await page.viewport(1280, 800);
+  useSidebarFolderStore.setState({
+    ...EMPTY_SIDEBAR_FOLDER_STATE,
+    treeFolders: { garden: treeFolder("garden", "Garden"), roof: treeFolder("roof", "Roof") },
+  });
+  useSessionStore.getState().initializeSession("host-1", null);
+  receiveThread({ [THREAD_FOLDER_ID_LABEL]: "garden" });
+  const threads = [
+    {
+      key: "host-1:agent-1",
+      serverId: "host-1",
+      agentId: "agent-1",
+      workspaceId: "ws-1",
+      workspaceKey: "host-1:ws-1",
+      projectViewKey: "project-1",
+      projectName: "House",
+      workspaceEntry: { title: "House", projectName: "House" },
+      title: "Plan the beds",
+      state: "done",
+      openQuestions: 0,
+      pinnedAt: "2026-12-22T00:00:00.000Z",
+    } as unknown as PinnedSidebarThread,
+  ];
+  mount = document.createElement("div");
+  document.body.appendChild(mount);
+  const componentRoot = createRoot(mount);
+  root = componentRoot;
+  await act(async () =>
+    componentRoot.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastProvider>
+          <Profiler id="pinned" onRender={onPinnedDrawn}>
+            <PinnedGroups folders={NO_PINS} workspaces={NO_PINS} threads={threads} />
+          </Profiler>
+        </ToastProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  await expect.element(page.getByTestId("global-pinned-group-folder:garden")).toBeVisible();
+
+  // Rows measure themselves once they are on the page; that is not the message's doing.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  onPinnedDrawn.mockClear();
+  await act(async () => receiveThread({ [THREAD_FOLDER_ID_LABEL]: "garden" }));
+  expect(onPinnedDrawn).not.toHaveBeenCalled();
+
+  await act(async () => receiveThread({ [THREAD_FOLDER_ID_LABEL]: "roof" }));
+  await expect.element(page.getByTestId("global-pinned-group-folder:roof")).toBeVisible();
+});
 
 test("renders Pinned as a collapsible top section matching History, Schedules, and Open questions font sizes", async () => {
   await renderSidebarTop();
