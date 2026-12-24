@@ -145,6 +145,7 @@ import {
 import { PluginSettingsContent } from "@/plugins/settings";
 import { useInstalledPlugins } from "@/plugins/registry";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
+import { FolderSettingsScreen } from "@/folders-view/settings/folder-settings-screen";
 import { SETTINGS_DESKTOP_SIDEBAR_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useEnableBuiltInDaemonOption } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import { buildSettingsHostSectionRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
@@ -220,7 +221,7 @@ function initialToolsDrillIn(view: SettingsView): ToolsDrillIn | null {
 
 /** The section a drill-in page belongs to, for the sidebar highlight. */
 function sectionForView(view: SettingsView): SettingsSectionId | null {
-  if (view.kind === "project") return "projects";
+  if (view.kind === "project" || view.kind === "folder") return "projects";
   if (view.kind === "plugin") return "tools";
   return null;
 }
@@ -1473,6 +1474,8 @@ function SettingsDetailOverlay({
         onBackToProjects={onClose}
       />
     );
+  if (view.kind === "folder")
+    return <FolderSettingsScreen folderId={view.folderId} onClose={onClose} />;
   if (!shortcutsOpen && view.kind !== "plugin") return null;
   return (
     <AdaptiveModalSheet

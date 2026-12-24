@@ -622,6 +622,14 @@ export function buildProjectSettingsRoute(serverId: string, projectId: string) {
   return `/settings/hosts/${encodeSegment(serverId)}/projects/${encodeSegment(projectId)}` as const;
 }
 
+/** A folder's settings: those of the project at the folder's directory. */
+export function buildFolderSettingsRoute(folderId: string) {
+  if (!folderId.trim()) {
+    throw new Error("buildFolderSettingsRoute requires a folderId");
+  }
+  return `/settings/folders/${encodeSegment(folderId)}` as const;
+}
+
 /** Accounts & profiles with this provider expanded and in view. */
 export function buildProviderSettingsRoute(providerType: string) {
   if (!providerType.trim()) throw new Error("buildProviderSettingsRoute requires a providerType");
