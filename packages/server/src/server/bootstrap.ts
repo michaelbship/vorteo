@@ -2717,6 +2717,7 @@ export async function createPaseoDaemon(
     serverId,
     create: createAgentCommandDependencies,
     adoptions: sessionHostRouting.adoptions,
+    waitForResume: restartRecovery.waitForResume,
   });
   const recoverGraphRuns = () => void graphRuns?.recover();
   const closeGraphRuns = async () => {

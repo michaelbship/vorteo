@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -36,6 +36,10 @@ interface Daemon {
   checks: string[];
   problems: RunProblem[];
   closed: number;
+  /** How many more times asking You fails. */
+  deaf: number;
+  questions: string[];
+  later: (() => void)[];
 }
 
 let home: string;
@@ -50,7 +54,15 @@ afterEach(async () => {
 
 /** A daemon's life: the same home, a new process. */
 function boot(): Daemon {
-  const daemon = { starts: [], checks: [], problems: [], closed: 0 } as unknown as Daemon;
+  const daemon = {
+    starts: [],
+    checks: [],
+    problems: [],
+    closed: 0,
+    deaf: 0,
+    questions: [],
+    later: [],
+  } as unknown as Daemon;
   const doer = (link: (start: StepToStart) => ReturnType<DoerPort["start"]>): DoerPort => ({
     start(start) {
       daemon.starts.push(start);
@@ -66,6 +78,10 @@ function boot(): Daemon {
     now: () => new Date("2026-01-02T03:04:05.000Z"),
     actions: new Set(),
     onProblem: (problem) => daemon.problems.push(problem),
+    schedule(_delayMs, work) {
+      daemon.later.push(work);
+      return () => {};
+    },
     outside(report) {
       daemon.report = report;
       return {
@@ -74,7 +90,16 @@ function boot(): Daemon {
           check: doer(() => ({ kind: "command" })),
           you: doer(() => ({ kind: "question", questionId: "question" })),
         },
-        questions: { async askYou() {}, async runEnded() {} },
+        questions: {
+          async askYou({ place }) {
+            if (daemon.deaf > 0) {
+              daemon.deaf -= 1;
+              throw new Error("the thread is not loaded");
+            }
+            daemon.questions.push(place);
+          },
+          async runEnded() {},
+        },
         async close() {
           daemon.closed += 1;
         },
@@ -101,8 +126,11 @@ const START = {
   callerAgentId: STARTER.agentId,
   graphId: "small-change",
   request: "Fix the login page",
+  graphVersion: 1,
   runKey: "first",
-  directory: "/work",
+  directory: os.tmpdir(),
+  callerDirectory: os.tmpdir(),
+  callerRunsCommandsFreely: true,
 };
 const DONE = { outcome: "done", summary: "Built it.", values: {}, commit: null };
 
@@ -167,4 +195,40 @@ it("refuses to start a graph with a step nothing here can do yet", async () => {
   expect(await service.startRun({ ...START, graphId: "missing" })).toMatchObject({
     kind: "refused",
   });
+  // A version nobody saved: the caller runs what it read, never "whatever is latest".
+  await service.saveGraph(DRAFT);
+  expect(await service.startRun({ ...START, graphVersion: 2 })).toMatchObject({ kind: "refused" });
+});
+
+it("gives a run no more than the thread that starts it already has", async () => {
+  const { service } = boot();
+  await service.saveGraph(DRAFT);
+  // The graph has a command step, and this thread must ask before it runs a command.
+  const asking = await service.startRun({ ...START, callerRunsCommandsFreely: false });
+  expect(asking).toMatchObject({ kind: "refused" });
+  expect(JSON.stringify(asking)).toContain("Tests");
+  // A directory outside the thread's own, also when reached through a link.
+  expect(await service.startRun({ ...START, callerDirectory: home })).toMatchObject({
+    kind: "refused",
+  });
+  await symlink(os.tmpdir(), path.join(home, "out"));
+  const linked = { ...START, callerDirectory: home, directory: path.join(home, "out") };
+  expect(await service.startRun(linked)).toMatchObject({ kind: "refused" });
+});
+
+it("asks again when a question could not be put to You the first time", async () => {
+  const daemon = boot();
+  await daemon.service.saveGraph(DRAFT);
+  const verdict = await daemon.service.startRun(START);
+  if (verdict.kind !== "started") throw new Error(verdict.kind);
+  const build = await started(daemon, "Build");
+
+  daemon.deaf = 1;
+  await daemon.report.trouble(verdict.runId, build.ticket, "failed", "The account signed out.");
+  await expect.poll(() => daemon.problems.length).toBe(1);
+  expect(daemon.questions).toEqual([]);
+
+  // The question is in the record, so nothing but this would ever ask it before a restart.
+  daemon.later.shift()?.();
+  await expect.poll(() => daemon.questions).toEqual(["0"]);
 });

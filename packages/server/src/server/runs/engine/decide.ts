@@ -166,6 +166,7 @@ function indexRecord(moves: Move[]): RecordIndex {
         break;
       case "started":
       case "brief-received":
+      case "stop-made":
         break;
     }
   }

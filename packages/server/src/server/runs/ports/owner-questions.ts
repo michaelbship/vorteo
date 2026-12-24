@@ -5,7 +5,7 @@ import type {
   QuestionOption,
 } from "@getpaseo/protocol/agent-questions";
 
-import { chosenOptionId } from "../../agent/lead-launch/model.js";
+import { chosenOptionId, LeadLaunchError } from "../../agent/lead-launch/model.js";
 import { stepAt } from "../engine/decide.js";
 import type {
   QuestionToAsk,
@@ -29,11 +29,26 @@ type Ask = Extract<QuestionMutation, { operation: "ask" }> & { id: string };
 export interface QuestionHost {
   /** Read by ID, or find the latest page or replacement by the original key on recovery. */
   read(target: Target, id?: string): Promise<AgentQuestion | null>;
-  ask(target: Target, mutation: Ask): Promise<AgentQuestion>;
+  /**
+   * Waits out a restart hold, until the signal aborts. Throws `OwnerUnreachableError` when asking
+   * again would not help.
+   */
+  ask(target: Target, mutation: Ask, signal: AbortSignal): Promise<AgentQuestion>;
   /** Without a key, withdraw every open question belonging to this run. */
   withdraw(run: RunStart, key?: string): Promise<void>;
   onChange(listener: (agentId: string, id: string) => Promise<void>): () => void;
 }
+
+/** The owner cannot be asked any more, or declined every time, so the run cannot go on. */
+export class OwnerUnreachableError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "OwnerUnreachableError";
+  }
+}
+
+/** What the step that failed left behind, once the driver passes it on. */
+type Trouble = QuestionToAsk & { summary?: string | null };
 
 interface OwnerOptions {
   host: QuestionHost;
@@ -44,6 +59,12 @@ interface OwnerOptions {
 
 interface Choice extends QuestionOption {
   answer: TroubleAnswer | string;
+}
+
+interface Shown {
+  questionId: string;
+  /** Null while the question is open. */
+  answer: { selected: string; note: string } | null;
 }
 
 interface Prompt extends Target {
@@ -122,6 +143,22 @@ function stepPrompt({ run, step, ticket }: StepToStart | StepToCheck): Prompt {
 const STOP = { id: "stop", label: "Stop the run", description: "End the whole run here." };
 const MORE = { id: "more", label: "Show more choices" };
 const MAX_REPLACEMENTS = 5;
+/** The end of a failure says the most, and a question has room for 2000 characters. */
+const MAX_SUMMARY_LENGTH = 1500;
+
+/** Null when the saved answer names none of the options, as free text from an older app does. */
+function selectedOption(saved: AgentQuestion): string | null {
+  try {
+    return chosenOptionId(saved, {
+      answer: saved.answer ?? "",
+      optionIds: saved.answerOptionIds,
+      source: saved.answerSource,
+    });
+  } catch (error) {
+    if (error instanceof LeadLaunchError) return null;
+    throw error;
+  }
+}
 
 function pageOf(prompt: Prompt, offset: number, id: string): Ask {
   const remaining = prompt.choices.length - offset;
@@ -160,7 +197,7 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
   const watching = new Map<string, Prompt>();
   const delivered = new Map<string, string>();
   const pending = new Map<string, Promise<void>>();
-  let closed = false;
+  const closing = new AbortController();
 
   // An answer can arrive between saving the question and returning from ask.
   function inTurn<T>(run: RunStart, work: () => Promise<T>) {
@@ -179,8 +216,12 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
     return result;
   }
 
-  async function deliver(prompt: Prompt, selected: string, note: string) {
-    if (selected === STOP.id) return report.stop(prompt.run.runId);
+  /** False when the driver refused the answer, so the question is still owed one. */
+  async function deliver(prompt: Prompt, selected: string, note: string): Promise<boolean> {
+    if (selected === STOP.id) {
+      await report.stop(prompt.run.runId);
+      return true;
+    }
     const choice = prompt.choices.find((item) => item.id === selected);
     if (!choice) throw new Error("This answer does not match a choice for this step.");
     const {
@@ -191,67 +232,91 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
     if (typeof choice.answer !== "string") {
       const verdict = await report.answer(runId, place, choice.answer);
       if (verdict.kind === "refused") onProblem(runId, new Error(verdict.reason));
-      return;
+      return verdict.kind !== "refused";
     }
     if (!ticket) throw new Error("The question has no step.");
     const result = { summary: note, values: {}, commit: null, attachments: [] };
     const verdict = await report.finish(runId, { ticket, outcome: choice.answer, result });
     if (verdict.kind === "refused") onProblem(runId, new Error(verdict.reason));
+    return verdict.kind !== "refused";
   }
 
-  async function show(prompt: Prompt, changedId?: string): Promise<string> {
-    const { run, key } = prompt;
-    if (closed || delivered.has(key)) return key;
+  /** Asks, or finds what was asked before. Handing over an answer is left to the caller. */
+  async function show(prompt: Prompt, changedId?: string): Promise<Shown> {
+    const { key } = prompt;
+    if (closing.signal.aborted || delivered.has(key)) return { questionId: key, answer: null };
     // Earlier pages may have aged out of the thread's limited history.
     let saved = await host.read(prompt, changedId);
     let { offset, replacements } = pagePosition(prompt, saved);
     for (;;) {
       if (replacements > MAX_REPLACEMENTS)
-        throw new Error(
-          "The question was withdrawn too many times. The run still needs an answer.",
+        throw new OwnerUnreachableError(
+          "The question was withdrawn or answered with no choice too many times.",
         );
       const initial = offset === 0 && replacements === 0;
       const id = initial ? key : questionId(key, offset, replacements);
-      if (closed) return id;
+      const shown: Shown = { questionId: id, answer: null };
+      if (closing.signal.aborted) return shown;
       watching.set(id, prompt);
       // Recheck an open question after subscribing, in case the answer raced the first read.
       if (saved?.status === "open" && !changedId) saved = await host.read(prompt, id);
-      saved ??= await host.ask(prompt, pageOf(prompt, offset, id));
-      if (saved.status === "open" || closed) return id;
+      saved ??= await host.ask(prompt, pageOf(prompt, offset, id), closing.signal);
+      if (saved.status === "open" || closing.signal.aborted) return shown;
       watching.delete(id);
-      if (saved.status === "withdrawn") {
+      const selected = saved.status === "withdrawn" ? null : selectedOption(saved);
+      if (selected === null) {
         replacements++;
         saved = null;
         continue;
       }
-      const selected = chosenOptionId(saved, {
-        answer: saved.answer ?? "",
-        optionIds: saved.answerOptionIds,
-        source: saved.answerSource,
-      });
       if (selected === MORE.id) {
         offset += 4;
         saved = null;
         continue;
       }
-      await deliver(prompt, selected, saved.answerNote ?? "");
-      delivered.set(key, run.runId);
-      return id;
+      return { questionId: id, answer: { selected, note: saved.answerNote ?? "" } };
     }
+  }
+
+  /** Shows the question, or stops a run whose owner can no longer be asked. */
+  async function showOrStop(prompt: Prompt, changedId?: string): Promise<Shown> {
+    const { runId } = prompt.run;
+    try {
+      return await show(prompt, changedId);
+    } catch (error) {
+      const unanswered: Shown = { questionId: prompt.key, answer: null };
+      // Cut short by a shutdown. The next daemon looks at the question again.
+      if (closing.signal.aborted) return unanswered;
+      if (!(error instanceof OwnerUnreachableError)) throw error;
+      onProblem(runId, error);
+      await report.stop(runId);
+      return unanswered;
+    }
+  }
+
+  async function handOver(prompt: Prompt, { answer }: Shown): Promise<void> {
+    if (!answer || closing.signal.aborted) return;
+    const isTaken = await deliver(prompt, answer.selected, answer.note);
+    if (isTaken) delivered.set(prompt.key, prompt.run.runId);
+  }
+
+  async function follow(prompt: Prompt, changedId?: string): Promise<void> {
+    await handOver(prompt, await showOrStop(prompt, changedId));
   }
 
   const unsubscribe = host.onChange(async (agentId, id) => {
     const prompt = watching.get(id);
     if (!prompt || prompt.run.startedBy.agentId !== agentId) return;
     await inTurn(prompt.run, async () => {
-      if (watching.get(id) === prompt) await show(prompt, id);
+      if (watching.get(id) === prompt) await follow(prompt, id);
     }).catch(() => {
       /* inTurn has reported the failure. */
     });
   });
 
-  async function askYou(input: QuestionToAsk) {
+  async function askYou(input: Trouble) {
     const { run, askedN, place, outcome } = input;
+    const summary = input.summary?.trim().slice(-MAX_SUMMARY_LENGTH);
     await inTurn(run, async () => {
       const graph = await loadGraph(run.graph.id, run.graph.version);
       const step = stepAt(graph, place);
@@ -259,11 +324,11 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
       const why =
         outcome === "out of tries" ? "The run has used all its tries." : `${name} ${outcome}.`;
       const question = `What should happen next in “${graph.name}”?`;
-      await show({
+      await follow({
         run,
         key: questionId(run.runId, "trouble", askedN),
         question,
-        why,
+        why: summary ? `${why}\n\n${summary}` : why,
         choices: troubleChoices(input),
         place,
         ticket: null,
@@ -272,14 +337,22 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
   }
 
   function start(input: StepToStart): Promise<StepLink> {
-    return inTurn(input.run, async () => {
-      const id = await show(stepPrompt(input));
-      return { kind: "question" as const, questionId: id };
+    const { run } = input;
+    return inTurn(run, async () => {
+      const prompt = stepPrompt(input);
+      const shown = await showOrStop(prompt);
+      // Answered before a crash. The driver takes a finish only once this start has returned.
+      if (shown.answer) {
+        void inTurn(run, () => handOver(prompt, shown)).catch(() => {
+          /* inTurn has reported the failure. */
+        });
+      }
+      return { kind: "question" as const, questionId: shown.questionId };
     });
   }
 
   async function check(input: StepToCheck) {
-    await inTurn(input.run, () => show(stepPrompt(input)));
+    await inTurn(input.run, () => follow(stepPrompt(input)));
   }
 
   function withdraw(run: RunStart, key?: string) {
@@ -295,7 +368,7 @@ export function createOwnerQuestions({ host, loadGraph, report, onProblem }: Own
   }
 
   async function close() {
-    closed = true;
+    closing.abort();
     unsubscribe();
     watching.clear();
     delivered.clear();

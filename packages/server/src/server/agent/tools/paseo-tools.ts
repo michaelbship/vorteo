@@ -188,6 +188,7 @@ import {
 } from "../access-ceiling/admit.js";
 import { createPauseGoalTool } from "./pause-goal.js";
 import { createJournalTools } from "../journal/tools.js";
+import { runsCommandsFreely } from "../../runs/daemon/command-authority.js";
 import { createGraphRunTools } from "../../runs/daemon/tools.js";
 import type { RunService } from "../../runs/service.js";
 import { createThreadHistoryTools } from "../history/tools.js";
@@ -1367,6 +1368,11 @@ function createToolCatalog(
     }
   };
 
+  const threadRunsCommandsFreely = (agentId: string): boolean => {
+    const thread = agentManager.getAgent(agentId);
+    const providers = daemonConfigStore?.get().providers ?? {};
+    return thread ? runsCommandsFreely(thread, providers) : false;
+  };
   const resolveCallerAgent = () => {
     if (!callerAgentId) {
       return null;
@@ -2019,7 +2025,12 @@ function createToolCatalog(
       ...createThreadHistoryTools(agentManager, callerAgentId),
       ...createChecklistTools(agentManager, callerAgentId),
       ...createQuestionTools(agentManager, callerAgentId),
-      ...createGraphRunTools({ runs: options.graphRuns, agents: agentManager, callerAgentId }),
+      ...createGraphRunTools({
+        runs: options.graphRuns,
+        agents: agentManager,
+        callerAgentId,
+        runsCommandsFreely: (agentId) => threadRunsCommandsFreely(agentId),
+      }),
       ...(agentManager.previews ? createPreviewTools(agentManager.previews, callerAgentId) : []),
     ]) {
       registerTool(tool.name, tool, tool.handler);

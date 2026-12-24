@@ -36,6 +36,8 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 - **The record comes first.** The driver writes a move, waits until it is on disk, and only then acts on it. A crash between the two leaves a move with no effect, which the driver can see and repair. The other order would leave an effect with no move.
 - **A ticket names one start of one step.** It holds the place in the graph, the try of the nearest Repeat and a count of every start at that place. A finish is accepted only for the ticket that is open. A late finish from an earlier try is refused, and a repeated finish gets the first answer back.
 - **A place is a path of item positions**, joined with dots. Paths of a Choose, sides of a Together and entries of a For each add `p:`, `s:` and `e:` segments. Places never contain names, so renaming a step in a new graph version does not move it.
+- **A stop that was made is written down.** After a restart only a stop still owed is made. A thread stopped long ago may be doing other work by then, and must not be stopped again.
+- **Stop wins after a restart.** When Stop was pressed before the daemon went down, nothing is started, looked at or asked again; what is open is closed.
 - **Starting a Repeat again makes its earlier moves stale.** Moves inside the Repeat from before the `again` move no longer count. Nothing is deleted.
 - **A run uses the graph version it started with.** `run.json` records the graph id and version. A saved version is written once and never changed.
 
@@ -60,8 +62,12 @@ A run never stores where it stands. `decide(graph, moves)` walks the graph again
 
 - **The same thread and key always name the same run.** A start call that is repeated starts nothing new.
 - **A graph with a step nothing can do yet is refused at the start**, not at that step. Today that is a step done by an existing thread or by another graph, and every command except a check.
+- **A run gets no more than the thread that starts it already has.** A graph with a command step starts only for a thread whose current mode already runs any command without asking. The run's directory must be inside that thread's own, after links are followed. The fuller answer, where you approve a graph's commands yourself, waits for the graph editor.
+- **A run names the graph version it runs.** Saved graphs are shared by every thread on the Host, so "the latest" could be one another thread saved a moment ago.
+- **These checks trust the thread id a tool call declares**, as every Vorteo agent tool does today. An agent that lied about its id could act as another thread here as elsewhere.
 - **A thread finishes only its own step.** The run and ticket come from the thread's labels, which only the daemon sets, and the record must agree once it knows the thread.
 - **Only the thread that started a run can stop it.** That thread, and the threads doing its steps, can look at it.
+- **What could not be made is made again**, after five seconds, then at longer waits, five times in all. A question that could not be asked would otherwise leave a run waiting for an answer nobody was asked for.
 - **After a daemon start, `recover` carries on every run that has not ended.** A run that ended within the last day is closed again, in case the daemon stopped before it finished closing. Damaged runs are reported, not passed over.
 - **Before a shutdown, `close` stops the ports watching.** A thread that closes because the daemon is stopping is not a failed step.
 
@@ -91,6 +97,10 @@ $PASEO_HOME/runs/<runId>/steps/<place>/<attempt>/   files a step leaves behind
 - **A thread finishes its step with `finish_step`.** The tool is offered to every thread when the setting is on, and refuses a thread that does no step.
 - **A check command runs in the run's directory** with a small fixed environment plus the named values. Its whole output is kept as `output.log` in the step's directory. After a daemon restart a leftover process is ended only when its process id and start time both match what was written down, and the check runs again under the same ticket.
 - **Your questions arrive on the thread that started the run**, asked by the daemon. Every question also offers "Stop the run". A question you or the thread withdraws is asked again, up to five times. An answer given while the daemon was down is read at the next start.
+- **Waiting for room ends** after the step's time limit, or 60 minutes when it has none. The step then fails with the last refusal, and you are asked.
+- **A step told to use a different account from another step fails when that cannot be made certain.**
+- **A check's output is cut off at about 100 MB** and the check fails. Nothing watches the size while the daemon is down.
+- **A thread somebody stopped is reminded again after a daemon restart**, unless it runs under a quota reserve. The daemon keeps no record of a manual stop for other threads.
 - **A step's time limit starts again from zero after a daemon restart.**
 
 ## Drills still to run

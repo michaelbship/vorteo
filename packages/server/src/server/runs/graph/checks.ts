@@ -84,6 +84,21 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
       problems.push({ rule, place, reason });
     }
 
+    /** What a check and You report is fixed, so a graph cannot count on more. */
+    function checkReported({ doer, outcomes, gives }: GraphStep, place: string): void {
+      const isCheck = doer.by === "command" && doer.command.kind === "check";
+      if (isCheck && outcomes.some((word) => word !== "passed")) {
+        report(
+          "C3",
+          place,
+          'A check has only one normal outcome. Leave its outcomes empty to use "passed".',
+        );
+      }
+      if (gives.length && (isCheck || doer.by === "you")) {
+        report("C15", place, "Only a step that reports values can give them. Leave gives empty.");
+      }
+    }
+
     function checkDoer(step: GraphStep, scope: Scope): string[] {
       const { doer } = step;
       const { place, parallelDepth, above } = scope;
@@ -170,6 +185,7 @@ export function checkGraph(graph: SavedGraph, context: GraphCheckContext): Graph
 
     function checkStep(step: GraphStep, scope: Scope): Outcomes {
       const { place, nextChoose } = scope;
+      checkReported(step, place);
       const trouble = checkDoer(step, scope);
       const declared = new Set(normalOutcomes(step));
       const normal = step.doer.by === "graph" ? new Set([DONE_END]) : declared;

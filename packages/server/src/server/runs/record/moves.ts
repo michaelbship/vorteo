@@ -62,6 +62,11 @@ const moveBody = z.discriminatedUnion("move", [
     ticket: ticketSchema,
     why: z.enum(["stop", "stop-others"]),
   }),
+  /**
+   * What the ticket was tied to has been told to stop. Without this, a restart would stop it
+   * again, and by then the thread may be doing something else.
+   */
+  z.strictObject({ move: z.literal("stop-made"), ticket: ticketSchema }),
   /** The Repeat starts again at its first item. `from` is the start whose outcome carried "again". */
   z.strictObject({
     move: z.literal("again"),

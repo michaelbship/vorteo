@@ -194,6 +194,21 @@ const badGraphs: BadGraph[] = [
       { kind: "together", stopOthers: "never", sides: [{ name: "Empty", items: [] }] },
     ]),
   },
+  {
+    rule: "C3",
+    issue: "a check with its own outcome",
+    saved: graph([{ ...tests, outcomes: ["good"], again: [] }]),
+  },
+  {
+    rule: "C15",
+    issue: "a check that gives values",
+    saved: graph([{ ...tests, again: [], gives: ["files"] }]),
+  },
+  {
+    rule: "C15",
+    issue: "a step done by you that gives values",
+    saved: graph([step("Ask", { gives: ["files"] })]),
+  },
   { rule: "C7", issue: "again outside a Repeat", saved: graph([tests]) },
   { rule: "C8", issue: "end above another step", saved: graph([dropped, plan]) },
   {

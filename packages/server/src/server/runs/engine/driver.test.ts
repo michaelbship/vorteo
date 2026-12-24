@@ -133,6 +133,7 @@ function driverFor(seen: Outside): RunDriver {
     answer: settling(driver.answer),
     resume: settling(driver.resume),
     stop: settling(driver.stop),
+    recover: settling(driver.recover),
   };
 }
 
@@ -231,6 +232,63 @@ describe("run driver", () => {
     seen.broken.clear();
     expect((await driver.answer(RUN, "0", { choice: "redo" })).kind).toBe("accepted");
     expect(ticketOf(seen, "Plan")).toEqual({ place: "0", try: 1, attempt: 2 });
+  });
+
+  it("after a restart lets Stop win, and never makes an old stop again", async () => {
+    await store.create(runStart);
+    const plan: Ticket = { place: "0", try: 1, attempt: 1 };
+    await store.append(RUN, { move: "about-to-start", ticket: plan });
+    // Stop was pressed and the daemon went down before anything was closed.
+    await store.append(RUN, { move: "stop-pressed" });
+
+    const seen = outside();
+    await driverFor(seen).recover(RUN);
+    expect(names(seen)).toEqual([]);
+    expect(seen.checks).toEqual([]);
+    expect(seen.stops.map((stop) => stop.ticket)).toEqual([plan]);
+    expect(seen.ends).toEqual(["Stopped"]);
+
+    // The thread that was stopped may be doing other work by the next restart.
+    const later = outside();
+    await driverFor(later).recover(RUN);
+    expect(later.stops).toEqual([]);
+    expect(names(later)).toEqual([]);
+  });
+
+  it("after a restart looks at steps at work while another start still waits for room", async () => {
+    const before = outside();
+    const first = driverFor(before);
+    await first.start(runStart);
+    await first.finish(RUN, { ticket: ticketOf(before, "Plan"), outcome: "done", result: RESULT });
+    // Side A never got its thread written down before the daemon went down.
+    const { moves } = await store.read(RUN);
+    const linked = moves.filter((move) => move.move === "started").map((move) => move.ticket.place);
+    expect(linked.toSorted()).toEqual(["0", "1.s:0.0", "1.s:1.0"]);
+
+    await rm(home, { recursive: true, force: true });
+    store = createRunRecordStore({ home, now: () => new Date(AT) });
+    await store.create(runStart);
+    for (const move of moves) {
+      const { n: _n, at: _at, ...body } = move;
+      if (body.move === "started" && body.ticket.place === "1.s:0.0") continue;
+      await store.append(RUN, body);
+    }
+
+    const after = outside();
+    const room = Promise.withResolvers<void>();
+    const startStep = after.ports.startStep;
+    after.ports.startStep = async (start) => {
+      await room.promise;
+      return startStep(start);
+    };
+    const driver = createRunDriver({ store, ports: after.ports });
+    await driver.recover(RUN);
+    expect(after.checks).toEqual(["Review B"]);
+    expect(names(after)).toEqual([]);
+
+    room.resolve();
+    await driver.settled(RUN);
+    expect(names(after)).toEqual(["Review A"]);
   });
 
   it("answers a finish while the next step is still waiting for room to start", async () => {

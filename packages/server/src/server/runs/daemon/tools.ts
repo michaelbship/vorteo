@@ -26,6 +26,8 @@ export interface GraphRunToolsOptions {
   /** Absent when this Host does not run saved graphs. No tool is offered then. */
   runs: ToolRuns | null | undefined;
   agents: { getAgent(agentId: string): CallingThread | null };
+  /** Whether that thread already runs any command without asking. Absent means no thread does. */
+  runsCommandsFreely?: (agentId: string) => boolean;
   callerAgentId?: string;
 }
 
@@ -35,6 +37,11 @@ const saveGraphInput = z.strictObject({
 
 const startRunInput = z.strictObject({
   graphId: z.string().min(1).describe("Id of a saved graph."),
+  graphVersion: z
+    .number()
+    .int()
+    .positive()
+    .describe("The version to run, as save_graph returned it. Saved graphs are shared."),
   request: z.string().trim().min(1).describe("What this run is for. Every step reads it."),
   runKey: z
     .string()
@@ -123,6 +130,7 @@ export function createGraphRunTools({
   runs,
   agents,
   callerAgentId,
+  runsCommandsFreely,
 }: GraphRunToolsOptions): PaseoToolDefinition[] {
   if (!runs) return [];
   function requireCaller(): CallingThread {
@@ -177,6 +185,8 @@ export function createGraphRunTools({
           ...run,
           callerAgentId: caller.id,
           directory: directory ?? caller.cwd,
+          callerDirectory: caller.cwd,
+          callerRunsCommandsFreely: runsCommandsFreely?.(caller.id) === true,
         });
         if (verdict.kind === "refused") {
           return result({ status: "refused", message: verdict.reason });

@@ -15,6 +15,8 @@ export interface GraphRunsOptions {
   create: CreateAgentCommandDependencies;
   /** Turns that went on in the session host through a restart and are not loaded here yet. */
   adoptions: { has(agentId: string): boolean };
+  /** Resolves once restart recovery has finished with that thread, so nothing prompts it early. */
+  waitForResume(agentId: string, signal: AbortSignal): Promise<void>;
 }
 
 /**
@@ -28,6 +30,7 @@ export function openGraphRuns({
   serverId,
   create,
   adoptions,
+  waitForResume,
 }: GraphRunsOptions): RunService | null {
   if (enabled !== true) return null;
   const { agentManager, agentStorage, logger } = create;
@@ -55,6 +58,7 @@ export function openGraphRuns({
         host: createThreadHost({
           create: { ...create, serverId },
           pendingAdoption: (agentId) => adoptions.has(agentId),
+          waitForResume,
         }),
         report,
         isOpen: facts.isOpen,
@@ -69,7 +73,7 @@ export function openGraphRuns({
         },
         onError: onProblem,
       });
-      const checks = createCheckRunner({ stepDirectory, report });
+      const checks = createCheckRunner({ stepDirectory, report, onProblem });
       const questions = createOwnerQuestions({
         host: createQuestionHost({
           agentManager,
