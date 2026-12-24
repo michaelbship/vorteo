@@ -2,7 +2,14 @@ import { useCallback, useContext, useMemo, useState } from "react";
 import { MarkHint } from "@/components/ui/mark-hint";
 import { CHECK_FOR_UPDATES_EXPLANATION } from "@/components/sidebar/explanations";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
+import {
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PressableStateCallbackType,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { router } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
@@ -11,6 +18,8 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { useFooterLeadingRule } from "@/components/sidebar/footer-rules";
 import { SidebarInsetContext, SidebarSectionRule } from "@/components/sidebar/sidebar-separator";
+import { LiveDevIdentity } from "@/components/sidebar/live-dev-identity";
+import { useLiveDevMark } from "@/execution-installation/use-live-dev-mark";
 import { useInstallationName } from "@/execution-installation/installation-name";
 import { resolveAppVersion } from "@/utils/app-version";
 import { formatLiveVersionSuffix } from "@/utils/live-revision";
@@ -30,13 +39,17 @@ const SCREEN_CORNER_ALLOWANCE = 20;
 
 /**
  * The same compact row closes the main and settings sidebars. On the left, one block names the
- * installation over its version and opens Maintenance, where update status lives. On the right,
+ * installation over its version and opens Maintenance, where update status lives. In Live dev it
+ * also carries the Live dev mark and opens the panel that belongs to it. On the right,
  * the quota timelines open every account's quotas.
  */
 export function SidebarIdentityFooter({
+  onBeforeNavigate,
   onOpenUpdates,
   versionTestID = "sidebar-version",
 }: {
+  /** Closes the phone's sidebar before Settings opens. */
+  onBeforeNavigate?: () => void;
   /** Settings selects its own section; elsewhere the footer navigates there. */
   onOpenUpdates?: () => void;
   versionTestID?: string;
@@ -98,30 +111,27 @@ export function SidebarIdentityFooter({
       onOpenUpdates();
       return;
     }
+    onBeforeNavigate?.();
     triggerVortonUpdateCheck(queryClient);
     router.push(buildSettingsSectionRoute("maintenance"));
-  }, [onOpenUpdates, queryClient]);
+  }, [onBeforeNavigate, onOpenUpdates, queryClient]);
+  const openInstallationType = useCallback(() => {
+    onBeforeNavigate?.();
+    router.push(buildSettingsSectionRoute("general"));
+  }, [onBeforeNavigate]);
   return (
     <>
       {rule ? <SidebarSectionRule /> : null}
       <View style={footerStyle} onLayout={measureRow} testID="sidebar-identity-footer">
-        <MarkHint {...CHECK_FOR_UPDATES_EXPLANATION}>
-          <PressHighlight
-            onPress={openUpdates}
-            accessibilityRole="button"
-            accessibilityLabel={`${name}, ${versionText}. Check for updates`}
-            style={identityStyle}
-            onLayout={measureIdentity}
-            testID={versionTestID}
-          >
-            <Text style={styles.name} numberOfLines={1} testID="sidebar-installation-name">
-              {name}
-            </Text>
-            <Text style={styles.version} numberOfLines={1}>
-              {versionText}
-            </Text>
-          </PressHighlight>
-        </MarkHint>
+        <FooterIdentity
+          name={name}
+          versionText={versionText}
+          style={identityStyle}
+          onLayout={measureIdentity}
+          onOpenUpdates={openUpdates}
+          onOpenInstallationType={openInstallationType}
+          testID={versionTestID}
+        />
         <SidebarFooterQuota
           rowWidth={rowWidth}
           identityWidth={identityWidth}
@@ -129,6 +139,51 @@ export function SidebarIdentityFooter({
         />
       </View>
     </>
+  );
+}
+
+interface FooterIdentityProps {
+  name: string;
+  versionText: string;
+  style: (state: PressableStateCallbackType) => StyleProp<ViewStyle>;
+  onLayout: (event: LayoutChangeEvent) => void;
+  onOpenUpdates: () => void;
+  onOpenInstallationType: () => void;
+  testID: string;
+}
+
+/** Its own component, so a change in Live dev does not redraw the quota beside it. */
+function FooterIdentity(props: FooterIdentityProps) {
+  const { name, versionText, style, onLayout, onOpenUpdates, testID } = props;
+  const mark = useLiveDevMark();
+  if (mark) {
+    return (
+      <LiveDevIdentity
+        {...props}
+        mark={mark}
+        nameStyle={styles.name}
+        versionStyle={styles.version}
+      />
+    );
+  }
+  return (
+    <MarkHint {...CHECK_FOR_UPDATES_EXPLANATION}>
+      <PressHighlight
+        onPress={onOpenUpdates}
+        accessibilityRole="button"
+        accessibilityLabel={`${name}, ${versionText}. Check for updates`}
+        style={style}
+        onLayout={onLayout}
+        testID={testID}
+      >
+        <Text style={styles.name} numberOfLines={1} testID="sidebar-installation-name">
+          {name}
+        </Text>
+        <Text style={styles.version} numberOfLines={1}>
+          {versionText}
+        </Text>
+      </PressHighlight>
+    </MarkHint>
   );
 }
 
@@ -147,7 +202,7 @@ const styles = StyleSheet.create((theme) => ({
   // Ghost-button chrome around a two-line block, with the toolbar buttons' radius.
   identity: {
     flexShrink: 0,
-    maxWidth: "45%",
+    maxWidth: "48%",
     justifyContent: "center",
     borderRadius: theme.shape.controlRadius,
     paddingHorizontal: theme.spacing[3],
