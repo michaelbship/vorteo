@@ -35,7 +35,9 @@ import {
 import { findTidyCandidates, type TidyPlan } from "@/folders-view/model/tidy";
 import {
   readTreeState,
+  treeContainerKey,
   treeFolderIdForProject,
+  treeThreadEntry,
   type ThreadRef,
   type TreeState,
 } from "@/folders-view/model/tree-wire";
@@ -43,6 +45,11 @@ import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
 } from "@/hooks/sidebar-workspaces-view-model";
+import {
+  readThreadPinnedAtLabel,
+  resolveEffectiveThreadPinnedAt,
+  usePinnedThreadOptimisticStore,
+} from "@/hooks/use-sidebar-thread-pins";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import {
   readExecutionInstallation,
@@ -257,6 +264,18 @@ function currentTitle(thread: ThreadRef): string | null {
   return agent?.title ?? null;
 }
 
+function takesPlace({ serverId, threadId }: ThreadRef): boolean {
+  const agent = useSessionStore.getState().sessions[serverId]?.agents.get(threadId);
+  if (!agent || agent.archivedAt) return false;
+  const pinnedAt = resolveEffectiveThreadPinnedAt({
+    serverId,
+    agentId: threadId,
+    serverPinnedAt: readThreadPinnedAtLabel(agent.labels),
+    overrides: usePinnedThreadOptimisticStore.getState().overrides,
+  });
+  return pinnedAt === null;
+}
+
 function isStoredFolder(folderId: string): boolean {
   return useSidebarFolderStore.getState().treeFolders?.[folderId] !== undefined;
 }
@@ -275,6 +294,7 @@ const liveUndoPorts: UndoLastTidyPorts = {
   waitForAnswer: waitForSidebarSynced,
   isStored: isStoredFolder,
   currentTitle,
+  takesPlace,
   readState: () => readTreeState(useSidebarFolderStore.getState()),
   newEditId,
   whenSetupSettled: whenFolderSetupSettled,
@@ -285,14 +305,22 @@ const liveUndoPorts: UndoLastTidyPorts = {
   readKept: readLastTidyUndo,
 };
 
-function tidyRunPorts(toast: ToastApi): TidyRunPorts {
+function tidyRunPorts(toast: ToastApi, actions: FolderSidebarActions): TidyRunPorts {
   // Every message waits behind a thread archive's Undo, in the order it was asked for.
   const messages = archiveAwareToasts(toast);
   return {
-    effects: liveUndoPorts.effects,
+    effects: {
+      ...liveTidyEffects,
+      commit(patch) {
+        // The removal goes the way of every folder edit, so no thread around it changes places.
+        if (patch.removeExpecting === undefined) liveTidyEffects.commit(patch);
+        else if (!actions.removeFolders(patch)) throw new Error("The folder edits are on hold");
+      },
+    },
     waitForAnswer: liveUndoPorts.waitForAnswer,
     isStored: liveUndoPorts.isStored,
     currentTitle: liveUndoPorts.currentTitle,
+    takesPlace: liveUndoPorts.takesPlace,
     readState: liveUndoPorts.readState,
     newEditId: liveUndoPorts.newEditId,
     whenSetupSettled: liveUndoPorts.whenSetupSettled,
@@ -562,6 +590,20 @@ export function useFolderRequestControls({
     (parentId: string | null) => <NewButton parentId={parentId} onNew={handlers.onNew} />,
     [handlers],
   );
+  const threadSorter = useCallback(
+    (thread: FolderSidebarThread) => {
+      const ref = { serverId: thread.serverId, threadId: thread.id };
+      const entry = treeThreadEntry(ref.serverId, ref.threadId);
+      const container = treeContainerKey(tree.folderOfThread.get(entry) ?? null);
+      // A pinned thread stands first whatever its spot; the spot waits until it is unpinned.
+      if (tree.pinned.has(entry) || treeState.treeSpots[entry]?.container !== container)
+        return undefined;
+      return () => {
+        if (!actions.sortThread(ref)) onFailed();
+      };
+    },
+    [actions, onFailed, tree, treeState.treeSpots],
+  );
   const docked = useIsDockedChrome();
   const threadFamilies = useMemo(() => folderThreadFamilies(tree), [tree]);
   const renderThreadMenu = useCallback(
@@ -591,13 +633,22 @@ export function useFolderRequestControls({
           projectName={projectName}
           canMoveToFolder={threadFoldersSupported && !family?.starter}
           onMoveToFolder={handlers.onMoveThread}
+          onSortAutomatically={family?.starter ? undefined : threadSorter(thread)}
           family={family}
           open={state.open}
           onOpenChange={state.onOpenChange}
         />
       );
     },
-    [docked, handlers, projectNames, threadFamilies, threadFoldersSupported, workspaceBySpaceKey],
+    [
+      docked,
+      handlers,
+      projectNames,
+      threadFamilies,
+      threadFoldersSupported,
+      threadSorter,
+      workspaceBySpaceKey,
+    ],
   );
   const renderThreadContextMenu = useCallback(
     (thread: FolderSidebarThread, title: string) => {
@@ -618,12 +669,20 @@ export function useFolderRequestControls({
             projectName={projectName}
             canMoveToFolder={threadFoldersSupported && !thread.archived && !family?.starter}
             onMoveToFolder={handlers.onMoveThread}
+            onSortAutomatically={family?.starter ? undefined : threadSorter(thread)}
             family={family}
           />
         ),
       };
     },
-    [handlers, projectNames, threadFamilies, threadFoldersSupported, workspaceBySpaceKey],
+    [
+      handlers,
+      projectNames,
+      threadFamilies,
+      threadFoldersSupported,
+      threadSorter,
+      workspaceBySpaceKey,
+    ],
   );
   const notices = useMemo(() => (setupInFlight ? <PausedEditsLine /> : null), [setupInFlight]);
   return {
@@ -664,7 +723,10 @@ export function useFolderDialogHost({
     (result: { undo: () => Promise<boolean> }) => showMoveUndo(toast, result),
     [toast],
   );
-  const tidyRunner = useMemo(() => createTidyRunner(tidyRunPorts(toast)), [toast]);
+  const tidyRunner = useMemo(
+    () => createTidyRunner(tidyRunPorts(toast, actions)),
+    [actions, toast],
+  );
   const onTidyApply = useCallback(
     (plan: TidyPlan): "started" | "busy" => {
       // Asked before the run, so the dialog answers at once instead of when the tidy settles.

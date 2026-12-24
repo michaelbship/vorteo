@@ -1661,6 +1661,7 @@ function ActiveAgentComposer({
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
 }) {
+  const { t } = useTranslation();
   const insets = useSafeAreaInsets();
 
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -1703,7 +1704,7 @@ function ActiveAgentComposer({
     async (command: ClientSlashCommand) => {
       const agent = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
       if (!agent) {
-        throw new Error("Agent not found");
+        throw new Error(t("agentPanel.states.notFound"));
       }
 
       const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
@@ -1731,6 +1732,7 @@ function ActiveAgentComposer({
       hideWorkspaceAgent,
       retargetCurrentTab,
       serverId,
+      t,
       tabId,
       unpinWorkspaceAgent,
       workspaceId,

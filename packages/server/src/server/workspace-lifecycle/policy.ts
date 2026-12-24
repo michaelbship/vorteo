@@ -110,13 +110,11 @@ export function pinSystemWorkspaceFields(
     next.kind !== existing.kind ||
     next.title !== existing.title ||
     next.archivedAt !== existing.archivedAt ||
-    next.standing === false ||
     next.protected === false;
   if (moved) throw new SystemManagedError("This system workspace");
   return {
     ...next,
     systemMembership: existing.systemMembership,
-    standing: true,
     protected: true,
   };
 }
@@ -213,14 +211,14 @@ export function setWorkspaceLifecycle(
   if (workspace.archivedAt)
     throw new Error("Restore this workspace before changing its lifecycle.");
   if (change.standing === undefined && change.protected === undefined) {
-    throw new Error("Choose Standing or Protected to update.");
+    throw new Error("Choose Protected to update.");
   }
   if (change.protected === false) assertWorkspaceNotFactoryManaged(workspace);
-  // Leaving Standing never silently removes an independently useful protection.
-  const protectOnStanding = change.standing === true && !workspace.standing;
+  // COMPAT(workspaceStanding): deprecated 2026-12-23, remove after 2027-06-23. Marking a workspace
+  // Standing from an older client still protects it; clearing Standing never removes protection.
+  const protectOnStanding = change.standing === true;
   return {
     ...workspace,
-    standing: change.standing ?? workspace.standing ?? false,
     protected: change.protected ?? (protectOnStanding || workspace.protected === true),
     updatedAt: new Date().toISOString(),
   };

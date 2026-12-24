@@ -63,12 +63,11 @@ test.describe("Settings host page", () => {
     });
     await test.step("providers section shows the providers card", async () => {
       await expectHostProvidersCard(page, serverId);
-      await expectSettingsHeader(page, "Providers");
+      await expectSettingsHeader(page, "Accounts");
     });
     await test.step("host section shows the host label and removal controls", async () => {
       await openHostSection(page, serverId, "host");
-      // The host's details live in the Environments pane of the single settings page.
-      await expectSettingsHeader(page, "Environments");
+      await expectSettingsHeader(page, "Nodes");
       await expectHostLabelDisplayed(page);
       // Remove host waits behind the dialog's Advanced group.
       await openHostAdvanced(page, serverId);
@@ -355,7 +354,7 @@ test("Settings Add host opens the saved environment details", async ({ page }) =
   await gotoAppShell(page);
   await openSettings(page);
   await addDirectHostFromSettings(page, { host: "127.0.0.1", port: Number(getE2EDaemonPort()) });
-  await expectSettingsHeader(page, "Environments");
+  await expectSettingsHeader(page, "Nodes");
   await expect(page).toHaveURL(new RegExp(`/settings/hosts/${getServerId()}/host$`));
 });
 

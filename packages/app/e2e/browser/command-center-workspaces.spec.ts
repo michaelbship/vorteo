@@ -104,7 +104,7 @@ test.describe("Command center workspaces", () => {
         .getByText("Threads", { exact: true })
         .evaluate((element) => element.getBoundingClientRect().top);
       const agentSectionTop = await panel
-        .getByText("Agents", { exact: true })
+        .getByText("Threads", { exact: true })
         .evaluate((element) => element.getBoundingClientRect().top);
       expect(workspaceSectionTop).toBeLessThan(agentSectionTop);
 

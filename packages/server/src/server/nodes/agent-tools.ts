@@ -288,7 +288,7 @@ export function registerExecutionNodeTools(
     {
       title: "Execution node status",
       description:
-        "Inspect linked Execution Nodes (vorteo-node daemons): online status, OS/arch, live CPU load, free/reserved RAM, GPU, disk space, installed toolchains, queue depth, and DRF fair-share standing.",
+        "Inspect linked Execution Nodes (vorteo-node daemons): online status, OS/arch, live CPU load, free/reserved RAM, GPU, disk space, installed toolchains, queue depth, power and DRF fair-share standing. Refresh before reporting power. Read power.source separately from power.chargeState. AC with not_charging can mean a charge limit. Only power.batteryPaused confirms a battery pause. Missing power means unknown.",
       inputSchema: {
         nodeId: z
           .string()
@@ -344,6 +344,12 @@ export function registerExecutionNodeTools(
       inputSchema: {
         nodeId: z.string().describe("Target Execution Node ID from node_status."),
         action: z.enum(["start", "wait", "list", "cancel"]).describe("Job operation to perform."),
+        title: z
+          .string()
+          .optional()
+          .describe(
+            'Short name for the job, shown to the node\'s owner (for action=start). Always set it. Under five words, like "Build iOS app" or "Run server tests".',
+          ),
         command: z.string().optional().describe("Shell command to run (for action=start)."),
         argv: z
           .array(z.string())
@@ -395,6 +401,7 @@ export function registerExecutionNodeTools(
     async (input: {
       nodeId: string;
       action: "start" | "wait" | "list" | "cancel";
+      title?: string;
       command?: string;
       argv?: string[];
       cwd?: string;
@@ -428,6 +435,7 @@ export function registerExecutionNodeTools(
         data = await registry.execStart(input.nodeId, {
           attribution: buildAttribution(input.idempotencyKey),
           idempotencyKey: input.idempotencyKey,
+          title: input.title?.trim() || undefined,
           command: input.command,
           argv: input.argv,
           cwd: input.cwd,

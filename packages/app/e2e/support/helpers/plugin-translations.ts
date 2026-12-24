@@ -17,9 +17,8 @@ async function chooseChinese(page: Page) {
 }
 
 async function chooseEnglish(page: Page) {
-  await page.getByTestId("sidebar-settings").click();
-  await page.getByRole("button", { name: "简体中文", exact: true }).click();
-  await page.getByRole("menuitem", { name: "English - 英语", exact: true }).click();
+  await openSettings(page);
+  await chooseSettingsLanguage(page, "English - 英语", "简体中文");
   await page.goBack();
 }
 

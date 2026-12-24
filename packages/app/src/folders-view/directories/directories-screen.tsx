@@ -81,7 +81,7 @@ function DirectoryRow({
   }, [agents, node]);
   // An older Host cannot move threads, so it is never offered Merge.
   const mergePlan = canMove && plan?.kind === "plan" && plan.moves.length > 0 ? plan : null;
-  // Only records with no thread, no running script or setup, and no protected or standing flag.
+  // Only records with no thread, no running script or setup, and no protected flag.
   const emptyRecords = canReadEmptyRecords
     ? node.recordIds.slice(1).filter((id) =>
         mayArchiveEmptyRecord({

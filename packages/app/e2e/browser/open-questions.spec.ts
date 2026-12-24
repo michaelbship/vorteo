@@ -103,7 +103,7 @@ for (const [label, width] of [
       await expect(page.getByTestId("open-questions-count")).toHaveText("2");
       const first = page.getByTestId(`open-question-${region}`);
       await expect(first.getByText("Which region should the beta use?")).toBeVisible();
-      await expect(first.getByText(/Recommended default applies after/)).toBeVisible();
+      await expect(first.getByTestId(`open-question-default-after-${region}`)).toBeVisible();
       await expect(page.getByTestId("open-question-task-provision")).toHaveText(
         "Provision the beta region",
       );

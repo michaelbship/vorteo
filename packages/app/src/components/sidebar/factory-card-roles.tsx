@@ -49,8 +49,8 @@ export interface FactoryChip {
 }
 
 /**
- * One chip per Factory role, in the daemon's order, then any other Factory members. Before the
- * daemon's state arrives, members stand in with display-only role names.
+ * One chip per Factory role, in the daemon's order. Before the daemon's state arrives, members
+ * stand in with display-only role names.
  */
 export function factoryChips(
   roles: ProjectFactoryState["roles"] | undefined,
@@ -63,11 +63,10 @@ export function factoryChips(
     status: role.status,
     isRole: true,
   }));
-  // Crew is the roles the Factory reports, however many, plus workspaces the daemon marks as long-lived.
+  // Crew is exactly the roles the Factory reports, however many.
+  if (roles) return chips;
   // Before the Factory reports, its members stand in, named by their titles.
-  const claimed = new Set((roles ?? []).flatMap((role) => role.workspaceId ?? []));
   for (const member of members) {
-    if (claimed.has(member.workspaceId) || (roles && !member.standing)) continue;
     const fallbackRole = PROJECT_FACTORY_ROLE_IDS.find((role) =>
       member.name.endsWith(`:: ${fallbackFactoryRoleTitle(role)}`),
     );

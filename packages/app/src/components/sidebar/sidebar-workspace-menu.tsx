@@ -181,6 +181,8 @@ export interface SidebarWorkspaceMenuItemsProps extends Omit<
   moveToProjectTrailing?: ReactElement | null;
   /** Overrides Move to folder… (used by thread rows to move the thread in the folder sidebar). */
   onMoveToFolder?: () => void;
+  /** Drawn right below Move to folder: a thread row's Sort automatically. */
+  sortItem?: ReactNode;
 }
 
 type MenuSurface = "context" | "dropdown";
@@ -275,6 +277,7 @@ function WorkspaceMoveMenuItems({
   moveToProjectLeading,
   moveToProjectTrailing,
   onMoveToFolder,
+  sortItem,
 }: {
   surface: MenuSurface;
   itemId: (action: string) => string;
@@ -288,6 +291,7 @@ function WorkspaceMoveMenuItems({
   moveToProjectLeading?: ReactElement | null;
   moveToProjectTrailing?: ReactElement | null;
   onMoveToFolder?: () => void;
+  sortItem?: ReactNode;
 }) {
   const { t } = useTranslation();
   // Where the folder sidebar is drawn, moving between folders is the only move, unless the
@@ -329,6 +333,7 @@ function WorkspaceMoveMenuItems({
           {t("sidebar.folders.actions.moveToFolder")}
         </WorkspaceMenuItem>
       ) : null}
+      {sortItem}
     </>
   );
 }
@@ -361,6 +366,7 @@ export function WorkspaceMenuItems({
   moveToProjectLeading,
   moveToProjectTrailing,
   onMoveToFolder,
+  sortItem,
 }: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
   const { t } = useTranslation();
   const { membership, canMove, renameAction, archiveAction } = useManagedWorkspaceActions({
@@ -429,6 +435,7 @@ export function WorkspaceMenuItems({
         moveToProjectLeading={moveToProjectLeading}
         moveToProjectTrailing={moveToProjectTrailing}
         onMoveToFolder={onMoveToFolder}
+        sortItem={sortItem}
       />
       {onMarkAsRead ? (
         <WorkspaceMenuItem

@@ -184,7 +184,6 @@ describe("buildSidebarProjection", () => {
 it("skips Factory members in shortcuts because they render as chips on the Factory card", () => {
   const input = twoProjectInput("project");
   const factory = makeWorkspace("factory");
-  factory.entry.standing = true;
   factory.entry.title = "Project :: Foreman";
   factory.entry.factoryMembership = {
     installationId: "project-factory:project",
@@ -192,12 +191,8 @@ it("skips Factory members in shortcuts because they render as chips on the Facto
     projectId: "project",
     role: "factory",
   };
-  const standing = makeWorkspace("standing");
-  standing.entry.standing = true;
-  for (const item of [factory, standing]) {
-    input.workspaceEntriesByKey.set(item.entry.workspaceKey, item.entry);
-    input.projects[0].workspaces.unshift(item.placement);
-  }
+  input.workspaceEntriesByKey.set(factory.entry.workspaceKey, factory.entry);
+  input.projects[0].workspaces.unshift(factory.placement);
   expect(
     buildSidebarProjection({
       ...input,
@@ -224,8 +219,8 @@ describe("Vorteo System project", () => {
       placement,
       entry: {
         ...entry,
-        // System-managed workspaces arrive flagged long-lived and protected from the daemon.
-        ...(managed ? { standing: true, systemMembership: { role: "optimization-runner" } } : {}),
+        // System-managed workspaces arrive with a role from the daemon.
+        ...(managed ? { systemMembership: { role: "optimization-runner" } } : {}),
         projectSystem: { kind: "vorteo-system" },
       } satisfies SidebarWorkspaceEntry,
     };

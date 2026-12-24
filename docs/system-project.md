@@ -28,7 +28,7 @@ The startup step in [`ensure-system-project.ts`](../packages/server/src/server/s
 
 When a role leaves the list, its workspace keeps its history and becomes an ordinary workspace you can archive. Nothing is deleted. If more than one System project exists, the daemon keeps the oldest and logs the others for review.
 
-System-managed workspaces are always standing and protected. The registries refuse to archive, remove, move, rename or unprotect them, and refuse to rename, archive or remove the project, whichever client or tool asks. A finished thread in a system workspace can be archived on its own, which keeps its history retrievable; the workspace stays standing and protected. A running thread, one a standing schedule still targets, or one bound to Factory is refused until that clears. Deleting a thread in a system workspace stays refused, so its maintenance history is never removed. Pinning, labels and unread state still work.
+System-managed workspaces are always protected. The registries refuse to archive, remove, move, rename or unprotect them, and refuse to rename, archive or remove the project, whichever client or tool asks. A finished thread in a system workspace can be archived on its own, which keeps its history retrievable; the workspace stays protected. A running thread, one a standing schedule still targets, or one bound to Factory is refused until that clears. Deleting a thread in a system workspace stays refused, so its maintenance history is never removed. Pinning, labels and unread state still work.
 
 The project keeps its own key, `system:<serverId>`, whatever checkout backs it, so it never merges into another project's group. Its root follows `source.checkout` on every start, so a renamed or newly configured checkout takes effect after a restart.
 
@@ -44,7 +44,7 @@ The daemon records the agent and heartbeat in `system/state.json` before the fir
 
 ## Builds
 
-The **Vorteo :: Builds** workspace (`builds-runner`) holds the installation's sole serialized lifecycle owner, alongside **Vorteo :: Mechanic** under **Vorteo System**. Like Mechanic, it is standing and protected, cannot be archived, renamed, moved or unprotected, and supports `system.json` adoption (`"adopt": { "builds-runner": "<workspaceId>" }`) so an existing Builds workspace keeps its history, checklists and threads. When `source.checkout` names a valid git checkout, its working folder follows `source.checkout` on startup; otherwise it falls back to `$PASEO_HOME/system/runners/builds-runner/`.
+The **Vorteo :: Builds** workspace (`builds-runner`) holds the installation's sole serialized lifecycle owner, alongside **Vorteo :: Mechanic** under **Vorteo System**. Like Mechanic, it is protected, cannot be archived, renamed, moved or unprotected, and supports `system.json` adoption (`"adopt": { "builds-runner": "<workspaceId>" }`) so an existing Builds workspace keeps its history, checklists and threads. When `source.checkout` names a valid git checkout, its working folder follows `source.checkout` on startup; otherwise it falls back to `$PASEO_HOME/system/runners/builds-runner/`.
 
 To avoid unasked token spend outside Factory, the daemon never schedules a cron heartbeat for Builds and never sends an initial prompt on bootstrap. It creates one idle top-level **Builds** agent (`vorteo.system-agent: builds-runner`, with no parent agent) only when `source.checkout` is configured and a primary connection is usable, with standing instructions from [`builds-charter.ts`](../packages/server/src/server/system-project/builds-charter.ts) referencing `AGENTS.md` and `docs/task-delivery.md`. The created agent is recorded in `system/state.json` (serialized with Mechanic's writes) so restarts never create duplicates. When Project Factory is turned on for **Vorteo System**, `factory-builds` adopts this standing Builds agent and workspace (or reuses the standing workspace if no system agent was created yet) while keeping its system membership intact.
 
@@ -83,7 +83,7 @@ Installers write `source.checkout` for you. The Host installer records the check
 
 ## Compatibility and tests
 
-Workspace descriptors carry optional `projectSystem` and `systemMembership` fields, behind the `systemProject` and `systemProjectSource` capabilities ([compatibility rules](protocol-compatibility.md)). Older clients see an ordinary standing, protected workspace.
+Workspace descriptors carry optional `projectSystem` and `systemMembership` fields, behind the `systemProject` and `systemProjectSource` capabilities ([compatibility rules](protocol-compatibility.md)). Older clients see an ordinary protected workspace.
 
 Test daemons start without the project so fixture counts stay exact. Server tests opt in with `systemProjectEnabled: true`. Browser specs pass `PASEO_SYSTEM_PROJECT=1` in their daemon environment. Coverage lives in [`packages/server/src/server/system-project/`](../packages/server/src/server/system-project/).
 

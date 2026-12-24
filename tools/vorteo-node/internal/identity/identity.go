@@ -63,6 +63,9 @@ type Config struct {
 	MaxMemoryMiB        int64                     `json:"maxMemoryMiB,omitempty"`        // 0 = auto-detect
 	ReservedOSMiB       int64                     `json:"reservedOsMiB,omitempty"`       // default 16384 or 15%
 	MinFreeDiskBytes    int64                     `json:"minFreeDiskBytes,omitempty"`    // 0 = disabled (OS free-disk floor)
+	MaxMemoryPercent    int                       `json:"maxMemoryPercent,omitempty"`    // share of machine RAM jobs may reserve; 0 or 100 = uncapped
+	MaxCPUPercent       int                       `json:"maxCpuPercent,omitempty"`       // share of machine CPU cores jobs may use; 0 or 100 = uncapped
+	MaxDiskPercent      int                       `json:"maxDiskPercent,omitempty"`      // highest disk fullness at which jobs may run; 0 or 100 = uncapped
 	Governor            string                    `json:"governor,omitempty"`            // "" | "none" | "steward"
 	GovernorStatusPath  string                    `json:"governorStatusPath,omitempty"`  // optional governor snapshot path
 	GovernorWrapCommand string                    `json:"governorWrapCommand,omitempty"` // optional governor wrapper binary
@@ -73,6 +76,32 @@ type Config struct {
 	KeepAwakeOnAC       bool                      `json:"keepAwakeOnAC,omitempty"`  // prevent system sleep while on AC power
 	FollowHostRelease   *bool                     `json:"followHostRelease,omitempty"`
 	AllowHostUpdates    *bool                     `json:"allowHostUpdates,omitempty"` // allow linked Hosts to initiate signed self-updates (default true on full-user)
+}
+
+// Resource cap slider ranges accepted from local preferences and CLI flags.
+const (
+	MinResourceCapPercent = 10
+	MinDiskCapPercent     = 50
+)
+
+// ValidResourceCapPercent reports whether pct is an acceptable RAM or CPU cap
+// (0 clears the cap).
+func ValidResourceCapPercent(pct int) bool {
+	return pct == 0 || (pct >= MinResourceCapPercent && pct <= 100)
+}
+
+// ValidDiskCapPercent reports whether pct is an acceptable disk fullness cap
+// (0 clears the cap).
+func ValidDiskCapPercent(pct int) bool {
+	return pct == 0 || (pct >= MinDiskCapPercent && pct <= 100)
+}
+
+// EffectiveCapPercent normalizes a stored cap: unset and out-of-range values mean 100.
+func EffectiveCapPercent(pct int) int {
+	if pct <= 0 || pct > 100 {
+		return 100
+	}
+	return pct
 }
 
 // HostUpdatesAllowed reports whether linked Hosts are permitted to trigger signed

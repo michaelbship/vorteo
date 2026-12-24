@@ -29,6 +29,9 @@ interface HostProject {
 export default function ProjectsScreen({ serverId }: ProjectsScreenProps) {
   const { t } = useTranslation();
   const { projects, hostErrors, isLoading } = useProjects();
+  // The loaded project row's own box. Read here, not at module scope, so no style resolves
+  // before the saved theme loads.
+  const skeletonRowStyle = useMemo(() => [settingsStyles.row, styles.row], []);
   // One row per project. Placements in a shared Projects folder edit the same paseo.json, so
   // the installation-wide list opens the Host placement, else the first.
   const hostProjects = useMemo<HostProject[]>(
@@ -69,7 +72,7 @@ export default function ProjectsScreen({ serverId }: ProjectsScreenProps) {
           label={t("settings.projects")}
           count={3}
           style={settingsStyles.card}
-          rowStyle={SKELETON_ROW_STYLE}
+          rowStyle={skeletonRowStyle}
           leadingSize={16}
           trailingWidth={16}
           testID="projects-loading"
@@ -268,6 +271,3 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
   },
 }));
-
-// The loaded project row's own box.
-const SKELETON_ROW_STYLE = [settingsStyles.row, styles.row];

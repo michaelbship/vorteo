@@ -336,6 +336,9 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	tel.ReservedMemMiB = ps.ReservedMemMiB
 	tel.AvailableMemMiB = ps.AvailableMemMiB
 	tel.MinFreeDiskBytes = cfg.MinFreeDiskBytes
+	tel.MaxMemoryPercent = cfg.MaxMemoryPercent
+	tel.MaxCPUPercent = cfg.MaxCPUPercent
+	tel.MaxDiskPercent = cfg.MaxDiskPercent
 	if govName := d.Scheduler.GovernorName(); govName != "" && govName != "none" {
 		tel.Governor = govName
 	}
@@ -376,6 +379,7 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		QueueStats:        &qStats,
 		AuditHeadSeq:      seq,
 		AuditHeadID:       headID,
+		Power:             ps.Power.NodePower(ps.BatteryPaused),
 		Draining:          ps.Draining || ps.LocalPaused || ps.BatteryPaused || ps.UpdateDraining,
 		UpdateState:       updState,
 		UpdateError:       updErr,

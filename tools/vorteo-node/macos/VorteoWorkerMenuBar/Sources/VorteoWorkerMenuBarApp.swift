@@ -598,7 +598,7 @@ struct WorkerPopoverView: View {
     private func queueDetails(_ st: LocalStatusResponse) -> some View {
         VStack(spacing: 0) {
             if st.jobs.count > 3 {
-                ScrollView { jobRows(st) }.frame(height: 150)
+                ScrollView { jobRows(st) }.frame(height: 200)
             } else if !st.jobs.isEmpty {
                 jobRows(st)
             }
@@ -675,8 +675,9 @@ struct WorkerPopoverView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(job.command.isEmpty ? job.jobId : job.command)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    Text(job.title?.isEmpty == false ? job.title! : "Untitled job")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(job.title?.isEmpty == false ? .primary : .secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
 
@@ -687,6 +688,11 @@ struct WorkerPopoverView: View {
                         .monospacedDigit()
                         .foregroundStyle(dotColor)
                 }
+
+                Text(job.command.isEmpty ? job.jobId : job.command)
+                    .font(.system(size: 10, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
 
                 Text(details)
                     .font(.system(size: 9.5))
@@ -811,7 +817,50 @@ struct WorkerPopoverView: View {
     // MARK: - Preferences (flush right-aligned switches)
 
     @ViewBuilder
+    private var resourceCapRows: some View {
+        if let st = vm.status, let caps = st.resourceCaps,
+           let ram = st.maxMemoryPercent, let cpu = st.maxCpuPercent, let disk = st.maxDiskPercent {
+            let disabled = !vm.isReachable || vm.isBusy
+            PreferenceSliderRow(
+                title: "Max RAM for jobs", percent: ram, range: 10...100, disabled: disabled,
+                estimate: { pct in
+                    let cap = pct >= 100 ? caps.memoryCapMiB : min(caps.memoryCapMiB, st.totalMemoryMiB * Int64(pct) / 100)
+                    let allowed = pct >= 100 && ram < 100 ? "No cap" : "About \(formatMiB(cap))"
+                    return "\(allowed) of \(formatMiB(st.totalMemoryMiB)) · jobs hold \(formatMiB(caps.memoryUsedMiB)) now"
+                },
+                commit: { vm.setResourceCap("maxMemoryPercent", percent: $0) }
+            )
+            PreferenceSliderRow(
+                title: "Max CPU for jobs", percent: cpu, range: 10...100, disabled: disabled,
+                estimate: { pct in
+                    let cores = Double(st.cpuCores) * Double(pct) / 100
+                    let slowed = caps.cpuThrottledJobs > 0 ? " · \(caps.cpuThrottledJobs) slowed" : ""
+                    return String(format: "About %.1f of %d cores · jobs use %.1f now", cores, st.cpuCores, caps.cpuUsedCores) + slowed
+                },
+                commit: { vm.setResourceCap("maxCpuPercent", percent: $0) }
+            )
+            PreferenceSliderRow(
+                title: "Max disk fullness", percent: disk, range: 50...100, disabled: disabled,
+                estimate: { pct in
+                    let total = caps.diskTotalBytes
+                    guard total > 0 else { return "Disk size unavailable" }
+                    let used = max(0, total - st.diskFreeBytes)
+                    let usedPct = Int((Double(used) / Double(total) * 100).rounded())
+                    let limit = total / 100 * Int64(pct)
+                    if pct < 100 && used >= limit {
+                        return "Disk is \(usedPct)% full, past this cap: jobs are refused until space is freed"
+                    }
+                    let room = pct >= 100 ? "No cap" : "Jobs stop at \(DiskUsage.size(limit))"
+                    return "\(room) of \(DiskUsage.size(total)) · \(usedPct)% full now"
+                },
+                commit: { vm.setResourceCap("maxDiskPercent", percent: $0) }
+            )
+        }
+    }
+
+    @ViewBuilder
     private var preferenceRows: some View {
+        resourceCapRows
         Group {
             PreferenceSwitchRow(
                 title: "Pause jobs on battery power",
@@ -1041,10 +1090,57 @@ struct DiskUsage {
         hint = st.minFreeDiskBytes > 0 ? "Minimum free space: " + Self.size(st.minFreeDiskBytes) : free + " " + capacity
     }
 
-    private static func size(_ bytes: Int64) -> String {
+    static func size(_ bytes: Int64) -> String {
         if bytes >= 1_000_000_000_000 { return String(format: "%.1f TB", Double(bytes) / 1e12) }
         if bytes >= 1_000_000_000 { return String(format: "%.0f GB", Double(bytes) / 1e9) }
         return "\(bytes / 1_000_000) MB"
+    }
+}
+
+/// A percentage cap with a live estimate of what it allows on this machine.
+/// The value is sent once, when the drag ends.
+private struct PreferenceSliderRow: View {
+    let title: String
+    let percent: Int
+    let range: ClosedRange<Double>
+    let disabled: Bool
+    let estimate: (Int) -> String
+    let commit: (Int) -> Void
+    @State private var draft: Double?
+
+    var body: some View {
+        let shown = Int(draft ?? Double(percent))
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                Spacer(minLength: 8)
+                Text(shown >= 100 ? "No cap" : "\(shown)%")
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+            }
+            Slider(
+                value: Binding(get: { draft ?? Double(percent) }, set: { draft = $0 }),
+                in: range,
+                step: 5,
+                onEditingChanged: { editing in
+                    if !editing, let value = draft, Int(value) != percent {
+                        commit(Int(value))
+                    } else if !editing {
+                        draft = nil
+                    }
+                }
+            )
+            .controlSize(.small)
+            .disabled(disabled)
+            .accessibilityLabel(title)
+            Text(estimate(shown))
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onChange(of: percent) { _ in draft = nil }
     }
 }
 

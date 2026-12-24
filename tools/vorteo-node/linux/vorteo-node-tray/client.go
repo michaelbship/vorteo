@@ -28,8 +28,20 @@ type LocalPeerSummary struct {
 	LastSeenAgoSec int64  `json:"lastSeenAgoSec"`
 }
 
+// ResourceCaps mirrors the Node's estimate of what the percentage caps allow.
+type ResourceCaps struct {
+	MemoryCapMiB     int64   `json:"memoryCapMiB"`
+	MemoryUsedMiB    int64   `json:"memoryUsedMiB"`
+	CPUCapCores      float64 `json:"cpuCapCores"`
+	CPUUsedCores     float64 `json:"cpuUsedCores"`
+	CPUThrottledJobs int     `json:"cpuThrottledJobs"`
+	DiskTotalBytes   int64   `json:"diskTotalBytes"`
+	DiskCapBytes     int64   `json:"diskCapBytes"`
+}
+
 type LocalJobSummary struct {
 	JobID      string  `json:"jobId"`
+	Title      string  `json:"title,omitempty"`
 	Command    string  `json:"command"`
 	State      string  `json:"state"`
 	HostID     string  `json:"hostId"`
@@ -77,6 +89,10 @@ type LocalStatusResponse struct {
 	FreeMemoryMiB        int64              `json:"freeMemoryMiB"`
 	DiskFreeBytes        int64              `json:"diskFreeBytes"`
 	MinFreeDiskBytes     int64              `json:"minFreeDiskBytes"`
+	MaxMemoryPercent     int                `json:"maxMemoryPercent,omitempty"`
+	MaxCPUPercent        int                `json:"maxCpuPercent,omitempty"`
+	MaxDiskPercent       int                `json:"maxDiskPercent,omitempty"`
+	ResourceCaps         *ResourceCaps      `json:"resourceCaps,omitempty"` // nil on Nodes older than the caps
 	Pressure             string             `json:"pressure"`
 	LadderRung           int                `json:"ladderRung"`
 	Governor             string             `json:"governor"`
@@ -204,6 +220,11 @@ func (c *LocalControlClient) SetFollowHostRelease(ctx context.Context, enabled b
 
 func (c *LocalControlClient) SetKeepAwake(ctx context.Context, enabled bool) error {
 	return c.post(ctx, "/local/preferences", map[string]bool{"keepAwakeOnAC": enabled})
+}
+
+// SetResourceCap sets maxMemoryPercent, maxCpuPercent or maxDiskPercent.
+func (c *LocalControlClient) SetResourceCap(ctx context.Context, key string, percent int) error {
+	return c.post(ctx, "/local/preferences", map[string]int{key: percent})
 }
 
 func (c *LocalControlClient) Rename(ctx context.Context, name string) error {

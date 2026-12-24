@@ -1,7 +1,0 @@
-### Live tweaks
-
-- Performance and polish pass. Streaming commits the cursor with the stream in one store write; project colours, collapsed project status and row badges reuse cached results between unrelated writes; skeletons pulse on the compositor and pause when hidden or under reduced motion; thread, workspace, sidebar, sessions, files, changes, file tabs and list screens open with skeletons shaped like their content; static assets without a long hash answer 304 when unchanged; accessibility fixes for nested controls, form fields, toasts, titles and labels. Idle-aware polling for upgrade status, action receipts and the profile library; the text input reconciliation timer runs only while focused.
-
-## Maintenance review
-
-Live tweak by 2fa376d8: Performance and polish pass. Streaming commits the cursor with the stream in one store write; project colours, collapsed project status and row badges reuse cached results between unrelated writes; skeletons pulse on the compositor and pause when hidden or under reduced motion; thread, workspace, sidebar, sessions, files, changes, file tabs and list screens open with skeletons shaped like their content; static assets without a long hash answer 304 when unchanged; accessibility fixes for nested controls, form fields, toasts, titles and labels. Idle-aware polling for upgrade status, action receipts and the profile library; the text input reconciliation timer runs only while focused.

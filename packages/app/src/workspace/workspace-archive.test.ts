@@ -122,37 +122,20 @@ afterEach(() => {
 });
 
 describe("archiveWorkspaceOptimistically", () => {
-  it.each([{ protected: true }, { standing: true, protected: true }])(
-    "keeps a locked workspace visible without sending an archive request: %j",
-    async (lifecycle) => {
-      const locked = workspace(lifecycle);
-      getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [locked]);
-      const calls: string[] = [];
-      const client = createClient(async (workspaceId) => {
-        calls.push(workspaceId);
-        return archivePayload({ workspaceId });
-      });
-      await expect(archiveWorkspaceOptimistically({ client, workspace: target() })).rejects.toThrow(
-        "Unprotect to archive",
-      );
-      expect(calls).toEqual([]);
-      expect(storedWorkspace(locked.id)).toEqual(locked);
-      expect(isWorkspaceArchivePending({ serverId: SERVER_ID, workspaceId: locked.id })).toBe(
-        false,
-      );
-    },
-  );
-  it("does not turn a legacy Standing flag into explicit archive protection", async () => {
-    const ordinary = workspace({ standing: true, protected: false });
-    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [ordinary]);
+  it("keeps a locked workspace visible without sending an archive request", async () => {
+    const locked = workspace({ protected: true });
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [locked]);
     const calls: string[] = [];
     const client = createClient(async (workspaceId) => {
       calls.push(workspaceId);
       return archivePayload({ workspaceId });
     });
-    await archiveWorkspaceOptimistically({ client, workspace: target() });
-    expect(calls).toEqual([ordinary.id]);
-    expect(storedWorkspace(ordinary.id)).toBeUndefined();
+    await expect(archiveWorkspaceOptimistically({ client, workspace: target() })).rejects.toThrow(
+      "Unprotect to archive",
+    );
+    expect(calls).toEqual([]);
+    expect(storedWorkspace(locked.id)).toEqual(locked);
+    expect(isWorkspaceArchivePending({ serverId: SERVER_ID, workspaceId: locked.id })).toBe(false);
   });
   it("hides the workspace and marks the archive pending while the daemon call runs", async () => {
     const archived = workspace();
@@ -346,6 +329,34 @@ it("archives explicitly bound environments before the visible workspace", async 
   } finally {
     getClient.mockRestore();
   }
+});
+
+it("deletes lost files only in the workspace the user was asked about", async () => {
+  getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
+  useSessionStore.getState().initializeSession(SECOND_SERVER_ID, {} as DaemonClient);
+  getHostRuntimeStore().acceptWorkspaceSnapshots(SECOND_SERVER_ID, [
+    workspace({
+      id: "workspace-2",
+      projectMembership: { key: "project-1", name: "Project", environmentOwner: target() },
+    }),
+  ]);
+  const policies = new Map<string, unknown>();
+  const client = createClient(async (id, _requestId, options) => {
+    policies.set(id, options?.worktreeFiles);
+    return archivePayload({ workspaceId: id });
+  });
+  await archiveWorkspaceOptimistically({
+    workspace: target(),
+    client,
+    worktreeFiles: "discard",
+    getCompanionClient: () => client,
+  });
+  expect(policies).toEqual(
+    new Map([
+      ["workspace-2", undefined],
+      ["workspace-1", "discard"],
+    ]),
+  );
 });
 
 it("keeps the visible workspace when its other environment cannot be archived", async () => {
