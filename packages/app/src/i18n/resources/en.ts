@@ -4225,7 +4225,7 @@ export const en = {
         },
         rowDrag: {
           label: "Dragging rows",
-          hint: "Pick a row up as soon as you drag, or after a short press and hold.",
+          hint: "A mouse picks a row up at once or after a press and hold; touch always uses press and hold.",
           atOnce: "Drag at once",
           pressAndHold: "Press and hold",
         },
