@@ -6109,6 +6109,20 @@ export class AgentManager {
   }
 
   /**
+   * Whether the workspace holds any thread besides `agentId`, live or stored, archived or not.
+   * Imported threads may lack a message timestamp, so any record counts.
+   */
+  async hasOtherAgentInWorkspace(workspaceId: string, agentId: string): Promise<boolean> {
+    if (
+      this.listAgents().some((agent) => agent.workspaceId === workspaceId && agent.id !== agentId)
+    ) {
+      return true;
+    }
+    const stored = (await this.registry?.listByWorkspace(workspaceId)) ?? [];
+    return stored.some((record) => record.id !== agentId);
+  }
+
+  /**
    * Sets a thread's first title only while it has none, in the lane renames use, so a rename
    * made at the same moment keeps its name.
    */

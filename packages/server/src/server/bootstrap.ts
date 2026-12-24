@@ -1957,6 +1957,9 @@ export async function createPaseoDaemon(
     emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
       await emitWorkspaceUpdatesExternal([workspaceId]);
     },
+    renameWorkspaceFolder: async (workspace, name) => {
+      await wsServer?.renameWorkspaceFolder(workspace, name);
+    },
     logger,
   });
 
