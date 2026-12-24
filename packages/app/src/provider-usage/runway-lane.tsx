@@ -785,6 +785,9 @@ const DAY_LABEL_WIDTH = 32;
 /** Estimated half-width of a clock label such as "10 PM" at the axis size. */
 const HOUR_HALF_WIDTH = 15;
 const HOUR_LABEL_WIDTH = 36;
+/** The hour alone, "12", on a lane too narrow for "12 AM". */
+const HOUR_SHORT_HALF_WIDTH = 7;
+const HOUR_SHORT_LABEL_WIDTH = 18;
 
 /**
  * Clock labels sit on their own marks. A lane too narrow for every hour names every second or
@@ -794,17 +797,24 @@ const HOUR_LABEL_WIDTH = 36;
 function clockNames(ticks: readonly DayTick[], width: number, nowLeft: number) {
   const hours = ticks.filter((tick) => !tick.minor);
   const spacing = hours.length > 1 ? (hours[1]!.at - hours[0]!.at) * width : width;
-  const every = Math.max(1, Math.ceil((HOUR_LABEL_WIDTH + 4) / Math.max(1, spacing)));
+  // Where "9 PM" every hour does not fit, the hour alone does: "9", "10", "12".
+  const compact = spacing < HOUR_LABEL_WIDTH + 4;
+  const half = compact ? HOUR_SHORT_HALF_WIDTH : HOUR_HALF_WIDTH;
+  const labelWidth = compact ? HOUR_SHORT_LABEL_WIDTH : HOUR_LABEL_WIDTH;
+  const every = Math.max(1, Math.ceil((2 * half + 4) / Math.max(1, spacing)));
   return hours.flatMap((tick) => {
     if (every > 1 && (tick.hour ?? 0) % every !== 0) return [];
     const centre = tick.at * width;
-    if (centre - HOUR_HALF_WIDTH < 0 || centre + HOUR_HALF_WIDTH > width) return [];
-    if (
-      centre + HOUR_HALF_WIDTH > nowLeft - 2 &&
-      centre - HOUR_HALF_WIDTH < nowLeft + NOW_WIDTH + 2
-    )
-      return [];
-    return [{ key: tick.at, label: tick.label, left: centre - HOUR_LABEL_WIDTH / 2 }];
+    if (centre - half < 0 || centre + half > width) return [];
+    if (centre + half > nowLeft - 2 && centre - half < nowLeft + NOW_WIDTH + 2) return [];
+    return [
+      {
+        key: tick.at,
+        label: compact ? (tick.short ?? tick.label) : tick.label,
+        left: centre - labelWidth / 2,
+        width: labelWidth,
+      },
+    ];
   });
 }
 
@@ -845,7 +855,14 @@ export function DayAxis({
           Math.abs(side - middle) < Math.abs(best - middle) ? side : best,
         );
       }
-      return [{ key: tick.at, label: tick.label, left: centre - DAY_LABEL_WIDTH / 2 }];
+      return [
+        {
+          key: tick.at,
+          label: tick.label,
+          left: centre - DAY_LABEL_WIDTH / 2,
+          width: DAY_LABEL_WIDTH,
+        },
+      ];
     });
   }, [ticks, width, nowLeft, clock]);
   return (
@@ -870,7 +887,7 @@ export function DayAxis({
       {names.map((name) => (
         <Text
           key={name.key}
-          style={[styles.axisText, styles.dayLabel, clock && styles.hourLabel, { left: name.left }]}
+          style={[styles.axisText, styles.dayLabel, { left: name.left, width: name.width }]}
           numberOfLines={1}
         >
           {name.label}
@@ -971,7 +988,6 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.foreground,
   },
   dayLabel: { position: "absolute", top: 0, width: DAY_LABEL_WIDTH },
-  hourLabel: { width: HOUR_LABEL_WIDTH },
   minorTick: { height: 2, opacity: 0.6 },
   // Over the lane's past half, level with the lane itself.
   pastNote: {

@@ -30,7 +30,7 @@ import { AccountOrderBox } from "./account-order-box";
 import { accountOrderLine, topOfQuotaList } from "./account-order-line";
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
 import { useAccountOrderStatus } from "./use-account-order";
-import { deriveAccountMultiLimit } from "./multi-limit";
+import { deriveAccountMultiLimit, shortWindowTag } from "./multi-limit";
 import { MultiLimitBadges, NextAccountBadge } from "./multi-limit-badges";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
@@ -401,7 +401,7 @@ function AccountRow({
     () => deriveAccountMultiLimit(account, runway, now),
     [account, runway, now],
   );
-  const weekNext = runwayNext(account, runway, now);
+  const weekNext = shortNext(account, runwayNext(account, runway, now));
   const next = hour ? hour.next : weekNext;
   const lane = laneView(hour, runway, limits, multiLimit.burstNotch);
   const past = useMemo(
@@ -524,6 +524,20 @@ function AccountRow({
       ) : null}
     </View>
   );
+}
+
+/**
+ * What comes next with its window named in short, "5h resets Thu 2:42 AM" for "5-hour window
+ * resets Thu 2:42 AM", so the row's trailing column can say it whole.
+ */
+function shortNext(
+  account: QuotaAccount,
+  next: ReturnType<typeof runwayNext>,
+): ReturnType<typeof runwayNext> {
+  if (!next) return next;
+  const named = account.windows.find((window) => next.text.startsWith(`${window.label} `));
+  if (!named) return next;
+  return { ...next, text: `${shortWindowTag(named)}${next.text.slice(named.label.length)}` };
 }
 
 /**

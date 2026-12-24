@@ -369,6 +369,8 @@ export interface DayTick {
   label: string;
   /** A mark between two clock hours: a lighter line and no label. */
   minor?: boolean;
+  /** An hour mark's hour alone, such as "9", for a lane too narrow for "9 PM". */
+  short?: string;
   /** The local clock hour of an hour mark, so a lane too narrow for every label keeps the same ones as now moves. */
   hour?: number;
 }
@@ -399,7 +401,13 @@ export function hourTicks(
       at,
       center: at,
       label: minor ? "" : hourLabel.format(moment),
-      ...(minor ? { minor: true } : { hour: moment.getHours() }),
+      ...(minor
+        ? { minor: true }
+        : {
+            hour: moment.getHours(),
+            short:
+              hourLabel.formatToParts(moment).find((part) => part.type === "hour")?.value ?? "",
+          }),
     });
   }
   return ticks;
