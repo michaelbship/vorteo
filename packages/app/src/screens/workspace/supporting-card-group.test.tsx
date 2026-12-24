@@ -3,7 +3,11 @@ import React, { act, useCallback, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Portal, PortalProvider } from "@gorhom/portal";
-import { SupportingCardGroup, shouldShowSupportingCardGroup } from "./supporting-card-group";
+import {
+  SupportingCardGroup,
+  resolveCardsAgentId,
+  shouldShowSupportingCardGroup,
+} from "./supporting-card-group";
 import {
   PanePortal,
   PaneProvider,
@@ -113,6 +117,16 @@ it("shows the card column whenever it is not collapsed, so its toggle works on a
   const conversation = { supportingViewsVisible: false, cardsAgentId: "agent" };
   expect(shouldShowSupportingCardGroup({ ...conversation, collapsed: false })).toBe(true);
   expect(shouldShowSupportingCardGroup({ ...conversation, collapsed: true })).toBe(false);
+});
+
+it("keeps a thread's cards in the column while a file or terminal tab is focused", () => {
+  const open = { openAgentIds: ["first", "second"] };
+  const onFile = { ...open, focusedAgentId: null };
+  expect(resolveCardsAgentId({ ...onFile, lastFocusedAgentId: "second" })).toBe("second");
+  expect(resolveCardsAgentId({ ...onFile, lastFocusedAgentId: "closed" })).toBe("first");
+  expect(
+    resolveCardsAgentId({ focusedAgentId: null, lastFocusedAgentId: "closed", openAgentIds: [] }),
+  ).toBeNull();
 });
 
 function createNavigationPane(openTab: PaneContextValue["openTab"]): PaneContextValue {

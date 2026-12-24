@@ -28,6 +28,24 @@ export function shouldShowSupportingCardGroup({
   return supportingViewsVisible || Boolean(cardsAgentId);
 }
 
+/**
+ * Which thread's cards the column shows. A file or terminal tab has none of its own, so the
+ * column keeps the thread last looked at while its tab stays open, then any other open thread.
+ */
+export function resolveCardsAgentId({
+  focusedAgentId,
+  lastFocusedAgentId,
+  openAgentIds,
+}: {
+  focusedAgentId: string | null;
+  lastFocusedAgentId: string | null;
+  openAgentIds: readonly string[];
+}): string | null {
+  if (focusedAgentId) return focusedAgentId;
+  if (lastFocusedAgentId && openAgentIds.includes(lastFocusedAgentId)) return lastFocusedAgentId;
+  return openAgentIds[0] ?? null;
+}
+
 /** Keep workspace panels at one React location when the focused conversation changes. */
 export function SupportingCardGroup({
   visible,

@@ -59,6 +59,7 @@ import {
 import { SupportingCardsContext } from "@/screens/workspace/supporting-cards-context";
 import {
   SupportingCardGroup,
+  resolveCardsAgentId,
   shouldShowSupportingCardGroup,
 } from "@/screens/workspace/supporting-card-group";
 import { resolveRequestedRightSidebarWidth, usePanelStore } from "@/stores/panel-store";
@@ -285,7 +286,7 @@ export function SplitContainer({
     pane: focusedMainPane,
     tabs: uiTabs,
   }).activeTab?.descriptor.target;
-  const cardsAgentId = focusedTarget?.kind === "agent" ? focusedTarget.agentId : null;
+  const cardsAgentId = useCardsAgentId(focusedTarget, uiTabs);
   const cardHostName = `workspace-cards-${useId()}`;
   const renderExplorerSidebarDock = shouldShowSupportingCardGroup({
     collapsed: supportingCardsCollapsed,
@@ -1130,6 +1131,23 @@ function SharedToolbarActions({
   visible: boolean;
 }) {
   return renderActions?.(visible);
+}
+
+/** A file or terminal tab has no cards of its own, so the column keeps the thread last looked at. */
+function useCardsAgentId(
+  focusedTarget: WorkspaceTab["target"] | undefined,
+  uiTabs: WorkspaceTab[],
+): string | null {
+  const focusedAgentId = focusedTarget?.kind === "agent" ? focusedTarget.agentId : null;
+  const [lastFocusedAgentId, setLastFocusedAgentId] = useState(focusedAgentId);
+  if (focusedAgentId && focusedAgentId !== lastFocusedAgentId) {
+    setLastFocusedAgentId(focusedAgentId);
+  }
+  const openAgentIds = useMemo(
+    () => uiTabs.flatMap(({ target }) => (target.kind === "agent" ? [target.agentId] : [])),
+    [uiTabs],
+  );
+  return resolveCardsAgentId({ focusedAgentId, lastFocusedAgentId, openAgentIds });
 }
 
 const renderToolbarSpacer = () => null;
