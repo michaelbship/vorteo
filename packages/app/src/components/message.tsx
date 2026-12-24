@@ -43,6 +43,7 @@ import { formatDuration, formatMessageTimestamp } from "@/utils/time";
 import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import { useToolCallExpanded } from "@/tool-calls/expansion-context";
 import { useTargetAgentTitle } from "@/tool-calls/use-target-agent-title";
+import type { ToolCallHelper } from "@/subagents/tool-call-helper";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentCapabilityFlags, ToolCallDetail } from "@getpaseo/protocol/agent-types";
@@ -2297,6 +2298,19 @@ function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: Expa
   return true;
 }
 
+/** A row that launched a helper follows the helper, which can outlive the launching call. */
+function toolCallBadgeState(
+  status: ToolCallProps["status"],
+  helper: ToolCallHelper | null | undefined,
+): "running" | "failed" | "settled" {
+  if (helper) {
+    if (helper.status === "running") return "running";
+    return helper.status === "failed" ? "failed" : "settled";
+  }
+  if (status === "running" || status === "executing") return "running";
+  return status === "failed" ? "failed" : "settled";
+}
+
 interface ToolCallProps {
   agentMessage?: AgentMessage;
   serverId?: string;
@@ -2319,6 +2333,8 @@ interface ToolCallProps {
   itemId: string;
   /** Shown as its own row rather than inside a tool call group. */
   standalone?: boolean;
+  /** The helper this row launched: the row follows its state and opens its activity. */
+  helper?: ToolCallHelper | null;
 }
 
 export const ToolCall = memo(function ToolCall({
@@ -2342,6 +2358,7 @@ export const ToolCall = memo(function ToolCall({
   maxDetailHeight = 400,
   itemId,
   standalone = true,
+  helper,
 }: ToolCallProps) {
   const { openToolCall } = useToolCallSheet();
   const { expanded: isExpanded, toggle: toggleExpanded } = useToolCallExpanded({
@@ -2466,6 +2483,9 @@ export const ToolCall = memo(function ToolCall({
     maxDetailHeight,
   ]);
 
+  const inlineDetails = shouldRenderInline && !helper;
+  const badgeState = toolCallBadgeState(status, helper);
+
   if (presentation.isPlan && effectiveDetail?.type === "plan") {
     return (
       <PlanCard
@@ -2481,14 +2501,14 @@ export const ToolCall = memo(function ToolCall({
     <ExpandableBadge
       testID="tool-call-badge"
       label={presentation.displayName}
-      secondaryLabel={presentation.summary}
+      secondaryLabel={presentation.summary ?? helper?.title ?? undefined}
       icon={presentation.icon}
-      isExpanded={shouldRenderInline && isExpanded}
-      onToggle={presentation.canOpenDetails ? handleToggle : undefined}
+      isExpanded={inlineDetails && isExpanded}
+      onToggle={helper?.open ?? (presentation.canOpenDetails ? handleToggle : undefined)}
       onOpenFile={handleOpenFile}
-      renderDetails={presentation.canOpenDetails && shouldRenderInline ? renderDetails : undefined}
-      isLoading={status === "running" || status === "executing"}
-      isError={status === "failed"}
+      renderDetails={inlineDetails && presentation.canOpenDetails ? renderDetails : undefined}
+      isLoading={badgeState === "running"}
+      isError={badgeState === "failed"}
       isLastInSequence={isLastInSequence}
       disableOuterSpacing={disableOuterSpacing}
       onDetailHoverChange={onInlineDetailsHoverChange}
@@ -2515,5 +2535,6 @@ function areToolCallPropsEqual(previous: ToolCallProps, next: ToolCallProps) {
   if (previous.maxDetailHeight !== next.maxDetailHeight) return false;
   if (previous.itemId !== next.itemId) return false;
   if (previous.standalone !== next.standalone) return false;
+  if (previous.helper !== next.helper) return false;
   return true;
 }
