@@ -857,6 +857,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     requiresInstallation: true,
   },
   {
+    id: "accounts.providers.strictMoves",
+    pane: "accounts.providers",
+    label: "Only when extra usage is reported off",
+    labelKey: "settings.rollover.strict",
+    keywords: ["extra usage", "strict", "rollover", "billing", "account order"],
+    scope: environment,
+    requiresInstallation: true,
+  },
+  {
     id: "accounts.providers.gateways",
     pane: "accounts.providers",
     label: "Pay-per-use gateways",
@@ -1522,6 +1531,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
       "tokens",
       "review",
     ],
+    scope: environment,
+  },
+  {
+    id: "system.overview.typedQuestions",
+    pane: "system.overview",
+    label: "Find questions typed in a reply",
+    labelKey: "settings.host.agents.typedQuestions.title",
+    hint: "Off by default. Adds them to your open questions.",
+    keywords: ["open questions", "missed questions", "ask", "prose", "tokens"],
     scope: environment,
   },
   {

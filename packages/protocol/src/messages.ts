@@ -493,7 +493,8 @@ export const MutableDaemonConfigSchema = z
     // COMPAT(usageSetting): added in v0.14, remove after 2027-05-01.
     usage: z.object({ enabled: z.boolean() }).optional(),
     // COMPAT(questionExtraction): added December 2026; absent means off (opt-in). True enables the
-    // model call that looks for questions asked in plain text at the end of a turn.
+    // model call that looks for questions asked in plain text at the end of a turn. Daemons that
+    // can store the choice always report the key. Stored beside config.json, never in it.
     questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
@@ -570,6 +571,7 @@ export const MutableDaemonConfigPatchSchema = z
     relay: MutableRelayConfigSchema.partial().optional(),
     mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
     usage: z.object({ enabled: z.boolean() }).optional(),
+    questionExtraction: z.object({ enabled: z.boolean() }).optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     providers: z
       .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())

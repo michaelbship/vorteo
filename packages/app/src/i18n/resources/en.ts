@@ -3694,6 +3694,9 @@ export const en = {
       nextHint:
         "If no account can continue, start a session with recorded context, possibly with another provider.",
       disabled: "Turn on Switch account first.",
+      strict: "Only when extra usage is reported off",
+      strictHint:
+        "Claude often does not report extra usage. Off: threads also move onto Pro or Max accounts whose reading does not say. On: only onto accounts whose reading says extra usage is off.",
       gateways: "Pay-per-use gateways",
       never: "Never",
       listed: "Only gateways the profile lists",
@@ -4558,6 +4561,10 @@ export const en = {
           title: "Review blocked work",
           hint: "Off by default. A short review after a thread stops with unfinished work, repeated only while it helps.",
           info: "When a thread stops with a blocked or in-progress task and nothing set to wake it, it gets a short prompt about 5 minutes later to check its unfinished work and continue. Up to two more follow, about 15 and 30 minutes apart, but only while a review changes something. Then reviews stop until someone sends the thread a message.\n\nEach review resumes the thread's conversation, so one never runs after the provider's prompt cache has gone cold. A thread gets at most 6 reviews a day and the installation at most 12 an hour.\n\nItems waiting on an open question or on your review are skipped; your answer wakes the thread.",
+        },
+        typedQuestions: {
+          title: "Find questions typed in a reply",
+          hint: "Off by default. When an agent asks you something only in its reply, it is added to your open questions. This takes at most one short model call per turn.",
         },
       },
       workspaces: {
