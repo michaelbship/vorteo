@@ -1471,6 +1471,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     scope: environment,
   },
   {
+    id: "system.overview.typedQuestions",
+    pane: "system.overview",
+    label: "Find questions typed in a reply",
+    labelKey: "settings.host.agents.typedQuestions.title",
+    hint: "On by default. Adds them to your open questions.",
+    keywords: ["open questions", "missed questions", "ask", "prose", "tokens"],
+    scope: environment,
+  },
+  {
     id: "maintenance.installation.access",
     pane: "maintenance.installation",
     label: "Installation owner",

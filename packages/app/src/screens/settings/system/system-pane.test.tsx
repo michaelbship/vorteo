@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../service-access-section", () => ({ ServiceAccessSection: () => null }));
 vi.mock("../blocked-work-review-card", () => ({ BlockedWorkReviewCard: () => null }));
+vi.mock("../typed-questions-card", () => ({ TypedQuestionsCard: () => null }));
 vi.mock("@/components/ui/scroll-view", () => ({
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));

@@ -3793,6 +3793,10 @@ export const ptBR: TranslationResources = {
           hint: "Desativado por padrão. Uma revisão curta depois que um tópico para com trabalho inacabado, repetida só enquanto ajudar.",
           info: "Quando um tópico para com uma tarefa bloqueada ou em andamento e nada programado para despertá-lo, ele recebe uma mensagem curta cerca de 5 minutos depois para verificar o trabalho inacabado e continuar. Até mais duas podem vir, com cerca de 15 e 30 minutos de intervalo, mas só enquanto uma revisão mudar algo. Depois as revisões param até alguém enviar uma mensagem ao tópico.\n\nCada revisão retoma a conversa do tópico, então nenhuma é executada depois que o cache de prompts do provedor esfria. Um tópico recebe no máximo 6 revisões por dia e a instalação, no máximo 12 por hora.\n\nItens que aguardam uma pergunta aberta ou a sua revisão são ignorados; sua resposta reativa o tópico.",
         },
+        typedQuestions: {
+          title: "Encontrar perguntas escritas em uma resposta",
+          hint: "Ativado por padrão. Quando um agente pergunta algo só na resposta, a pergunta entra nas perguntas abertas. Isso usa no máximo uma chamada curta ao modelo por turno.",
+        },
       },
       workspaces: {
         unavailable: "Conecte-se a este host para gerenciar workspaces",

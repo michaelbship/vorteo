@@ -14,6 +14,7 @@ import { createDashboardIntervalUsage } from "./dashboard-usage.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { isRestartHoldError, RestartHoldError } from "./agent/restart-hold.js";
 import { createProseQuestionExtractor } from "./agent/questions/prose-extractor.js";
+import { readQuestionExtractionFile } from "./agent/questions/extraction-file.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
@@ -917,6 +918,10 @@ export async function createPaseoDaemon(
     ),
     // Kept outside config.json; see usage-rollover-file.ts.
     usageRollover: await readUsageRolloverFile(config.paseoHome, (message) => logger.warn(message)),
+    // Kept outside config.json; see questions/extraction-file.ts.
+    questionExtraction: await readQuestionExtractionFile(config.paseoHome, (message) =>
+      logger.warn(message),
+    ),
   };
   const speechService = createSpeechService({
     logger,

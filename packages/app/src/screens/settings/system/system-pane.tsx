@@ -24,6 +24,7 @@ import { VORTON_BUILD_COMMIT } from "@/vorton-updates/use-update";
 import { SystemView } from "./system-view";
 import { RestartBehaviorSection } from "./restart-behavior-section";
 import { BlockedWorkReviewCard } from "../blocked-work-review-card";
+import { TypedQuestionsCard } from "../typed-questions-card";
 import { SystemUpdatesRow } from "./system-updates-row";
 import { HostRestartControls } from "./host-restart-controls";
 import { useSystemAdapter } from "./use-system-adapter";
@@ -324,6 +325,7 @@ export function SystemPane({
           (adapter.hostId ? <RestartBehaviorSection serverId={adapter.hostId} /> : null)}
       </View>
       {adapter.hostId ? <BlockedWorkReviewCard serverId={adapter.hostId} /> : null}
+      {adapter.hostId ? <TypedQuestionsCard serverId={adapter.hostId} /> : null}
       {/* Domain, live development and upstream merges live in System's single Advanced group. */}
     </SettingsSection>
   );
