@@ -3144,7 +3144,7 @@ export const zhCN: TranslationResources = {
     },
     plugins: pluginSettings["zh-CN"],
     metadataGeneration: {
-      title: "元数据生成",
+      title: "自动命名线程",
       description:
         "选择 Vorteo 用于线程和标签页名称、工作区标题、分支名称、提交信息和拉取请求草稿的模型",
       selection: "模型选择",
@@ -3158,10 +3158,10 @@ export const zhCN: TranslationResources = {
       fallbackHint: "如果不可用，Vorteo 会改用其他可用模型",
       modelHint: "Vorteo 先尝试此模型，再依次尝试其他已配置的模型。",
       docs: "文档",
-      saveError: "无法更新元数据生成设置",
+      saveError: "无法更新「自动命名线程」设置",
       writtenBy: "由 {{account}} 的 {{model}} 生成",
       writtenByAccount: "由 {{account}} 生成",
-      namesSource: "名称由「元数据生成」中设置的模型生成",
+      namesSource: "名称由「自动命名线程」中设置的模型生成",
       change: "更改",
     },
     voice: {

@@ -3197,7 +3197,7 @@ export const fr: TranslationResources = {
     },
     plugins: pluginSettings.fr,
     metadataGeneration: {
-      title: "Génération de métadonnées",
+      title: "Nommer les fils automatiquement",
       description:
         "Choisissez le modèle utilisé par Vorteo pour les titres d’espaces de travail, les noms de branches, les messages de commit et les brouillons de pull request",
       selection: "Sélection du modèle",
@@ -3212,10 +3212,10 @@ export const fr: TranslationResources = {
       modelHint:
         "Vorteo essaie ce modèle en premier, puis les autres modèles configurés dans l’ordre.",
       docs: "Documentation",
-      saveError: "Impossible de mettre à jour la génération de métadonnées",
+      saveError: "Impossible de mettre à jour « Nommer les fils automatiquement »",
       writtenBy: "Rédigé par {{model}} sur {{account}}",
       writtenByAccount: "Rédigé par {{account}}",
-      namesSource: "Les noms viennent du modèle choisi dans Génération de métadonnées",
+      namesSource: "Les noms viennent du modèle choisi dans « Nommer les fils automatiquement »",
       change: "Modifier",
     },
     voice: {

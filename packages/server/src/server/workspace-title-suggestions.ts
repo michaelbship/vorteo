@@ -296,8 +296,8 @@ export class WorkspaceTitleSuggestions {
     if (providers.length === 0) {
       throw new NoNamingProviderError(
         account
-          ? "No metadata model is available. Names come from the thread's own Claude account. To name other threads, choose a model in Metadata generation."
-          : "No metadata model is available. Choose an available model in Metadata generation, then retry.",
+          ? "No metadata model is available. Names come from the thread's own Claude account. To name other threads, choose a model in Auto-name threads."
+          : "No metadata model is available. Choose an available model in Auto-name threads, then retry.",
       );
     }
     const promptKey = createHash("sha256")

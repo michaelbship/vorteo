@@ -29,7 +29,7 @@ Thread and workspace Rename use up to the first 1,500 characters of the message 
 - In **Automatic** mode, suggestions use Haiku on the current Claude account of the thread that received the message. Other threads keep their first-line title.
 - In **Manual** mode, suggestions use the configured models in order, regardless of the thread's account.
 
-Each time you open Rename, the host checks which suggestions it can reuse. **Regenerate** asks for alternatives. Reopening Rename or choosing **Retry** after an error can reuse the latest available suggestions. When available, the dialog shows the account and model that wrote them. Choose **Change** to open Metadata generation.
+Each time you open Rename, the host checks which suggestions it can reuse. **Regenerate** asks for alternatives. Reopening Rename or choosing **Retry** after an error can reuse the latest available suggestions. When available, the dialog shows the account and model that wrote them. Choose **Change** to open Auto-name threads.
 
 A workspace created with a prompt has a separate request for its title and worktree branch name. In Automatic mode the candidates below are limited to the first thread's account, with its selected model as a fallback. Without a known first thread, Automatic skips that request. Manual uses the configured list.
 
@@ -57,7 +57,7 @@ Every failure is written to `$PASEO_HOME/daemon.log` (`~/.paseo/daemon.log` by d
 
 ## Choose a model
 
-Open **Settings → Tools & Skills** and find **Metadata generation**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
+Open **Settings → Tools & Skills** and find **Auto-name threads**, or press **Change** under the suggested names in any Rename dialog. Select **Automatic** or **Manual**. In Manual mode, pick the model Vorteo uses. Choosing a model replaces the first entry in `agents.metadataGeneration.providers` and preserves the rest of the list. Switching back to Automatic clears the list.
 
 ## Configure a custom fallback order
 

@@ -3129,7 +3129,7 @@ export const ko: TranslationResources = {
     },
     plugins: pluginSettings.ko,
     metadataGeneration: {
-      title: "메타데이터 생성",
+      title: "스레드 이름 자동 지정",
       description:
         "워크스페이스 제목, 브랜치 이름, 커밋 메시지 및 풀 리퀘스트 초안에 사용할 모델을 선택하세요",
       selection: "모델 선택",
@@ -3143,10 +3143,10 @@ export const ko: TranslationResources = {
       fallbackHint: "사용할 수 없으면 Vorteo가 다른 사용 가능한 모델을 사용합니다",
       modelHint: "Vorteo는 이 모델을 먼저 시도한 다음 설정된 다른 모델을 순서대로 시도합니다.",
       docs: "문서",
-      saveError: "메타데이터 생성을 업데이트할 수 없습니다",
+      saveError: "'스레드 이름 자동 지정'을 업데이트할 수 없습니다",
       writtenBy: "{{account}}의 {{model}}이(가) 작성",
       writtenByAccount: "{{account}}이(가) 작성",
-      namesSource: "이름은 메타데이터 생성에서 설정한 모델이 작성합니다",
+      namesSource: "이름은 '스레드 이름 자동 지정'에서 설정한 모델이 작성합니다",
       change: "변경",
     },
     voice: {

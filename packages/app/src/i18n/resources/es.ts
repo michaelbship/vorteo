@@ -3298,7 +3298,7 @@ export const es: TranslationResources = {
     },
     plugins: pluginSettings.es,
     metadataGeneration: {
-      title: "Generación de metadatos",
+      title: "Nombrar hilos automáticamente",
       description:
         "Elige el modelo que Vorteo usa para títulos de espacios de trabajo, nombres de ramas, mensajes de commit y borradores de pull requests",
       selection: "Selección de modelo",
@@ -3313,10 +3313,10 @@ export const es: TranslationResources = {
       modelHint:
         "Vorteo prueba primero este modelo y luego los demás modelos configurados en orden.",
       docs: "Documentación",
-      saveError: "No se pudo actualizar la generación de metadatos",
+      saveError: "No se pudo actualizar «Nombrar hilos automáticamente»",
       writtenBy: "Escrito por {{model}} en {{account}}",
       writtenByAccount: "Escrito por {{account}}",
-      namesSource: "Los nombres vienen del modelo elegido en Generación de metadatos",
+      namesSource: "Los nombres vienen del modelo elegido en «Nombrar hilos automáticamente»",
       change: "Cambiar",
     },
     voice: {
