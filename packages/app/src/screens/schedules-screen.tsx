@@ -20,7 +20,7 @@ import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker";
 import { ScheduleFormSheet } from "@/components/schedules/schedule-form-sheet";
 import { SchedulesTable, type ScheduleRowView } from "@/components/schedules/schedules-table";
 import { Button } from "@/components/ui/button";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useAggregatedAgents } from "@/hooks/use-aggregated-agents";
 import { useProjects } from "@/hooks/use-projects";
@@ -285,8 +285,18 @@ function SchedulesScreenBody({
 
   if (bodyState.kind === "loading") {
     return (
-      <View style={styles.centered}>
-        <LoadingSpinner size="large" color={styles.spinner.color} />
+      <View style={styles.body}>
+        <View style={styles.filterRow}>
+          <View style={styles.skeletonFilterSpace} />
+        </View>
+        <SkeletonRows
+          label="Loading schedules"
+          style={styles.skeletonList}
+          rowStyle={styles.skeletonRow}
+          leadingSize={16}
+          trailingWidth={72}
+          testID="schedules-loading"
+        />
       </View>
     );
   }
@@ -431,6 +441,19 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
+  // Holds the filter row's height until its controls arrive.
+  skeletonFilterSpace: {
+    height: 32,
+  },
+  // The schedules table's content insets and the History-style row box.
+  skeletonList: {
+    paddingHorizontal: { xs: theme.spacing[3], md: theme.spacing[6] },
+    paddingTop: theme.spacing[4],
+  },
+  skeletonRow: {
+    paddingVertical: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+  },
   centered: {
     flex: 1,
     justifyContent: "center",
@@ -517,9 +540,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Static color holder read by the spinner; keeps the muted token without
   // useUnistyles (banned in new code).
-  spinner: {
-    color: theme.colors.foregroundMuted,
-  },
   emptyIcon: {
     color: theme.colors.foregroundMuted,
     width: theme.iconSize.lg,

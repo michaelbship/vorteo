@@ -5,7 +5,7 @@ import { hoverStyle } from "@/styles/hover";
 import { ChevronRight } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { useProjects, type ProjectHostError } from "@/hooks/use-projects";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
@@ -64,8 +64,16 @@ export default function ProjectsScreen({ serverId }: ProjectsScreenProps) {
 
   if (isLoading && hostProjects.length === 0) {
     return (
-      <View style={styles.centered} testID="projects-list">
-        <LoadingSpinner size="large" color={styles.spinnerColor.color} />
+      <View testID="projects-list" style={settingsStyles.section}>
+        <SkeletonRows
+          label={t("settings.projects")}
+          count={3}
+          style={settingsStyles.card}
+          rowStyle={SKELETON_ROW_STYLE}
+          leadingSize={16}
+          trailingWidth={16}
+          testID="projects-loading"
+        />
       </View>
     );
   }
@@ -259,7 +267,7 @@ const styles = StyleSheet.create((theme) => ({
   iconFallbackText: {
     fontSize: theme.fontSize.sm,
   },
-  spinnerColor: {
-    color: theme.colors.foregroundMuted,
-  },
 }));
+
+// The loaded project row's own box.
+const SKELETON_ROW_STYLE = [settingsStyles.row, styles.row];

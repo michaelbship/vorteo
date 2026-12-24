@@ -161,7 +161,11 @@ export function SidebarWorkspaceRowFrame({
   } = useAppSettings();
   const service = selectWorkspaceServiceSummary(workspace.scripts);
   const optional = width >= SIDEBAR_OPTIONAL_MARKS_WIDTH;
-  const checklist = useWorkspaceChecklistProgress(workspace.serverId, workspace.workspaceId);
+  const checklist = useWorkspaceChecklistProgress(
+    workspace.serverId,
+    workspace.workspaceId,
+    sidebarRowItems.activityBadges,
+  );
   const checklistShown = sidebarRowItems.activityBadges && checklist && checklist.total > 0;
   const optionalWidth = optional ? [service, checklistShown].filter(Boolean).length * 24 : 0;
   const depth = rootDepth.logical + indentLevel;

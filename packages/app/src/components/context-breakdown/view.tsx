@@ -119,9 +119,14 @@ export function ContextBreakdown({
 }
 
 function LoadingPulse() {
+  const { t } = useTranslation();
   const pulse = useSkeletonPulse();
   return (
-    <View testID="context-breakdown-loading" accessibilityRole="progressbar">
+    <View
+      testID="context-breakdown-loading"
+      accessibilityRole="progressbar"
+      accessibilityLabel={`${t("contextWindow.title")} · ${t("common.loading")}`}
+    >
       <SkeletonPulse pulse={pulse} style={styles.pulse} />
     </View>
   );

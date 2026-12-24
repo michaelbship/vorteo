@@ -21,6 +21,7 @@ import {
 } from "@/components/attachment-pill";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { FinishedReplyScope } from "@/composer/reply-command";
+import { useWebAnimationActive } from "@/utils/web-animation-active";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FadedMessage } from "@/components/rewind/timeline";
 import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
@@ -1834,6 +1835,7 @@ function computeShimmerMetrics(input: {
   label: string;
   secondaryLabel: string | undefined;
   isLoading: boolean;
+  webAnimationActive: boolean;
   labelRowWidth: number;
   labelRowHeight: number;
   labelOffsetX: number;
@@ -1851,7 +1853,7 @@ function computeShimmerMetrics(input: {
     32,
     Math.min(120, input.labelRowWidth > 0 ? input.labelRowWidth * 0.28 : 0),
   );
-  const isWebShimmer = input.isLoading && isWeb;
+  const isWebShimmer = input.isLoading && isWeb && input.webAnimationActive;
   // React Native Web only observes a node when onLayout exists at mount. Keep
   // measuring while idle so a retained badge has dimensions when it starts loading.
   const shouldMeasureWebShimmer = isWeb;
@@ -1996,6 +1998,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     webShimmerTrackStart,
     webShimmerTrackEnd,
   } = computeShimmerMetrics({
+    webAnimationActive: useWebAnimationActive(),
     label,
     secondaryLabel,
     isLoading,

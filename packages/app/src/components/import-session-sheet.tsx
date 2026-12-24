@@ -15,6 +15,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { ImportSessionList } from "@/components/import-session-list";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import { useProviderIcon, useProviderIcons } from "@/components/provider-icons";
 import { useTimeAgo } from "@/hooks/use-time-ago";
@@ -150,7 +151,6 @@ function SheetStatusMessages({
   hasRows,
   importErrored,
 }: SheetStatusMessagesProps) {
-  const { theme } = useUnistyles();
   const { t } = useTranslation();
   if (!isClientReady) {
     return <Text style={styles.statusText}>{t("importSession.status.connectHost")}</Text>;
@@ -164,10 +164,14 @@ function SheetStatusMessages({
         <Text style={styles.statusText}>{t("importSession.status.noProviders")}</Text>
       ) : null}
       {isLoadingSessions && !hasRows ? (
-        <View style={styles.statusRow}>
-          <LoadingSpinner color={theme.colors.foregroundMuted} />
-          <Text style={styles.statusText}>{t("importSession.status.loading")}</Text>
-        </View>
+        <SkeletonRows
+          label={t("importSession.status.loading")}
+          count={5}
+          rowStyle={styles.row}
+          leadingSize={16}
+          lineHeights={SESSION_ROW_LINES}
+          testID="import-session-loading"
+        />
       ) : null}
       {importErrored ? (
         <Text style={styles.statusText}>{t("importSession.status.failedImport")}</Text>
@@ -930,6 +934,9 @@ export function ImportSessionSheet({
     />
   );
 }
+
+// A session row: its title over the folder and time it was last used.
+const SESSION_ROW_LINES: readonly number[] = [17, 15];
 
 const styles = StyleSheet.create((theme) => ({
   subtitleRow: {
