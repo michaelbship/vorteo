@@ -3904,6 +3904,10 @@ export const es: TranslationResources = {
           hint: "Desactivado por defecto. Una revisión breve cuando un hilo se detiene con trabajo sin terminar; solo se repite mientras ayude.",
           info: "Cuando un hilo se detiene con una tarea bloqueada o en curso y nada previsto para despertarlo, recibe un mensaje breve unos 5 minutos después para revisar su trabajo pendiente y continuar. Pueden seguir hasta dos más, con unos 15 y 30 minutos de separación, pero solo mientras una revisión cambie algo. Después las revisiones se detienen hasta que alguien envíe un mensaje al hilo.\n\nCada revisión reanuda la conversación del hilo, así que nunca se ejecuta cuando la caché de prompts del proveedor ya se ha enfriado. Un hilo recibe como máximo 6 revisiones al día y la instalación, 12 por hora.\n\nSe omiten los elementos que esperan una pregunta abierta o tu revisión; tu respuesta despierta el hilo.",
         },
+        typedQuestions: {
+          title: "Encontrar preguntas escritas en una respuesta",
+          hint: "Activado por defecto. Cuando un agente te pregunta algo solo en su respuesta, se añade a las preguntas abiertas. Usa como máximo una llamada breve al modelo por turno.",
+        },
       },
       workspaces: {
         unavailable: "Connect to this host to manage workspaces",

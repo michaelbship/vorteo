@@ -281,6 +281,12 @@ import {
   describeSkillChanges,
   type SkillRefresher,
 } from "../orchestration-skills/internal/refresh.js";
+import {
+  IDLE_RUNTIME_PROBE_TIMEOUT_MS,
+  IdleRuntimeProbe,
+  type IdleKeepReason,
+} from "./idle-runtime-probe.js";
+import { countRuntimeUses } from "./provider-runtime-uses.js";
 import type {
   StoredAgentRecord,
   AgentStorage,
@@ -1165,6 +1171,13 @@ export type AttentionState =
       attentionTimestamp: Date;
     };
 
+/** Session reads idle release makes itself; none can start or replace a provider process. */
+const IDLE_CHECK_READS: ReadonlySet<PropertyKey> = new Set([
+  "canStopRuntime",
+  "isProviderSettling",
+  "isDurablyHosted",
+]);
+
 /** What an idle-release pass observed; the release is refused if the agent changed since. */
 export interface IdleSessionObservation {
   updatedAt: number;
@@ -1523,14 +1536,20 @@ interface WriteLabelsResult {
   skipped?: true;
 }
 
-interface AgentMetadataPatch {
+/** One change to a thread's title, labels or Nodes, as saved. */
+export interface AgentMetadataUpdate {
   title?: string;
-  labels?: AgentLabelPatch;
+  labels?: Record<string, string>;
   nodePolicy?: AgentSessionConfig["nodePolicy"];
   attachedNodeIds?: string[];
   attachedNodeFingerprints?: Record<string, string>;
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
+  repinnedNodeIds?: string[];
+}
+
+interface AgentMetadataPatch extends Omit<AgentMetadataUpdate, "labels" | "repinnedNodeIds"> {
+  labels?: AgentLabelPatch;
 }
 
 function applyStoredNodeBindingPatch(
@@ -3119,6 +3138,17 @@ export class AgentManager {
     ActiveManagedAgent,
     Map<string, { title: string; status: ProviderSubagentDescriptor["status"] }>
   >();
+  private readonly idleRuntimeProbe = new IdleRuntimeProbe();
+  private idleRuntimeProbeTimeoutMs = IDLE_RUNTIME_PROBE_TIMEOUT_MS;
+  private readonly idleKeepReasons = new WeakMap<AgentSession, Set<IdleKeepReason>>();
+  /**
+   * Uses of each local provider session: every call on it (see registerLocalSession), every close
+   * attempt and every archive. Started counts them, pending those not yet settled. A stop answer
+   * belongs to the process that gave it, so an idle release refuses if either moved.
+   */
+  private readonly runtimeUses = new WeakMap<AgentSession, { started: number; pending: number }>();
+  /** The provider's own session behind each counting view registerLocalSession made. */
+  private readonly rawSessions = new WeakMap<AgentSession, AgentSession>();
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
@@ -5558,13 +5588,15 @@ export class AgentManager {
     if (this.agents.has(agentId)) {
       await this.drainSessionEvents(agentId).catch(() => {});
       if (!this.isRestartDraining()) {
-        const released = await this.releaseIdleSession(agentId).catch((error: unknown) => {
-          this.logger.warn(
-            { err: error, agentId },
-            "Could not release an idle agent after its host ended",
-          );
-          return false;
-        });
+        const released = await this.releaseIdleRuntime(agentId, undefined, false).catch(
+          (error: unknown) => {
+            this.logger.warn(
+              { err: error, agentId },
+              "Could not release an idle agent after its host ended",
+            );
+            return false;
+          },
+        );
         this.logger.info(
           { agentId, released, loss: "idle", reason },
           "Idle agent's hosted session ended with its host; it reopens on demand",
@@ -6092,6 +6124,20 @@ export class AgentManager {
     const first = rows.find((row) => row.item.type === "user_message" && row.item.text.trim());
     if (first?.item.type !== "user_message") return null;
     return { sourceId: agentId + ":" + first.seq, prompt: first.item.text.trim() };
+  }
+
+  /**
+   * Whether the workspace holds any thread besides `agentId`, live or stored, archived or not.
+   * Imported threads may lack a message timestamp, so any record counts.
+   */
+  async hasOtherAgentInWorkspace(workspaceId: string, agentId: string): Promise<boolean> {
+    if (
+      this.listAgents().some((agent) => agent.workspaceId === workspaceId && agent.id !== agentId)
+    ) {
+      return true;
+    }
+    const stored = (await this.registry?.listByWorkspace(workspaceId)) ?? [];
+    return stored.some((record) => record.id !== agentId);
   }
 
   /**
@@ -9192,9 +9238,27 @@ export class AgentManager {
    * observed it idle.
    */
   async releaseIdleSession(agentId: string, expected?: IdleSessionObservation): Promise<boolean> {
+    const session = this.agents.get(agentId)?.session;
+    const released = await this.releaseIdleRuntime(agentId, expected, true);
+    if (released && session) this.noteIdleRelease(agentId, session);
+    return released;
+  }
+
+  /**
+   * A local runtime is also kept, before anything is reserved, while it reports running work or
+   * its provider does not allow the stop: closing it would end a background shell or watcher that
+   * nothing else reports. A durable host asks its provider itself when it closes. `checkWork` is
+   * false for a session whose host is gone, which cannot be asked.
+   */
+  private async releaseIdleRuntime(
+    agentId: string,
+    expected: IdleSessionObservation | undefined,
+    checkWork: boolean,
+  ): Promise<boolean> {
     const queue = this.messageQueueControl;
     if (this.automaticCloses.has(agentId)) return false;
     if (!queue?.read || !this.isIdleReleasable(agentId, expected)) return false;
+    const unchanged = this.idleObservation(agentId, checkWork);
     const snapshot = await queue.read(agentId);
     const queueBusy =
       snapshot.paused || snapshot.items.length > 0 || Boolean(snapshot.deliveryError);
@@ -9203,6 +9267,9 @@ export class AgentManager {
     // (streamAgent, queued delivery) refuses an agent with a reserved run, so no turn can start
     // on a session while it closes; a refused queue item is delivered after the agent reopens.
     if (!this.isIdleReleasable(agentId, expected)) return false;
+    // The waits for a local runtime end with the final check repeated in this synchronous step.
+    const localChecks = this.localIdleRuntimeChecks(agentId, unchanged);
+    if (localChecks && !(await localChecks())(expected)) return false;
     // The marker, unlike the reservation, cannot be settled by a Stop or a replacement's
     // cancellation timeout, so admission stays closed until the close itself settles.
     const reservation = this.runs.createPendingRun(agentId, "idle-release");
@@ -9220,6 +9287,151 @@ export class AgentManager {
       if (this.runs.getRun(agentId) === reservation) this.runs.clearAgentRun(agentId);
       this.automaticCloses.delete(agentId);
     }
+  }
+
+  /**
+   * True while the agent, its session and its last update are the ones observed now, no stop or
+   * archive of that session has started since, even one that failed and changed nothing else, and
+   * none is still unsettled, even one whose caller gave up waiting. None for a lost host.
+   */
+  private idleObservation(agentId: string, checkWork: boolean): (() => boolean) | null {
+    if (!checkWork) return null;
+    const agent = this.agents.get(agentId);
+    if (!agent) return () => false;
+    const { session } = agent;
+    const updatedAt = agent.updatedAt.getTime();
+    const started = this.runtimeUses.get(session)?.started ?? 0;
+    return () => {
+      const stops = this.runtimeUses.get(session);
+      return (
+        this.agents.get(agentId) === agent &&
+        agent.session === session &&
+        agent.updatedAt.getTime() === updatedAt &&
+        (stops?.started ?? 0) === started &&
+        (stops?.pending ?? 0) === 0
+      );
+    };
+  }
+
+  /**
+   * The added checks, for a session whose provider runs in this worker only. A hosted wrapper
+   * reports its own status even when its host is lost or fenced, and takes the previous path.
+   */
+  private localIdleRuntimeChecks(
+    agentId: string,
+    unchanged: (() => boolean) | null,
+  ): (() => Promise<(expected: IdleSessionObservation | undefined) => boolean>) | null {
+    const session = this.agents.get(agentId)?.session;
+    if (!unchanged || !session || session.hostedStatus !== undefined) return null;
+    if (session.isDurablyHosted?.()) return null;
+    return () => this.localIdleRuntimeMayStop(agentId, unchanged);
+  }
+
+  /**
+   * Runs before the reservation, so a keep needs no undoing. Resolves to the final check, which
+   * the caller runs in the same synchronous step as its reservation.
+   */
+  private async localIdleRuntimeMayStop(
+    agentId: string,
+    unchanged: () => boolean,
+  ): Promise<(expected: IdleSessionObservation | undefined) => boolean> {
+    const keep = () => false;
+    const agent = this.agents.get(agentId);
+    if (!agent || !unchanged() || this.keepForLiveWork(agent)) return keep;
+    const kept = await this.idleRuntimeProbe.keepReason(
+      agent.session,
+      this.idleRuntimeProbeTimeoutMs,
+    );
+    if (kept) {
+      // An answer about a session the agent no longer has says nothing about its current one.
+      if (unchanged()) this.noteIdleKeep(agent, kept);
+      return keep;
+    }
+    // The queue may have been paused, given a message, failed a delivery or been held for a
+    // restart while the provider answered.
+    if (!unchanged() || !(await this.idleQueueStillQuiet(agentId))) return keep;
+    return (expected) =>
+      unchanged() &&
+      this.isIdleReleasable(agentId, expected) &&
+      !this.keepForLiveWork(agent) &&
+      !this.keepWhileSettling(agent);
+  }
+
+  /** A provider that may be starting a process now, or cannot say, keeps its session. */
+  private keepWhileSettling(agent: LiveManagedAgent): boolean {
+    let settling: boolean;
+    try {
+      settling = agent.session.isProviderSettling?.() === true;
+    } catch {
+      settling = true;
+    }
+    if (settling) this.noteIdleKeep(agent, "provider-settling");
+    return settling;
+  }
+
+  /** The read after the provider check; a failed read keeps the thread for this pass. */
+  private async idleQueueStillQuiet(agentId: string): Promise<boolean> {
+    const queue = this.messageQueueControl;
+    if (!queue?.read) return false;
+    try {
+      const snapshot = await queue.read(agentId);
+      if (snapshot.paused || snapshot.items.length > 0 || snapshot.deliveryError) return false;
+      return !(await queue.restartContinuationHeld?.(agentId));
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId },
+        "Kept an idle thread's provider session: its queue could not be read again",
+      );
+      return false;
+    }
+  }
+
+  private keepForLiveWork(agent: LiveManagedAgent): boolean {
+    const reason = this.idleLiveWorkReason(agent);
+    if (reason) this.noteIdleKeep(agent, reason);
+    return reason !== null;
+  }
+
+  /** Work the attached runtime itself reported; replayed history can keep a stale "running". */
+  private idleLiveWorkReason(agent: LiveManagedAgent): IdleKeepReason | null {
+    if (agent.backgroundWork?.some((item) => item.status === "running"))
+      return "running-background-work";
+    for (const child of this.liveProviderChildren.get(agent)?.values() ?? []) {
+      if (child.status === "running") return "running-provider-child";
+    }
+    return null;
+  }
+
+  /** Logged once per session and reason; the timeline would restart the idle period. */
+  private noteIdleKeep(agent: LiveManagedAgent, reason: IdleKeepReason): void {
+    let reasons = this.idleKeepReasons.get(agent.session);
+    if (!reasons) {
+      reasons = new Set();
+      this.idleKeepReasons.set(agent.session, reasons);
+    }
+    if (reasons.has(reason)) return;
+    reasons.add(reason);
+    this.logger.info(
+      {
+        agentId: agent.id,
+        provider: agent.provider,
+        sessionId: agent.persistence?.sessionId ?? undefined,
+        reason,
+        // Foreground turns finished on this load only; provider-started work is not counted.
+        ranForegroundTurn: agent.finalizedForegroundTurnIds.size > 0,
+      },
+      "Kept an idle thread's provider session; it may still have work",
+    );
+  }
+
+  private noteIdleRelease(agentId: string, session: AgentSession): void {
+    const reasons = this.idleKeepReasons.get(session);
+    if (!reasons) return;
+    this.idleKeepReasons.delete(session);
+    this.logger.info(
+      { agentId, reasons: [...reasons] },
+      "Released an idle thread's provider session that an earlier pass kept",
+    );
   }
 
   /**
@@ -9262,6 +9474,55 @@ export class AgentManager {
     return true;
   }
 
+  /** Counts a use as started and unsettled until the returned function is called. */
+  private beginRuntimeUse(session: AgentSession): () => void {
+    const stops = this.countRuntimeUse(session);
+    stops.pending += 1;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      stops.pending -= 1;
+    };
+  }
+
+  private countRuntimeUse(session: AgentSession): { started: number; pending: number } {
+    let stops = this.runtimeUses.get(session);
+    if (!stops) {
+      stops = { started: 0, pending: 0 };
+      this.runtimeUses.set(session, stops);
+    }
+    stops.started += 1;
+    return stops;
+  }
+
+  /**
+   * Every call on a local session counts as a use of its runtime, so a caller added later cannot
+   * slip past idle release. The exempt reads are the ones the idle check itself makes; none starts
+   * or replaces a process. Hosted and controller sessions are never idle-released locally and stay
+   * as they are.
+   */
+  private registerLocalSession(session: AgentSession, config: AgentSessionConfig): AgentSession {
+    if (config.controllerExecutionId || session.hostedStatus !== undefined) return session;
+    if (session.isDurablyHosted?.()) return session;
+    const counted: AgentSession = countRuntimeUses(
+      session,
+      () => this.beginRuntimeUse(counted),
+      IDLE_CHECK_READS,
+    );
+    this.rawSessions.set(counted, session);
+    return counted;
+  }
+
+  /**
+   * Keeps idle release off a live agent from the start of an archive until it ends, archived or
+   * not. Archive waits on workspace checks and cancellation before it reaches its close.
+   */
+  beginArchive(agentId: string): () => void {
+    const session = this.agents.get(agentId)?.session;
+    return session ? this.beginRuntimeUse(session) : () => {};
+  }
+
   private async closeAgentRuntime(
     agentId: string,
     condition?: boolean | (() => boolean),
@@ -9270,6 +9531,7 @@ export class AgentManager {
     const onlyIfIdle = condition === true;
     const canClose = typeof condition === "function" ? condition : undefined;
     const agent = this.requireAgent(agentId);
+    this.countRuntimeUse(agent.session);
     await this.assertControllerSettled(agent);
     this.logger.trace(
       {
@@ -9510,6 +9772,20 @@ export class AgentManager {
       | ArchiveAgentOptions
       | { parent: AgentAddress; workerServerId: string; mode?: WorkerArchiveMode },
   ): Promise<{ archivedAt: string } | GuardedWorkerArchiveResult> {
+    const endArchive = this.beginArchive(agentId);
+    try {
+      return await this.archiveAgentUnderGuard(agentId, optionsOrWorker);
+    } finally {
+      endArchive();
+    }
+  }
+
+  private async archiveAgentUnderGuard(
+    agentId: string,
+    optionsOrWorker?:
+      | ArchiveAgentOptions
+      | { parent: AgentAddress; workerServerId: string; mode?: WorkerArchiveMode },
+  ): Promise<{ archivedAt: string } | GuardedWorkerArchiveResult> {
     if (optionsOrWorker && "parent" in optionsOrWorker) {
       return this.archiveFinishedWorker(
         agentId,
@@ -9542,6 +9818,18 @@ export class AgentManager {
   async archiveAgentForWorkspaceTeardown(
     agentId: string,
     archivedAt = new Date().toISOString(),
+  ): Promise<{ archivedAt: string } | null> {
+    const endArchive = this.beginArchive(agentId);
+    try {
+      return await this.archiveForTeardownUnderGuard(agentId, archivedAt);
+    } finally {
+      endArchive();
+    }
+  }
+
+  private async archiveForTeardownUnderGuard(
+    agentId: string,
+    archivedAt: string,
   ): Promise<{ archivedAt: string } | null> {
     const liveBeforeLock = this.agents.get(agentId);
     const storedBeforeLock = liveBeforeLock ? null : await this.registry?.get(agentId);
@@ -10649,6 +10937,7 @@ export class AgentManager {
     const hasNodeUpdates =
       patch.nodePolicy !== undefined ||
       patch.attachedNodeIds !== undefined ||
+      patch.attachedNodeFingerprints !== undefined ||
       patch.primaryNodeId !== undefined ||
       patch.hostExcluded !== undefined;
     const nextConfig = hasNodeUpdates
@@ -11140,23 +11429,21 @@ export class AgentManager {
   /**
    * Updates a thread's title and labels. labelWriteSkipped is true when a live thread already had
    * the labels and nothing was saved or broadcast, so the caller's view must be refreshed directly.
+   *
+   * A Node change depends on what the thread and its parents hold, which earlier queued changes can
+   * alter. Pass a function for it: it runs at this change's turn, and nothing is saved if it throws.
    */
   async updateAgentMetadata(
     agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-      nodePolicy?: AgentSessionConfig["nodePolicy"];
-      attachedNodeIds?: string[];
-      attachedNodeFingerprints?: Record<string, string>;
-      primaryNodeId?: string | null;
-      hostExcluded?: boolean;
-      repinnedNodeIds?: string[];
-    },
+    change: AgentMetadataUpdate | (() => Promise<AgentMetadataUpdate>),
   ): Promise<{ labelWriteSkipped: boolean }> {
-    const outcome = await this.runLifecycleMutation(agentId, () =>
-      this.updateAgentMetadataUnlocked(agentId, updates),
-    );
+    const { updates, outcome } = await this.runLifecycleMutation(agentId, async () => {
+      const current = typeof change === "function" ? await change() : change;
+      return {
+        updates: current,
+        outcome: await this.updateAgentMetadataUnlocked(agentId, current),
+      };
+    });
     // Never nest lifecycle lanes. Each worker checks its current parent and the
     // parent's latest grant again when its own turn to write arrives.
     if (updates.attachedNodeIds !== undefined || updates.repinnedNodeIds?.length) {
@@ -11501,14 +11788,7 @@ export class AgentManager {
 
   private async applyLiveAgentNodeUpdates(
     liveAgent: ManagedAgent,
-    updates: {
-      nodePolicy?: AgentSessionConfig["nodePolicy"];
-      attachedNodeIds?: string[];
-      attachedNodeFingerprints?: Record<string, string>;
-      primaryNodeId?: string | null;
-      hostExcluded?: boolean;
-      repinnedNodeIds?: string[];
-    },
+    updates: AgentMetadataUpdate,
   ): Promise<void> {
     if (updates.nodePolicy) liveAgent.config.nodePolicy = { ...updates.nodePolicy };
     if (updates.attachedNodeIds !== undefined) {
@@ -11547,16 +11827,7 @@ export class AgentManager {
 
   private async updateAgentMetadataUnlocked(
     agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-      nodePolicy?: AgentSessionConfig["nodePolicy"];
-      attachedNodeIds?: string[];
-      attachedNodeFingerprints?: Record<string, string>;
-      primaryNodeId?: string | null;
-      hostExcluded?: boolean;
-      repinnedNodeIds?: string[];
-    },
+    updates: AgentMetadataUpdate,
   ): Promise<{ labelWriteSkipped: boolean }> {
     const liveAgent = this.getAgent(agentId);
     if (liveAgent) {
@@ -15780,7 +16051,8 @@ export class AgentManager {
    */
   private async forgetFailedImport(agentId: string, session: AgentSession): Promise<void> {
     const agent = this.agents.get(agentId);
-    if (agent && agent.session !== session) return;
+    if (agent && agent.session !== session && this.rawSessions.get(agent.session) !== session)
+      return;
     if (agent) {
       this.prepareAgentForClosure(agent, "Import failed");
       await this.closeUnregisteredSession(session);
@@ -15916,7 +16188,7 @@ export class AgentManager {
       owner: options?.owner,
       createdByAgentId: options?.createdByAgentId,
       launchEnv: options?.launchEnv,
-      session,
+      session: this.registerLocalSession(session, config),
       capabilities: session.capabilities,
       goalState: session.goals?.state,
       config,

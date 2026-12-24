@@ -1929,6 +1929,34 @@ describe("DaemonConfigStore", () => {
     expect(readFileSync(path.join(home, "config.json"), "utf8")).toEqual(before);
   });
 
+  test("looking for typed questions is on until switched off, and the choice outlives a restart", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "typed-questions-"));
+    tempDirs.push(home);
+    const { readQuestionExtractionFile, QUESTION_EXTRACTION_FILE } =
+      await import("./agent/questions/extraction-file.js");
+    const warnings: string[] = [];
+    const start = async () =>
+      new DaemonConfigStore(home, {
+        ...reloadableConfig({}),
+        questionExtraction: await readQuestionExtractionFile(home, (text) => warnings.push(text)),
+      });
+    const store = await start();
+    expect(store.get().questionExtraction).toEqual({ enabled: true });
+    await store.patchFromClient({ questionExtraction: { enabled: false } });
+    expect(store.get().questionExtraction).toEqual({ enabled: false });
+    expect((await start()).get().questionExtraction).toEqual({ enabled: false });
+    // A daemon from before the setting refuses to start with an unknown key in config.json.
+    expect(readFileSync(path.join(home, "config.json"), "utf8")).not.toContain(
+      "questionExtraction",
+    );
+    await store.patchFromClient({ questionExtraction: { enabled: true } });
+    expect((await start()).get().questionExtraction).toEqual({ enabled: true });
+    expect(warnings).toEqual([]);
+    writeFileSync(path.join(home, QUESTION_EXTRACTION_FILE), "{");
+    expect((await start()).get().questionExtraction).toEqual({ enabled: true });
+    expect(warnings).toHaveLength(1);
+  });
+
   // Two owner screens each change one
   // control; neither change undoes the other, and a stale screen never turns paid moves back on.
   test("each rollover control is saved on its own, so two screens never overwrite each other", async () => {
