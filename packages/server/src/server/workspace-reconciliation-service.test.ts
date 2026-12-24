@@ -1302,7 +1302,6 @@ describe("WorkspaceReconciliationService", () => {
         updatedAt: timestamp,
       }),
       systemMembership: { role: "builds-runner" },
-      standing: true,
       protected: true,
     });
     await workspaceRegistry.upsert(

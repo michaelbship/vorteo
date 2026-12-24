@@ -4842,7 +4842,7 @@ export class DaemonClient {
     >,
   ): Promise<void> {
     if (this.lastServerInfoMessage?.features?.workspaceLifecycle !== true) {
-      throw new Error("Update this host to manage Standing and Protected workspaces.");
+      throw new Error("Update this host to manage Protected workspaces.");
     }
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.lifecycle.set.response">({

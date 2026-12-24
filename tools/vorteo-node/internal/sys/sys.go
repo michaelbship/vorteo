@@ -25,12 +25,36 @@ type ProcessTreeUsage struct {
 
 // PowerStatus reports whether the machine has a battery and whether it is running on battery power.
 type PowerStatus struct {
-	HasBattery     bool `json:"hasBattery"`
-	OnBattery      bool `json:"onBattery"`
-	BatteryPercent int  `json:"batteryPercent"` // 0..100 when HasBattery is true, -1 otherwise
+	// ACOnline requires positive supply evidence. The scheduler still uses OnBattery.
+	ACOnline       bool   `json:"-"`
+	ChargeState    string `json:"chargeState,omitempty"`
+	HasBattery     bool   `json:"hasBattery"`
+	OnBattery      bool   `json:"onBattery"`
+	BatteryPercent int    `json:"batteryPercent"` // 0..100 when HasBattery is true, -1 otherwise
 	// Unknown is set when the power source probe failed or timed out. Callers must keep their
 	// last known state instead of treating the zero value as "on AC power".
 	Unknown bool `json:"unknown,omitempty"`
+}
+
+// NodePower omits stale charge readings even when the scheduler retains a pause.
+func (p PowerStatus) NodePower(paused bool) *protocol.NodePower {
+	info := &protocol.NodePower{Source: "unknown", BatteryPaused: paused}
+	if p.Unknown {
+		return info
+	}
+	switch {
+	case p.ACOnline && !p.OnBattery:
+		info.Source = "ac"
+	case p.OnBattery && !p.ACOnline:
+		info.Source = "battery"
+	}
+	if p.HasBattery {
+		info.ChargeState = p.ChargeState
+		if p.BatteryPercent >= 0 && p.BatteryPercent <= 100 {
+			info.BatteryPercent = &p.BatteryPercent
+		}
+	}
+	return info
 }
 
 // SystemPowerPolicy summarizes host sleep settings and active sleep-prevention assertions

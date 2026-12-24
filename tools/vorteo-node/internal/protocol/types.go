@@ -189,6 +189,14 @@ type Attribution struct {
 	RequestID   string `json:"requestId,omitempty"`
 }
 
+// NodePower separates the energy source, charge activity and scheduler decision.
+type NodePower struct {
+	Source         string `json:"source"`
+	ChargeState    string `json:"chargeState,omitempty"`
+	BatteryPercent *int   `json:"batteryPercent,omitempty"`
+	BatteryPaused  bool   `json:"batteryPaused"`
+}
+
 // NodeInfo is returned by GET /v1/status (and pushed in heartbeats).
 type NodeInfo struct {
 	NodeID            string              `json:"nodeId"`
@@ -211,6 +219,7 @@ type NodeInfo struct {
 	QueueStats        *QueueStatsSnapshot `json:"queueStats,omitempty"`
 	AuditHeadSeq      uint64              `json:"auditHeadSeq"`
 	AuditHeadID       string              `json:"auditHeadId,omitempty"`
+	Power             *NodePower          `json:"power,omitempty"`
 	Draining          bool                `json:"draining"`
 	FollowHostRelease bool                `json:"followHostRelease,omitempty"`
 	UpdateState       string              `json:"updateState,omitempty"`

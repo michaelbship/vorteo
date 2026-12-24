@@ -178,7 +178,6 @@ export interface WorkspaceDescriptor {
   name: string;
   title?: string | null;
   pinnedAt?: string | null;
-  standing?: boolean;
   protected?: boolean;
   labels?: string[];
   status: WorkspaceDescriptorPayload["status"];
@@ -229,7 +228,6 @@ export function normalizeWorkspaceDescriptor(
     name: payload.name,
     title: payload.title ?? null,
     pinnedAt: payload.pinnedAt ?? null,
-    standing: payload.standing ?? false,
     protected: payload.protected ?? false,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
