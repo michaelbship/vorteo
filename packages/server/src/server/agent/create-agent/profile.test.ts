@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { resolveProfileLaunch } from "./profile.js";
+import {
+  DELEGATION_OFF_INSTRUCTION,
+  resolveProfileLaunch,
+  withoutStaleDelegationOff,
+} from "./profile.js";
 import {
   PROFILE_LEVEL_LADDER,
   PROFILE_PERMISSION_LEVELS,
@@ -183,11 +187,26 @@ describe("profile launch", () => {
     const workflow = sharedConfig.sharedProviderPreferences!.providers.codex.workflows[0];
     workflow.workerProfileIds = [];
     workflow.workerProfileId = sharedProfileId("codex", first.id);
-    const disabled = resolveProfileLaunch(input, [], 1000, sharedConfig, "host", {
+    // An empty list of links is free choice, exactly like no list. It never disables delegation.
+    const free = resolveProfileLaunch(input, [], 1000, sharedConfig, "host", {
       installationProfilesAdmitted: true,
     });
-    expect(disabled.profileLaunch?.workers).toEqual([]);
-    expect(disabled.profileLaunch?.worker).toBeUndefined();
+    expect(free.profileLaunch?.workers).toBeUndefined();
+    expect(free.profileLaunch?.worker).toBeUndefined();
+    expect(free.systemPrompt ?? "").not.toContain(DELEGATION_OFF_INSTRUCTION);
+    // A thread frozen under the old rule loses the stale sentence without re-applying its profile.
+    const stale = { ...free, systemPrompt: `Be brief.\n\n${DELEGATION_OFF_INSTRUCTION}` };
+    expect(withoutStaleDelegationOff(stale).systemPrompt).toBe("Be brief.");
+    // Only the profile's own setting switches delegation off, with or without links.
+    (workflow as { delegation?: string }).delegation = "off";
+    workflow.workerProfileIds = [sharedProfileId("codex", first.id)];
+    const off = resolveProfileLaunch(input, [], 1000, sharedConfig, "host", {
+      installationProfilesAdmitted: true,
+    });
+    expect(off.profileLaunch?.profile.delegation).toBe("off");
+    expect(off.profileLaunch?.workers).toBeUndefined();
+    expect(off.systemPrompt).toContain(DELEGATION_OFF_INSTRUCTION);
+    expect(withoutStaleDelegationOff(off).systemPrompt).toBe(off.systemPrompt);
   });
 
   it("refuses missing profiles and recursive teams", () => {

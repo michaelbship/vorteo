@@ -1114,7 +1114,7 @@ describe("ClaudeAgentSession features", () => {
   });
 
   test("a profile with delegation off also switches Claude's own helper agents off", async () => {
-    const launchOptions = async (workers: [] | undefined) => {
+    const launchOptions = async (delegation: "off" | undefined, workers?: []) => {
       const { queryFactory } = createQueryMock();
       const client = new ClaudeAgentClient({
         logger,
@@ -1125,15 +1125,20 @@ describe("ClaudeAgentSession features", () => {
         provider: "claude",
         cwd: process.cwd(),
         providerOptions: { disallowedTools: ["Bash"] },
-        profileLaunch: { profile: { id: "solo", name: "Solo", provider: "claude" }, workers },
+        profileLaunch: {
+          profile: { id: "solo", name: "Solo", provider: "claude", delegation },
+          workers,
+        },
       });
       await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
       await session.close();
       return queryFactory.mock.calls[0]?.[0].options.disallowedTools;
     };
 
-    expect(await launchOptions([])).toEqual(["Bash", "Agent", "Task", "Workflow"]);
+    expect(await launchOptions("off")).toEqual(["Bash", "Agent", "Task", "Workflow"]);
     expect(await launchOptions(undefined)).toEqual(["Bash"]);
+    // An empty list of worker links is not delegation off.
+    expect(await launchOptions(undefined, [])).toEqual(["Bash"]);
   });
 
   test("hides and redirects AskUserQuestion when the internal Paseo MCP server is attached", async () => {

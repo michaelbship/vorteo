@@ -5790,6 +5790,9 @@ export const ServerInfoStatusPayloadSchema = z
         conversationImportCancel: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
+        // COMPAT(workerFreeChoice): added 2026-12-23. An empty list of worker links means free
+        // choice; `delegation: "off"` on the profile is the only way to stop its workers.
+        workerFreeChoice: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: z.boolean().optional(),
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.
