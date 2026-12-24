@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { pollingInterval } from "@/runtime/polling";
@@ -40,6 +41,7 @@ export function useRecentHistoryAccounts(
   accounts: readonly QuotaAccount[],
   active: boolean,
 ): readonly QuotaAccount[] {
+  const { t } = useTranslation();
   const hostId = serverId ?? "";
   const client = useHostRuntimeClient(hostId);
   const connected = useHostRuntimeIsConnected(hostId);
@@ -52,7 +54,7 @@ export function useRecentHistoryAccounts(
     dataShape: "value",
     queryKey: ["providerUsageRecentHistory", hostId],
     queryFn: async () => {
-      if (!client) throw new Error("Host is not connected");
+      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
       return recentHistory(await client.listProviderUsage({ recentHistory: true }));
     },
     enabled,
