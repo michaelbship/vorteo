@@ -18,8 +18,6 @@ import {
 import {
   entryAtSpot,
   firstSortedThread,
-  holdsGroup,
-  joinedGroup,
   spotsAfterDrop,
   spotsAfterFolderEdit,
   withPinnedAmongThreads,
@@ -392,23 +390,8 @@ function unpinnedWithout(
   return drawn.filter((existing) => existing !== entry && !pinned.has(existing));
 }
 
-/** Where a thread that sorts is saved: with the first ones that sort, as a new thread shows. */
-function amongSorted(input: {
-  container: string;
-  saved: readonly string[];
-  /** The container's other unpinned entries as drawn. */
-  others: readonly string[];
-  spots: TreeState["treeSpots"];
-}): EntryPosition {
-  const { container, saved, others, spots } = input;
-  const below = joinedGroup({ container, saved, arranged: others, spots });
-  const above = below === null ? -1 : others.indexOf(treeFolderEntry(below));
-  const from = others.slice(above + 1);
-  const end = from.findIndex((entry) => parseTreeFolderEntry(entry) !== null);
-  const group = end < 0 ? from : from.slice(0, end);
-  return {
-    before: firstSortedThread({ container, entries: group, spots }) ?? from[0] ?? null,
-  };
+function besideThread(entry: string | undefined): EntryPosition {
+  return entry === undefined ? "first" : { before: entry };
 }
 
 /**
@@ -486,20 +469,17 @@ export function moveThreadPatch(input: {
   const others = unpinnedWithout(drawn, pinned, entry);
   const place = spot ? { before: entryAtSpot(others, spot) } : input.position;
   const sorts = input.sorts || place === undefined;
+  // Saved among the threads that sort, so it opens no gap for one of them anywhere else.
+  const joined =
+    sorts && input.sorted
+      ? firstSortedThread({ container, entries: others, spots: tree.treeSpots })
+      : undefined;
   const treeOrder = arrangedOrder({
     tree,
     entry,
     to: targetFolderId,
     targetEntries: drawn,
-    position:
-      sorts && input.sorted
-        ? amongSorted({
-            container,
-            saved: tree.treeOrder[container] ?? [],
-            others,
-            spots: tree.treeSpots,
-          })
-        : place,
+    position: sorts && input.sorted ? besideThread(joined) : place,
     pinnedAmong: input.sorted ? pinned : null,
   });
   // A list at the protocol's limit takes no new entry, and a spot is nothing without its entry.
@@ -519,23 +499,6 @@ export function moveThreadPatch(input: {
     refile: !alreadySaid && (moves || input.chosen === true),
     patch: { treeOrder, ...spots },
   };
-}
-
-/**
- * Takes an archived thread out of the saved order. Null when nothing is written: no list names it,
- * or it is the one that tells between which folders the threads without a saved place stand. It
- * stays then, unseen, so none of them passes a folder.
- */
-export function forgetThreadPatch(
-  tree: Pick<TreeState, "treeOrder" | "treeSpots">,
-  entry: string,
-): TreePatch | null {
-  const holder = Object.entries(tree.treeOrder).find(([, entries]) => entries.includes(entry));
-  if (!holder) return null;
-  const [container, saved] = holder;
-  return holdsGroup({ container, saved, entry, spots: tree.treeSpots })
-    ? null
-    : { dropEntries: [entry] };
 }
 
 function flagChange(input: {
@@ -737,7 +700,6 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       const fromFolderId = ports.folderOfThread(thread);
       const label = ports.labelOfThread(thread);
       const dropped = ports.entries(targetFolderId);
-      const left = ports.entries(fromFolderId);
       // Planned again after the label write, from the tree as it is then.
       function plan(targetEntries: readonly string[]): ThreadMove | null {
         return moveThreadPatch({
@@ -766,11 +728,6 @@ export function createFolderSidebarActions(ports: FolderSidebarPorts): FolderSid
       if (write === null) return null;
       // The label decides where the thread shows; the order entry only says where in the folder.
       // So the order follows a stored label and is never written for a move that did not happen.
-      // The list it leaves is saved as it is drawn now, before another move can change it: a thread
-      // without a saved place may stand between two folders only because this one is saved there.
-      const divided = left.some((entry) => parseTreeFolderEntry(entry) !== null);
-      if (divided && ports.sorts() && fromFolderId !== targetFolderId)
-        commit(drawnOrderPatch(ports.tree(), fromFolderId, left, ports.pinned()));
       return (async () => {
         await write;
         const entry = treeThreadEntry(thread.serverId, thread.threadId);

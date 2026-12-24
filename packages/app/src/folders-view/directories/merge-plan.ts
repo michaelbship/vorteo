@@ -96,7 +96,6 @@ interface ArchiveRecord {
   id: string;
   archivingAt: string | null;
   protected?: boolean;
-  standing?: boolean;
   setupStatus?: string | null;
   scripts: readonly { lifecycle: string }[];
 }
@@ -104,7 +103,7 @@ interface ArchiveRecord {
 // Busy or held records are never offered as empty. Open terminals cannot be seen from here;
 // the confirmation says they close.
 function isIdleUnheldRecord(record: ArchiveRecord): boolean {
-  if (record.protected === true || record.standing === true) return false;
+  if (record.protected === true) return false;
   if (record.setupStatus === "running") return false;
   return !record.scripts.some((script) => script.lifecycle === "running");
 }

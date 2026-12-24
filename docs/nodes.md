@@ -275,6 +275,7 @@ Returns live `NodeInfo` for placement decisions and UI telemetry.
 {
   "attribution": { "hostId": "srv_home", "workspaceId": "ws_1", "agentId": "agt_1" },
   "idempotencyKey": "render-shot-04-pass-1",
+  "title": "Render shot 4",
   "command": "ffmpeg -y -i input.mov -c:v h264_videotoolbox output.mp4",
   "argv": [],
   "cwd": "/Users/example/work/cinema",
@@ -290,6 +291,7 @@ Returns live `NodeInfo` for placement decisions and UI telemetry.
 
 - Provide either `command` (shell execution) or `argv` (direct `exec`, no shell).
 - `idempotencyKey` deduplicates retries per tenant (even concurrent in-flight submissions).
+- `title`: optional short name for the job, ideally under five words. The Node strips control characters, keeps at most 48 characters, returns it in job snapshots and shows it in the local monitors. The Host's `node_exec` tool asks agents to set it. Older Nodes ignore it.
 - `priority`: `"urgent"` (`2x` DRF cost, max 1 active urgent job per tenant), `"normal"` (`1x`, default), or `"background"` (`0.5x`, yields first).
 - `localRank`: integer reordering only within the calling tenant's own queue (lower runs first).
 - Under `scoped-user`, `/v1/exec/start` always logs an audited `decision: "denied"` event and returns HTTP `403`.
@@ -427,6 +429,16 @@ Shared multi-user machines can delegate cross-user isolation, disk quotas, and m
 - **`--min-free-disk <size>`:** Enforces an OS free-disk safety floor (for example `20G` or `60GiB`). `POST /v1/fs`, `POST /v1/transfer/init`, and `POST /v1/exec/start` fail closed with HTTP `507 Insufficient Storage` before breaching the floor, and active jobs are terminated during the 5-second maintenance tick if free space drops below the floor.
 - **`--max-storage <size>`:** Optional per-peer soft storage guardrail returning HTTP `507` on writes/pushes that would exceed the configured budget.
 
+### Percentage caps (`--max-memory-percent`, `--max-cpu-percent`, `--max-disk-percent`)
+
+The machine's owner can cap what jobs take as a share of the whole machine. Set the caps with the sliders under **Preferences** in the Mac menu bar monitor or the Linux tray, or with the flags on `init` and `install`. Each slider shows what the percentage means on that machine, such as gigabytes, cores or disk space, next to what jobs are using now. A cap of 100 means no cap, which is the default. Changes apply at once without a restart and are written to the audit log.
+
+- **RAM (10 to 100):** the memory jobs may reserve, as a share of physical RAM. It only shrinks the existing pool, so the operating system reserve and any governor limit still apply. Jobs that do not fit wait in the queue, and a job that asks for more than the cap is refused.
+- **CPU (10 to 100):** a core budget. Each running job counts as its declared `cpuCores` (one if unset) or its measured use, whichever is larger, and a queued job starts only when it fits. One job always runs. When measured use exceeds the budget, the newest job moves to efficiency mode (`taskpolicy -b` on macOS, `nice 19` on Linux) for at least a minute. The cap never pauses or kills a job, so one heavily parallel job can still exceed it on Linux. Jobs receive `VORTEO_NODE_CPU_LIMIT` with the budget in whole cores so build tools can size their parallelism.
+- **Disk (50 to 100):** the fullness of the Node's disk above which jobs are refused. It works as a free-space floor like `--min-free-disk`, and the larger of the two applies. Raising the cap or freeing space lets work continue. Like that floor, it ends the newest running job while the disk stays above the cap.
+
+`GET /v1/status` reports the caps in `telemetry` as optional `maxMemoryPercent`, `maxCpuPercent`, `maxDiskPercent` and `diskTotalBytes`.
+
 ### 4-Rung Floor-Only Pressure Ladder
 
 ```mermaid
@@ -542,6 +554,8 @@ Optional session config fields (`packages/protocol/src/messages.ts`): `attachedN
 
 ### Agent Tools (`packages/server/src/server/nodes/agent-tools.ts`)
 
+Use `node_status` with `refresh: true` before reporting a Node’s power state. On supported Nodes, `power.source` gives the current power source and `power.chargeState` describes battery activity. A Mac at a charge limit can report `ac` and `not_charging` together. The percentage alone cannot identify a configured limit. Check `power.batteryPaused` for an actual battery hold. If the probe fails, the source is `unknown` and an existing hold can remain active. Linux reports AC only when a mains supply reports that it is online. Missing or conflicting source evidence yields `unknown`. Older or offline Nodes may omit `power`.
+
 | Tool            | Inputs                                                                                                                                                                                                   | Behavior                                                                                                               |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `node_status`   | `nodeId?`, `refresh?`                                                                                                                                                                                    | Lists attached Nodes and their telemetry. Refused Nodes appear in `refusedNodes` with a reason and receive no refresh. |
@@ -568,8 +582,8 @@ vorteo node rm <nodeId>
 **Node Daemon CLI (`vorteo-node`, compatibility alias `vorteo-worker`):**
 
 ```sh
-vorteo-node install [--demo] [--yes] [--non-interactive] [--upgrade] [--repair] [--uninstall] [--profile full-user|scoped-user] [--governor auto|steward|none] [--min-free-disk 20G] [--pair <vnode1-token>]
-vorteo-node init --profile <full-user|scoped-user> [--roots <dir1,dir2>] [--listen <ip:9443|none>] [--governor auto|steward|none] [--min-free-disk <size>] [--name <label>] [--audit-mode buffered|strict] [--channel beta|stable] [--pressure-socket <path>]
+vorteo-node install [--demo] [--yes] [--non-interactive] [--upgrade] [--repair] [--uninstall] [--profile full-user|scoped-user] [--governor auto|steward|none] [--min-free-disk 20G] [--max-memory-percent 50] [--max-cpu-percent 75] [--max-disk-percent 90] [--pair <vnode1-token>]
+vorteo-node init --profile <full-user|scoped-user> [--roots <dir1,dir2>] [--listen <ip:9443|none>] [--governor auto|steward|none] [--min-free-disk <size>] [--max-memory-percent <n>] [--max-cpu-percent <n>] [--max-disk-percent <n>] [--name <label>] [--audit-mode buffered|strict] [--channel beta|stable] [--pressure-socket <path>]
 vorteo-node link <vnode1-token> [--roots <dirs>] [--default-root <dir>] [--capabilities <caps>] [--max-storage <size>]
 vorteo-node unlink <hostId>
 vorteo-node peers
@@ -658,7 +672,7 @@ The panel uses Python 3 with PyGObject, GTK 3 and Cairo. On Debian, install `pyt
 
 ### Mac menu bar monitor
 
-Jobs opens by default. Each section remembers its own setting. The Stats dials show memory used, one-minute load per core and disk space used. The Jobs header reflects manual pauses, battery holds and a Host drain.
+Jobs opens by default. Each job shows three rows: its title, its command, and its state with memory, CPU time and Host. A job sent without a title shows as Untitled job. Each section remembers its own setting. The Stats dials show memory used, one-minute load per core and disk space used. The Jobs header reflects manual pauses, battery holds and a Host drain.
 
 On Mac and Linux, **Pause Job Queue** lets running jobs finish. While manually paused, choose **Cancel Running Jobs** to stop the active jobs after confirmation. **Keep Running** dismisses the dialog. If the running jobs change before confirmation, review them and try again. Waiting jobs stay queued until you resume and any other holds clear.
 

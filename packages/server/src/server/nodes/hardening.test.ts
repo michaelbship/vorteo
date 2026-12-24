@@ -176,6 +176,12 @@ function startPagedAuditServer(
               activeJobs: 0,
               queuedJobs: 0,
             },
+            power: {
+              source: "ac",
+              chargeState: "not_charging",
+              batteryPercent: 85,
+              batteryPaused: false,
+            },
             auditHeadSeq: totalEvents,
             draining: false,
             observedAt: Date.now(),
@@ -1562,12 +1568,19 @@ describe("Execution Node security hardening", () => {
       const after = (await registry.getNode("heartbeat-node"))?.lastSeenAt;
       expect(after).toBeTruthy();
       expect(after).not.toBe(before);
+      expect((await registry.getNode("heartbeat-node"))?.power).toEqual({
+        source: "ac",
+        chargeState: "not_charging",
+        batteryPercent: 85,
+        batteryPaused: false,
+      });
       // One missed heartbeat is not an outage; the second marks the node unreachable.
       await srv.close();
       await registry.runHeartbeatTick();
       expect((await registry.getNode("heartbeat-node"))?.error ?? null).toBeNull();
       await registry.runHeartbeatTick();
       expect((await registry.getNode("heartbeat-node"))?.error).toBeTruthy();
+      expect((await registry.getNode("heartbeat-node"))?.power).toBeUndefined();
       // The node comes back and a manual Refresh reaches it: the heartbeat's backoff is reset,
       // so a death straight afterwards is seen on the next two ticks, not minutes later.
       const back = await startPagedAuditServer(nodeKey, [], "", srv.port);

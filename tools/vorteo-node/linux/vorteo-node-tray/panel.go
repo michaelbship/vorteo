@@ -125,6 +125,7 @@ type panelAction struct {
 	Action        string
 	Enabled       bool
 	Name          string
+	Percent       int
 	ConfirmedJobs *jobCounts
 	JobIDs        []string
 }
@@ -162,6 +163,10 @@ func (a *TrayApp) perform(ctx context.Context, action panelAction) error {
 		return a.client.SetPaused(ctx, action.Enabled)
 	case "battery":
 		return a.client.SetPauseOnBattery(ctx, action.Enabled)
+	case "maxMemoryPercent", "maxCpuPercent", "maxDiskPercent":
+		if status.ResourceCaps != nil {
+			return a.client.SetResourceCap(ctx, action.Action, action.Percent)
+		}
 	case "awake":
 		if status.KeepAwakeOnAC != nil {
 			return a.client.SetKeepAwake(ctx, action.Enabled)

@@ -11,7 +11,6 @@ import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarFolderStore } from "./store";
-import { forgetThreadPatch } from "@/folders-view/model/actions";
 import { isUsableStartPath } from "./start-place";
 import { fileThreadPlan, type FiledThread, type ThreadFilingPlan } from "./thread-filing";
 import {
@@ -293,14 +292,13 @@ export function setStartingPlace(serverId: string, path: string | null): true | 
 /**
  * Deletes an archived thread's saved position from every folder sidebar order, so it no longer
  * counts as something its folder holds. Returns null when nothing is written: the feature is off,
- * or `forgetThreadPatch` has nothing to drop. Call it only after the archive succeeded.
+ * or no saved order names the thread. Call it only after the archive succeeded.
  */
 export function forgetArchivedThread(thread: { serverId: string; threadId: string }): true | null {
   if (!threadFoldersSupported()) return null;
   const entry = sidebarThreadEntry(thread.serverId, thread.threadId);
-  const { treeOrder = {}, treeSpots = {} } = useSidebarFolderStore.getState();
-  const patch = forgetThreadPatch({ treeOrder, treeSpots }, entry);
-  if (patch === null) return null;
-  commitSidebarPatch(patch);
+  const treeOrder = useSidebarFolderStore.getState().treeOrder ?? {};
+  if (!Object.values(treeOrder).some((entries) => entries.includes(entry))) return null;
+  commitSidebarPatch({ dropEntries: [entry] });
   return true;
 }

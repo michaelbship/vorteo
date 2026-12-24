@@ -429,7 +429,7 @@ test.describe("Composer autocomplete", () => {
     const commandRequestsByAgentId = recordCommandRequestsByAgentId(page);
 
     await page.goto("/new");
-    await expectNewWorkspaceProjectSelected(page, "Choose project");
+    await expectNewWorkspaceProjectSelected(page, "No project");
     await composerLocator(page).fill("/");
 
     const popover = page

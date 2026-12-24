@@ -32,6 +32,10 @@ export const NodeTelemetrySchema = z.object({
   availableMemoryMiB: z.number(),
   diskFreeBytes: z.number(),
   minFreeDiskBytes: z.number().optional(),
+  diskTotalBytes: z.number().optional(),
+  maxMemoryPercent: z.number().optional(),
+  maxCpuPercent: z.number().optional(),
+  maxDiskPercent: z.number().optional(),
   gpuDescription: z.string().optional(),
   pressure: NodePressureLevelSchema,
   vmPressure: NodePressureLevelSchema.optional(),
@@ -75,6 +79,13 @@ export const NodeFairShareSchema = z.object({
 });
 export type NodeFairShare = z.infer<typeof NodeFairShareSchema>;
 
+export const NodePowerSchema = z.object({
+  source: z.enum(["ac", "battery", "unknown"]),
+  chargeState: z.enum(["charging", "not_charging", "charged", "discharging"]).optional(),
+  batteryPercent: z.number().int().min(0).max(100).optional(),
+  batteryPaused: z.boolean(),
+});
+
 export const NodeDesktopInfoSchema = z.object({
   running: z.boolean(),
   driverVersion: z.string().optional(),
@@ -102,6 +113,7 @@ export const NodeSummarySchema = z.object({
   defaultRoot: z.string().optional(),
   toolchains: z.record(z.string(), z.string()).optional(),
   telemetry: NodeTelemetrySchema.optional(),
+  power: NodePowerSchema.optional(),
   fairShare: NodeFairShareSchema.optional(),
   queueStats: NodeQueueStatsSchema.optional(),
   auditHeadSeq: z.number(),

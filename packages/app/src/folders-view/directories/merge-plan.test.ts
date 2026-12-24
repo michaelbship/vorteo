@@ -135,10 +135,9 @@ describe("mayArchiveEmptyRecord", () => {
     expect(mayArchiveEmptyRecord(emptyRecord)).toBe(true);
   });
 
-  it("never offers a protected, standing or busy record as empty", () => {
+  it("never offers a protected or busy record as empty", () => {
     const busyOrHeld = [
       { ...emptyRecord.record, protected: true },
-      { ...emptyRecord.record, standing: true },
       { ...emptyRecord.record, scripts: [{ lifecycle: "running" }] },
       { ...emptyRecord.record, setupStatus: "running" },
     ];

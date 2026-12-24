@@ -55,6 +55,9 @@ func CollectTelemetry(diskPath string) protocol.TelemetrySnapshot {
 	if free, err := FreeDiskBytes(diskPath); err == nil {
 		snap.DiskFreeBytes = free
 	}
+	if total, err := TotalDiskBytes(diskPath); err == nil {
+		snap.DiskTotalBytes = total
+	}
 	snap.VMPressure = VMPressure()
 	return snap
 }
@@ -95,6 +98,15 @@ func FreeDiskBytes(path string) (int64, error) {
 	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
+// TotalDiskBytes returns the size of the filesystem hosting path.
+func TotalDiskBytes(path string) (int64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	return int64(st.Blocks) * int64(st.Bsize), nil
+}
+
 // CollectPowerStatus inspects Linux /sys/class/power_supply for battery state.
 func CollectPowerStatus() PowerStatus {
 	ps := PowerStatus{BatteryPercent: -1}
@@ -105,7 +117,19 @@ func CollectPowerStatus() PowerStatus {
 	for _, ent := range entries {
 		base := filepath.Join("/sys/class/power_supply", ent.Name())
 		typ, err := os.ReadFile(filepath.Join(base, "type"))
-		if err != nil || !strings.EqualFold(strings.TrimSpace(string(typ)), "Battery") {
+		if err != nil {
+			continue
+		}
+		supply := strings.TrimSpace(string(typ))
+		if strings.EqualFold(supply, "Mains") {
+			online, err := os.ReadFile(filepath.Join(base, "online"))
+			if err == nil && strings.TrimSpace(string(online)) == "1" {
+				ps.ACOnline = true
+			}
+			continue
+		}
+		// Keep the first battery for job policy, but look for mains in any order.
+		if ps.HasBattery || !strings.EqualFold(supply, "Battery") {
 			continue
 		}
 		ps.HasBattery = true
@@ -119,7 +143,6 @@ func CollectPowerStatus() PowerStatus {
 				ps.BatteryPercent = pct
 			}
 		}
-		break
 	}
 	return ps
 }

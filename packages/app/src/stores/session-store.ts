@@ -178,7 +178,6 @@ export interface WorkspaceDescriptor {
   name: string;
   title?: string | null;
   pinnedAt?: string | null;
-  standing?: boolean;
   protected?: boolean;
   labels?: string[];
   status: WorkspaceDescriptorPayload["status"];
@@ -229,7 +228,6 @@ export function normalizeWorkspaceDescriptor(
     name: payload.name,
     title: payload.title ?? null,
     pinnedAt: payload.pinnedAt ?? null,
-    standing: payload.standing ?? false,
     protected: payload.protected ?? false,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
@@ -352,6 +350,8 @@ export interface DaemonServerInfo {
   projectsRoot?: string;
   // COMPAT(ownerCommand): absent on daemons that offer no owner commands.
   ownerCommandAccount?: string;
+  // COMPAT(serverBuildRevision): absent on older daemons and builds without a record.
+  build?: ServerInfoStatusPayload["build"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
   permissions?: ServerInfoStatusPayload["permissions"];
@@ -369,6 +369,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
     ...(serverInfo.ownerCommandAccount
       ? { ownerCommandAccount: serverInfo.ownerCommandAccount }
       : {}),
+    ...(serverInfo.build ? { build: serverInfo.build } : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };
@@ -588,6 +589,10 @@ interface SessionStoreActions {
       head?: StreamItem[];
       acknowledgedClientMessageIds?: readonly string[];
       taskSnapshot?: TodoEntry[];
+      /** Advances the timeline cursor in this same write instead of a second one. */
+      cursor?: (
+        prev: Map<string, AgentTimelineCursorState>,
+      ) => Map<string, AgentTimelineCursorState>;
     },
   ) => void;
   beginAgentMessageSubmission: (
@@ -1147,8 +1152,18 @@ export const useSessionStore = create<SessionStore>()(
           const changedSubmissions = observedSubmissions !== currentSubmissions;
           const agentTasks = updateAgentTasks(session.agentTasks, agentId, state.taskSnapshot);
           const changedTasks = agentTasks !== session.agentTasks;
+          const agentTimelineCursor = state.cursor
+            ? state.cursor(session.agentTimelineCursor)
+            : session.agentTimelineCursor;
+          const changedCursor = agentTimelineCursor !== session.agentTimelineCursor;
 
-          if (!changedTail && !changedHead && !changedSubmissions && !changedTasks) {
+          if (
+            !changedTail &&
+            !changedHead &&
+            !changedSubmissions &&
+            !changedTasks &&
+            !changedCursor
+          ) {
             return prev;
           }
 
@@ -1172,6 +1187,7 @@ export const useSessionStore = create<SessionStore>()(
                 agentStreamHead: nextHead,
                 agentTasks,
                 messageSubmissions,
+                agentTimelineCursor,
               },
             },
           };

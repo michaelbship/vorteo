@@ -59,6 +59,34 @@ avoiding unknown sync fields on older daemons. Clients hide the Edit project col
 `projectColors` is absent and fall back to deterministic local assignment.
 `COMPAT(projectColors)`, added 2026-12-19; drop optional gates after 2027-06-19.
 
+### Retired workspace `standing` flag
+
+`COMPAT(workspaceStanding)`, deprecated 2026-12-23: the workspace descriptor and
+`workspace.lifecycle.set.request` keep an optional `standing` field. Updated daemons neither store
+nor send it, and updated clients ignore it from older daemons. A request from an older client with
+`standing: true` still protects the workspace; `standing: false` changes nothing. Stored and cached
+workspace records that carry the flag still load, and the next write drops it. Remove the field
+after 2027-06-23 once the supported daemon and app floors omit it.
+
+### Daemon build revision
+
+`COMPAT(serverBuildRevision)`, added 2026-12-23: the optional `server_info.build` object carries
+the source `commit` a daemon was built from and, when its builder could count them, `ahead`, the
+commits it carries after the commit that set its version. It is display only and gates nothing:
+clients show the commit or count beside the Host version when present. Older daemons, checkouts
+and installer-built releases omit it, and older clients strip the unknown field. Keep it optional.
+
+### Optional worker links and explicit delegation off
+
+`COMPAT(workerFreeChoice)`, added 2026-12-23: the optional `server_info.features.workerFreeChoice`
+flag means the daemon reads a profile's empty `workerProfileIds` list like an absent one (no worker
+links, so each thread chooses its workers' profile or model) and stops a profile's threads from
+starting workers only when its optional `delegation` field is `"off"`. Older daemons ignore
+`delegation` and still read an empty list as delegation off, so clients offer the delegation
+switch, and describe an empty list as free choice, only when the flag is present. Threads frozen
+with an empty list before the change choose freely on an updated daemon without re-applying their
+profile. Remove the gate after 2027-06-23 once the supported daemon floor advertises the flag.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
@@ -377,6 +405,8 @@ Only when the owner snapshot advertises `profileUnlink: true` can the editor POS
 - Confirm every deletion in a dialog that names the profile. Show the current impact before asking the owner to confirm. `requiresConfirmation: false` means only that no additional defaults or links change. A missing flag also requires confirmation. Discard the confirmation when the revision changes.
 - `delete` accepts those same inputs plus the confirmation. The coordinator recomputes the change and rejects a mismatch. It keeps true launch aliases protected. Removing the last member sets an explicit empty team, so the thread cannot acquire a wider choice of helpers.
 - The app shows no Undo control. The private owner recovery route `undo-delete` accepts the current `expectedRevision` and `operationId` from the optional `profileUndo` on the snapshot. Both writes return the updated snapshot including the list. A later edit closes the recovery window. A conflict requires a new read and confirmation.
+
+`COMPAT(profileReassign)`, added 2026-12-23. Only when the owner snapshot advertises `profileReassign: true` may `delete-preview` and `delete` carry the optional `replacementProfileId`; older coordinators parse those bodies strictly and refuse the key. With it, one save deletes the profile and moves its earlier ids, helper links and default to the replacement, and the deleted id becomes an earlier id of the replacement. The impact then carries the optional `replacement`, `movedEarlierIds` and, when the replacement cannot be a helper and the links are removed instead, `helperLinksRemoved`. The preview and the delete must name the same replacement, since the confirmation covers it. Without the flag, keep the original deletion and its refusal for a profile with earlier ids.
 
 The private record in `shared-profiles/deletions` precedes the pending list write. Only the corresponding committed state can activate the record. The coordinator keeps up to 50 receipts, pruning the oldest inactive receipts first and preserving the current recovery. Recovery checks the source bindings as well as the ordered list and groups. Restore affected profiles before rolling back to a daemon that cannot enforce empty teams.
 
@@ -786,10 +816,6 @@ folder and the next, pinned threads aside.
   draws above its number stays as many places short of it, unless a thread that sorts follows it.
 - A spot sent for a list that does not name the thread changes nothing, and the thread keeps the
   spot it had. That is what follows a removal the Host refused.
-- A thread without a spot sorts among the threads `treeOrder` names between the same two folders,
-  so a folder between threads divides them. A thread `treeOrder` does not name joins the first such
-  group that has a thread that sorts, or that has any thread when none sorts. An archived thread
-  keeps its entry while that entry decides which group this is, so none of them passes a folder.
 - A client that knows no spots can drag a placed thread within its folder. It sees that move, while
   a client that knows spots keeps showing the old spot.
 

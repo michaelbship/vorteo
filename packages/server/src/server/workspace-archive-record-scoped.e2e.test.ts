@@ -646,7 +646,7 @@ test("keeps the worktree on disk when a sibling workspace still references it", 
   expect(existsSync(worktreeDir)).toBe(true);
 }, 60000);
 
-test("Standing protects workspace and project archives before terminal teardown", async () => {
+test("a Standing request from an older client protects workspace and project archives before terminal teardown", async () => {
   const cwd = makeTempDir("standing-protection-");
   const workspaceId = await createLocalWorkspace(cwd, "Standing responsibility");
   const siblingId = await createLocalWorkspace(cwd, "Ordinary work");
@@ -658,7 +658,8 @@ test("Standing protects workspace and project archives before terminal teardown"
   const workspace = (await ctx.client.fetchWorkspaces()).entries.find(
     (entry) => entry.id === workspaceId,
   );
-  expect(workspace).toMatchObject({ standing: true, protected: true });
+  expect(workspace?.protected).toBe(true);
+  expect(workspace?.standing).toBeUndefined();
   if (!workspace) throw new Error("Expected workspace");
   expect((await ctx.client.archiveWorkspace(workspaceId)).error).toContain("protected");
   await expect(ctx.client.removeProject(workspace.projectId)).rejects.toThrow("protected");
@@ -670,7 +671,7 @@ test("Standing protects workspace and project archives before terminal teardown"
   expect((await ctx.client.archiveWorkspace(workspaceId)).error).toBeNull();
   expect(await activeWorkspaceIds()).toEqual(new Set([siblingId]));
   await expect(
-    ctx.client.setWorkspaceLifecycle({ workspaceId: "missing", standing: true }),
+    ctx.client.setWorkspaceLifecycle({ workspaceId: "missing", protected: true }),
   ).rejects.toThrow("Workspace not found");
 });
 

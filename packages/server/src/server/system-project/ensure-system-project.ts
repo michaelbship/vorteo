@@ -217,7 +217,6 @@ async function ensureUnlocked(input: EnsureSystemProjectInput): Promise<EnsureSy
     const updatedAt = now();
     await input.workspaceRegistry.writeSystemWorkspace({
       ...retained,
-      standing: false,
       protected: false,
       updatedAt,
       ...(input.environment === "container" && !retained.archivedAt
@@ -474,7 +473,6 @@ function adopt(
     isPaseoOwnedWorktree: false,
     mainRepoRoot: null,
     systemMembership: { role: role.role },
-    standing: true,
     protected: true,
     updatedAt: timestamp,
   };
@@ -502,7 +500,6 @@ function createRoleWorkspace(
       updatedAt: timestamp,
     }),
     systemMembership: { role: role.role },
-    standing: true,
     protected: true,
   };
 }

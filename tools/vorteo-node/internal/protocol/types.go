@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -188,6 +189,14 @@ type Attribution struct {
 	RequestID   string `json:"requestId,omitempty"`
 }
 
+// NodePower separates the energy source, charge activity and scheduler decision.
+type NodePower struct {
+	Source         string `json:"source"`
+	ChargeState    string `json:"chargeState,omitempty"`
+	BatteryPercent *int   `json:"batteryPercent,omitempty"`
+	BatteryPaused  bool   `json:"batteryPaused"`
+}
+
 // NodeInfo is returned by GET /v1/status (and pushed in heartbeats).
 type NodeInfo struct {
 	NodeID            string              `json:"nodeId"`
@@ -210,6 +219,7 @@ type NodeInfo struct {
 	QueueStats        *QueueStatsSnapshot `json:"queueStats,omitempty"`
 	AuditHeadSeq      uint64              `json:"auditHeadSeq"`
 	AuditHeadID       string              `json:"auditHeadId,omitempty"`
+	Power             *NodePower          `json:"power,omitempty"`
 	Draining          bool                `json:"draining"`
 	FollowHostRelease bool                `json:"followHostRelease,omitempty"`
 	UpdateState       string              `json:"updateState,omitempty"`
@@ -258,6 +268,10 @@ type TelemetrySnapshot struct {
 	AvailableMemMiB  int64         `json:"availableMemoryMiB"`
 	DiskFreeBytes    int64         `json:"diskFreeBytes"`
 	MinFreeDiskBytes int64         `json:"minFreeDiskBytes,omitempty"`
+	DiskTotalBytes   int64         `json:"diskTotalBytes,omitempty"`
+	MaxMemoryPercent int           `json:"maxMemoryPercent,omitempty"` // owner cap on job RAM (percent of machine RAM)
+	MaxCPUPercent    int           `json:"maxCpuPercent,omitempty"`    // owner cap on job CPU (percent of cores)
+	MaxDiskPercent   int           `json:"maxDiskPercent,omitempty"`   // disk fullness above which jobs are refused
 	GPUDescription   string        `json:"gpuDescription,omitempty"`
 	Governor         string        `json:"governor,omitempty"`
 	Pressure         PressureLevel `json:"pressure"`
@@ -294,6 +308,7 @@ type FairShareView struct {
 type ExecStartRequest struct {
 	Attribution    Attribution       `json:"attribution"`
 	IdempotencyKey string            `json:"idempotencyKey,omitempty"`
+	Title          string            `json:"title,omitempty"`   // short human label (ideally under five words)
 	Command        string            `json:"command,omitempty"` // shell command run via /bin/sh -c or bash -lc
 	Argv           []string          `json:"argv,omitempty"`    // direct exec without shell when non-empty
 	Cwd            string            `json:"cwd,omitempty"`
@@ -305,6 +320,40 @@ type ExecStartRequest struct {
 	EstimatedSec   int               `json:"estimatedSec,omitempty"` // optional advisory duration hint (1..86400s)
 	Restartable    bool              `json:"restartable,omitempty"`
 	TimeoutSec     int               `json:"timeoutSec,omitempty"`
+}
+
+// MaxJobTitleRunes bounds a job title after sanitizing.
+const MaxJobTitleRunes = 48
+
+// SanitizeJobTitle collapses whitespace, drops control and invisible formatting
+// characters, and truncates a caller-supplied job title for safe local display.
+func SanitizeJobTitle(raw string) string {
+	var b strings.Builder
+	space := false
+	count := 0
+	for _, ch := range raw {
+		if unicode.IsSpace(ch) {
+			space = b.Len() > 0
+			continue
+		}
+		if unicode.IsControl(ch) || unicode.Is(unicode.Cf, ch) {
+			continue
+		}
+		if space {
+			if count+1 >= MaxJobTitleRunes {
+				break
+			}
+			b.WriteRune(' ')
+			count++
+			space = false
+		}
+		if count >= MaxJobTitleRunes {
+			break
+		}
+		b.WriteRune(ch)
+		count++
+	}
+	return b.String()
 }
 
 // JobState is the lifecycle state of a managed execution job.
@@ -323,6 +372,7 @@ const (
 type JobSnapshot struct {
 	JobID                 string        `json:"jobId"`
 	IdempotencyKey        string        `json:"idempotencyKey,omitempty"`
+	Title                 string        `json:"title,omitempty"`
 	Tenant                string        `json:"tenant"`
 	HostID                string        `json:"hostId"`
 	Cwd                   string        `json:"cwd"`

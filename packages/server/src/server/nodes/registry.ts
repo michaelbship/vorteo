@@ -1,3 +1,4 @@
+import { NodePowerSchema } from "@getpaseo/protocol/nodes";
 import { HOST_NODE_RELEASE, pinnedUpdate } from "./host-release.js";
 import { randomBytes } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
@@ -85,6 +86,7 @@ function buildNodeSummary(rec: StoredNodeRecord, head: WitnessHead): NodeSummary
   const st = rec.lastStatus;
   const isOnline = Boolean(st) && !rec.lastError;
   const live = st ?? DEFAULT_STATUS_FIELDS;
+  const power = isOnline && st?.power ? NodePowerSchema.safeParse(st.power) : null;
   return {
     nodeId: rec.nodeId,
     label: rec.label,
@@ -102,6 +104,7 @@ function buildNodeSummary(rec: StoredNodeRecord, head: WitnessHead): NodeSummary
     capabilities: live.capabilities,
     auditHeadSeq: Math.max(head.seq, live.auditHeadSeq),
     draining: live.draining,
+    ...(power?.success ? { power: power.data } : {}),
     lastSeenAt: rec.lastSeenAt ?? null,
     error: rec.lastError ?? null,
     ...buildOptionalNodeFields(rec, st, head),

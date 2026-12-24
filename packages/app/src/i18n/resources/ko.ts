@@ -1733,6 +1733,7 @@ export const ko: TranslationResources = {
   },
   sidebar: {
     factoryCard: en.sidebar.factoryCard,
+    threadFamily: en.sidebar.threadFamily,
     statusGroupAccessibility: "{{label}} 그룹",
     statusBucket: {
       unfinished: "미완료",

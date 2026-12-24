@@ -135,7 +135,8 @@ import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/inde
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { hasManagedWorkers, managedWorkerLimit } from "./worker-limit.js";
+import { hasManagedWorkers, launchDelegationOff, managedWorkerLimit } from "./worker-limit.js";
+import { withoutStaleDelegationOff } from "./create-agent/profile.js";
 import { countRunningWorkers } from "./worker-activity.js";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
@@ -226,7 +227,11 @@ import {
   type ConversationSettings,
   type ConversationSettingsReading,
 } from "./agent-sdk-types.js";
-import type { AgentUsageLimitResumeAction, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import type {
+  AgentUsageLimitResumeAction,
+  ClaudeModelFamily,
+  UsageLimitHold,
+} from "@getpaseo/protocol/usage-limit";
 import {
   AccountQuotaGate,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
@@ -239,6 +244,7 @@ import {
   SignedOutHoldError,
 } from "./sign-in/hold-error.js";
 import {
+  claudeHoldFamily,
   claudeModelFamily,
   quotaModelForThread,
   isGoogleThirdPartyWindow,
@@ -2834,10 +2840,9 @@ export class AgentManager {
     onlyProvider?: AgentProvider,
   ): Promise<ReadonlyMap<string, LaunchUsageLimits>> {
     const now = this.now();
-    const limits = new Map<string, LaunchUsageLimits>();
-    const recordHold = (provider: AgentProvider, hold?: UsageLimitHold) => {
-      if (hold)
-        recordProviderHoldEnd(limits, provider, this.resolveProviderType(provider), hold, now);
+    const holds: Array<{ provider: AgentProvider; hold: UsageLimitHold }> = [];
+    const collect = (provider: AgentProvider, hold?: UsageLimitHold) => {
+      if (hold && !hold.releasedAt) holds.push({ provider, hold });
     };
     const records = (await this.registry?.list()) ?? [];
     const seen = new Set<string>();
@@ -2846,15 +2851,26 @@ export class AgentManager {
         continue;
       seen.add(record.id);
       const live = this.agents.get(record.id);
-      recordHold(
-        record.provider,
-        live ? live.config.usageLimitHold : record.config?.usageLimitHold,
-      );
+      collect(record.provider, live ? live.config.usageLimitHold : record.config?.usageLimitHold);
     }
     for (const live of this.agents.values()) {
       if ((onlyProvider !== undefined && live.provider !== onlyProvider) || seen.has(live.id))
         continue;
-      recordHold(live.provider, live.config.usageLimitHold);
+      collect(live.provider, live.config.usageLimitHold);
+    }
+    // Only a Claude hold saved without a model family needs a usage reading to scope it.
+    const isClaude = (provider: AgentProvider) => this.resolveProviderType(provider) === "claude";
+    const unscoped = holds.some(
+      ({ provider, hold }) => !hold.claudeModelFamily && isClaude(provider),
+    );
+    const usage = unscoped ? ((await this.accountQuotaGate?.cachedUsage()) ?? null) : null;
+    const limits = new Map<string, LaunchUsageLimits>();
+    for (const { provider, hold } of holds) {
+      const family = isClaude(provider) ? claudeHoldFamily(hold, usage, provider) : null;
+      recordProviderHoldEnd(limits, provider, this.resolveProviderType(provider), hold, {
+        now,
+        family,
+      });
     }
     return limits;
   }
@@ -8111,6 +8127,9 @@ export class AgentManager {
       );
     }
     for (const [id, value] of entries) {
+      // The daemon adds Computer Use to a thread with Nodes (withHostFeatures); no provider lists
+      // it, and it does not depend on the account, so the thread keeps its value.
+      if (id === COMPUTER_USE_FEATURE_ID && typeof value === "boolean") continue;
       const feature = features.find((candidate) => candidate.id === id);
       // Without a catalog entry the provider cannot say what a kept model offers; off stays off.
       if (keptModel && !feature && value === false) continue;
@@ -11143,7 +11162,11 @@ export class AgentManager {
     if (updates.attachedNodeIds !== undefined || updates.repinnedNodeIds?.length) {
       await this.cascadeNodeChanges(agentId, updates);
     }
-    if (updates.nodePolicy?.shareWithWorkers) await this.shareNodesWithWorkers(agentId);
+    // A sharing parent's new Nodes reach its workers too. The grant reads the parent's stored
+    // choice again inside each worker's lane, so a parent that stopped sharing grants nothing.
+    if (updates.nodePolicy !== undefined || updates.attachedNodeIds !== undefined) {
+      await this.shareNodesWithWorkers(agentId);
+    }
     return outcome;
   }
 
@@ -13390,11 +13413,8 @@ export class AgentManager {
     if (input.dryRun || !evaluated.hasChanges) {
       return { item: evaluated.item, delegationSwitchedOff: false };
     }
-    const hadHelpers = live.config.profileLaunch?.workers?.length !== 0;
-    const delegationSwitchedOff =
-      evaluated.nextHelperCaps?.workers !== undefined &&
-      evaluated.nextHelperCaps.workers.length === 0 &&
-      hadHelpers;
+    const hadHelpers = !launchDelegationOff(live.config.profileLaunch);
+    const delegationSwitchedOff = evaluated.nextHelperCaps?.delegation === "off" && hadHelpers;
     let confirmed: boolean;
     try {
       confirmed = await this.applyEvaluatedUpdateToSession(live, evaluated);
@@ -18562,7 +18582,7 @@ export class AgentManager {
       nodeGuidance,
       this.appendSystemPrompt,
     );
-    const next = { ...config };
+    const next = { ...withoutStaleDelegationOff(config) };
     delete next.daemonAppendSystemPrompt;
 
     return daemonAppendSystemPrompt
@@ -18866,18 +18886,27 @@ function recordProviderHoldEnd(
   provider: string,
   providerType: string,
   hold: UsageLimitHold,
-  now: number,
+  { now, family }: { now: number; family: ClaudeModelFamily | null },
 ): void {
   if (hold.releasedAt) return;
   const end =
     hold.resetsAt ??
     new Date(Date.parse(hold.stoppedAt) + USAGE_LIMIT_UNKNOWN_RESET_MS).toISOString();
-  const scope = isGoogleThirdPartyWindow(providerType, hold.window) ? "thirdParty" : "account";
+  if (!(Date.parse(end) > now)) return;
   const current = limits.get(provider);
-  const until = current?.[scope];
-  if (Date.parse(end) > now && (!until || end > until)) {
-    limits.set(provider, { ...current, [scope]: end });
+  if (family) {
+    // One model family's limit leaves the account's other models free.
+    const until = current?.claudeFamilies?.[family];
+    if (!until || end > until)
+      limits.set(provider, {
+        ...current,
+        claudeFamilies: { ...current?.claudeFamilies, [family]: end },
+      });
+    return;
   }
+  const scope = isGoogleThirdPartyWindow(providerType, hold.window) ? "thirdParty" : "account";
+  const until = current?.[scope];
+  if (!until || end > until) limits.set(provider, { ...current, [scope]: end });
 }
 
 function collectQuestionMediaIds(
@@ -19002,7 +19031,8 @@ function detachOrdinaryProfileAfterEdit(
   const launch = agent.config.profileLaunch;
   if (
     launch?.worker ||
-    launch?.workers ||
+    launch?.workers?.length ||
+    launchDelegationOff(launch) ||
     launch?.profile.workerProfileId?.trim() ||
     launch?.profile.workerProfileIds?.length
   )

@@ -20,6 +20,7 @@ import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/
 import { hoverStyle } from "@/styles/hover";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 
+import { SkeletonRows } from "@/components/ui/skeleton-rows";
 import type { DirectoryNode } from "./by-directory";
 import {
   confirmDirectoryAction,
@@ -80,7 +81,7 @@ function DirectoryRow({
   }, [agents, node]);
   // An older Host cannot move threads, so it is never offered Merge.
   const mergePlan = canMove && plan?.kind === "plan" && plan.moves.length > 0 ? plan : null;
-  // Only records with no thread, no running script or setup, and no protected or standing flag.
+  // Only records with no thread, no running script or setup, and no protected flag.
   const emptyRecords = canReadEmptyRecords
     ? node.recordIds.slice(1).filter((id) =>
         mayArchiveEmptyRecord({
@@ -241,7 +242,18 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
           {feedback.message}
         </Text>
       )}
-      {placeholder !== null && <Text style={styles.placeholder}>{placeholder}</Text>}
+      {placeholder === words.loading ? (
+        <SkeletonRows
+          label={words.loading}
+          count={5}
+          style={styles.skeletonList}
+          rowStyle={styles.directoryLink}
+          lineHeights={DIRECTORY_ROW_LINES}
+          testID="directories-loading"
+        />
+      ) : (
+        placeholder !== null && <Text style={styles.placeholder}>{placeholder}</Text>
+      )}
       <ScrollView style={styles.scroll}>
         <DirectoryRows
           nodes={nodes}
@@ -259,6 +271,9 @@ export function DirectoriesScreen({ serverId }: { serverId: string }) {
   );
 }
 
+// A directory row: its name over its path and thread count.
+const DIRECTORY_ROW_LINES: readonly number[] = [17, 15];
+
 const styles = StyleSheet.create((theme) => ({
   screen: {
     flex: 1,
@@ -274,6 +289,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   scroll: {
     flex: 1,
+    paddingHorizontal: theme.spacing[3],
+  },
+  // The scroll area's own inset, so the placeholder rows sit where the directories will.
+  skeletonList: {
     paddingHorizontal: theme.spacing[3],
   },
   placeholder: {

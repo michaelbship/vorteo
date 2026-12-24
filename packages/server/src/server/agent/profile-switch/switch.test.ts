@@ -727,6 +727,23 @@ test.each([
   },
 );
 
+test("a thread that never chose shares its Nodes with workers, and an explicit Off stays Off", async () => {
+  const { sharedWorkerBinding } = await import("../node-sharing.js");
+  const parent = {
+    attachedNodeIds: ["node_a"],
+    attachedNodeFingerprints: { node_a: "a".repeat(64) },
+  };
+  expect(sharedWorkerBinding(parent, {})?.attachedNodeIds).toEqual(["node_a"]);
+  expect(
+    sharedWorkerBinding(
+      { ...parent, nodePolicy: { independent: false, shareWithWorkers: false } },
+      {},
+    ),
+  ).toBeNull();
+  // A worker launched with its own selection keeps it.
+  expect(sharedWorkerBinding(parent, { nodeSelectionAtCreate: true })).toBeNull();
+});
+
 test.each([
   { configured: undefined, runtime: "high" },
   { configured: "high", runtime: null },
@@ -4713,6 +4730,35 @@ test.each([false, true, null])(
     }
   },
 );
+
+// The daemon adds Computer Use to a thread with Nodes; no provider lists it, and a switch keeps it.
+test("a thread carrying the daemon's Computer Use feature can switch account", async () => {
+  const { workdir, storage, manager, codex, second, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent(
+      {
+        provider: codex.provider,
+        cwd: workdir,
+        model: "model",
+        featureValues: { computer_use: false },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const result = await switchAgentProfileCommand(
+      switchDependencies(manager, storage),
+      { agentId: agent.id, provider: second.provider, explanation: "Continue execution" },
+      { includeResult: true },
+    );
+    expect(result).toMatchObject({ outcome: "switched" });
+    expect(manager.getAgent(agent.id)?.config.featureValues).toMatchObject({
+      computer_use: false,
+    });
+    await manager.closeAgent(agent.id);
+  } finally {
+    cleanup();
+  }
+});
 
 test("profile switch clears usageLimitHold and wakes waiting queued messages on the new account", async () => {
   const { workdir, storage, manager, codex, second, cleanup } = await fixture();
