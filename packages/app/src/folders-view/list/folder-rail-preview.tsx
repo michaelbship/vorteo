@@ -174,11 +174,15 @@ function PreviewSubfolderRow({
   return (
     <FolderRow
       folder={node.folder}
+      isProject={false}
       collapsed={node.collapsed}
       hasChildren={node.children.length > 0}
       depth={depth}
       state={rollup?.state ?? null}
       threadCount={rollup?.threadCount ?? 0}
+      // Previews exist in floating frames only, where every row offers Focus and shows a plain count.
+      summary={null}
+      wantsYou={rollup?.wantsYou ?? false}
       placeKey={placeKey}
       placeName={placeName}
       onToggle={onToggle}

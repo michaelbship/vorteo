@@ -1934,6 +1934,8 @@ export const ptBR: TranslationResources = {
     folders: {
       actions: {
         menu: "Ações da pasta",
+        collapse: "Recolher {{name}}",
+        expand: "Expandir {{name}}",
         newFolder: "Nova pasta",
         newWorkspaceFolder: "Nova pasta de workspaces",
         newSubfolder: "Nova pasta dentro",
