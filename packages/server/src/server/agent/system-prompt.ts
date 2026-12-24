@@ -55,7 +55,8 @@ export function ownerTimeZoneGuidance(
 }
 
 /**
- * Tells threads on a Lab installation to use the quick checks while they work. A Stable
+ * Tells threads on a Lab installation to use the quick checks while they work on Vorteo's own
+ * source. Every thread on the daemon gets the lines, so they name that scope themselves. A Stable
  * installation gets nothing, so its threads keep the repository's full checks.
  */
 export function labRuntimeGuidance(
@@ -64,8 +65,9 @@ export function labRuntimeGuidance(
   if (installationType !== "lab") return undefined;
   return [
     "Runtime mode: Vorteo Lab.",
-    "Use fast syntax and lint checks, Fast Refresh, and a ~4s browser smoke check for UI edits. Use focused tests for server edits.",
-    "Leave full builds, whole test suites and pre-PR review until the change moves to a pull request or a Stable release; the full checks apply again then.",
+    "This applies only to changes to Vorteo's own source on this installation. Other projects keep their own checks.",
+    "For Vorteo interface edits, use fast syntax and lint checks, Fast Refresh, and the browser start check (`node scripts/live-dev-boot-smoke.mjs <dev server port>`). For Vorteo server edits, use focused tests.",
+    "Leave full builds, whole test suites and pre-PR review until the Vorteo change moves to a pull request or a Stable release; the full checks apply again then.",
   ].join("\n");
 }
 

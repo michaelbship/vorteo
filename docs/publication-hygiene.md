@@ -22,7 +22,7 @@ Those two rules live outside Git, in `commit-check.json` in the folder that hold
 - Without a file or variable the hook prints one line naming what it did not check, and the commit goes on. An unreadable file refuses the commit.
 - In a merge commit, private words are checked only in lines that neither side had. Text from the merged branch is not checked again.
 
-A refusal names the file, line and rule, never the matched text. Test fixtures use tokens of the form `ghp_synthetic_fixture_1234567890`. The hook adds an early warning; it does not replace the Gitleaks scan.
+A refusal names the file, line and rule, never the matched text. Test fixtures use tokens of the form `ghp_synthetic_fixture_1234567890`. A private-key header has no test form: a test that needs one builds the line from parts, so the source never holds it whole. The check also reads the lines a merge brings in, so a branch or upstream merge that adds a real-looking token or key header is refused until that line changes. The check runs before formatting and lint, which can print the lines they reject. The hook adds an early warning; it does not replace the Gitleaks scan.
 
 The normal workflow checks credentials, not every kind of personal information. Review documentation and configuration examples manually. Never print a token to investigate a match, run live credential verification against third parties, or upload a private scan report to a public issue or CI artifact.
 
