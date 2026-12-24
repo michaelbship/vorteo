@@ -976,6 +976,13 @@ interface CreateChatAgentInput {
   };
 }
 
+/** A saved profile, or a manual configuration with its account chosen, can start a thread. */
+function hasStartConfiguration<
+  T extends { selectedProfileId?: unknown; selectedProvider?: unknown },
+>(state: T | null | undefined): state is T {
+  return Boolean(state?.selectedProfileId || state?.selectedProvider);
+}
+
 function buildWorkspaceDraftSetupFromComposer(input: {
   cwd: string;
   provider: AgentProvider;
@@ -2355,7 +2362,8 @@ export function NewWorkspaceScreen({
       submittingDraft.current = true;
       try {
         setErrorMessage(null);
-        if (!composerState?.selectedProfileId) {
+        // A manual configuration has no saved profile; its chosen account is enough to start.
+        if (!hasStartConfiguration(composerState)) {
           throw new Error("Select a configuration before starting a Vorteo thread.");
         }
         // Sending never waits on a suggestion. It only pauses when one already arrived, and the
@@ -2488,7 +2496,7 @@ export function NewWorkspaceScreen({
   const handleContinueInRelatedWorkspace = useCallback(
     async (target: RelatedWorkspaceTarget) => {
       const provider = composerState?.selectedProvider;
-      if (!composerState?.selectedProfileId || !provider) {
+      if (!provider) {
         toast.error(t("newWorkspace.errors.selectModel"));
         return;
       }
