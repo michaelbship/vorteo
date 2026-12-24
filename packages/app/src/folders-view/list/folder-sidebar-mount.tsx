@@ -43,6 +43,7 @@ import { useCloseFolderRequestsUnless, useFolderSidebarRequest } from "./folder-
 import { FolderSidebarList, FolderSidebarListForDemo } from "./folder-sidebar-list";
 import { FolderThreadLine } from "./folder-thread-line";
 import { OpenSpaceArchiveShortcut } from "./open-space-archive-shortcut";
+import { PlaceIconsProvider } from "./place-icons";
 import { SidebarListSwitch } from "./sidebar-list-switch";
 
 const isDemo = (): boolean => isDemoSession() || isIsolatedDemoPreview;
@@ -276,16 +277,14 @@ function DemoFolderSidebar({
     });
   }, [projectsRoot]);
   const pending = usePendingArchiveAgentIds(DEMO_SERVER_ID);
+  const agentsByServer = useMemo(
+    () => new Map(agents ? [[DEMO_SERVER_ID, agents] as const] : []),
+    [agents],
+  );
+  const pendingArchiveByServer = useMemo(() => new Map([[DEMO_SERVER_ID, pending]]), [pending]);
   const threads = useMemo(
-    () =>
-      agents
-        ? toFolderSidebarThreads({
-            agentsByServer: new Map([[DEMO_SERVER_ID, agents]]),
-            workspaceEntries,
-            pendingArchiveByServer: new Map([[DEMO_SERVER_ID, pending]]),
-          })
-        : [],
-    [agents, pending, workspaceEntries],
+    () => toFolderSidebarThreads({ agentsByServer, workspaceEntries, pendingArchiveByServer }),
+    [agentsByServer, pendingArchiveByServer, workspaceEntries],
   );
   const view = useMemo(
     () =>
@@ -302,6 +301,8 @@ function DemoFolderSidebar({
       projects={view.projects}
       spaces={view.spaces}
       threads={threads}
+      agentsByServer={agentsByServer}
+      pendingArchiveByServer={pendingArchiveByServer}
       listTopComponent={listTopComponent}
       onBeforeNavigate={onBeforeNavigate}
     />
@@ -405,7 +406,7 @@ export function FolderSidebarHost({
   useCloseFolderRequestsUnless(active);
   return (
     <FolderSidebarProvider active={active} workspaceEntries={workspaceEntries}>
-      {children}
+      <PlaceIconsProvider active={active}>{children}</PlaceIconsProvider>
       {active ? <FolderDialogs workspaceEntries={workspaceEntries} /> : null}
     </FolderSidebarProvider>
   );

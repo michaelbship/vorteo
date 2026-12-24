@@ -22,9 +22,9 @@ import { SidebarDraggableList } from "@/components/sidebar/sidebar-draggable-lis
 import { FlatList } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { useToast } from "@/contexts/toast-context";
+import { spacesByFolderId } from "@/folders-view/dialogs/folder-menu-model";
 import type { FolderCollapseInput } from "@/folders-view/model/actions";
 import { buildDemoFolderTree } from "@/folders-view/model/demo";
-import { withFoldersHeldOpen } from "@/folders-view/model/reveal";
 import {
   buildFolderTree,
   foldFinishedHelpers,
@@ -39,12 +39,16 @@ import { SidebarFocusBreadcrumb } from "@/sidebar-focus/breadcrumb";
 import { SidebarFocusProvider } from "@/sidebar-focus/context";
 import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import type { Agent } from "@/stores/session-store";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
+import { forgetSpaceFold, useSpaceFolds } from "../state/space-folds";
 import { useFolderThreadFoldStore } from "../state/thread-fold-store";
+import { useDrawnTreeState } from "../state/use-drawn-tree-state";
 import { useFolderSetupInFlight } from "../state/use-folder-setup";
 import { foldByHand, useThreadReveal } from "../state/reveal-on-open";
 import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { useFolderSidebar } from "../state/folder-sidebar-provider";
+import { useFolderSummaries, type FolderSummaries } from "../state/folder-summaries";
 import { presentFolderSidebar } from "../state/use-folder-sidebar";
 import {
   createDrawnRowKeeper,
@@ -62,8 +66,10 @@ import { FinishedThreadsLine } from "./finished-threads-line";
 import { FolderThreadLine, type FolderThreadMenuState } from "./folder-thread-line";
 import { useFolderTreeDrop } from "./folder-tree-drop";
 import { archiveAwareToasts } from "./toast-wait";
+import { OpenFolderFramePiece, useOpenFolderFrame } from "./open-folder-frame";
 import { useFolderFocus, type FolderFocus } from "./use-folder-focus";
 import { useShowOpenThread } from "./use-show-open-thread";
+import { useSpaceTap } from "./use-space-tap";
 
 type SidebarRow = SidebarListRow<FolderSidebarThread>;
 
@@ -112,6 +118,7 @@ interface FolderSidebarListProps {
 
 interface FolderSidebarRowsProps extends FolderSidebarRenderers {
   presentation: ReturnType<typeof presentFolderSidebar>;
+  summaries: FolderSummaries;
   /** The focused folder, if any: which rows show, how far in, and the breadcrumb. */
   focus: FolderFocus<FolderSidebarThread>;
   /** The rows to draw (`useListRows`). */
@@ -124,6 +131,7 @@ interface FolderSidebarRowsProps extends FolderSidebarRenderers {
   /** True while a Host is still connecting or loading and no row stands in the list yet. */
   showLoadingBars?: boolean;
   onBeforeNavigate?: () => void;
+  openSpace: (space: SidebarWorkspaceEntry) => void;
   setFolderCollapsed: (input: FolderCollapseInput) => void;
 }
 
@@ -156,6 +164,7 @@ type FolderListRowProps = Omit<
   row: DrawnFolderListRow;
   /** The drag has lifted this row. */
   isDragging: boolean;
+  openSpace: (space: SidebarWorkspaceEntry) => void;
   onBeforeNavigate?: () => void;
   setFolderCollapsed: (input: FolderCollapseInput) => void;
 };
@@ -164,6 +173,7 @@ type FolderListRowProps = Omit<
 const FolderListRow = memo(function FolderListRow({
   row,
   isDragging,
+  openSpace,
   onBeforeNavigate,
   setFolderCollapsed,
   renderFolderMenu,
@@ -172,18 +182,23 @@ const FolderListRow = memo(function FolderListRow({
   renderThreadContextMenu,
 }: FolderListRowProps) {
   if (row.kind === "folder") {
+    const { space } = row;
     const { id } = row.folder;
     const folderRow = createElement(FolderRow, {
       folder: row.folder,
       isProject: row.isProject,
+      isSpace: row.space !== undefined,
       collapsed: row.collapsed,
       hasChildren: row.hasChildren,
       depth: row.level,
       state: row.state,
       threadCount: row.threadCount,
+      summary: row.summary,
+      wantsYou: row.wantsYou,
       placeKey: row.placeKey,
       placeName: row.placeName,
       onToggle: () => setFolderCollapsed({ folderId: id, collapsed: !row.collapsed }),
+      onOpen: space ? () => openSpace(space) : undefined,
       newButton: renderNewButton?.(id) ?? null,
       renderMenu: renderFolderMenu ? (state) => renderFolderMenu(row, state) : undefined,
     });
@@ -242,6 +257,7 @@ function useListNewButton(renderNewButton: FolderSidebarRowsProps["renderNewButt
 
 function FolderSidebarRows({
   presentation: { marks, rollups },
+  summaries,
   focus,
   rows,
   projectNames,
@@ -257,6 +273,7 @@ function FolderSidebarRows({
   renderThreadContextMenu,
   headerNotices,
   onBeforeNavigate,
+  openSpace,
   setFolderCollapsed,
   treeDrop,
 }: FolderSidebarRowsProps) {
@@ -280,6 +297,7 @@ function FolderSidebarRows({
           levelOffset,
           marks,
           rollups,
+          summaries,
           projectNames,
           projectFolders: focus.projectFolders,
           workspaceBySpaceKey,
@@ -305,9 +323,12 @@ function FolderSidebarRows({
       open,
       projectNames,
       rollups,
+      summaries,
       workspaceBySpaceKey,
     ],
   );
+  const docked = useIsDockedChrome();
+  useOpenFolderFrame(drawnRows, docked);
   const renderItem = useCallback(
     ({
       item,
@@ -315,20 +336,27 @@ function FolderSidebarRows({
     }: {
       item: DrawnFolderListRow;
       isActive?: boolean;
-    }): ReactElement => (
-      <FolderListRow
-        row={item}
-        isDragging={isActive}
-        onBeforeNavigate={onBeforeNavigate}
-        setFolderCollapsed={setFolderCollapsed}
-        renderFolderMenu={renderFolderMenu}
-        renderNewButton={renderNewButton}
-        renderThreadMenu={renderThreadMenu}
-        renderThreadContextMenu={renderThreadContextMenu}
-      />
-    ),
+    }): ReactElement => {
+      const row = (
+        <FolderListRow
+          row={item}
+          isDragging={isActive}
+          openSpace={openSpace}
+          onBeforeNavigate={onBeforeNavigate}
+          setFolderCollapsed={setFolderCollapsed}
+          renderFolderMenu={renderFolderMenu}
+          renderNewButton={renderNewButton}
+          renderThreadMenu={renderThreadMenu}
+          renderThreadContextMenu={renderThreadContextMenu}
+        />
+      );
+      if (!docked) return row;
+      return <OpenFolderFramePiece rowKey={item.key}>{row}</OpenFolderFramePiece>;
+    },
     [
+      docked,
       onBeforeNavigate,
+      openSpace,
       renderFolderMenu,
       renderNewButton,
       renderThreadContextMenu,
@@ -411,7 +439,7 @@ export function FolderSidebarList({
   onBeforeNavigate,
 }: FolderSidebarListProps) {
   const setupInFlight = useFolderSetupInFlight();
-  const { hasPendingHostLoad } = useSidebarModel();
+  const { hasPendingHostLoad, allWorkspaceEntriesByKey } = useSidebarModel();
   const sidebar = useFolderSidebar();
   // Rows of one Host are enough to show that the list works; a Host still connecting adds its own.
   const showLoadingBars = hasPendingHostLoad === true && sidebar.rows.length === 0;
@@ -428,9 +456,15 @@ export function FolderSidebarList({
     focusedFolderId: focus.folder?.folder.id ?? null,
     focusedThread: focus.thread,
     finished: sidebar.finished,
+    projectFolders: focus.projectFolders,
     leaveFocus: () => focus.controller.focusOn(null),
   });
   const rows = useListRows(focus, sidebar.finished);
+  const openSpace = useSpaceTap({
+    tree: sidebar.tree,
+    spaces: allWorkspaceEntriesByKey,
+    onBeforeNavigate,
+  });
   const toast = useToast();
   const treeDrop = useFolderTreeDrop({
     rows,
@@ -459,6 +493,7 @@ export function FolderSidebarList({
       >
         <FolderSidebarRows
           presentation={sidebar}
+          summaries={sidebar.summaries}
           focus={focus}
           rows={rows}
           // A focused thread's rows are its own threads, which have no place to be dropped into.
@@ -468,6 +503,7 @@ export function FolderSidebarList({
           listTopComponent={listTopComponent}
           showLoadingBars={showLoadingBars}
           onBeforeNavigate={onBeforeNavigate}
+          openSpace={openSpace}
           folderMenuFacts={controls.folderMenuFacts}
           isPlacedByHand={controls.isPlacedByHand}
           starterTitleOf={controls.starterTitleOf}
@@ -490,6 +526,9 @@ interface FolderSidebarDemoProps extends FolderSidebarRenderers {
   projects: SetupProject[];
   spaces: SetupSpace[];
   threads: FolderSidebarThread[];
+  /** The Demo's agents, and those whose archive can still be undone, by server. */
+  agentsByServer: ReadonlyMap<string, ReadonlyMap<string, Agent>>;
+  pendingArchiveByServer: ReadonlyMap<string, ReadonlySet<string>>;
   listTopComponent?: ReactNode;
   onBeforeNavigate?: () => void;
 }
@@ -500,12 +539,14 @@ export function FolderSidebarListForDemo({
   projects,
   spaces,
   threads,
+  agentsByServer,
+  pendingArchiveByServer,
   ...renderers
 }: FolderSidebarDemoProps) {
   const [treeCollapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const heldOpen = useThreadReveal((state) => state.heldOpen);
   const setFolderCollapsed = useCallback(({ folderId, collapsed }: FolderCollapseInput) => {
     useThreadReveal.setState((state) => foldByHand(state, { folderId, collapsed }));
+    useSpaceFolds.setState((state) => forgetSpaceFold(state, folderId));
     setCollapsed((current) => ({ ...current, [folderId]: collapsed }));
   }, []);
   const treeState = useMemo(
@@ -517,14 +558,12 @@ export function FolderSidebarListForDemo({
     [projects],
   );
   const threadOrder = useThreadOrder(threads);
+  const drawnState = useDrawnTreeState(
+    useMemo(() => ({ ...treeState, treeCollapsed }), [treeCollapsed, treeState]),
+  );
   const tree = useMemo(
-    () =>
-      buildFolderTree({
-        tree: withFoldersHeldOpen({ ...treeState, treeCollapsed }, heldOpen),
-        threads,
-        threadOrder,
-      }),
-    [heldOpen, threadOrder, threads, treeCollapsed, treeState],
+    () => buildFolderTree({ tree: drawnState, threads, threadOrder }),
+    [drawnState, threadOrder, threads],
   );
   const presentation = useMemo(() => {
     return presentFolderSidebar(tree, (folderId) => {
@@ -535,6 +574,12 @@ export function FolderSidebarListForDemo({
       return projects.find(({ directory }) => directory === place.path)?.key ?? null;
     });
   }, [projects, serverId, spaces, tree, treeState]);
+  const summaries = useFolderSummaries({
+    tree,
+    agentsByServer,
+    pendingArchiveByServer,
+    workspaceEntries,
+  });
   const focus = useFolderFocus({ tree, projectNames, workspaceEntries, rows: presentation.rows });
   useRevealOnOpen({
     tree,
@@ -542,9 +587,23 @@ export function FolderSidebarListForDemo({
     focusedFolderId: focus.folder?.folder.id ?? null,
     focusedThread: focus.thread,
     finished: presentation.finished,
+    projectFolders: focus.projectFolders,
     leaveFocus: () => focus.controller.focusOn(null),
   });
   const rows = useListRows(focus, presentation.finished);
+  const openSpace = useSpaceTap({
+    tree,
+    spaces: workspaceEntries,
+    onBeforeNavigate: renderers.onBeforeNavigate,
+  });
+  const spaceByFolder = useMemo(
+    () => spacesByFolderId(workspaceEntries.values()),
+    [workspaceEntries],
+  );
+  const folderMenuFacts = useCallback(
+    (folderId: string) => ({ ...NO_MENU_FACTS, space: spaceByFolder.get(folderId) }),
+    [spaceByFolder],
+  );
 
   return (
     <SidebarFocusProvider value={focus.controller}>
@@ -558,10 +617,13 @@ export function FolderSidebarListForDemo({
         <FolderSidebarRows
           {...renderers}
           presentation={presentation}
+          summaries={summaries}
           focus={focus}
           rows={rows}
           projectNames={projectNames}
           workspaceEntries={workspaceEntries}
+          folderMenuFacts={folderMenuFacts}
+          openSpace={openSpace}
           setFolderCollapsed={setFolderCollapsed}
         />
       </FolderPreviewProvider>

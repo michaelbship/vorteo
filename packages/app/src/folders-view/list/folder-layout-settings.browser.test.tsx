@@ -9,19 +9,24 @@ import { I18nextProvider } from "react-i18next";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { RetainedPanelActivity } from "@/components/retained-panel";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { FlatList } from "@/components/ui/scroll-view";
 import { ToastProvider } from "@/contexts/toast-context";
 import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { i18n } from "@/i18n/i18next";
-import { createSidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
+import {
+  createSidebarWorkspaceEntry,
+  type SidebarWorkspaceEntry,
+} from "@/hooks/sidebar-workspaces-view-model";
 import { THREAD_PINNED_AT_LABEL } from "@/hooks/use-sidebar-thread-pins";
-import { useSidebarFocusStore } from "@/sidebar-focus/store";
+import { KeyboardActionDispatcherProvider } from "@/keyboard/keyboard-action-dispatcher-context";
 import { openConversationTarget } from "@/open-questions/conversation-target";
+import { useSidebarFocusStore } from "@/sidebar-focus/store";
 import { useSidebarFolderStore } from "@/sidebar-folders/store";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
+import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarThreadOrderStore } from "@/stores/sidebar-thread-order-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -32,14 +37,19 @@ import {
   NOTHING_SHOWN,
   openThread as revealThread,
   useFoldedFolderAround,
+  useOpenFolder,
   useThreadReveal,
 } from "../state/reveal-on-open";
+import { NO_SPACE_FOLDS, useSpaceFolds } from "../state/space-folds";
 import { FOLDER_LIST_SCROLL_ID } from "../state/row-position";
 import { FolderSidebarSwitch } from "./folder-sidebar-mount";
 import { useShowOpenThread } from "./use-show-open-thread";
 
 const SERVER = "host";
-const { route } = vi.hoisted(() => ({ route: { params: {} as Record<string, string> } }));
+const { route, listedSpaces } = vi.hoisted(() => ({
+  route: { params: {} as Record<string, string> },
+  listedSpaces: new Map<string, SidebarWorkspaceEntry>(),
+}));
 
 vi.mock("expo-router", () => {
   const router = { push: () => undefined, replace: () => undefined, back: () => undefined };
@@ -96,7 +106,7 @@ vi.mock("@/runtime/host-runtime", () => {
 
 // The sidebar's model comes from the whole sidebar; the list reads its unfiltered Projects and Spaces.
 vi.mock("@/components/sidebar/sidebar-model", () => {
-  const model = { allProjects: [], projects: [], allWorkspaceEntriesByKey: new Map() };
+  const model = { allProjects: [], projects: [], allWorkspaceEntriesByKey: listedSpaces };
   return { useSidebarModel: () => model };
 });
 
@@ -192,22 +202,24 @@ function mountSidebar(
   return mount(
     <QueryClientProvider client={client}>
       <I18nextProvider i18n={i18n}>
-        <PortalProvider>
-          <ToastProvider>
-            <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
-              <FolderSidebarSwitch
-                structure="folders"
-                groupMode="project"
-                workspaceEntries={workspaceEntries}
-                projects={[]}
-                listTopComponent={null}
-              >
-                {null}
-              </FolderSidebarSwitch>
-            </FolderSidebarProvider>
-          </ToastProvider>
-          <FloatingPanelPortalHost />
-        </PortalProvider>
+        <KeyboardActionDispatcherProvider>
+          <PortalProvider>
+            <ToastProvider>
+              <FolderSidebarProvider active workspaceEntries={workspaceEntries}>
+                <FolderSidebarSwitch
+                  structure="folders"
+                  groupMode="project"
+                  workspaceEntries={workspaceEntries}
+                  projects={[]}
+                  listTopComponent={null}
+                >
+                  {null}
+                </FolderSidebarSwitch>
+              </FolderSidebarProvider>
+            </ToastProvider>
+            <FloatingPanelPortalHost />
+          </PortalProvider>
+        </KeyboardActionDispatcherProvider>
       </I18nextProvider>
     </QueryClientProvider>,
   );
@@ -247,9 +259,10 @@ afterEach(async () => {
   useWorkspaceLayoutStore.getState().purgeWorkspace(workspaceKey);
   useSessionStore.getState().clearSession(SERVER);
   useSidebarFolderStore.setState(storedFolders, true);
-  useSidebarFocusStore.setState({ focus: null });
   useSidebarSyncStatus.setState(syncStatus, true);
   useThreadReveal.setState(NOTHING_SHOWN, true);
+  useSpaceFolds.setState(NO_SPACE_FOLDS, true);
+  listedSpaces.clear();
   useSidebarFocusStore.getState().setFocus(null);
   vi.unstubAllGlobals();
 });
@@ -322,6 +335,15 @@ function openThread(agentId: string): void {
     pendingOpenByWorkspace: {
       [workspaceKey]: { workspaceKey, target: { kind: "agent", agentId }, intent: "reveal" },
     },
+  });
+}
+
+/** Opens the thread's tab, which is what brings its row into view. */
+function openTab(agentId: string): void {
+  useWorkspaceLayoutStore.getState().openTab({
+    workspaceKey,
+    target: { kind: "agent", agentId },
+    intent: "reveal",
   });
 }
 
@@ -420,12 +442,6 @@ it("shows a thread opened from elsewhere, leaves Focus for it, and folds its fol
   const kitchen = Array.from({ length: 40 }, (_, index) =>
     thread(`k${String.fromCharCode(97 + (index % 26)).repeat(1 + Math.floor(index / 26))}`, 1, 1),
   );
-  const openTab = (agentId: string) =>
-    void useWorkspaceLayoutStore.getState().openTab({
-      workspaceKey,
-      target: { kind: "agent", agentId },
-      intent: "reveal",
-    });
   route.params = { serverId: SERVER, workspaceId: space.id };
   const container = mountSidebar([...kitchen, thread("shingles", 2, 2, inRoof)], {});
   await act(async () => {
@@ -459,17 +475,106 @@ it("shows a thread opened from elsewhere, leaves Focus for it, and folds its fol
   await expect.poll(() => inView("shingles")).toBe(true);
   expect(useSidebarFocusStore.getState().focus).toBeNull();
   expect(useSidebarFolderStore.getState().treeCollapsed).toEqual({ roof: true });
+  expect(useOpenFolder.getState().unfolded).toBe("roof");
 
   // Folded by hand it stays folded, until the question is opened again.
   await act(async () => roof().click());
   expect(row("shingles")).toBeNull();
   expect(useFoldedFolderAround.getState().folderId).toBe("roof");
+  expect(useOpenFolder.getState().unfolded).toBeNull();
   await askedIn("shingles");
   await expect.poll(() => inView("shingles")).toBe(true);
 
   await act(async () => openTab("ka"));
   await expect.poll(() => inView("ka")).toBe(true);
   expect(row("shingles")).toBeNull();
+});
+
+it("shows an opened thread behind the finished lines above it, and leaves what is folded since", async () => {
+  // Three finished threads of one starter stand behind one line, and a thread is finished only
+  // when those under it are: tile is behind asking's line and behind wall's.
+  const under = (parentAgentId: string, ...ids: string[]) =>
+    ids.map((id) => thread(id, 1, 1, { parentAgentId }));
+  useSidebarSyncStatus.setState({ threadFoldersSupported: true, hostSnapshotApplied: true });
+  route.params = { serverId: SERVER, workspaceId: space.id };
+  const container = mountSidebar(
+    [
+      asking,
+      thread("newest", 8, 9),
+      ...under("asking", "wall", "floor", "sink"),
+      ...under("wall", "tile", "grout", "paint"),
+    ],
+    { sidebarRows: "mark" },
+  );
+  const row = (id: string) => find(container, `sidebar-workspace-thread-${id}`);
+  expect(row("tile")).toBeNull();
+  await act(async () => openTab("tile"));
+  expect(row("tile")).not.toBeNull();
+
+  const fold = find(container, "folder-thread-count-toggle-asking")!;
+  await act(async () => fold.click());
+  expect(row("wall")).toBeNull();
+  await act(async () => openTab("newest"));
+  expect(find(container, "sidebar-selected-guide-newest")).not.toBeNull();
+  await act(async () => openTab("tile"));
+  expect(useThreadReveal.getState().shown?.key).toBe("thread:host:tile");
+  expect(row("wall")).toBeNull();
+});
+
+it("opens a Space by its name and folds the others on this device alone, while the arrow only folds", async () => {
+  const elm = { ...space, id: "elm", name: "Elm St Bath" };
+  listedSpaces
+    .set("oak", entry)
+    .set("elm", createSidebarWorkspaceEntry({ serverId: SERVER, workspace: elm }));
+  // Another Space is open. Neither has a thread, so only the open Space holds its Project open.
+  route.params = { serverId: SERVER, workspaceId: "elm" };
+  const container = mountSidebar([], {});
+  const folder = (id: string, name: string, parentId: string | null) => ({
+    id,
+    name,
+    parentId,
+    createdAt: day(1).toISOString(),
+  });
+  await act(async () => {
+    useSidebarFolderStore.setState({
+      treeFolders: {
+        homes: folder("homes", "Redwood Homes", null),
+        "s:host:oak": folder("s:host:oak", "Oak St Kitchen", "homes"),
+        "s:host:elm": folder("s:host:elm", "Elm St Bath", "homes"),
+        quotes: folder("quotes", "Quotes", "s:host:oak"),
+        // Only a Space with something to fold has an arrow.
+        tiles: folder("tiles", "Tiles", "s:host:elm"),
+      },
+      treeCollapsed: { homes: true, "s:host:oak": true },
+    });
+  });
+  const press = (part: "folder" | "arrow", id: string) =>
+    act(async () => find(container, `folder-sidebar-${part}-${id}`)!.click());
+  const isOpen = (id: string) =>
+    find(container, `folder-sidebar-arrow-${id}`)!.getAttribute("aria-expanded") === "true";
+  const open = () => ["s:host:oak", "s:host:elm"].filter(isOpen);
+  expect(open()).toEqual(["s:host:elm"]);
+
+  // The second press finds the Space open already, and keeps it so.
+  for (let presses = 0; presses < 2; presses += 1) {
+    await press("folder", "s:host:oak");
+    expect(open()).toEqual(["s:host:oak"]);
+    expect(getLastWorkspaceSelection()).toEqual({ serverId: SERVER, workspaceId: "oak" });
+  }
+  expect(find(container, "folder-sidebar-folder-quotes")).not.toBeNull();
+  expect(useSidebarFolderStore.getState().treeCollapsed).toEqual({
+    homes: true,
+    "s:host:oak": true,
+  });
+
+  await press("arrow", "s:host:elm");
+  expect(open()).toEqual(["s:host:oak", "s:host:elm"]);
+  expect(getLastWorkspaceSelection()).toEqual({ serverId: SERVER, workspaceId: "oak" });
+  expect(find(container, "folder-sidebar-arrow-s:host:elm")!.closest("button button")).toBeNull();
+
+  // The Project folds by hand around the open Space.
+  await press("folder", "homes");
+  expect(find(container, "folder-sidebar-folder-s:host:oak")).toBeNull();
 });
 
 interface DrawerRow {

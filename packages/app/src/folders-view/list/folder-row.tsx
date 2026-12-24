@@ -1,10 +1,11 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { sidebarContainerRowStyles } from "@/components/sidebar/container-row";
-import { sidebarIndentStyle } from "@/components/sidebar/indent";
+import { sidebarIndent, sidebarIndentStyle } from "@/components/sidebar/indent";
 import {
   SidebarFolderIcon,
   SidebarLeadingSlot,
@@ -17,6 +18,7 @@ import {
   SidebarRowFullHeightActions,
   sidebarTrailingActionStyles,
 } from "@/components/sidebar/trailing-actions";
+import { minimumTitleWidth } from "@/components/sidebar/workspace-row-budget";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { StatusMark } from "@/components/status-mark";
 import { FadingSingleLineText } from "@/components/ui/fading-single-line-text";
@@ -36,15 +38,31 @@ import {
   revealOnGroupHover,
   rowSurface,
 } from "@/styles/hover";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { agentStateWord, type SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { useRowRenameDoubleClick } from "@/components/sidebar/workspace-rename-press";
 import { useIsClassicTheme } from "@/styles/use-is-classic-theme";
 import { useVortonTouch } from "@/vorton-touch";
-import { useHoldsOpenThread } from "../state/reveal-on-open";
+import type { FolderSummary } from "../state/folder-summaries";
+import { useHoldsOpenThread, useNamesOpenFolder } from "../state/reveal-on-open";
+import { FolderMarks } from "./folder-marks";
 import { useFolderSidebarRequest } from "./folder-requests";
+import { usePlaceIcon } from "./place-icons";
+
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 const FOLDER_VIEW_ROW_HOVER_GROUP = "folder-view-row";
+
+/** The width under the arrow's target, and how far the arrow's target reaches past it on each side. */
+const ICON_WIDTH = ICON_SIZE.md;
+const ARROW_REACH = { touch: { before: 12, after: 6 }, pointer: { before: 4, after: 4 } };
+
+/** A name up to this long is about as wide as the least a longer one keeps, so it stays whole. */
+const SHORT_NAME_LENGTH = 8;
 
 const projectIconFallbackText = { fontSize: 9 };
 const projectNameSegmenter =
@@ -61,12 +79,13 @@ export function FolderPlaceIcon({
   placeName: string;
   size: 12 | 16;
 }) {
+  const iconDataUri = usePlaceIcon(placeKey);
   const name = placeName.trimStart();
   const firstGrapheme = projectNameSegmenter?.segment(name).containing(0)?.segment;
   const initial = firstGrapheme ?? name[Symbol.iterator]().next().value ?? "";
   return (
     <ProjectIconView
-      iconDataUri={null}
+      iconDataUri={iconDataUri}
       initial={initial.toUpperCase()}
       projectViewKey={placeKey}
       size={size}
@@ -79,6 +98,8 @@ interface FolderRowProps {
   folder: TreeFolder;
   /** A Project's own folder, which offers Focus on its row; the others have it in their menu. */
   isProject: boolean;
+  /** A Space's own folder. */
+  isSpace: boolean;
   collapsed: boolean;
   /** Something is drawn under the folder; an empty one offers no arrow. */
   hasChildren: boolean;
@@ -86,9 +107,15 @@ interface FolderRowProps {
   /** The most urgent state below the folder, or null for a folder that holds no thread. */
   state: SidebarStatusKeyState | null;
   threadCount: number;
+  /** What everything in a folded folder adds up to; a docked row shows it. */
+  summary: FolderSummary | null;
+  /** Something in the folder waits for the owner; a docked row's name is bright for it. */
+  wantsYou: boolean;
   placeKey: string | null;
   placeName: string;
   onToggle: () => void;
+  /** A press on the name of a Space's folder opens the Space; then only the arrow folds it. */
+  onOpen?: () => void;
   newButton: ReactNode;
   renderMenu?: (state: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode;
 }
@@ -96,18 +123,21 @@ interface FolderRowProps {
 export function FolderRow({
   folder,
   isProject,
+  isSpace,
   collapsed,
   hasChildren,
   depth,
   state,
   threadCount,
+  summary,
+  wantsYou,
   placeKey,
   placeName,
   onToggle,
+  onOpen,
   newButton,
   renderMenu,
 }: FolderRowProps) {
-  const { t } = useTranslation();
   const density = useSidebarRowDensity();
   const touch = useVortonTouch();
   const compact = useIsCompactFormFactor();
@@ -138,38 +168,36 @@ export function FolderRow({
   const [isHovered, setIsHovered] = useState(false);
   const hover = useCallback(() => setIsHovered(true), []);
   const leave = useCallback(() => setIsHovered(false), []);
-  const focusTarget = useMemo<SidebarFocusTarget>(
-    () => ({ kind: "folder", folderId: folder.id }),
-    [folder.id],
-  );
-  const rowFocus = useSidebarRowFocus({ target: focusTarget, isHovered });
   const classic = useIsClassicTheme();
   const openRename = useCallback(
     () => useFolderSidebarRequest.getState().open({ kind: "rename", folderId: folder.id }),
     [folder.id],
   );
   const renameRef = useRowRenameDoubleClick({ enabled: classic, onRename: openRename });
-  let leadingChevron: "expand" | "collapse" | null = null;
-  if (hasChildren) leadingChevron = collapsed ? "expand" : "collapse";
   const menuNode = renderMenu?.({ open: menuOpen, onOpenChange: setMenuOpen }) ?? null;
   const actionButtons = (
-    <>
-      {isProject && rowFocus.buttonAction ? (
-        <SidebarFocusButton
-          name={folder.name}
-          onPress={rowFocus.buttonAction}
-          testID={`folder-sidebar-focus-${folder.id}`}
-        />
-      ) : null}
+    <FolderControls
+      folder={folder}
+      isHovered={isHovered}
+      offersFocus={isProject}
+      focusStandsApart={docked && isProject}
+    >
       {newButton}
       {menuNode}
-    </>
+    </FolderControls>
   );
   // The row's controls sit beside its button, never inside it, so pressing one never folds it.
   // A docked frame always shows them. On floating desktop pointer layouts they overlay the right
   // edge with a gradient scrim on hover so resting folder rows keep zero right-edge gap.
   const renderActions = () => {
-    if (docked) return actionButtons;
+    if (docked) {
+      return (
+        <>
+          {actionButtons}
+          <FolderCount folderId={folder.id} count={threadCount} />
+        </>
+      );
+    }
     if (inlineActions) {
       return (
         <View
@@ -188,49 +216,302 @@ export function FolderRow({
       </View>
     );
   };
+  const arrowAtRest = docked || (isSpace && inlineActions);
+  const main = (
+    <PressHighlight
+      ref={renameRef}
+      accessibilityRole="button"
+      accessibilityState={accessibilityState}
+      testID={`folder-sidebar-folder-${folder.id}`}
+      style={docked ? boxStyle : sidebarContainerRowStyles.main}
+      onPress={onOpen ?? onToggle}
+    >
+      <FolderLeading
+        collapsed={collapsed}
+        hasChildren={hasChildren}
+        arrowAtRest={arrowAtRest}
+        placeKey={placeKey}
+        placeName={placeName}
+      />
+      <FolderName
+        folderId={folder.id}
+        name={folder.name}
+        docked={docked}
+        lit={docked && wantsYou}
+      />
+      <FolderState state={state} collapsed={collapsed} />
+      <FolderTally
+        docked={docked}
+        folderId={folder.id}
+        threadCount={threadCount}
+        summary={summary}
+        lit={wantsYou}
+      />
+    </PressHighlight>
+  );
+  // An empty Space draws no arrow at rest, so a press in its place opens the Space.
+  const arrow =
+    onOpen && (hasChildren || !arrowAtRest) ? (
+      <FolderArrow
+        name={folder.name}
+        folderId={folder.id}
+        collapsed={collapsed}
+        depth={depth}
+        onPress={onToggle}
+      />
+    ) : null;
   return (
     <View
       style={docked ? styles.dockedRow : boxStyle}
       onPointerEnter={hover}
       onPointerLeave={leave}
     >
-      <PressHighlight
-        ref={renameRef}
-        accessibilityRole="button"
-        accessibilityState={accessibilityState}
-        testID={`folder-sidebar-folder-${folder.id}`}
-        style={docked ? boxStyle : sidebarContainerRowStyles.main}
-        onPress={onToggle}
-      >
-        <SidebarLeadingSlot chevron={leadingChevron} cssHover>
-          {placeKey === null ? (
-            <SidebarFolderIcon cssHover />
-          ) : (
-            <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={16} />
-          )}
-        </SidebarLeadingSlot>
-        <FolderName folderId={folder.id} name={folder.name} />
-        {state === null ? null : (
-          <StatusHint state={state} label={agentStateWord(state, t)}>
-            <StatusMark state={state} />
-          </StatusHint>
-        )}
-        {threadCount > 0 ? (
-          <SidebarCountBadge label={String(threadCount)} accessibilityLabel={String(threadCount)} />
-        ) : null}
-      </PressHighlight>
+      {docked && arrow ? (
+        <View style={styles.dockedSpace}>
+          {main}
+          {arrow}
+        </View>
+      ) : (
+        <>
+          {main}
+          {arrow}
+        </>
+      )}
       {renderActions()}
     </View>
   );
 }
 
+/**
+ * The row's New button and menu, with a Project's Focus button. A docked Project offers it at rest, after
+ * a line that sets it apart from the controls that act on the folder.
+ */
+function FolderControls({
+  folder,
+  isHovered,
+  offersFocus,
+  focusStandsApart,
+  children,
+}: {
+  folder: TreeFolder;
+  isHovered: boolean;
+  offersFocus: boolean;
+  focusStandsApart: boolean;
+  children: ReactNode;
+}) {
+  const target = useMemo<SidebarFocusTarget>(
+    () => ({ kind: "folder", folderId: folder.id }),
+    [folder.id],
+  );
+  const { buttonAction } = useSidebarRowFocus({
+    target,
+    isHovered: isHovered || focusStandsApart,
+  });
+  const focusButton =
+    offersFocus && buttonAction ? (
+      <SidebarFocusButton
+        name={folder.name}
+        onPress={buttonAction}
+        testID={`folder-sidebar-focus-${folder.id}`}
+      />
+    ) : null;
+  if (!focusStandsApart || focusButton === null) {
+    return (
+      <>
+        {focusButton}
+        {children}
+      </>
+    );
+  }
+  return (
+    <>
+      {children}
+      <View style={styles.focusDivider} />
+      {focusButton}
+    </>
+  );
+}
+
+/**
+ * The row's icon and its arrow. With `arrowAtRest` the arrow stands beside the icon and both stay,
+ * and an empty folder keeps the arrow's place so the names stand in line. Otherwise the arrow takes
+ * the icon's place while the row is pointed at.
+ */
+function FolderLeading({
+  collapsed,
+  hasChildren,
+  arrowAtRest,
+  placeKey,
+  placeName,
+}: {
+  collapsed: boolean;
+  hasChildren: boolean;
+  arrowAtRest: boolean;
+  placeKey: string | null;
+  placeName: string;
+}) {
+  const icon =
+    placeKey === null ? (
+      <SidebarFolderIcon cssHover />
+    ) : (
+      <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={16} />
+    );
+  if (!arrowAtRest) {
+    let chevron: "expand" | "collapse" | null = null;
+    if (hasChildren) chevron = collapsed ? "expand" : "collapse";
+    return (
+      <SidebarLeadingSlot chevron={chevron} cssHover>
+        {icon}
+      </SidebarLeadingSlot>
+    );
+  }
+  const Arrow = collapsed ? ThemedChevronRight : ThemedChevronDown;
+  return (
+    <View style={styles.leading}>
+      <View style={styles.arrowSlot}>
+        {hasChildren ? <Arrow size={12} uniProps={mutedColorMapping} /> : null}
+      </View>
+      <SidebarLeadingSlot chevron={null}>{icon}</SidebarLeadingSlot>
+    </View>
+  );
+}
+
+/**
+ * The most urgent state below the folder. In a docked frame with thread rows as marks an open
+ * folder leaves it to those rows, and a folder where nothing asks for attention shows none.
+ */
+function FolderState({
+  state,
+  collapsed,
+}: {
+  state: SidebarStatusKeyState | null;
+  collapsed: boolean;
+}) {
+  const { t } = useTranslation();
+  const docked = useIsDockedChrome();
+  const quiet = useLayoutSetting("sidebarRows") === "mark" && docked;
+  if (state === null || (quiet && (!collapsed || state === "done"))) return null;
+  return (
+    <StatusHint state={state} label={agentStateWord(state, t)}>
+      <StatusMark state={state} />
+    </StatusHint>
+  );
+}
+
+/** What the folder holds, beside its name: the number of threads, or in a docked frame the marks. */
+function FolderTally({
+  docked,
+  folderId,
+  threadCount,
+  summary,
+  lit,
+}: {
+  docked: boolean;
+  folderId: string;
+  threadCount: number;
+  summary: FolderSummary | null;
+  lit: boolean;
+}) {
+  if (!docked) {
+    if (threadCount === 0) return null;
+    return (
+      <SidebarCountBadge label={String(threadCount)} accessibilityLabel={String(threadCount)} />
+    );
+  }
+  return summary === null ? null : <FolderMarks folderId={folderId} summary={summary} lit={lit} />;
+}
+
+/**
+ * The number of threads in the folder, in a column of its own at the row's end. The column keeps its
+ * place without a number, so every row's controls stand in line.
+ */
+function FolderCount({ folderId, count }: { folderId: string; count: number }) {
+  return (
+    <View style={styles.countColumn}>
+      {count > 0 ? (
+        <Text style={styles.count} testID={`folder-sidebar-count-${folderId}`}>
+          {count}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * The arrow of a Space's folder: a target of its own over the arrow the row draws, so the name can
+ * open the Space. It lies beside the row's button, never inside it, and draws nothing itself.
+ */
+function FolderArrow({
+  name,
+  folderId,
+  collapsed,
+  depth,
+  onPress,
+}: {
+  name: string;
+  folderId: string;
+  collapsed: boolean;
+  depth: number;
+  onPress: () => void;
+}) {
+  const { t } = useTranslation();
+  const touch = useVortonTouch();
+  const compact = useIsCompactFormFactor();
+  const reach = touch || compact || isNative ? ARROW_REACH.touch : ARROW_REACH.pointer;
+  const style = useMemo(
+    () => [
+      styles.arrow,
+      inlineUnistylesStyle({
+        left: sidebarIndent(depth) - reach.before,
+        width: reach.before + ICON_WIDTH + reach.after,
+      }),
+    ],
+    [depth, reach],
+  );
+  return (
+    <PressHighlight
+      accessibilityRole="button"
+      accessibilityLabel={t(
+        collapsed ? "sidebar.folders.actions.expand" : "sidebar.folders.actions.collapse",
+        { name },
+      )}
+      // React Native Web does not map `accessibilityState.expanded` to `aria-expanded`.
+      aria-expanded={!collapsed}
+      testID={`folder-sidebar-arrow-${folderId}`}
+      style={style}
+      onPress={onPress}
+    />
+  );
+}
+
 /** With thread rows as marks a long name fades at its edge, as Project and Space names do. */
-function FolderName({ folderId, name }: { folderId: string; name: string }) {
-  if (useLayoutSetting("sidebarRows") === "mark") {
+function FolderName({
+  folderId,
+  name,
+  docked,
+  lit,
+}: {
+  folderId: string;
+  name: string;
+  docked: boolean;
+  lit: boolean;
+}) {
+  const outlined = useLayoutSetting("sidebarRows") === "mark";
+  const ofOpen = useNamesOpenFolder(folderId);
+  const short = name.length <= SHORT_NAME_LENGTH;
+  const clip = useMemo(
+    () => [styles.nameClip, docked && (short ? styles.nameWhole : styles.nameBesideMarks)],
+    [docked, short],
+  );
+  const title = useMemo(
+    () => [sidebarContainerRowStyles.title, lit && styles.nameLit, ofOpen && styles.nameOfOpen],
+    [lit, ofOpen],
+  );
+  if (outlined) {
     return (
       <FadingSingleLineText
-        containerStyle={styles.nameClip}
-        style={sidebarContainerRowStyles.title}
+        containerStyle={clip}
+        style={title}
         testID={`folder-sidebar-folder-name-${folderId}`}
       >
         {name}
@@ -238,16 +519,40 @@ function FolderName({ folderId, name }: { folderId: string; name: string }) {
     );
   }
   return (
-    <Text style={sidebarContainerRowStyles.title} numberOfLines={1}>
+    <Text style={title} numberOfLines={1}>
       {name}
     </Text>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  arrow: { position: "absolute", top: 0, bottom: 0 },
+  leading: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 },
+  arrowSlot: { width: 12, alignItems: "center", justifyContent: "center" },
   nameClip: { flexShrink: 1, minWidth: 0 },
+  nameWhole: { flexShrink: 0 },
+  // Beside the marks a long name gives way first, down to a Space title's floor.
+  nameBesideMarks: { flexShrink: 1000, minWidth: minimumTitleWidth(theme.fontSize.base) },
+  nameLit: { color: theme.colors.foreground },
+  nameOfOpen: { color: theme.colors.foreground, fontWeight: theme.fontWeight.semibold },
   dockedRow: { flexDirection: "row", alignItems: "center" },
   dockedMain: { flex: 1, minWidth: 0 },
+  focusDivider: { width: 1, height: 16, marginHorizontal: 4, backgroundColor: theme.colors.border },
+  // Wide enough for three digits.
+  countColumn: { minWidth: 28, flexShrink: 0, alignItems: "flex-end", paddingHorizontal: 4 },
+  count: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    fontVariant: ["tabular-nums"],
+  },
+  // The arrow's target lies over the row here, so pointing at it is pointing at the row.
+  dockedSpace: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    ...hoverGroup([SIDEBAR_LEADING_HOVER_GROUP]),
+  },
   rowFrame: { overflow: "hidden" },
   leadingHoverGroup: hoverGroup([FOLDER_VIEW_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
   rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),

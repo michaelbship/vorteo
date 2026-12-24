@@ -658,7 +658,7 @@ function WorkspaceThreadLineBody({
     migratedTooltip,
     projectName,
   });
-  // An outlined line cuts a long title and shows no word, so its tooltip gives both.
+  // A docked outlined line cuts a long title and shows no word, so its tooltip gives both.
   const tooltipDetails = description ? `${tooltipLabel} · ${description}` : tooltipLabel;
   const handlePress = useCallback(() => {
     onBeforeNavigate?.();
@@ -756,7 +756,7 @@ function WorkspaceThreadLineBody({
           <TooltipContent>
             <View style={styles.tip}>
               <StatusMark state={row.state} surface="popover" />
-              {outlined ? (
+              {docked && outlined ? (
                 <TooltipText label={title} description={tooltipDetails} />
               ) : (
                 <TooltipText label={tooltipLabel} description={description} />

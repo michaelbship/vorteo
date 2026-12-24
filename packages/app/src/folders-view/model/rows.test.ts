@@ -69,6 +69,7 @@ const RULE = {
     if (all.has("needs_input")) return "needs_input";
     return all.has("running") ? "running" : "done";
   },
+  wantsYou: (state: State) => state === "needs_input",
 };
 
 function key(id: string): string {
@@ -175,9 +176,9 @@ describe("the folder sidebar's rows", () => {
     ];
     const built = buildFolderTree({ tree, threads });
     const rollups = rollUpFolders(built, RULE);
-    expect(rollups.get("quiet")).toEqual({ state: null, threadCount: 0 });
+    expect(rollups.get("quiet")).toEqual({ state: null, threadCount: 0, wantsYou: false });
     // A subagent under its starter still counts, and its state reaches the folder.
-    expect(rollups.get("busy")).toEqual({ state: "needs_input", threadCount: 2 });
+    expect(rollups.get("busy")).toEqual({ state: "needs_input", threadCount: 2, wantsYou: true });
     expect(outline(tree, threads)).toEqual(["busy", "  working", "    asking", "quiet"]);
   });
 
@@ -364,6 +365,7 @@ describe("the folder sidebar's rows", () => {
     expect(rollUpFolders(built, RULE).get("f0")).toEqual({
       state: "needs_input",
       threadCount: depth,
+      wantsYou: true,
     });
     expect([...markDirectories(built).folders]).toEqual([["f0", "kitchen"]]);
   });

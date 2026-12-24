@@ -11,9 +11,9 @@ interface ShownThread {
   folders: readonly string[];
 }
 
-/** A row the list still has to bring into view. */
+/** A row the list still has to bring into view: a thread's, or the folder of a tapped Space. */
 export interface RowToShow {
-  key: FolderViewThreadKey;
+  key: string;
   /** Where the row was before folders opened and closed, so it can stay there; null if unseen. */
   top: number | null;
 }
@@ -91,6 +91,31 @@ export function foldByHand(
   };
 }
 
+/**
+ * What a tap on a Space's name does before its thread opens. It asks for that thread, so a thread
+ * below it shows even when its folder was folded by hand. The thread of a Space that is left stops
+ * holding its folders open, also when the entered Space has no thread. The tapped row keeps its
+ * place while the others fold.
+ */
+export function enterSpaceByName(
+  state: RevealState,
+  input: {
+    leaving: boolean;
+    isBelow: (key: FolderViewThreadKey) => boolean;
+    row: RowToShow;
+  },
+): RevealState {
+  const { leaving, isBelow, row } = input;
+  const { startersUnfolded } = state;
+  const foldedByHand = new Set([...state.foldedByHand].filter((key) => !isBelow(key)));
+  if (leaving) {
+    return { shown: null, heldOpen: NOTHING_HELD, foldedByHand, startersUnfolded, toShow: row };
+  }
+  const { shown } = state;
+  const heldOpen = shown && isBelow(shown.key) ? shown.folders : state.heldOpen;
+  return { shown, heldOpen, foldedByHand, startersUnfolded, toShow: row };
+}
+
 /** The list is on screen again, as when the phone's drawer opens: the open thread's row is due. */
 export function showAgain(state: RevealState): RevealState {
   const { shown, foldedByHand } = state;
@@ -107,4 +132,13 @@ export const useFoldedFolderAround = create<{ folderId: string | null }>(() => (
 
 export function useHoldsOpenThread(folderId: string): boolean {
   return useFoldedFolderAround((state) => state.folderId === folderId);
+}
+
+/** The Space's or other folder the open thread stands in, while no folder around it is folded. */
+export const useOpenFolder = create<{ unfolded: string | null }>(() => ({ unfolded: null }));
+
+/** Whether this folder's name stands out: the open thread is in it, shown or folded away. */
+export function useNamesOpenFolder(folderId: string): boolean {
+  const unfolded = useOpenFolder((state) => state.unfolded === folderId);
+  return useHoldsOpenThread(folderId) || unfolded;
 }

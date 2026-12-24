@@ -31,8 +31,8 @@ import { SidebarFocusButton } from "@/sidebar-focus/focus-button";
 import type { SidebarFocusTarget } from "@/sidebar-focus/model";
 import {
   followRowSurface,
+  framedHoverSurface,
   hoverGroup,
-  hoverSurface,
   revealOnGroupHover,
   rowSurface,
 } from "@/styles/hover";
@@ -256,10 +256,10 @@ function ThreadHoverCard({
   );
 }
 
-const CLOSED_MENU: FolderThreadMenuState = { open: false, onOpenChange: () => {} };
-
 /** Holds a line for double-click rename without adding a box around it. */
 const RENAME_TARGET = { display: "contents" } as unknown as ViewStyle;
+
+const CLOSED_MENU: FolderThreadMenuState = { open: false, onOpenChange: () => {} };
 
 /**
  * The docked frame's thread line: its checklist progress, project icon and Move to folder control
@@ -301,10 +301,10 @@ function DockedFolderThreadLine({
       {placeKey === null ? null : (
         <FolderPlaceIcon placeKey={placeKey} placeName={placeName} size={12} />
       )}
-      {renderMenu?.(title, CLOSED_MENU) ?? null}
       {parent ? (
         <ThreadFocusButton threadKey={parent.threadKey} agentId={row.agentId} name={title} />
       ) : null}
+      {renderMenu?.(title, CLOSED_MENU) ?? null}
     </Fragment>
   );
   const line = { serverId, row, indentLevel, onBeforeNavigate, contextMenu };
@@ -561,7 +561,7 @@ const styles = StyleSheet.create((theme) => ({
   // The leading group lets a parent thread's mark swap to its fold arrow while the row is hovered.
   rowGroup: hoverGroup([FOLDER_THREAD_ROW_HOVER_GROUP, SIDEBAR_LEADING_HOVER_GROUP]),
   leadingGroup: hoverGroup(SIDEBAR_LEADING_HOVER_GROUP),
-  rowHoverable: hoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
+  rowHoverable: framedHoverSurface(theme.colors.surfaceSidebar, theme.colors.surfaceSidebarHover),
   rowSelected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
     ...rowSurface(theme.colors.surfaceSidebarSelected),

@@ -12,7 +12,12 @@ import {
 import { readTreeState, treeFolderIdForProject } from "@/folders-view/model/tree-wire";
 import { sameFolderSidebarThread, type FolderSidebarThread } from "../state/folder-view-threads";
 import { createUnchangedKeeper } from "../state/keep-unchanged";
-import { createDrawnRowKeeper, drawFolderRows, type OpenThreadInList } from "./drawn-rows";
+import {
+  createDrawnRowKeeper,
+  drawFolderRows,
+  frameAroundFolder,
+  type OpenThreadInList,
+} from "./drawn-rows";
 
 /** The folders as every sidebar edit hands them over: all objects new. */
 function folders() {
@@ -92,7 +97,10 @@ function mountedList({
         rows: foldFinishedHelpers(shownRows, finished, () => false),
         levelOffset: 0,
         marks: { folders: new Map(), threads: new Set() },
-        rollups: new Map([["kitchen", { state: "running", threadCount: update.length }]]),
+        rollups: new Map([
+          ["kitchen", { state: "running", threadCount: update.length, wantsYou: false }],
+        ]),
+        summaries: new Map(),
         projectNames: new Map(),
         projectFolders,
         workspaceBySpaceKey: new Map(),
@@ -154,6 +162,26 @@ it("offers Focus on the row of a Project's folder only, not on a folder inside i
     ["Redwood", true],
     ["Kitchen", false],
   ]);
+});
+
+it("frames a folder with every row below it, and nothing after", () => {
+  const folder = (id: string, createdAt: string) => ({
+    [id]: { id, name: id, parentId: null, createdAt },
+  });
+  const state = readTreeState({
+    treeFolders: {
+      ...folder("kitchen", "2026-12-01T00:00:00Z"),
+      ...folder("roof", "2026-12-02T00:00:00Z"),
+    },
+  });
+  const rows = mountedList({ state })([thread("sink"), thread("tiles")]);
+  expect(rows.map((row) => row.key)).toContain("folder:roof");
+  expect([...frameAroundFolder(rows, "kitchen")]).toEqual([
+    ["folder:kitchen", "first"],
+    ["thread:host:sink", "middle"],
+    ["thread:host:tiles", "last"],
+  ]);
+  expect([...frameAroundFolder(rows, "roof")]).toEqual([["folder:roof", "only"]]);
 });
 
 it("redraws a folded thread when one under it starts to wait for the owner, and no other", () => {

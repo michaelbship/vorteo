@@ -1882,6 +1882,8 @@ export const ja: TranslationResources = {
     folders: {
       actions: {
         menu: "フォルダの操作",
+        collapse: "{{name}} を折りたたむ",
+        expand: "{{name}} を展開",
         newFolder: "新しいフォルダ",
         newWorkspaceFolder: "新しいワークスペースフォルダ",
         newSubfolder: "中に新しいフォルダ",

@@ -24,8 +24,13 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { parseHostAgentRouteFromPathname } from "@/utils/host-routes";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { drawnRowTop } from "./row-position";
-import { openThread, useFoldedFolderAround, useThreadReveal } from "./reveal-on-open";
 import { useFolderThreadFoldStore } from "./thread-fold-store";
+import {
+  openThread,
+  useFoldedFolderAround,
+  useOpenFolder,
+  useThreadReveal,
+} from "./reveal-on-open";
 
 /** The threads the open thread is drawn under, which must be unfolded for it to show. */
 function startersAbove<T extends FolderViewThread>(tree: FolderTree<T>, openKey: string): string[] {
@@ -78,9 +83,11 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
   focusedThread: FolderTreeThreadNode<T> | null;
   /** Each starter's finished threads, which sit behind one line until shown. */
   finished: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Each Project's folder, by the Project's key. */
+  projectFolders: ReadonlyMap<string, string>;
   leaveFocus: () => void;
 }): void {
-  const { tree, ready, focusedFolderId } = input;
+  const { tree, ready, focusedFolderId, projectFolders } = input;
   const selection = useActiveWorkspaceSelection();
   const open = useOpenThread(selection);
   const serverId = open?.serverId ?? "";
@@ -129,13 +136,19 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
   }, [key, requestId, ready]);
 
   // A file, a diff or a draft in front has no row; the open Space's folder stands for it.
-  const spaceEntry =
-    selection === null
-      ? null
-      : treeFolderEntry(treeFolderIdForSpace(selection.serverId, selection.workspaceId));
-  const entry = key ?? spaceEntry;
+  const spaceFolderId =
+    selection === null ? null : treeFolderIdForSpace(selection.serverId, selection.workspaceId);
+  const entry = key ?? (spaceFolderId === null ? null : treeFolderEntry(spaceFolderId));
   const around = entry === null ? null : foldedFolderAround(tree, entry, focusedFolderId);
   useLayoutEffect(() => {
     useFoldedFolderAround.setState({ folderId: around });
   }, [around]);
+
+  // A Project's folder holds other Spaces too, so a thread filed straight in it marks no folder.
+  const holder = key === null ? spaceFolderId : (tree.folderOfThread.get(key) ?? null);
+  const marked = holder !== null && ![...projectFolders.values()].includes(holder);
+  const unfolded = marked && around === null ? holder : null;
+  useLayoutEffect(() => {
+    useOpenFolder.setState({ unfolded });
+  }, [unfolded]);
 }

@@ -20,6 +20,7 @@ import type {
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import type { SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { rollUpFolderStatus } from "../state/folder-status";
+import type { FolderSummaries, FolderSummary } from "../state/folder-summaries";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
 import { createUnchangedKeeper } from "../state/keep-unchanged";
 
@@ -60,6 +61,10 @@ export interface DrawnFolderRow extends PlacedRow, FolderMenuRow {
   isProject: boolean;
   state: SidebarStatusKeyState | null;
   threadCount: number;
+  /** What everything in a folded folder adds up to; null while its own rows say it. */
+  summary: FolderSummary | null;
+  /** The name is bright: something in the folder waits for the owner. */
+  wantsYou: boolean;
 }
 
 /** What a thread holds: how many threads at any depth, and how many need the owner or are working. */
@@ -115,6 +120,7 @@ interface DrawFolderRowsInput {
   levelOffset: number;
   marks: DirectoryMarks;
   rollups: ReadonlyMap<string, FolderRollup<SidebarStatusKeyState>>;
+  summaries: FolderSummaries;
   projectNames: ReadonlyMap<string, string>;
   /** Each Project's folder, by the Project's key. */
   projectFolders: ReadonlyMap<string, string>;
@@ -163,7 +169,7 @@ function openThreadOf(
 }
 
 export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[] {
-  const { marks, rollups, projectNames } = input;
+  const { marks, rollups, summaries, projectNames } = input;
   const projectFolderIds = new Set(input.projectFolders.values());
   const nameOf = (key: string | null) => (key === null ? "" : (projectNames.get(key) ?? ""));
   return input.rows.map((row) => {
@@ -173,6 +179,7 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
       const { folder, pinned, collapsed, children } = row.node;
       const placeKey = marks.folders.get(folder.id) ?? null;
       const rollup = rollups.get(folder.id);
+      const facts = input.folderMenuFacts(folder.id);
       return {
         kind: "folder",
         key,
@@ -187,7 +194,10 @@ export function drawFolderRows(input: DrawFolderRowsInput): DrawnFolderListRow[]
         hasChildren: children.length > 0,
         state: rollup?.state ?? null,
         threadCount: rollup?.threadCount ?? 0,
-        ...input.folderMenuFacts(folder.id),
+        summary: collapsed ? (summaries.get(folder.id) ?? null) : null,
+        // An open Project leaves it to the folders in it, as its row always did.
+        wantsYou: rollup?.wantsYou === true && (collapsed || facts.project === undefined),
+        ...facts,
       };
     }
     if (row.kind === "finished") {
@@ -236,6 +246,29 @@ function sameDrawnRow(previous: DrawnFolderListRow, next: DrawnFolderListRow): b
     );
   }
   return shallow(previous, next);
+}
+
+/** Which part of a frame a row draws. A word, so a row whose part stays the same is not redrawn. */
+export type FramePiece = "first" | "middle" | "last" | "only";
+
+function framePiece(isFirst: boolean, isLast: boolean): FramePiece {
+  if (isFirst) return isLast ? "only" : "first";
+  return isLast ? "last" : "middle";
+}
+
+/** The rows a frame around a folder covers: its own and all below it. Empty when it has no row. */
+export function frameAroundFolder(
+  rows: readonly DrawnFolderListRow[],
+  folderId: string,
+): ReadonlyMap<string, FramePiece> {
+  const first = rows.findIndex((row) => row.kind === "folder" && row.folder.id === folderId);
+  const top = rows[first];
+  if (!top) return new Map();
+  const next = rows.findIndex((row, index) => index > first && row.depth <= top.depth);
+  const framed = rows.slice(first, next === -1 ? undefined : next);
+  return new Map(
+    framed.map(({ key }, index) => [key, framePiece(index === 0, index === framed.length - 1)]),
+  );
 }
 
 export function createDrawnRowKeeper() {
