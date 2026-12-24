@@ -397,26 +397,35 @@ function resolveProfileWorkers({
 /** Frozen into a thread's instructions when its profile has delegation off. */
 export const DELEGATION_OFF_INSTRUCTION = "Delegation is disabled for this thread.";
 
+/** The sentence standing as a paragraph of its own: at the start, between paragraphs or last. */
+const STALE_DELEGATION_OFF = new RegExp(
+  `(^|\\n[ \\t]*\\n)${DELEGATION_OFF_INSTRUCTION.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*(?=\\n[ \\t]*\\n|\\s*$)`,
+  "g",
+);
+
 /**
  * COMPAT(workerFreeChoice): a thread launched before 2026-12-23 on a profile with an empty list
  * of worker links was told delegation is disabled. It now chooses its workers freely, so the
  * frozen sentence is dropped unless the profile's own setting still switches delegation off.
+ * The sentence is not always last: a profile switch appends its handoff after it, and a profile
+ * with no instructions puts it first. The rest of the prompt is kept as it is.
  */
 export function withoutStaleDelegationOff<
   T extends Pick<AgentSessionConfig, "systemPrompt" | "profileLaunch">,
 >(config: T): T {
   const prompt = config.systemPrompt;
   if (
-    !prompt?.endsWith(DELEGATION_OFF_INSTRUCTION) ||
+    !prompt?.includes(DELEGATION_OFF_INSTRUCTION) ||
     !config.profileLaunch ||
     profileDelegationOff(config.profileLaunch.profile)
   )
     return config;
-  const rest = prompt.slice(0, -DELEGATION_OFF_INSTRUCTION.length).trimEnd();
-  const next = { ...config };
-  if (rest) next.systemPrompt = rest;
-  else delete next.systemPrompt;
-  return next;
+  const stripped = prompt.replace(STALE_DELEGATION_OFF, "");
+  if (stripped === prompt) return config;
+  const rest = stripped.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
+  // Kept as an explicit undefined when nothing is left: a resume merges this config over the
+  // provider's stored copy of the prompt, and an absent key would let the stale copy through.
+  return { ...config, systemPrompt: rest || undefined };
 }
 
 function supervisionInstructions(
