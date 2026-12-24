@@ -35,6 +35,8 @@ export interface LifecycleAgentManager {
   ): Promise<AgentRunCancellationResult>;
   clearAgentAttention(agentId: string): Promise<void>;
   assertAgentArchiveAllowed(agentId: string, options?: ArchiveAgentOptions): Promise<void>;
+  /** Keeps idle release off the agent until the returned function is called. */
+  beginArchive(agentId: string): () => void;
   archiveAgent(agentId: string, options?: ArchiveAgentOptions): Promise<{ archivedAt: string }>;
   archiveSnapshot(
     agentId: string,
@@ -154,6 +156,20 @@ export interface ArchiveAgentResult {
 }
 
 export async function archiveAgentCommand(
+  dependencies: AgentLifecycleCommandDependencies,
+  agentId: string,
+  options?: ArchiveAgentOptions,
+): Promise<ArchiveAgentResult> {
+  // Before the first wait, so idle release cannot close the thread while archive is under way.
+  const endArchive = dependencies.agentManager.beginArchive(agentId);
+  try {
+    return await archiveAgentUnderGuard(dependencies, agentId, options);
+  } finally {
+    endArchive();
+  }
+}
+
+async function archiveAgentUnderGuard(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
   options?: ArchiveAgentOptions,

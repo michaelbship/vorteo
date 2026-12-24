@@ -25,12 +25,12 @@ import {
   OwnerCommandDelivery,
 } from "./agent-messages/index.js";
 
-import { expect, test, vi, onTestFinished } from "vitest";
+import { describe, expect, test, vi, onTestFinished } from "vitest";
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
-import { buildProviderRegistry } from "./provider-registry.js";
+import { buildProviderRegistry, wrapSessionProvider } from "./provider-registry.js";
 
 import {
   mkdirSync,
@@ -68,7 +68,7 @@ import {
 import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { attachAgentStoragePersistence } from "../persistence-hooks.js";
 
-import { cancelAgentRunCommand } from "./lifecycle-command.js";
+import { archiveAgentCommand, cancelAgentRunCommand } from "./lifecycle-command.js";
 
 import { QuotaReservePolling } from "./quota-reserve/polling.js";
 import { usageLimitStopRowText } from "./quota-error.js";
@@ -159,6 +159,13 @@ function deferred<T>(): Deferred<T> {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+/** The provider's own session behind the counting view a loaded thread holds. */
+function providerSessionOf(manager: AgentManager, agentId: string): unknown {
+  const session = manager.getAgent(agentId)?.session;
+  const raw: WeakMap<object, unknown> | undefined = Reflect.get(manager, "rawSessions");
+  return session && (raw?.get(session) ?? session);
 }
 
 async function drainAsyncGenerator<T>(generator: AsyncGenerator<T>): Promise<void> {
@@ -6522,7 +6529,7 @@ test.each(["hang", "reject"])(
       }
       expect(client.firstSession.closeCalled).toBe(true);
       expect(client.resumeSessionCalls).toBe(0);
-      expect(manager.getAgent(snapshot.id)?.session).toBe(client.firstSession);
+      expect(providerSessionOf(manager, snapshot.id)).toBe(client.firstSession);
     } finally {
       await manager.flush();
       await storage.flush();
@@ -8033,7 +8040,7 @@ test("reloadAgentSession preserves the live session when its replacement cannot 
 
     expect(replacement.closed).toBe(false);
     expect(original.closed).toBe(false);
-    expect(manager.getAgent(created.id)?.session).toBe(original);
+    expect(providerSessionOf(manager, created.id)).toBe(original);
     expect(manager.getAgent(created.id)?.lifecycle).toBe("idle");
     expect(manager.getPaseoToolPolicy(created.id)).toEqual({
       disabledTools: ["list_agents"],
@@ -23574,6 +23581,1292 @@ test.each(["paused queue", "active goal", "watched child", "pending permission"]
   },
 );
 
+const IDLE_KEEP_LOG = "Kept an idle thread's provider session; it may still have work";
+const IDLE_RELEASE_AFTER_KEEP_LOG =
+  "Released an idle thread's provider session that an earlier pass kept";
+
+const runningWatcher = {
+  id: "watcher",
+  kind: "command",
+  status: "running",
+  title: "Watch the build",
+  startedAt: "2026-12-19T08:00:00.000Z",
+} as const;
+
+function giveStopCheck(
+  fixture: Awaited<ReturnType<typeof idleReleaseFixture>>,
+  check: () => Promise<boolean>,
+) {
+  const canStopRuntime = vi.fn(check);
+  Object.assign(fixture.session, { canStopRuntime });
+  return canStopRuntime;
+}
+
+test.each(["running background row", "running child of the live runtime"] as const)(
+  "an idle thread whose runtime reports a %s keeps its provider session",
+  async (work) => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, session } = fixture;
+    try {
+      if (work === "running background row") {
+        session.pushEvent({ type: "background_work", provider: "codex", items: [runningWatcher] });
+        await expect
+          .poll(() => manager.getAgent(agent.id)?.backgroundWork)
+          .toEqual([runningWatcher]);
+      } else {
+        session.pushEvent({
+          type: "provider_subagent",
+          provider: "codex",
+          event: { type: "upsert", id: "child-1", title: "Child", status: "running" },
+        });
+        await expect
+          .poll(() => Reflect.get(manager, "providerSubagents").list(agent.id).length)
+          .toBe(1);
+      }
+      expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+      expect(fixture.close).not.toHaveBeenCalled();
+      expect(manager.getAgent(agent.id)).toMatchObject({ lifecycle: "idle" });
+      if (work === "running background row")
+        expect(manager.getAgent(agent.id)?.backgroundWork).toEqual([runningWatcher]);
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+test.each([
+  ["says it is not safe", () => Promise.resolve(false)],
+  ["fails", () => Promise.reject(new Error("runtime unreachable"))],
+  ["never answers", () => new Promise<boolean>(() => {})],
+  [
+    "throws before answering",
+    (): Promise<boolean> => {
+      throw new Error("runtime unreachable");
+    },
+  ],
+] as const)(
+  "an idle thread whose provider stop check %s keeps its provider session",
+  async (_, check) => {
+    const fixture = await idleReleaseFixture();
+    Reflect.set(fixture.manager, "idleRuntimeProbeTimeoutMs", 20);
+    const canStopRuntime = giveStopCheck(fixture, check);
+    try {
+      expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(false);
+      expect(canStopRuntime).toHaveBeenCalledTimes(1);
+      expect(fixture.close).not.toHaveBeenCalled();
+      expect(fixture.manager.getAgent(fixture.agent.id)).toMatchObject({ lifecycle: "idle" });
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+test("an idle thread whose provider stop check allows it is released after asking", async () => {
+  const fixture = await idleReleaseFixture();
+  const canStopRuntime = giveStopCheck(fixture, async () => true);
+  try {
+    expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(true);
+    expect(canStopRuntime).toHaveBeenCalledTimes(1);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a fifth thread is kept for this pass while four stop checks are running", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent } = fixture;
+  const client: SessionRecordingAgentClient = Reflect.get(manager, "clients").get("codex");
+  for (let index = 0; index < 4; index += 1)
+    await manager.createAgent({ provider: "codex", cwd: agent.cwd }, undefined, {
+      workspaceId: undefined,
+    });
+  await manager.flush();
+  const answer = deferred<boolean>();
+  let asked = 0;
+  for (const session of client.sessions)
+    Object.assign(session, {
+      canStopRuntime: () => {
+        asked += 1;
+        return answer.promise;
+      },
+    });
+  try {
+    const [fifth, ...first] = manager.listAgents().map((each) => each.id);
+    const releases = first.map((id) => manager.releaseIdleSession(id));
+    await expect.poll(() => asked).toBe(4);
+    // The four checks are still unanswered while the fifth thread is refused.
+    expect(await manager.releaseIdleSession(fifth!)).toBe(false);
+    expect(asked).toBe(4);
+    answer.resolve(true);
+    expect(await Promise.all(releases)).toEqual([true, true, true, true]);
+  } finally {
+    answer.resolve(true);
+    await fixture.cleanup();
+  }
+});
+
+test("a stop check still running from an earlier pass is not asked again", async () => {
+  const fixture = await idleReleaseFixture();
+  Reflect.set(fixture.manager, "idleRuntimeProbeTimeoutMs", 20);
+  const canStopRuntime = giveStopCheck(fixture, () => new Promise<boolean>(() => {}));
+  try {
+    expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(false);
+    expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(false);
+    expect(canStopRuntime).toHaveBeenCalledTimes(1);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test.each(["is still settling", "fails to say whether it is settling"] as const)(
+  "a provider that %s keeps its provider session without being asked",
+  async (state) => {
+    const fixture = await idleReleaseFixture();
+    const canStopRuntime = giveStopCheck(fixture, async () => true);
+    Object.assign(fixture.session, {
+      isProviderSettling: () => {
+        if (state === "fails to say whether it is settling") throw new Error("runtime unreachable");
+        return true;
+      },
+    });
+    try {
+      expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(false);
+      expect(canStopRuntime).not.toHaveBeenCalled();
+      expect(fixture.close).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+/**
+ * A restart-hold read that ends a lane entry two microtasks after it answers: after the previous
+ * release's eligibility check, before the one an extra promise step would make.
+ */
+function clearLaneTwoMicrotasksLater(tails: Map<string, Promise<void>>) {
+  return (agentId: string) => {
+    queueMicrotask(() => queueMicrotask(() => tails.delete(agentId)));
+    return Promise.resolve(false);
+  };
+}
+
+/** Holds the queue read after the stop check until the test lets it finish. */
+function holdSecondQueueRead(queue: MessageQueueService) {
+  const reading = deferred<void>();
+  const entered = deferred<void>();
+  const read = queue.read.bind(queue);
+  let reads = 0;
+  const spy = vi.spyOn(queue, "read").mockImplementation(async (agentId: string) => {
+    reads += 1;
+    if (reads === 2) {
+      entered.resolve();
+      await reading.promise;
+    }
+    return read(agentId);
+  });
+  return { entered: entered.promise, finish: () => reading.resolve(), spy };
+}
+
+test("a failed explicit close during the queue read after the stop check is not retried by the release", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue } = fixture;
+  giveStopCheck(fixture, async () => true);
+  const second = holdSecondQueueRead(queue);
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    fixture.close.mockRejectedValueOnce(new Error("provider close failed"));
+    await expect(manager.closeAgent(agent.id)).rejects.toThrow("provider close failed");
+    second.finish();
+    expect(await release).toBe(false);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(manager.getAgent(agent.id)).toMatchObject({ lifecycle: "idle" });
+  } finally {
+    second.finish();
+    await fixture.cleanup();
+  }
+});
+
+test.each(["queue read", "restart-hold read"] as const)(
+  "a thread whose second %s fails is kept for this pass and the failure is logged",
+  async (failing) => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, queue } = fixture;
+    giveStopCheck(fixture, async () => true);
+    const warn = vi.spyOn(Reflect.get(manager, "logger") as { warn: () => void }, "warn");
+    const read = queue.read.bind(queue);
+    const held = queue.restartContinuationHeld.bind(queue);
+    let reads = 0;
+    let holds = 0;
+    vi.spyOn(queue, "read").mockImplementation(async (agentId: string) => {
+      reads += 1;
+      if (failing === "queue read" && reads === 2) throw new Error("queue file unreadable");
+      return read(agentId);
+    });
+    vi.spyOn(queue, "restartContinuationHeld").mockImplementation(async (agentId: string) => {
+      holds += 1;
+      if (failing === "restart-hold read" && holds === 2) throw new Error("hold file unreadable");
+      return held(agentId);
+    });
+    try {
+      expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+      expect(fixture.close).not.toHaveBeenCalled();
+      expect(warn.mock.calls.some((call) => String(call[1]).includes("could not be read"))).toBe(
+        true,
+      );
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+test("a local session wrapped for a connected account is still asked and kept", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, session } = fixture;
+  const canStopRuntime = giveStopCheck(fixture, async () => false);
+  const agents: Map<string, { session: unknown }> = Reflect.get(manager, "agents");
+  agents.get(agent.id)!.session = wrapSessionProvider("codex", session);
+  try {
+    expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+    expect(canStopRuntime).toHaveBeenCalledTimes(1);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    const live = agents.get(agent.id);
+    if (live) live.session = session;
+    await fixture.cleanup();
+  }
+});
+
+test("a negative answer about a session the thread no longer has is not logged as a keep", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, session } = fixture;
+  const info = vi.spyOn(Reflect.get(manager, "logger") as { info: () => void }, "info");
+  const answer = deferred<boolean>();
+  const asked = deferred<void>();
+  giveStopCheck(fixture, () => {
+    asked.resolve();
+    return answer.promise;
+  });
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      asked.promise.then(() => "asked"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("asked");
+    const before = manager.getAgent(agent.id)!.updatedAt.getTime();
+    const finished = { ...runningWatcher, status: "completed" as const };
+    session.pushEvent({ type: "background_work", provider: "codex", items: [finished] });
+    await expect.poll(() => manager.getAgent(agent.id)!.updatedAt.getTime()).not.toBe(before);
+    answer.resolve(false);
+    expect(await release).toBe(false);
+    expect(info.mock.calls.filter((call) => call[1] === IDLE_KEEP_LOG)).toEqual([]);
+  } finally {
+    answer.resolve(false);
+    await fixture.cleanup();
+  }
+});
+
+test("a stop on the shared reload and switch close path counts against the release", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue } = fixture;
+  giveStopCheck(fixture, async () => true);
+  const second = holdSecondQueueRead(queue);
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    fixture.close.mockRejectedValueOnce(new Error("provider close failed"));
+    await expect(
+      Reflect.get(manager, "closeReloadedSession").call(
+        manager,
+        manager.getAgent(agent.id)!.session,
+        agent.id,
+      ),
+    ).rejects.toThrow("provider close failed");
+    second.finish();
+    expect(await release).toBe(false);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+  } finally {
+    second.finish();
+    await fixture.cleanup();
+  }
+});
+
+test("a child that starts during the queue read after the stop check keeps the thread", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue, session } = fixture;
+  giveStopCheck(fixture, async () => true);
+  const second = holdSecondQueueRead(queue);
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    session.pushEvent({
+      type: "provider_subagent",
+      provider: "codex",
+      event: { type: "upsert", id: "late-child", title: "Late child", status: "running" },
+    });
+    second.finish();
+    expect(await release).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    second.finish();
+    await fixture.cleanup();
+  }
+});
+
+/** A profile switch or reload of the fixture's thread, both of which stop its session first. */
+function stopForReplacement(
+  fixture: Awaited<ReturnType<typeof idleReleaseFixture>>,
+  route: "profile switch" | "reload",
+) {
+  const { manager, agent } = fixture;
+  if (route === "reload") return manager.reloadAgentSession(agent.id);
+  const current = manager.getAgent(agent.id)!;
+  return manager.switchAgentProfile(agent.id, {
+    config: { ...current.config },
+    reason: "quota",
+    carriedContextChars: 0,
+  });
+}
+
+test.each(["profile switch", "reload"] as const)(
+  "a %s whose stop fails during the queue read after the stop check is not followed by an idle close",
+  async (route) => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, queue } = fixture;
+    giveStopCheck(fixture, async () => true);
+    const second = holdSecondQueueRead(queue);
+    try {
+      const release = manager.releaseIdleSession(agent.id);
+      const first = await Promise.race([
+        second.entered.then(() => "second read"),
+        release.then(() => "finished"),
+      ]);
+      expect(first).toBe("second read");
+      fixture.close.mockRejectedValueOnce(new Error("provider close failed"));
+      await expect(stopForReplacement(fixture, route)).rejects.toThrow();
+      second.finish();
+      expect(await release).toBe(false);
+      expect(fixture.close).toHaveBeenCalledTimes(1);
+    } finally {
+      second.finish();
+      await fixture.cleanup();
+    }
+  },
+);
+
+test.each(["profile switch"] as const)(
+  "a %s whose stop timed out keeps the thread on every pass while that stop is pending",
+  async (route) => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent } = fixture;
+    Reflect.get(manager, "rescueTimeouts").reloadSessionCloseMs = 20;
+    const stopping = deferred<void>();
+    fixture.close.mockImplementationOnce(() => stopping.promise);
+    try {
+      await expect(stopForReplacement(fixture, route)).rejects.toThrow("Timed out");
+      expect(fixture.close).toHaveBeenCalledTimes(1);
+      expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+      expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+      expect(fixture.close).toHaveBeenCalledTimes(1);
+    } finally {
+      stopping.resolve();
+      await fixture.cleanup();
+    }
+  },
+);
+
+test("an archive that starts while the provider is asked and then fails is not followed by an idle close", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue, storage } = fixture;
+  const asked = deferred<void>();
+  const answer = deferred<boolean>();
+  giveStopCheck(fixture, () => {
+    asked.resolve();
+    return answer.promise;
+  });
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      asked.promise.then(() => "asked"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("asked");
+    vi.spyOn(queue, "pause").mockRejectedValueOnce(new Error("queue file unwritable"));
+    await expect(
+      archiveAgentCommand({ agentManager: manager, agentStorage: storage, logger }, agent.id),
+    ).rejects.toThrow("queue file unwritable");
+    answer.resolve(true);
+    expect(await release).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+    expect(manager.getAgent(agent.id)).toMatchObject({ lifecycle: "idle" });
+  } finally {
+    answer.resolve(true);
+    await fixture.cleanup();
+  }
+});
+
+test("an archive still under way when the provider allows the stop finishes, and the release backs out", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue, storage } = fixture;
+  const asked = deferred<void>();
+  const answer = deferred<boolean>();
+  giveStopCheck(fixture, () => {
+    asked.resolve();
+    return answer.promise;
+  });
+  const pausing = deferred<void>();
+  const pause = queue.pause.bind(queue);
+  vi.spyOn(queue, "pause").mockImplementationOnce(async (agentId: string) => {
+    await pausing.promise;
+    return pause(agentId);
+  });
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      asked.promise.then(() => "asked"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("asked");
+    const archive = archiveAgentCommand(
+      { agentManager: manager, agentStorage: storage, logger },
+      agent.id,
+    );
+    await expect.poll(() => vi.mocked(queue.pause).mock.calls.length).toBe(1);
+    answer.resolve(true);
+    expect(await release).toBe(false);
+    pausing.resolve();
+    expect((await archive).archivedAt).toBeTruthy();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(Reflect.get(manager, "automaticCloses").has(agent.id)).toBe(false);
+    expect(Reflect.get(manager, "runs").hasRun(agent.id)).toBe(false);
+  } finally {
+    answer.resolve(true);
+    pausing.resolve();
+    await fixture.cleanup();
+  }
+});
+
+test("a workspace-teardown archive still under way when the provider allows the stop finishes, and the release backs out", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue } = fixture;
+  const asked = deferred<void>();
+  const answer = deferred<boolean>();
+  giveStopCheck(fixture, () => {
+    asked.resolve();
+    return answer.promise;
+  });
+  const pausing = deferred<void>();
+  const pause = queue.pause.bind(queue);
+  vi.spyOn(queue, "pause").mockImplementationOnce(async (agentId: string) => {
+    await pausing.promise;
+    return pause(agentId);
+  });
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      asked.promise.then(() => "asked"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("asked");
+    const teardown = manager.archiveAgentForWorkspaceTeardown(agent.id);
+    await expect.poll(() => vi.mocked(queue.pause).mock.calls.length).toBe(1);
+    answer.resolve(true);
+    expect(await release).toBe(false);
+    pausing.resolve();
+    expect((await teardown)?.archivedAt).toBeTruthy();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(Reflect.get(manager, "automaticCloses").has(agent.id)).toBe(false);
+  } finally {
+    answer.resolve(true);
+    pausing.resolve();
+    await fixture.cleanup();
+  }
+});
+
+/**
+ * A provider whose command lookup starts a new process inside the same session object, as Claude
+ * does after a thinking-option change. The lookup returns once the new process is running.
+ */
+function replaceProcessOnLookup(session: TestAgentSession, settle?: Promise<void>) {
+  const processes = { started: 1 };
+  const listCommands = vi.fn(async () => {
+    processes.started += 1;
+    await settle;
+    return [];
+  });
+  Object.assign(session, { listCommands });
+  return { processes, listCommands };
+}
+
+/** What the session's command request does: call the loaded thread's own session. */
+function requestCommands(manager: AgentManager, agentId: string) {
+  return manager.getAgent(agentId)!.session.listCommands!();
+}
+
+test("a command lookup that replaces the provider during the queue read after the stop check is not followed by an idle close", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue, session } = fixture;
+  giveStopCheck(fixture, async () => true);
+  const lookup = replaceProcessOnLookup(session);
+  const second = holdSecondQueueRead(queue);
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    await requestCommands(manager, agent.id);
+    expect(lookup.processes.started).toBe(2);
+    second.finish();
+    expect(await release).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    second.finish();
+    await fixture.cleanup();
+  }
+});
+
+test("a command lookup still under way keeps the thread on every pass", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, session } = fixture;
+  const settle = deferred<void>();
+  replaceProcessOnLookup(session, settle.promise);
+  try {
+    const lookup = requestCommands(manager, agent.id);
+    expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+    expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+    settle.resolve();
+    await lookup;
+  } finally {
+    settle.resolve();
+    await fixture.cleanup();
+  }
+});
+
+test.each(["starts settling", "cannot say whether it is settling"] as const)(
+  "a provider that %s during the queue read after the stop check keeps the thread",
+  async (change) => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, queue, session } = fixture;
+    const canStopRuntime = giveStopCheck(fixture, async () => true);
+    let late = false;
+    Object.assign(session, {
+      isProviderSettling: () => {
+        if (!late) return false;
+        if (change === "cannot say whether it is settling") throw new Error("runtime unreachable");
+        return true;
+      },
+    });
+    const second = holdSecondQueueRead(queue);
+    try {
+      const release = manager.releaseIdleSession(agent.id);
+      const first = await Promise.race([
+        second.entered.then(() => "second read"),
+        release.then(() => "finished"),
+      ]);
+      expect(first).toBe("second read");
+      late = true;
+      second.finish();
+      expect(await release).toBe(false);
+      expect(canStopRuntime).toHaveBeenCalledTimes(1);
+      expect(fixture.close).not.toHaveBeenCalled();
+    } finally {
+      second.finish();
+      await fixture.cleanup();
+    }
+  },
+);
+
+test("an out-of-band command still running on the provider keeps the thread", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, session } = fixture;
+  const running = deferred<void>();
+  Object.assign(session, {
+    tryHandleOutOfBand: () => ({ run: () => running.promise }),
+  });
+  try {
+    expect(await manager.tryRunOutOfBand(agent.id, "/compact")).toBe(true);
+    expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+    running.resolve();
+  } finally {
+    running.resolve();
+    await fixture.cleanup();
+  }
+});
+
+test("a mode and runtime refresh that reconnects the provider during the queue read after the stop check keeps the thread", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue, session } = fixture;
+  giveStopCheck(fixture, async () => true);
+  const reconnects = { count: 0 };
+  Object.assign(session, {
+    getAvailableModes: async () => {
+      reconnects.count += 1;
+      return [];
+    },
+  });
+  const second = holdSecondQueueRead(queue);
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    const live = Reflect.get(manager, "agents").get(agent.id);
+    await Reflect.get(manager, "refreshSessionState").call(manager, live, { emit: false });
+    expect(reconnects.count).toBe(1);
+    second.finish();
+    expect(await release).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    second.finish();
+    await fixture.cleanup();
+  }
+});
+
+test("a profile switch whose stop times out during the queue read after the stop check is not followed by an idle close until it settles", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue } = fixture;
+  Reflect.get(manager, "rescueTimeouts").reloadSessionCloseMs = 20;
+  giveStopCheck(fixture, async () => true);
+  const second = holdSecondQueueRead(queue);
+  const stopping = deferred<void>();
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    fixture.close.mockImplementationOnce(() => stopping.promise);
+    await expect(stopForReplacement(fixture, "profile switch")).rejects.toThrow("Timed out");
+    second.finish();
+    expect(await release).toBe(false);
+    second.spy.mockRestore();
+    expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    // Once the first stop settles, a later pass may release the thread again.
+    stopping.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await manager.releaseIdleSession(agent.id)).toBe(true);
+    expect(fixture.close).toHaveBeenCalledTimes(2);
+  } finally {
+    second.finish();
+    stopping.resolve();
+    await fixture.cleanup();
+  }
+});
+
+test.each(["allows", "refuses"] as const)(
+  "an archive waiting on the workspace policy while the provider is asked holds the release off until the policy %s",
+  async (decision) => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, storage } = fixture;
+    const policy = deferred<void>();
+    const policyCalled = deferred<void>();
+    Reflect.set(manager, "assertThreadArchiveAllowed", async () => {
+      policyCalled.resolve();
+      await policy.promise;
+    });
+    Reflect.get(manager, "agents").get(agent.id).workspaceId = "workspace-1";
+    const asked = deferred<void>();
+    const answer = deferred<boolean>();
+    giveStopCheck(fixture, () => {
+      asked.resolve();
+      return answer.promise;
+    });
+    try {
+      const release = manager.releaseIdleSession(agent.id);
+      const first = await Promise.race([
+        asked.promise.then(() => "asked"),
+        release.then(() => "finished"),
+      ]);
+      expect(first).toBe("asked");
+      const archive = archiveAgentCommand(
+        { agentManager: manager, agentStorage: storage, logger },
+        agent.id,
+      );
+      await policyCalled.promise;
+      answer.resolve(true);
+      expect(await release).toBe(false);
+      expect(fixture.close).not.toHaveBeenCalled();
+      if (decision === "allows") {
+        policy.resolve();
+        expect((await archive).archivedAt).toBeTruthy();
+        expect(fixture.close).toHaveBeenCalledTimes(1);
+      } else {
+        policy.reject(new Error("This thread is protected"));
+        await expect(archive).rejects.toThrow("This thread is protected");
+        // The refused archive leaves nothing behind, so a later pass may release the thread.
+        giveStopCheck(fixture, async () => true);
+        expect(await manager.releaseIdleSession(agent.id)).toBe(true);
+        expect(fixture.close).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      answer.resolve(true);
+      policy.resolve();
+      await fixture.cleanup();
+    }
+  },
+);
+
+test("a call no manager code wraps, made on the thread's session during the queue read after the stop check, keeps the thread", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue, session } = fixture;
+  giveStopCheck(fixture, async () => true);
+  const restarts = { count: 0 };
+  Object.assign(session, {
+    restartForReasonsOfItsOwn: async () => {
+      restarts.count += 1;
+    },
+  });
+  const second = holdSecondQueueRead(queue);
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    const live = manager.getAgent(agent.id)!.session as unknown as {
+      restartForReasonsOfItsOwn: () => Promise<void>;
+    };
+    await live.restartForReasonsOfItsOwn();
+    expect(restarts.count).toBe(1);
+    second.finish();
+    expect(await release).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    second.finish();
+    await fixture.cleanup();
+  }
+});
+
+test("a goal read that starts a new provider process during the queue read after the stop check keeps the thread", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue, session } = fixture;
+  giveStopCheck(fixture, async () => true);
+  // Codex connects, and so may spawn a new app server, to answer a goal read.
+  const connects = { count: 0 };
+  const goals = new CodexGoals({
+    request: async () => {
+      connects.count += 1;
+      return { goal: null };
+    },
+    onChange() {},
+  });
+  goals.bind("idle-thread");
+  Object.defineProperty(session, "goals", { value: goals });
+  await manager.readAgentGoal(agent.id);
+  connects.count = 0;
+  const second = holdSecondQueueRead(queue);
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    await manager.readAgentGoal(agent.id);
+    expect(connects.count).toBe(1);
+    second.finish();
+    expect(await release).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    second.finish();
+    await fixture.cleanup();
+  }
+});
+
+test("a history read that reconnects the provider during the queue read after the stop check keeps the thread", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, queue, session } = fixture;
+  giveStopCheck(fixture, async () => true);
+  // OpenCode reconnects, starting a replacement server, before it streams history.
+  const reconnects = { count: 0 };
+  Object.assign(session, {
+    async *streamHistory() {
+      reconnects.count += 1;
+      yield* [];
+    },
+  });
+  const second = holdSecondQueueRead(queue);
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    // A thread whose first history read failed is hydrated again when a client opens it.
+    Reflect.get(manager, "agents").get(agent.id).historyPrimed = false;
+    await manager.retryTimelineHydration(agent.id, { broadcast: () => false });
+    expect(reconnects.count).toBe(1);
+    second.finish();
+    expect(await release).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    second.finish();
+    await fixture.cleanup();
+  }
+});
+
+test("a failed import is still forgotten when the thread holds the counting view of its session", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, session } = fixture;
+  try {
+    expect(manager.getAgent(agent.id)!.session).not.toBe(session);
+    await Reflect.get(manager, "forgetFailedImport").call(manager, agent.id, session);
+    expect(manager.getAgent(agent.id)).toBeNull();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+// Intended difference from the previous release: nothing is reserved while the provider is asked,
+// so an archive the owner requests then goes ahead, and the release backs out.
+test("an archive requested while the provider is asked goes ahead and the release backs out", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent } = fixture;
+  const asked = deferred<void>();
+  const answer = deferred<boolean>();
+  giveStopCheck(fixture, () => {
+    asked.resolve();
+    return answer.promise;
+  });
+  try {
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      asked.promise.then(() => "asked"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("asked");
+    await manager.archiveAgent(agent.id);
+    expect(manager.getAgent(agent.id)).toBeNull();
+    answer.resolve(true);
+    expect(await release).toBe(false);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(Reflect.get(manager, "automaticCloses").has(agent.id)).toBe(false);
+    expect(Reflect.get(manager, "runs").hasRun(agent.id)).toBe(false);
+  } finally {
+    answer.resolve(true);
+    await fixture.cleanup();
+  }
+});
+
+test("a provider whose stop check cannot even be read keeps its provider session", async () => {
+  const fixture = await idleReleaseFixture();
+  Object.defineProperty(fixture.session, "canStopRuntime", {
+    get() {
+      throw new Error("runtime unreachable");
+    },
+  });
+  try {
+    expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(false);
+    expect(fixture.close).not.toHaveBeenCalled();
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a fifth stop check is not started while four that timed out are still unanswered", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent } = fixture;
+  Reflect.set(manager, "idleRuntimeProbeTimeoutMs", 20);
+  const client: SessionRecordingAgentClient = Reflect.get(manager, "clients").get("codex");
+  for (let index = 0; index < 4; index += 1)
+    await manager.createAgent({ provider: "codex", cwd: agent.cwd }, undefined, {
+      workspaceId: undefined,
+    });
+  await manager.flush();
+  const late = deferred<boolean>();
+  const checks = client.sessions.map((session) => {
+    const canStopRuntime = vi.fn(() => late.promise);
+    Object.assign(session, { canStopRuntime });
+    return canStopRuntime;
+  });
+  try {
+    const ids = manager.listAgents().map((each) => each.id);
+    for (const id of ids) expect(await manager.releaseIdleSession(id)).toBe(false);
+    expect(checks.filter((check) => check.mock.calls.length > 0)).toHaveLength(4);
+    expect(fixture.close).not.toHaveBeenCalled();
+    // Once the late answers arrive their slots are free again.
+    late.resolve(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const unasked = ids.find((_, index) => checks[index]!.mock.calls.length === 0)!;
+    expect(unasked).toBeDefined();
+    const unaskedIndex = ids.indexOf(unasked);
+    checks[unaskedIndex]!.mockImplementation(async () => true);
+    expect(await manager.releaseIdleSession(unasked)).toBe(true);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test.each(["is updated", "gets a new session", "is reloaded"] as const)(
+  "a thread that %s while its stop check runs is not released",
+  async (change) => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, session } = fixture;
+    const answer = deferred<boolean>();
+    const asked = deferred<void>();
+    giveStopCheck(fixture, () => {
+      asked.resolve();
+      return answer.promise;
+    });
+    try {
+      const release = manager.releaseIdleSession(agent.id);
+      const first = await Promise.race([
+        asked.promise.then(() => "asked"),
+        release.then(() => "finished"),
+      ]);
+      expect(first).toBe("asked");
+      const agents: Map<string, { session: unknown }> = Reflect.get(manager, "agents");
+      const live = agents.get(agent.id)!;
+      if (change === "is updated") {
+        const before = manager.getAgent(agent.id)!.updatedAt.getTime();
+        const finished = { ...runningWatcher, status: "completed" as const };
+        session.pushEvent({ type: "background_work", provider: "codex", items: [finished] });
+        await expect.poll(() => manager.getAgent(agent.id)!.updatedAt.getTime()).not.toBe(before);
+      }
+      if (change === "gets a new session") live.session = Object.create(session);
+      if (change === "is reloaded") agents.set(agent.id, { ...live });
+      answer.resolve(true);
+      expect(await release).toBe(false);
+      expect(fixture.close).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+test.each(["paused", "given a message", "held for a restart", "failing a delivery"] as const)(
+  "a thread whose queue is %s while its stop check runs is not released",
+  async (change) => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, queue } = fixture;
+    const answer = deferred<boolean>();
+    const asked = deferred<void>();
+    giveStopCheck(fixture, () => {
+      asked.resolve();
+      return answer.promise;
+    });
+    try {
+      const release = manager.releaseIdleSession(agent.id);
+      const first = await Promise.race([
+        asked.promise.then(() => "asked"),
+        release.then(() => "finished"),
+      ]);
+      expect(first).toBe("asked");
+      if (change === "paused") await queue.pause(agent.id);
+      if (change === "given a message") await queue.queueOwnerMessage(agent.id, "m-1", "Hello");
+      if (change === "held for a restart")
+        await queue.captureRestartContinuation(agent.id, randomUUID());
+      if (change === "failing a delivery")
+        await Reflect.get(queue, "store").setDeliveryError(agent.id, "Delivery failed");
+      answer.resolve(true);
+      expect(await release).toBe(false);
+      expect(fixture.close).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  },
+);
+
+test("a kept thread is released on a later pass once its work ends, and the daemon log says so once each", async () => {
+  const fixture = await idleReleaseFixture();
+  const { manager, agent, session } = fixture;
+  const info = vi.spyOn(Reflect.get(manager, "logger") as { info: () => void }, "info");
+  const logged = (message: string) => info.mock.calls.filter((call) => call[1] === message);
+  try {
+    session.pushEvent({ type: "background_work", provider: "codex", items: [runningWatcher] });
+    await expect.poll(() => manager.getAgent(agent.id)?.backgroundWork).toEqual([runningWatcher]);
+    const wake = vi.spyOn(fixture.queue, "wake");
+    expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+    expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+    expect(wake).not.toHaveBeenCalled();
+    expect(logged(IDLE_KEEP_LOG)).toEqual([
+      [
+        expect.objectContaining({ agentId: agent.id, reason: "running-background-work" }),
+        IDLE_KEEP_LOG,
+      ],
+    ]);
+    const finished = { ...runningWatcher, status: "completed" as const };
+    session.pushEvent({ type: "background_work", provider: "codex", items: [finished] });
+    await expect.poll(() => manager.getAgent(agent.id)?.backgroundWork).toEqual([finished]);
+    expect(await manager.releaseIdleSession(agent.id)).toBe(true);
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(logged(IDLE_RELEASE_AFTER_KEEP_LOG)).toEqual([
+      [expect.objectContaining({ agentId: agent.id }), IDLE_RELEASE_AFTER_KEEP_LOG],
+    ]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+// Unchanged behaviour. These pass on the commit before this change too: they guard what the idle
+// release must keep doing, including paths an earlier draft of this change broke.
+describe("idle release: unchanged behaviour", () => {
+  test("a running child known only from replayed history does not keep an idle thread", async () => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent } = fixture;
+    try {
+      Reflect.get(manager, "providerSubagents").apply(agent.id, "codex", {
+        type: "upsert",
+        id: "replayed-child",
+        title: "Replayed child",
+        status: "running",
+      });
+      expect(await manager.releaseIdleSession(agent.id)).toBe(true);
+      expect(fixture.close).toHaveBeenCalledTimes(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("an idle thread whose host was lost is closed without asking its stop check", async () => {
+    const fixture = await idleReleaseFixture();
+    const wake = vi.spyOn(fixture.queue, "wake");
+    const canStopRuntime = giveStopCheck(fixture, () =>
+      Promise.reject(new Error("The session's host is gone.")),
+    );
+    try {
+      await Reflect.get(fixture.manager, "releaseAfterHostedSessionLoss").call(
+        fixture.manager,
+        fixture.agent.id,
+        "host exited",
+      );
+      expect(canStopRuntime).not.toHaveBeenCalled();
+      expect(fixture.close).toHaveBeenCalledTimes(1);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(fixture.manager.getAgent(fixture.agent.id)).toBeNull();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("an explicit close during an idle release joins it and shares its failure", async () => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent } = fixture;
+    const closing = deferred<void>();
+    fixture.close.mockImplementation(() => closing.promise);
+    try {
+      const release = manager.releaseIdleSession(agent.id);
+      await expect.poll(() => fixture.close.mock.calls.length).toBe(1);
+      const explicit = manager.closeAgent(agent.id);
+      closing.reject(new Error("provider close failed"));
+      await expect(release).rejects.toThrow("provider close failed");
+      await expect(explicit).rejects.toThrow("provider close failed");
+      expect(fixture.close).toHaveBeenCalledTimes(1);
+      expect(manager.getAgent(agent.id)).toMatchObject({ lifecycle: "idle" });
+    } finally {
+      fixture.close.mockReset();
+      await fixture.cleanup();
+    }
+  });
+
+  test.each(["lifecycle operation", "restart drain"] as const)(
+    "a %s that starts during the first queue read refuses the release",
+    async (start) => {
+      const fixture = await idleReleaseFixture();
+      const { manager, agent, queue } = fixture;
+      const reading = deferred<void>();
+      const read = queue.read.bind(queue);
+      vi.spyOn(queue, "read").mockImplementationOnce(async (agentId: string) => {
+        await reading.promise;
+        return read(agentId);
+      });
+      const asked = deferred<void>();
+      const answer = deferred<boolean>();
+      giveStopCheck(fixture, () => {
+        asked.resolve();
+        return answer.promise;
+      });
+      const operation = deferred<void>();
+      try {
+        const release = manager.releaseIdleSession(agent.id);
+        let finished: Promise<unknown> = Promise.resolve();
+        if (start === "lifecycle operation")
+          finished = Reflect.get(manager, "runLifecycleMutation").call(
+            manager,
+            agent.id,
+            () => operation.promise,
+          );
+        if (start === "restart drain") Reflect.set(manager, "restartDrainId", "drain-1");
+        reading.resolve();
+        // The operation ends while the stop check runs, if the release gets that far.
+        await Promise.race([asked.promise, release]);
+        operation.resolve();
+        await finished;
+        Reflect.set(manager, "restartDrainId", null);
+        answer.resolve(true);
+        expect(await release).toBe(false);
+        expect(fixture.close).not.toHaveBeenCalled();
+      } finally {
+        operation.resolve();
+        answer.resolve(true);
+        Reflect.set(manager, "restartDrainId", null);
+        await fixture.cleanup();
+      }
+    },
+  );
+
+  test("a host that replaces the lost one during loss cleanup gets the host's conditional close", async () => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, queue, session } = fixture;
+    const reading = deferred<void>();
+    const read = queue.read.bind(queue);
+    vi.spyOn(queue, "read").mockImplementationOnce(async (agentId: string) => {
+      await reading.promise;
+      return read(agentId);
+    });
+    const closeIfIdle = vi.fn(async () => {});
+    const replacement = Object.assign(Object.create(session), {
+      isDurablyHosted: () => true,
+      closeIfIdle,
+    });
+    const replacementClose = vi.spyOn(replacement, "close");
+    try {
+      const cleanup = Reflect.get(manager, "releaseAfterHostedSessionLoss").call(
+        manager,
+        agent.id,
+        "host exited",
+      );
+      await expect.poll(() => vi.mocked(queue.read).mock.calls.length).toBe(1);
+      const agents: Map<string, { session: unknown }> = Reflect.get(manager, "agents");
+      agents.set(agent.id, { ...agents.get(agent.id)!, session: replacement });
+      reading.resolve();
+      await cleanup;
+      expect(closeIfIdle).toHaveBeenCalledTimes(1);
+      expect(replacementClose).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test("a lifecycle operation that ends one promise step after the restart-hold read still refuses", async () => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, queue } = fixture;
+    const tails: Map<string, Promise<void>> = Reflect.get(manager, "lifecycleMutationTails");
+    const read = queue.read.bind(queue);
+    vi.spyOn(queue, "read").mockImplementationOnce(async (agentId: string) => {
+      tails.set(agentId, Promise.resolve());
+      return read(agentId);
+    });
+    vi.spyOn(queue, "restartContinuationHeld").mockImplementationOnce(
+      clearLaneTwoMicrotasksLater(tails),
+    );
+    try {
+      expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+      expect(fixture.close).not.toHaveBeenCalled();
+    } finally {
+      tails.delete(agent.id);
+      await fixture.cleanup();
+    }
+  });
+
+  test.each(["lost", "fenced"] as const)(
+    "a timer pass after refused loss cleanup closes the %s wrapper without asking it",
+    async (status) => {
+      const fixture = await idleReleaseFixture();
+      const { manager, agent, queue, session } = fixture;
+      const canStopRuntime = vi.fn(async () => {
+        throw new Error("The session's host is gone.");
+      });
+      Object.defineProperty(session, "hostedStatus", { value: status });
+      Object.assign(session, { isDurablyHosted: () => false, canStopRuntime });
+      try {
+        await queue.pause(agent.id);
+        await Reflect.get(manager, "releaseAfterHostedSessionLoss").call(
+          manager,
+          agent.id,
+          "host exited",
+        );
+        expect(manager.getAgent(agent.id)).not.toBeNull();
+        const paused = await queue.read(agent.id);
+        await queue.mutate(agent.id, {
+          kind: "pause",
+          operationId: "resume",
+          paused: false,
+          expectedRevision: paused.revision,
+        });
+        const current = manager.getAgent(agent.id)!;
+        expect(
+          await manager.releaseIdleSession(agent.id, {
+            updatedAt: current.updatedAt.getTime(),
+            session: current.session,
+          }),
+        ).toBe(true);
+        expect(canStopRuntime).not.toHaveBeenCalled();
+        expect(fixture.close).toHaveBeenCalledTimes(1);
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+  );
+
+  test("an idle release adds no queue wake on a refusal, a failed close or a success", async () => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent, queue } = fixture;
+    try {
+      await queue.pause(agent.id);
+      const wake = vi.spyOn(queue, "wake");
+      expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+      const paused = await queue.read(agent.id);
+      await queue.mutate(agent.id, {
+        kind: "pause",
+        operationId: "resume",
+        paused: false,
+        expectedRevision: paused.revision,
+      });
+      const before = wake.mock.calls.length;
+      fixture.close.mockRejectedValueOnce(new Error("provider close failed"));
+      await expect(manager.releaseIdleSession(agent.id)).rejects.toThrow("provider close failed");
+      expect(await manager.releaseIdleSession(agent.id)).toBe(true);
+      expect(wake.mock.calls.length).toBe(before);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+  // A reload that fails or times out marks the thread `error`, which the idle check already refuses.
+  test("a reload whose stop timed out is not followed by an idle close", async () => {
+    const fixture = await idleReleaseFixture();
+    const { manager, agent } = fixture;
+    Reflect.get(manager, "rescueTimeouts").reloadSessionCloseMs = 20;
+    const stopping = deferred<void>();
+    fixture.close.mockImplementationOnce(() => stopping.promise);
+    try {
+      await expect(manager.reloadAgentSession(agent.id)).rejects.toThrow("Timed out");
+      expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+      expect(await manager.releaseIdleSession(agent.id)).toBe(false);
+      expect(fixture.close).toHaveBeenCalledTimes(1);
+    } finally {
+      stopping.resolve();
+      await fixture.cleanup();
+    }
+  });
+});
+
 // Everything that acts on a goal needs to pause it: delivering a queued message, capturing a
 // restart, the stop button. Claude Code's /goal cannot be paused, so the daemon may read it and
 // nothing more. If a later change lets such a goal reach those paths, the "no goal" column of
@@ -25303,6 +26596,102 @@ test("a mode the provider does not confirm is not reported as running; it applie
     expect(live?.currentModeId === "auto").toBe(false);
     expect(item?.appliesAfterRestart === true || live?.session !== session).toBe(true);
   } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("instructions changed on an idle thread whose provider still has work apply after it restarts", async () => {
+  const fixture = profileUpdateFixture();
+  const session = new ModeRecordingSession({ provider: "codex", cwd: process.cwd() });
+  const canStopRuntime = vi.fn(async () => false);
+  Object.assign(session, { canStopRuntime });
+  const close = vi.spyOn(session, "close");
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-kept-"));
+  const manager = profileUpdateManager([session]);
+  const queue = new MessageQueueService(
+    new MessageQueueStore(workdir),
+    new QueueAttachmentStore(workdir),
+  );
+  manager.setMessageQueueControl(queue);
+  try {
+    const agent = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: undefined,
+    });
+    const settings = {
+      ...fixture.settings,
+      profileLibrary: {
+        ...fixture.settings.profileLibrary!,
+        profiles: [{ ...fixture.saved, instructions: "Check cabinet clearances first." }],
+      },
+    } as typeof fixture.settings;
+    const [item] = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      applyEffortAndPermissions: false,
+      settings,
+    });
+    expect(item?.outcome).toBe("updated");
+    expect(item?.instructionsChanged).toBe(true);
+    expect(item?.appliesAfterRestart).toBe(true);
+    expect(canStopRuntime).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    expect(manager.getAgent(agent.id)).toMatchObject({ lifecycle: "idle" });
+  } finally {
+    queue.close();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+/** A provider that confirms the mode it was given, as a real one reads it back. */
+class ConfirmingModeSession extends ModeRecordingSession {
+  currentMode = "default";
+  restarts = 0;
+  override async setMode(modeId?: string): Promise<void> {
+    await super.setMode(modeId);
+    // Claude and OMP may start a new process to apply a mode.
+    this.restarts += 1;
+    this.currentMode = String(modeId);
+  }
+  override async getCurrentMode() {
+    return this.currentMode;
+  }
+}
+
+test("a profile update that changes the mode during the queue read after the stop check keeps the thread", async () => {
+  const fixture = profileUpdateFixture();
+  const session = new ConfirmingModeSession({ provider: "codex", cwd: process.cwd() });
+  Object.assign(session, { canStopRuntime: async () => true });
+  const close = vi.spyOn(session, "close");
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-profile-update-idle-"));
+  const manager = profileUpdateManager([session]);
+  const queue = new MessageQueueService(
+    new MessageQueueStore(workdir),
+    new QueueAttachmentStore(workdir),
+  );
+  manager.setMessageQueueControl(queue);
+  const second = holdSecondQueueRead(queue);
+  try {
+    const agent = await manager.createAgent(fixture.config(workdir), undefined, {
+      workspaceId: undefined,
+    });
+    const release = manager.releaseIdleSession(agent.id);
+    const first = await Promise.race([
+      second.entered.then(() => "second read"),
+      release.then(() => "finished"),
+    ]);
+    expect(first).toBe("second read");
+    const [item] = await manager.applyProfileUpdates({
+      profileId: fixture.frozen.id,
+      settings: fixture.settings,
+    });
+    expect(item?.error).toBeUndefined();
+    expect(item?.outcome).toBe("updated");
+    expect(session.restarts).toBe(1);
+    second.finish();
+    expect(await release).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    second.finish();
+    queue.close();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

@@ -31,6 +31,11 @@ class FakeLifecycleAgentStorage implements LifecycleAgentStorage {
 
 class FakeLifecycleAgentManager implements LifecycleAgentManager {
   archiveBlocked = false;
+  readonly archiveGuards: string[] = [];
+  beginArchive(agentId: string): () => void {
+    this.archiveGuards.push(`begin ${agentId}`);
+    return () => this.archiveGuards.push(`end ${agentId}`);
+  }
   async assertAgentArchiveAllowed(): Promise<void> {
     if (this.archiveBlocked) throw new Error("Unprotect to archive");
   }
@@ -188,6 +193,24 @@ describe("agent lifecycle commands", () => {
     expect(manager.cancelledAgentIds).toEqual([]);
     expect(manager.clearedAttentionAgentIds).toEqual([]);
     expect(manager.archivedAgentIds).toEqual([]);
+  });
+
+  test("an archive holds idle release off from before its first wait until it ends, archived or refused", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    manager.liveAgents.set("agent-1", managedAgent("agent-1", "idle"));
+    const dependencies = { agentManager: manager, agentStorage: storage, logger };
+    const archiving = archiveAgentCommand(dependencies, "agent-1");
+    expect(manager.archiveGuards).toEqual(["begin agent-1"]);
+    await archiving;
+    expect(manager.archiveGuards).toEqual(["begin agent-1", "end agent-1"]);
+
+    manager.liveAgents.set("agent-2", managedAgent("agent-2", "idle"));
+    manager.archiveBlocked = true;
+    await expect(archiveAgentCommand(dependencies, "agent-2")).rejects.toThrow(
+      "Unprotect to archive",
+    );
+    expect(manager.archiveGuards.slice(2)).toEqual(["begin agent-2", "end agent-2"]);
   });
 
   test("passes explicit Stop intent to the manager", async () => {
