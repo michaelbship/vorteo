@@ -3815,20 +3815,15 @@ function createToolCatalog(
     "rename_workspace",
     {
       title: "Rename workspace",
-      description:
-        "Rename a workspace by setting its user-visible title. Omit workspaceId to rename your current workspace.",
+      description: "Rename a workspace by setting its user-visible title.",
       inputSchema: {
         workspaceId: z
           .string()
           .trim()
           .min(1)
           .optional()
-          .describe("Workspace id to rename. Omit to rename your current workspace."),
-        title: z
-          .string()
-          .trim()
-          .min(1, "title is required")
-          .describe("New user-visible workspace title."),
+          .describe("Defaults to your current workspace."),
+        title: z.string().trim().min(1, "title is required").describe("New title."),
       },
       outputSchema: {
         success: z.boolean(),
@@ -3904,8 +3899,8 @@ function createToolCatalog(
       description:
         "Start one configured workspace script through Vorteo's managed workspace-script launcher.",
       inputSchema: {
-        workspaceId: z.string().describe("Workspace ID containing the configured script."),
-        scriptName: z.string().min(1).describe("Configured paseo.json script name to start."),
+        workspaceId: z.string().describe("Workspace ID of the script."),
+        scriptName: z.string().min(1).describe("Script name in paseo.json."),
       },
       outputSchema: {
         script: WorkspaceScriptPayloadSchema,
@@ -3930,8 +3925,8 @@ function createToolCatalog(
       title: "Stop workspace script",
       description: "Stop a running workspace script through its supervised terminal lifecycle.",
       inputSchema: {
-        workspaceId: z.string().describe("Workspace ID containing the running script."),
-        scriptName: z.string().min(1).describe("Configured paseo.json script name to stop."),
+        workspaceId: z.string().describe("Workspace ID of the script."),
+        scriptName: z.string().min(1).describe("Script name in paseo.json."),
       },
       outputSchema: {
         script: WorkspaceScriptPayloadSchema,
@@ -3956,10 +3951,7 @@ function createToolCatalog(
       title: "List terminals",
       description: "List terminals for a working directory or across all working directories.",
       inputSchema: {
-        cwd: z
-          .string()
-          .optional()
-          .describe("Optional working directory. Defaults to your current working directory."),
+        cwd: z.string().optional().describe("Defaults to your current working directory."),
         all: z.boolean().optional().describe("List terminals across all working directories."),
       },
       outputSchema: {
@@ -4004,11 +3996,8 @@ function createToolCatalog(
       title: "Create terminal",
       description: "Create a terminal session for a working directory.",
       inputSchema: {
-        cwd: z
-          .string()
-          .optional()
-          .describe("Optional working directory. Defaults to your current working directory."),
-        name: z.string().optional().describe("Optional terminal name."),
+        cwd: z.string().optional().describe("Defaults to your current working directory."),
+        name: z.string().optional().describe("Terminal name."),
       },
       outputSchema: TerminalSummarySchema.shape,
     },
@@ -4694,10 +4683,7 @@ function createToolCatalog(
       description: "Return recent agent timeline entries as a curated summary.",
       inputSchema: {
         agentId: z.string(),
-        limit: z
-          .number()
-          .optional()
-          .describe("Optional limit for number of activities to include (most recent first)."),
+        limit: z.number().optional().describe("Maximum activities, most recent first."),
       },
       outputSchema: {
         agentId: z.string(),
