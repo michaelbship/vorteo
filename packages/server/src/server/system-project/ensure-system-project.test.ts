@@ -92,7 +92,6 @@ describe("startup seeding", () => {
       kind: "directory",
       cwd: systemPaths(home).runner("optimization-runner"),
       title: "Vorteo :: Mechanic",
-      standing: true,
       protected: true,
     });
     expect(existsSync(systemPaths(home).source)).toBe(true);
@@ -128,7 +127,6 @@ describe("startup seeding", () => {
     expect(await runner()).toMatchObject({
       workspaceId: created.workspaceId,
       title: "Vorteo :: Mechanic",
-      standing: true,
       protected: true,
     });
     open();
@@ -191,7 +189,7 @@ describe("startup seeding", () => {
     expect(result.retired).toContain(member.workspaceId);
     expect(result.retired).toHaveLength(2);
     const retired = await workspaces.get(member.workspaceId);
-    expect(retired).toMatchObject({ standing: false, protected: false });
+    expect(retired).toMatchObject({ protected: false });
     expect(retired?.archivedAt).toEqual(expect.any(String));
     expect(retired?.systemMembership).toBeUndefined();
     open();
@@ -228,7 +226,6 @@ describe("adoption", () => {
         createdAt: T0,
         updatedAt: T0,
       }),
-      standing: true,
       protected: true,
       ...overrides,
     };
@@ -252,7 +249,6 @@ describe("adoption", () => {
       createdAt: T0,
       title: "Vorteo :: Mechanic",
       systemMembership: { role: "optimization-runner" },
-      standing: true,
       protected: true,
     });
     expect(await workspaces.list()).toHaveLength(2);
@@ -477,7 +473,6 @@ describe("protection", () => {
       { cwd: home },
       { title: "Renamed" },
       { protected: false },
-      { standing: false },
     ]) {
       await expect(workspaces.update(id, (current) => ({ ...current, ...change }))).rejects.toThrow(
         "managed by Vorteo System",
@@ -603,7 +598,7 @@ describe("installation-managed startup", () => {
   });
 });
 
-describe("Vorteo :: Builds standing role", () => {
+describe("Vorteo :: Builds role", () => {
   async function buildsWorkspace(): Promise<PersistedWorkspaceRecord> {
     const member = (await workspaces.list()).find(
       (workspace) => workspace.systemMembership?.role === "builds-runner",
@@ -612,7 +607,7 @@ describe("Vorteo :: Builds standing role", () => {
     return member;
   }
 
-  test("creates a standing, protected Vorteo :: Builds workspace alongside Vorteo :: Mechanic with fallback cwd", async () => {
+  test("creates a protected Vorteo :: Builds workspace alongside Vorteo :: Mechanic with fallback cwd", async () => {
     const result = await ensure("host");
     const builds = await buildsWorkspace();
     expect(builds).toMatchObject({
@@ -621,7 +616,6 @@ describe("Vorteo :: Builds standing role", () => {
       cwd: systemPaths(home).runner("builds-runner"),
       title: "Vorteo :: Builds",
       systemMembership: { role: "builds-runner" },
-      standing: true,
       protected: true,
     });
     expect(existsSync(systemPaths(home).runner("builds-runner"))).toBe(true);
@@ -681,7 +675,6 @@ describe("Vorteo :: Builds standing role", () => {
       projectId: result.projectId,
       title: "Vorteo :: Builds",
       systemMembership: { role: "builds-runner" },
-      standing: true,
       protected: true,
     });
   });
@@ -735,7 +728,6 @@ describe("Vorteo :: Builds standing role", () => {
     const { systemMembership: _dropped, ...preUpgrade } = existingBuilds;
     await workspaces.writeSystemWorkspace({
       ...preUpgrade,
-      standing: false,
       protected: false,
       title: "Vorteo :: Builds",
     });
@@ -750,7 +742,6 @@ describe("Vorteo :: Builds standing role", () => {
       projectId: first.projectId,
       title: "Vorteo :: Builds",
       systemMembership: { role: "builds-runner" },
-      standing: true,
       protected: true,
     });
     expect(

@@ -139,7 +139,6 @@ beforeEach(async () => {
       updatedAt: T0,
     }),
     systemMembership: { role: BUILDS_ROLE },
-    standing: true,
     protected: true,
   });
 });

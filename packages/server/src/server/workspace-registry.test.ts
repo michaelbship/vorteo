@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { beforeEach, afterEach, describe, expect, test } from "vitest";
 
@@ -299,7 +299,7 @@ describe("workspace registries", () => {
     if (!bound) throw new Error("Missing fixture workspace");
     await expect(
       workspaceRegistry.update(bound.workspaceId, (record) =>
-        setWorkspaceLifecycle(record, { standing: false, protected: false }),
+        setWorkspaceLifecycle(record, { protected: false }),
       ),
     ).rejects.toThrow("Factory");
     expect(await workspaceRegistry.get(bound.workspaceId)).toEqual(bound);
@@ -317,37 +317,38 @@ describe("workspace registries", () => {
     await expect(reloaded.remove(bound.workspaceId)).rejects.toThrow("Factory");
   });
 
-  test("protected workspaces survive archive attempts and retain protection after reload", async () => {
+  test("protected workspaces survive archive attempts and a reload that drops the retired standing flag", async () => {
     const record = createPersistedWorkspaceRecord({
-      workspaceId: "standing",
+      workspaceId: "protected",
       projectId: "project",
       cwd: tmpDir,
       kind: "directory",
-      displayName: "Standing task",
+      displayName: "Protected task",
       createdAt: "2026-10-06T00:00:00.000Z",
       updatedAt: "2026-10-06T00:00:00.000Z",
     });
-    await workspaceRegistry.upsert({ ...record, standing: true, protected: true });
+    await workspaceRegistry.upsert({ ...record, protected: true });
     await expect(workspaceRegistry.archive(record.workspaceId, record.updatedAt)).rejects.toThrow(
       "protected",
     );
     await expect(workspaceRegistry.remove(record.workspaceId)).rejects.toThrow("protected");
-    const reloaded = new FileBackedWorkspaceRegistry(
-      path.join(tmpDir, "projects", "workspaces.json"),
-      logger,
-    );
-    expect(await reloaded.get(record.workspaceId)).toMatchObject({
-      standing: true,
-      protected: true,
-      archivedAt: null,
-    });
+    // Records written before 2026-12-23 also carry `standing`.
+    const filePath = path.join(tmpDir, "projects", "workspaces.json");
+    const stored = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>[];
+    for (const entry of stored) entry.standing = true;
+    writeFileSync(filePath, JSON.stringify(stored));
+    const reloaded = new FileBackedWorkspaceRegistry(filePath, logger);
+    const legacy = await reloaded.get(record.workspaceId);
+    expect(legacy).toMatchObject({ protected: true, archivedAt: null });
+    expect(legacy).not.toHaveProperty("standing");
+    await reloaded.update(record.workspaceId, (current) => ({ ...current, title: "Renamed" }));
+    expect(readFileSync(filePath, "utf8")).not.toContain('"standing"');
     await workspaceRegistry.update(record.workspaceId, (current) => ({
       ...current,
       protected: false,
     }));
     await workspaceRegistry.archive(record.workspaceId, record.updatedAt);
     expect(await workspaceRegistry.get(record.workspaceId)).toMatchObject({
-      standing: true,
       protected: false,
       archivedAt: record.updatedAt,
     });

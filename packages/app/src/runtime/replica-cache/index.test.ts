@@ -488,7 +488,6 @@ describe("ReplicaCache", () => {
       workspaces: { generation: "w", afterSeq: 9 },
     });
     state.workspaces.get("workspace-1")!.protected = true;
-    state.workspaces.get("workspace-1")!.standing = true;
     const membership = {
       installationId: "installation",
       projectId: "project-1",
@@ -502,16 +501,22 @@ describe("ReplicaCache", () => {
     const fresh = await createCache(storage).readDirectory(SERVER_ID);
     expect(fresh.workspaces.get("workspace-1")).toMatchObject({
       protected: true,
-      standing: true,
       factoryMembership: membership,
     });
-    for (const [key, row] of storage.rows) {
-      if (row.kind !== "workspace") continue;
-      const payload = JSON.parse(row.payload);
-      delete payload.protected;
-      delete payload.standing;
-      storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
-    }
+    const rewriteWorkspaceRows = (change: (payload: Record<string, unknown>) => void) => {
+      for (const [key, row] of storage.rows) {
+        if (row.kind !== "workspace") continue;
+        const payload = JSON.parse(row.payload);
+        change(payload);
+        storage.rows.set(key, { ...row, payload: JSON.stringify(payload) });
+      }
+    };
+    // Rows cached before 2026-12-23 carry the retired flag and stay usable.
+    rewriteWorkspaceRows((payload) => (payload.standing = true));
+    const updated = await createCache(storage).readDirectory(SERVER_ID);
+    expect(updated.workspaces.get("workspace-1")?.protected).toBe(true);
+    expect(updated.checkpoint).toEqual(state.checkpoint);
+    rewriteWorkspaceRows((payload) => delete payload.protected);
     const reader = createCache(storage);
     const restored = await reader.readDirectory(SERVER_ID);
     expect(restored.checkpoint).toEqual({ agents: { generation: "g", afterSeq: 12 } });

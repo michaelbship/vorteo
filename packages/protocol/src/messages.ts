@@ -1892,6 +1892,8 @@ export const SystemSourceSetupResponseSchema = z.object({
 export const WorkspaceLifecycleSetRequestSchema = z.object({
   type: z.literal("workspace.lifecycle.set.request"),
   workspaceId: z.string(),
+  // COMPAT(workspaceStanding): deprecated 2026-12-23. Older clients still send it; `true` only
+  // protects the workspace. Stop accepting it after 2027-06-23 once the app floor omits it.
   standing: z.boolean().optional(),
   protected: z.boolean().optional(),
   requestId: z.string(),
@@ -6202,6 +6204,8 @@ export const WorkspaceDescriptorPayloadSchema = z
     // COMPAT(workspacePinning): added in v0.1.107, remove optional after 2027-01-12.
     pinnedAt: z.string().nullable().optional(),
     // COMPAT(workspaceLifecycle): added in v0.11.0-beta.3.vorteo.153, remove after 2027-04-06 once the daemon floor includes it.
+    // COMPAT(workspaceStanding): deprecated 2026-12-23. Older daemons still send it and clients
+    // ignore it; remove after 2027-06-23 once the daemon floor omits it.
     standing: z.boolean().optional(),
     protected: z.boolean().optional(),
     // COMPAT(workspaceLabels): added in v0.5.0, remove optional after 2027-08-14.

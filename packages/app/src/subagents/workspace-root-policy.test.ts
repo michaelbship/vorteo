@@ -47,7 +47,6 @@ function makeWorkspace(
 
 describe("resolveAgentPresentation durable workspace boundary", () => {
   it.each([
-    ["standing", { standing: true }],
     ["protected", { protected: true }],
     ["systemMembership", { systemMembership: { role: "builds-runner" } }],
     [
@@ -97,7 +96,6 @@ describe("resolveAgentPresentation durable workspace boundary", () => {
       [
         "wks_builds",
         makeWorkspace("wks_builds", {
-          standing: true,
           protected: true,
           systemMembership: { role: "builds-runner" },
         }),
@@ -127,7 +125,7 @@ describe("resolveAgentPresentation durable workspace boundary", () => {
     ]);
     const workspaces = new Map([
       ["wks_coord", makeWorkspace("wks_coord")],
-      ["wks_builds", makeWorkspace("wks_builds", { standing: true, protected: true })],
+      ["wks_builds", makeWorkspace("wks_builds", { protected: true })],
       ["wks_worker", makeWorkspace("wks_worker", { workspaceKind: "worktree" })],
       ["wks_direct_worker", makeWorkspace("wks_direct_worker", { workspaceKind: "worktree" })],
     ]);
@@ -161,7 +159,6 @@ describe("resolveAgentPresentation durable workspace boundary", () => {
         "wks_builds",
         makeWorkspace("wks_builds", {
           workspaceKind: "worktree",
-          standing: true,
           protected: true,
           systemMembership: { role: "builds-runner" },
         }),

@@ -4220,7 +4220,7 @@ describe("Legacy Dev container migration", () => {
     expect(workspaces[0]!.branch).toBeNull();
     expect(workspaces[0]!.baseBranch).toBeNull();
     expect(workspaces[0]!.pinnedAt).toBeNull();
-    expect(workspaces[0]!.standing).toBeUndefined();
+    expect(workspaces[0]).not.toHaveProperty("standing");
     expect(workspaces[0]!.background).toBe(false);
     expect(workspaces[0]!.protected).toBeUndefined();
     expect(workspaces[0]!.labels).toBeUndefined();

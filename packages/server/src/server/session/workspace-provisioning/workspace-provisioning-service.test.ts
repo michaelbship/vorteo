@@ -1272,7 +1272,6 @@ test("findOrCreateWorkspaceForDirectory ignores system-managed workspaces sharin
       updatedAt: "2026-01-01T00:00:00.000Z",
     }),
     systemMembership: { role: "builds-runner" },
-    standing: true,
     protected: true,
   });
 
