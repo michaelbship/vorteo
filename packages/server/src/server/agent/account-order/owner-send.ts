@@ -10,6 +10,7 @@ import type { SerializableAgentConfig, StoredAgentRecord } from "../agent-storag
 import {
   filterSelectableAgentModels,
   findAgentModel,
+  withoutReleaseDate,
   type ProviderSnapshotEntry,
 } from "../agent-sdk-types.js";
 import {
@@ -843,7 +844,7 @@ export async function readOrderRows(
  * Whether an account takes this model: it lists it, or the thread keeps it (keepsRunningModel).
  * For a thread's own model `level` is the level it runs at. The switch refuses an account that
  * lists the model without that level, so automatic moves pass over it. The account the thread is
- * on needs no switch, so its level is not asked.
+ * on needs no switch, so its level is not asked. A kept dated name answers for its undated entry.
  */
 export function takesModel(
   provider: ProviderSnapshotEntry,
@@ -855,9 +856,15 @@ export function takesModel(
   },
 ): boolean {
   const { model, level, source, settings } = thread;
-  const listed = findAgentModel(filterSelectableAgentModels(provider.models), model);
-  if (!listed)
-    return keepsRunningModel({ model, source, target: provider, providers: settings.providers });
+  let listed = findAgentModel(filterSelectableAgentModels(provider.models), model);
+  if (!listed) {
+    if (!keepsRunningModel({ model, source, target: provider, providers: settings.providers }))
+      return false;
+    // A dated name runs as the undated entry, and the switch asks that entry for the level. A
+    // model in neither list has no entry to ask.
+    listed = findAgentModel(provider.models ?? [], withoutReleaseDate(model));
+    if (!listed) return true;
+  }
   if (!level || provider.provider === source?.provider) return true;
   return listed.thinkingOptions?.some(({ id }) => id === level) ?? false;
 }
