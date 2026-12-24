@@ -58,7 +58,7 @@ const BrowserHostTargetInputSchema = z
   .trim()
   .min(1)
   .describe(
-    'Optional browser host target: "headless", "desktop", an exact hostId from browser_list_tabs, or "auto" (default prefers headless over desktop).',
+    'Browser host: "headless", "desktop", a hostId from browser_list_tabs, or "auto" (default; prefers headless).',
   );
 /** Checked in full, but advertised as a plain string: agents only copy ids, and most tools repeat it. */
 const BrowserIdInputSchema = z
@@ -86,7 +86,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "List browser tabs",
       description:
-        "List open Vorteo browser tabs and connected browser hosts for this workspace. Pass optional target ('headless', 'desktop', or hostId) to filter by host.",
+        "List open Vorteo browser tabs and connected browser hosts for this workspace. Pass target to filter by host.",
       inputSchema: {
         target: BrowserHostTargetInputSchema.optional(),
       },
@@ -123,7 +123,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Create browser tab",
       description:
-        "Open a background Vorteo browser tab in this workspace (http/https or scheme-less host URL treated as http) and return its browserId and chosen browser host.",
+        "Open a background Vorteo browser tab in this workspace (http/https URL; http if no scheme) and return its browserId and browser host.",
       inputSchema: {
         url: BrowserHttpUrlInputSchema.optional(),
         target: BrowserHostTargetInputSchema.optional(),
@@ -158,7 +158,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Snapshot browser page",
       description:
-        "Return a model-readable snapshot of a browser tab with element refs (@eN) for browser_* actions; refs expire when the page changes.",
+        "Return a snapshot of a browser tab with element refs (@eN) for browser_* actions; refs expire when the page changes.",
       inputSchema: {
         browserId: BrowserIdInputSchema,
       },
@@ -344,8 +344,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_navigate",
     {
       title: "Navigate browser",
-      description:
-        "Navigate a browser tab to an http/https URL (or scheme-less host URL treated as http).",
+      description: "Navigate a browser tab to an http/https URL (http if no scheme).",
       inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserIdInputSchema },
     },
     async ({ url, browserId }) => {
