@@ -119,6 +119,26 @@ describe("get_account_usage quota aggregation", () => {
     expect(
       summarizeAccountUsage({ ...input, limits: new Map([["antigravity", nearReset]]) }).pools[0],
     ).toMatchObject({ holdUntil: nearReset, status: "waiting" });
+
+    // A hold on one Claude model family is that family's cap, not a hold on the account.
+    const claude = summarizeAccountUsage({
+      accountIds: ["claude"],
+      settings: defaultSettings,
+      nowMs,
+      snapshot: { fetchedAt, providers: [reading("claude", [weekly(75)])] },
+      limits: new Map([["claude", { claudeFamilies: { fable: laterReset } }]]),
+    });
+    expect(claude.pools).toMatchObject([{ holdUntil: null, status: "ok" }]);
+    expect(claude.accounts).toMatchObject([
+      {
+        holdUntil: null,
+        status: "ok",
+        weeklyHeadroomPct: 25,
+        modelCaps: [
+          { modelFamily: "fable", utilizationPct: 100, resetsAt: laterReset, source: "usage_hold" },
+        ],
+      },
+    ]);
   });
 
   it("reports exhaustion even when only the five-hour window is measured", () => {

@@ -18,6 +18,7 @@ import { ACCOUNT_READING_MAX_AGE_MS } from "../../factory/project/account-choice
 import { safeProviderType } from "../../system-project/launch-selection.js";
 import { isGatewayAccount } from "../account-order/paid-usage.js";
 import { NATURAL_RESET_WAIT_MS } from "../account-order/walk.js";
+import type { LaunchUsageLimits } from "./model-windows.js";
 
 const GOOGLE_MAX_AGE_MS =
   ANTIGRAVITY_MIN_POLL_INTERVAL_MS + HISTORY_SAMPLE_INTERVAL_MS + ANTIGRAVITY_USAGE_TIMEOUT_MS;
@@ -32,9 +33,7 @@ interface UsageFilter {
   accountId?: string;
 }
 
-// The current manager reports account holds. The scoped worker picker also supplies
-// thirdParty. Follow up by using its shared LaunchUsageLimits type once integrated.
-type UsageLimit = string | { account?: string; thirdParty?: string };
+type UsageLimit = string | LaunchUsageLimits;
 
 interface UsageInput extends UsageFilter {
   accountIds: readonly string[];
@@ -123,6 +122,32 @@ function activeHold(limit: UsageLimit | undefined, group: ModelGroup | null, now
     if (reset > until) until = reset;
   }
   return until > nowMs ? new Date(until).toISOString() : null;
+}
+
+interface ModelCap extends WindowReading {
+  modelFamily: string;
+  lengthMs: number | null | undefined;
+  /** Set when a refused turn, not a usage reading, reported the cap. */
+  source?: "usage_hold";
+}
+
+/**
+ * A thread stopped at one model family's limit holds that family, not the account. It shows as
+ * that family's cap, used up until the reset, unless the reading already says so.
+ */
+function heldModelCaps(
+  limit: UsageLimit | undefined,
+  measured: readonly ModelCap[],
+  nowMs: number,
+): ModelCap[] {
+  const families = typeof limit === "object" ? (limit.claudeFamilies ?? {}) : {};
+  return Object.entries(families).flatMap(([modelFamily, resetsAt]) => {
+    const known = measured.some(
+      (cap) => cap.modelFamily === modelFamily && cap.utilizationPct >= 100,
+    );
+    if (known || !(Date.parse(resetsAt) > nowMs)) return [];
+    return [{ modelFamily, lengthMs: null, utilizationPct: 100, resetsAt, source: "usage_hold" }];
+  });
 }
 
 function mostUsed(windows: readonly (WindowReading | null)[]) {
@@ -238,7 +263,7 @@ export function summarizeAccountUsage(input: UsageInput) {
       nowMs,
     );
     const windows = reading?.windows ?? [];
-    const modelCaps = windows.flatMap((window) => {
+    const modelCaps: ModelCap[] = windows.flatMap((window) => {
       if (!window.claudeModelFamily) return [];
       const value = readWindow(window, nowMs);
       if (!value) return [];
@@ -251,6 +276,7 @@ export function summarizeAccountUsage(input: UsageInput) {
         },
       ];
     });
+    modelCaps.push(...heldModelCaps(input.limits?.get(accountId), modelCaps, nowMs));
     const generalWindows = windows.filter(({ claudeModelFamily, id }) => {
       if (provider === "claude")
         return !claudeModelFamily && (id === "five_hour" || id === "weekly");

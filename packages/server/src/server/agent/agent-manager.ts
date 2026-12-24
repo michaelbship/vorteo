@@ -224,7 +224,11 @@ import {
   type ConversationSettings,
   type ConversationSettingsReading,
 } from "./agent-sdk-types.js";
-import type { AgentUsageLimitResumeAction, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import type {
+  AgentUsageLimitResumeAction,
+  ClaudeModelFamily,
+  UsageLimitHold,
+} from "@getpaseo/protocol/usage-limit";
 import {
   AccountQuotaGate,
   USAGE_LIMIT_UNKNOWN_RESET_MS,
@@ -237,6 +241,7 @@ import {
   SignedOutHoldError,
 } from "./sign-in/hold-error.js";
 import {
+  claudeHoldFamily,
   claudeModelFamily,
   quotaModelForThread,
   isGoogleThirdPartyWindow,
@@ -2832,10 +2837,9 @@ export class AgentManager {
     onlyProvider?: AgentProvider,
   ): Promise<ReadonlyMap<string, LaunchUsageLimits>> {
     const now = this.now();
-    const limits = new Map<string, LaunchUsageLimits>();
-    const recordHold = (provider: AgentProvider, hold?: UsageLimitHold) => {
-      if (hold)
-        recordProviderHoldEnd(limits, provider, this.resolveProviderType(provider), hold, now);
+    const holds: Array<{ provider: AgentProvider; hold: UsageLimitHold }> = [];
+    const collect = (provider: AgentProvider, hold?: UsageLimitHold) => {
+      if (hold && !hold.releasedAt) holds.push({ provider, hold });
     };
     const records = (await this.registry?.list()) ?? [];
     const seen = new Set<string>();
@@ -2844,15 +2848,26 @@ export class AgentManager {
         continue;
       seen.add(record.id);
       const live = this.agents.get(record.id);
-      recordHold(
-        record.provider,
-        live ? live.config.usageLimitHold : record.config?.usageLimitHold,
-      );
+      collect(record.provider, live ? live.config.usageLimitHold : record.config?.usageLimitHold);
     }
     for (const live of this.agents.values()) {
       if ((onlyProvider !== undefined && live.provider !== onlyProvider) || seen.has(live.id))
         continue;
-      recordHold(live.provider, live.config.usageLimitHold);
+      collect(live.provider, live.config.usageLimitHold);
+    }
+    // Only a Claude hold saved without a model family needs a usage reading to scope it.
+    const isClaude = (provider: AgentProvider) => this.resolveProviderType(provider) === "claude";
+    const unscoped = holds.some(
+      ({ provider, hold }) => !hold.claudeModelFamily && isClaude(provider),
+    );
+    const usage = unscoped ? ((await this.accountQuotaGate?.cachedUsage()) ?? null) : null;
+    const limits = new Map<string, LaunchUsageLimits>();
+    for (const { provider, hold } of holds) {
+      const family = isClaude(provider) ? claudeHoldFamily(hold, usage, provider) : null;
+      recordProviderHoldEnd(limits, provider, this.resolveProviderType(provider), hold, {
+        now,
+        family,
+      });
     }
     return limits;
   }
@@ -18816,18 +18831,27 @@ function recordProviderHoldEnd(
   provider: string,
   providerType: string,
   hold: UsageLimitHold,
-  now: number,
+  { now, family }: { now: number; family: ClaudeModelFamily | null },
 ): void {
   if (hold.releasedAt) return;
   const end =
     hold.resetsAt ??
     new Date(Date.parse(hold.stoppedAt) + USAGE_LIMIT_UNKNOWN_RESET_MS).toISOString();
-  const scope = isGoogleThirdPartyWindow(providerType, hold.window) ? "thirdParty" : "account";
+  if (!(Date.parse(end) > now)) return;
   const current = limits.get(provider);
-  const until = current?.[scope];
-  if (Date.parse(end) > now && (!until || end > until)) {
-    limits.set(provider, { ...current, [scope]: end });
+  if (family) {
+    // One model family's limit leaves the account's other models free.
+    const until = current?.claudeFamilies?.[family];
+    if (!until || end > until)
+      limits.set(provider, {
+        ...current,
+        claudeFamilies: { ...current?.claudeFamilies, [family]: end },
+      });
+    return;
   }
+  const scope = isGoogleThirdPartyWindow(providerType, hold.window) ? "thirdParty" : "account";
+  const until = current?.[scope];
+  if (!until || end > until) limits.set(provider, { ...current, [scope]: end });
 }
 
 function collectQuestionMediaIds(
