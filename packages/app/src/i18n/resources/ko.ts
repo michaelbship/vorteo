@@ -3049,6 +3049,9 @@ export const ko: TranslationResources = {
       nextHint:
         "사용 가능한 계정이 없으면 기록한 맥락으로 새 세션을 시작합니다. 제공업체가 바뀔 수 있습니다.",
       disabled: "먼저 계정 이동을 켜세요.",
+      strict: "추가 사용이 꺼짐으로 보고된 경우에만",
+      strictHint:
+        "Claude는 추가 사용 여부를 알려 주지 않는 경우가 많습니다. 끔: 사용량 정보에 표시가 없는 Pro 또는 Max 계정으로도 이동합니다. 켬: 추가 사용이 꺼져 있다고 표시된 계정으로만 이동합니다.",
       gateways: "종량제 게이트웨이",
       never: "사용 안 함",
       listed: "프로필에 명시된 게이트웨이만",

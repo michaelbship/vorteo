@@ -857,6 +857,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     requiresInstallation: true,
   },
   {
+    id: "accounts.providers.strictMoves",
+    pane: "accounts.providers",
+    label: "Only when extra usage is reported off",
+    labelKey: "settings.rollover.strict",
+    keywords: ["extra usage", "strict", "rollover", "billing", "account order"],
+    scope: environment,
+    requiresInstallation: true,
+  },
+  {
     id: "accounts.providers.gateways",
     pane: "accounts.providers",
     label: "Pay-per-use gateways",

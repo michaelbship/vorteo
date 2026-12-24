@@ -3218,6 +3218,9 @@ export const es: TranslationResources = {
       nextHint:
         "Si ninguna cuenta puede continuar, se inicia una sesión con el contexto guardado, quizá con otro proveedor.",
       disabled: "Activa primero el cambio de cuenta.",
+      strict: "Solo si el uso adicional figura desactivado",
+      strictHint:
+        "Claude a menudo no informa del uso adicional. Desactivado: los hilos también pasan a cuentas Pro o Max cuya lectura no lo indica. Activado: solo a cuentas cuya lectura indica que está desactivado.",
       gateways: "Pasarelas de pago por uso",
       never: "Nunca",
       listed: "Solo las que figuran en el perfil",

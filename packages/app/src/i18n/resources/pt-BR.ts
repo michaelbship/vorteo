@@ -3121,6 +3121,9 @@ export const ptBR: TranslationResources = {
       nextHint:
         "Se nenhuma conta puder continuar, uma sessão será iniciada com o contexto salvo, talvez em outro provedor.",
       disabled: "Ative primeiro a troca de contas.",
+      strict: "Somente se o uso extra constar como desativado",
+      strictHint:
+        "O Claude muitas vezes não informa o uso extra. Desativado: as conversas também passam para contas Pro ou Max cuja leitura não informa. Ativado: somente para contas cuja leitura indica que está desativado.",
       gateways: "Gateways pagos por uso",
       never: "Nunca",
       listed: "Somente os listados no perfil",

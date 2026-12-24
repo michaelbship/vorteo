@@ -3694,6 +3694,9 @@ export const en = {
       nextHint:
         "If no account can continue, start a session with recorded context, possibly with another provider.",
       disabled: "Turn on Switch account first.",
+      strict: "Only when extra usage is reported off",
+      strictHint:
+        "Claude often does not report extra usage. Off: threads also move onto Pro or Max accounts whose reading does not say. On: only onto accounts whose reading says extra usage is off.",
       gateways: "Pay-per-use gateways",
       never: "Never",
       listed: "Only gateways the profile lists",

@@ -3064,6 +3064,9 @@ export const zhCN: TranslationResources = {
       next: "继续使用配置中的下一个模型",
       nextHint: "如果没有账号能继续，将使用已记录的上下文启动新会话，可能会切换提供商。",
       disabled: "请先启用账号切换。",
+      strict: "仅当读数显示额外用量已关闭时",
+      strictHint:
+        "Claude 通常不报告额外用量。关闭：会话也会移到读数未注明的 Pro 或 Max 账号。开启：只移到读数显示额外用量已关闭的账号。",
       gateways: "按量付费网关",
       never: "从不",
       listed: "仅限配置中列出的网关",

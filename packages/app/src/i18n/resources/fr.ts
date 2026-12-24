@@ -3117,6 +3117,9 @@ export const fr: TranslationResources = {
       nextHint:
         "Si aucun compte ne convient, une session reprend le contexte enregistré, éventuellement chez un autre fournisseur.",
       disabled: "Activez d’abord le changement de compte.",
+      strict: "Seulement si l’usage supplémentaire est signalé désactivé",
+      strictHint:
+        "Claude n’indique souvent pas l’usage supplémentaire. Désactivé : les fils passent aussi sur les comptes Pro ou Max dont le relevé ne le précise pas. Activé : uniquement sur les comptes dont le relevé l’indique désactivé.",
       gateways: "Passerelles facturées à l’usage",
       never: "Jamais",
       listed: "Uniquement celles du profil",
