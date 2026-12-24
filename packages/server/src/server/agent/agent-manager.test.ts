@@ -3538,16 +3538,20 @@ test("reserve admission requires fresh durable usage on startup and after expiry
 test("daemon reserve polling works without clients and honors unavailable usage and shutdown", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "paseo-reserve-poll-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let nowMs = Date.now();
+  const now = () => nowMs;
   const manager = new AgentManager({
     clients: { codex: new TestAgentClient() },
     registry: storage,
     logger,
+    now,
   });
   let remainingPct = 14;
   let unavailable = false;
   let fetchCount = 0;
   const usageService = new ProviderUsageService({
     logger,
+    now,
     fetchers: [
       {
         providerId: "codex",
@@ -3572,6 +3576,7 @@ test("daemon reserve polling works without clients and honors unavailable usage 
     usageService,
     logger,
     intervalMs: 60000,
+    now,
   });
   try {
     const root = await manager.createAgent(
@@ -3604,6 +3609,12 @@ test("daemon reserve polling works without clients and honors unavailable usage 
     expect(() => manager.assertQuotaNotPaused(root.id)).toThrow("unavailable");
     unavailable = false;
     remainingPct = 10;
+    // A failed check is not repeated for two minutes; the thread stays held until then.
+    const fetchesAtFailure = fetchCount;
+    await polling.poll();
+    expect(fetchCount).toBe(fetchesAtFailure);
+    expect(() => manager.assertQuotaNotPaused(root.id)).toThrow("unavailable");
+    nowMs += 2 * 60 * 1000;
     await polling.poll();
     expect(() => manager.assertQuotaNotPaused(root.id)).toThrow("Redline");
     remainingPct = 90;
@@ -24580,18 +24591,14 @@ test("a stored profile apply reports a conflict if a cold load already read the 
     holdApplyRead = false;
     observeColdRead = false;
 
-    override async get(id: string) {
-      const record = await super.get(id);
+    override async readQueued(id: string) {
+      const record = await super.readQueued(id);
       if (this.holdApplyRead) {
         this.holdApplyRead = false;
         applyRead.resolve();
         await continueApply.promise;
+        return record;
       }
-      return record;
-    }
-
-    override async readQueued(id: string) {
-      const record = await super.readQueued(id);
       if (this.observeColdRead) coldRead.resolve();
       return record;
     }
