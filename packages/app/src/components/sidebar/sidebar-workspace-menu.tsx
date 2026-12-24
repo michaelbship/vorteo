@@ -78,6 +78,8 @@ import {
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/components/ui/tooltip";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
+import { useProjectScreensShown } from "@/projects/project-screens";
+import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/sidebar-workspace-title";
 import {
   selectWorkspaceServiceSummary,
@@ -288,6 +290,12 @@ function WorkspaceMoveMenuItems({
   onMoveToFolder?: () => void;
 }) {
   const { t } = useTranslation();
+  // Where the folder sidebar is drawn, moving between folders is the only move, unless the
+  // device shows project screens.
+  const projectScreens = useProjectScreensShown();
+  const foldersDrawn = useThreadFoldersSupported();
+  const moveToProjectOffered =
+    offersMoveToProject(canMove, spaceActionsOnly) && (projectScreens || !foldersDrawn);
   const moveProject = useCallback(() => {
     if (serverId && workspaceId) useProjectMoveRequest.getState().open({ serverId, workspaceId });
   }, [serverId, workspaceId]);
@@ -300,7 +308,7 @@ function WorkspaceMoveMenuItems({
   const resolvedMoveToFolder = onMoveToFolder ?? (projectViewKey ? moveToFolder : null);
   return (
     <>
-      {offersMoveToProject(canMove, spaceActionsOnly) ? (
+      {moveToProjectOffered ? (
         <WorkspaceMenuItem
           surface={surface}
           testID={itemId("move-project")}

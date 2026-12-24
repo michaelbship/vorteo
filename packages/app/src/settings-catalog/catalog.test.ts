@@ -247,7 +247,7 @@ it("groups the 12 sections across 4 plain-English groups and preserves legacy li
     ["AI", "Accounts"],
     ["AI", "Voice"],
     ["Work", "Nodes"],
-    ["Work", "Projects"],
+    ["Work", "Threads"],
     ["Work", "Tools & Skills"],
     ["This Device", "Appearance"],
     ["This Device", "Chat & Input"],

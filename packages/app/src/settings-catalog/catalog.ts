@@ -57,6 +57,8 @@ export interface SettingsAvailability {
   requiresInstallation?: boolean;
   /** Lab installations only: the tools for developing Vorteo itself. */
   labOnly?: boolean;
+  /** A screen that names projects: offered only while "Show project screens" is on. */
+  projectScreensOnly?: boolean;
   /** Replaced by an installation-wide page when an installation exists. */
   withoutInstallation?: boolean;
 }
@@ -158,10 +160,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     ],
   },
   {
+    // The id and its routes keep "projects"; folders stand in for projects on screen.
     id: "projects",
     group: "Work",
-    label: "Projects",
-    subtitle: "Repos · Import chats · Threads",
+    label: "Threads",
+    subtitle: "New thread · Import chats · Archive",
     keywords: [
       "projects",
       "repositories",
@@ -355,6 +358,7 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     label: "Projects",
     legacySlugs: ["workspaces.projects", "projects"],
     requiresHost: true,
+    projectScreensOnly: true,
   },
   {
     // Opens the Bring in conversations sheet; conversations land in projects, so it sits by them.
@@ -378,6 +382,14 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     label: "Threads",
     legacySlugs: ["workspaces.workspaces", "workspaces"],
     requiresHost: true,
+  },
+  {
+    // The one switch that brings the screens naming projects back, while folders stand in.
+    id: "workspaces.projectScreens",
+    section: "projects",
+    label: "Project screens",
+    requiresHost: true,
+    keywords: ["projects", "folders", "repositories", "group by project", "project picker"],
   },
   {
     // Libraries hub (Skills library › & Plugins › drill-ins) sits at the top of Tools & Skills.
@@ -1360,6 +1372,13 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["auto archive", "pull request", "cleanup"],
     scope: environment,
   },
+  {
+    id: "workspaces.projectScreens.show",
+    pane: "workspaces.projectScreens",
+    label: "Show project screens",
+    keywords: ["projects", "folders", "repositories", "project picker", "group by project"],
+    scope: device,
+  },
 
   // Environments
   {
@@ -1632,6 +1651,8 @@ export interface SettingsAvailabilityContext {
   hasInstallation: boolean;
   /** Absent means not a Lab. */
   isLab?: boolean;
+  /** The device's "Show project screens" setting. Absent means off. */
+  projectScreens?: boolean;
 }
 
 export function isAvailable(
@@ -1645,8 +1666,14 @@ export function isAvailable(
   if (item.nativeOnly && !context.isNative) return false;
   if (item.requiresHost && !context.hasHosts) return false;
   if (item.requiresInstallation && !context.hasInstallation) return false;
-  if (item.labOnly && !context.isLab) return false;
   if (item.withoutInstallation && context.hasInstallation) return false;
+  return isOptedIn(item, context);
+}
+
+/** Screens shown only where the installation or the device has asked for them. */
+function isOptedIn(item: SettingsAvailability, context: SettingsAvailabilityContext): boolean {
+  if (item.labOnly && !context.isLab) return false;
+  if (item.projectScreensOnly && !context.projectScreens) return false;
   return true;
 }
 
