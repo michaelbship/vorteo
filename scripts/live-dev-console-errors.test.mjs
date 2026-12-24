@@ -183,10 +183,12 @@ test("a new file the dev server missed is found through its importer and announc
   writeFileSync(disk(added), "export const added = true;\n");
   const longAgo = new Date(Date.now() - 60_000);
   for (const file of [page, added]) utimesSync(disk(file), longAgo, longAgo);
+  // As the filesystem reports it: Linux can return the time a fraction of a millisecond off.
+  const untouched = statSync(disk(added)).mtimeMs;
   let missing = "@/panels/added";
   // Metro as it answers when no event told it about the new file: only a touch does.
   const metro = createServer((req, res) => {
-    const seen = statSync(disk(added)).mtimeMs > longAgo.getTime() + 1_000;
+    const seen = statSync(disk(added)).mtimeMs > untouched + 1_000;
     if (req.url === "/") {
       res.end('<script src="/packages/app/index.ts.bundle?platform=web&amp;dev=true"></script>');
     } else if (!seen || missing !== "@/panels/added") {
@@ -205,11 +207,11 @@ test("a new file the dev server missed is found through its importer and announc
     writeFileSync(path.join(path.dirname(fixture.logFile), "metro.pid"), String(process.pid));
     const reported = await checkServed(fixture.paths, [page]);
     assert.deepEqual(reported.unseen, [added]);
-    assert.equal(statSync(disk(added)).mtimeMs, longAgo.getTime());
+    assert.equal(statSync(disk(added)).mtimeMs, untouched);
 
     const claimed = await checkServed(fixture.paths, [page], { refresh: true, skip: () => true });
     assert.deepEqual(claimed.skipped, [added]);
-    assert.equal(statSync(disk(added)).mtimeMs, longAgo.getTime());
+    assert.equal(statSync(disk(added)).mtimeMs, untouched);
 
     const refreshed = await checkServed(fixture.paths, [page], { refresh: true });
     assert.deepEqual(refreshed.refreshed, [added]);
