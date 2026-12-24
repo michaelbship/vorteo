@@ -120,7 +120,8 @@ import {
 import { useSidebarDisplayPreferenceSection } from "@/components/sidebar/display-preferences/menu";
 import { SidebarInsetContext, SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { DesktopSidebarSections } from "@/components/sidebar/desktop-sidebar-sections";
-import { useSidebarScrollTop } from "@/components/sidebar/list-reach";
+import { reportSidebarTopBlockEnd, useSidebarScrollTop } from "@/components/sidebar/list-reach";
+import { SidebarStickyShortcuts } from "@/components/sidebar/sticky-shortcuts";
 import { SidebarNavRows } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarGlobalCards } from "@/components/sidebar/global-cards";
 import {
@@ -1763,6 +1764,12 @@ function DesktopSidebarTopRow({
   );
 }
 
+/** The scrolling page rows and global sections end here, in the list's content coordinates. */
+function reportScrollingTopBlock(event: LayoutChangeEvent) {
+  const { y, height } = event.nativeEvent.layout;
+  reportSidebarTopBlockEnd(y + height);
+}
+
 function DesktopSidebar({
   theme,
   statusWidth,
@@ -2024,13 +2031,23 @@ function DesktopSidebar({
     if (placement.fixedPanel) return undefined;
     if (placement.footerGlobals) return <SidebarNavRows style={styles.scrollingNavGroup} />;
     return (
-      <View style={styles.scrollingNavGroup} testID="home-globals-panel">
+      <View
+        style={styles.scrollingNavGroup}
+        onLayout={reportScrollingTopBlock}
+        testID="home-globals-panel"
+      >
         <SidebarNavRows />
         <SidebarGlobalCards />
         {/* The Build queue row joins the panel here once its page exists. */}
       </View>
     );
   }, [placement.fixedPanel, placement.footerGlobals]);
+  // Only this floating layout scrolls every page row and global section away with the list.
+  const stickyShortcuts = !placement.fixedPanel && !placement.footerGlobals;
+  useEffect(() => {
+    if (!stickyShortcuts || compact) reportSidebarTopBlockEnd(0);
+    return () => reportSidebarTopBlockEnd(0);
+  }, [compact, stickyShortcuts]);
   const sidebarTop = (
     <View style={styles.sidebarDragArea}>
       <DesktopSidebarTopRow toolbar={toolbar} controlHeight={theme.shape.sidebarControlHeight}>
@@ -2061,6 +2078,7 @@ function DesktopSidebar({
   );
   const desktopWorkspaceSection = (
     <View style={styles.workspaceSection}>
+      {stickyShortcuts ? <SidebarStickyShortcuts /> : null}
       <SidebarSkeletonReveal
         loading={isSidebarSkeletonLoading({
           isInitialLoad,

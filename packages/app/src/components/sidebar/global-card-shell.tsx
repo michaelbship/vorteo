@@ -13,6 +13,7 @@ import {
 import { View, type LayoutChangeEvent } from "react-native";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { StyleSheet } from "react-native-unistyles";
+import { create } from "zustand";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { DraggedCardHeightHandle, useDraggedCardHeight } from "@/components/card-height-handle";
 import { CardDisclosure, type DisclosureTitleTag } from "@/agent-stream/card-disclosure";
@@ -112,6 +113,22 @@ export function isSectionExpanded(
   );
 }
 
+/** Opens `kind`; small screens close the others when one opens. */
+export function expandGlobalCard(kind: GlobalCardKind, exclusive: boolean): void {
+  const store = usePanelStore.getState();
+  store.setSupportingCardExpanded(kind, true, "sidebar");
+  if (!exclusive) return;
+  for (const other of GLOBAL_CARD_KINDS) {
+    if (other !== kind) store.setSupportingCardExpanded(other, false, "sidebar");
+  }
+}
+
+/** The sections the mounted sidebar currently shows, for controls outside their layout context. */
+export const useGlobalCardsPresence = create<{
+  shown: ReadonlySet<GlobalCardKind>;
+  exclusive: boolean;
+}>(() => ({ shown: new Set(), exclusive: false }));
+
 /** The device remembers each card's state; small screens close the others when one opens. */
 export function useGlobalCardDisclosure(kind: GlobalCardKind) {
   const { exclusive, shown, setShown } = useContext(GlobalCardLayoutContext);
@@ -121,14 +138,8 @@ export function useGlobalCardDisclosure(kind: GlobalCardKind) {
   }, [kind, setShown]);
   const expanded = usePanelStore((state) => isSectionExpanded(state, kind, exclusive, shown));
   const toggle = useCallback(() => {
-    const store = usePanelStore.getState();
-    const next = !expanded;
-    store.setSupportingCardExpanded(kind, next, "sidebar");
-    if (next && exclusive) {
-      for (const other of GLOBAL_CARD_KINDS) {
-        if (other !== kind) store.setSupportingCardExpanded(other, false, "sidebar");
-      }
-    }
+    if (expanded) usePanelStore.getState().setSupportingCardExpanded(kind, false, "sidebar");
+    else expandGlobalCard(kind, exclusive);
   }, [exclusive, expanded, kind]);
   return [expanded, toggle] as const;
 }
