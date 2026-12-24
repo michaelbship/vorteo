@@ -22,6 +22,7 @@ export const stepResultSchema = z.strictObject({
   /** Named values the step hands on. A list value is an array of strings. */
   values: z.record(z.string(), z.union([z.string(), z.array(z.string())])),
   commit: z.string().nullable(),
+  /** Files the step left behind, named from the step's own directory in the record. */
   attachments: z.array(z.string()),
 });
 export type StepResult = z.infer<typeof stepResultSchema>;
@@ -61,6 +62,11 @@ const moveBody = z.discriminatedUnion("move", [
     ticket: ticketSchema,
     why: z.enum(["stop", "stop-others"]),
   }),
+  /**
+   * What the ticket was tied to has been told to stop. Without this, a restart would stop it
+   * again, and by then the thread may be doing something else.
+   */
+  z.strictObject({ move: z.literal("stop-made"), ticket: ticketSchema }),
   /** The Repeat starts again at its first item. `from` is the start whose outcome carried "again". */
   z.strictObject({
     move: z.literal("again"),
