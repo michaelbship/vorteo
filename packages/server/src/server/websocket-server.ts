@@ -7,6 +7,7 @@ import {
   type WorkspaceLifecycleLock,
 } from "./workspace-lifecycle/lock.js";
 import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
+import { resolveBuildRevision, type BuildRevision } from "./build-revision.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
@@ -715,6 +716,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly pluginSocketCleanup = new WeakMap<WebSocketLike, () => void>();
   private readonly serverId: string;
   private readonly daemonVersion: string;
+  // Read once at startup; a client that connects first sees no build, as on older daemons.
+  private buildRevision: BuildRevision | null = null;
   private readonly daemonRuntimeConfig: DaemonRuntimeConfig | undefined;
   private readonly agentManager: AgentManager;
   /** Shared across sessions: one copy of a session's message text serves every connected client. */
@@ -898,6 +901,10 @@ export class VoiceAssistantWebSocketServer {
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
     this.serverId = serverId;
     this.daemonVersion = requireDaemonVersion(daemonVersion);
+    void resolveBuildRevision().then((revision) => {
+      this.buildRevision = revision;
+      return undefined;
+    });
     this.credentialSource = auth;
     this.daemonRuntimeConfig = daemonRuntimeConfig;
     this.browserToolsBroker = browserToolsBroker ?? null;
@@ -2880,6 +2887,8 @@ export class VoiceAssistantWebSocketServer {
       serverId: this.serverId,
       hostname: getHostName(),
       version: this.daemonVersion,
+      // COMPAT(serverBuildRevision): added 2026-12-23; display only.
+      ...(this.buildRevision ? { build: this.buildRevision } : {}),
       sourceId: session.getHostSourceId(),
       permissions: session.getPermissions(),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.

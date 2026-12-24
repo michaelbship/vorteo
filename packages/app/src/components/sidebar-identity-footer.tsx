@@ -8,12 +8,12 @@ import { router } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { useFooterLeadingRule } from "@/components/sidebar/footer-rules";
 import { SidebarInsetContext, SidebarSectionRule } from "@/components/sidebar/sidebar-separator";
 import { useInstallationName } from "@/execution-installation/installation-name";
 import { resolveAppVersion } from "@/utils/app-version";
-import { formatLiveVersionSuffix } from "@/utils/live-revision";
+import { describeBuild, formatBuildVersion } from "@/utils/build-version";
+import { resolveInterfaceBuild } from "@/utils/live-revision";
 import { useQueryClient } from "@tanstack/react-query";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { triggerVortonUpdateCheck } from "@/vorton-updates/use-update";
@@ -79,11 +79,18 @@ export function SidebarIdentityFooter({
   );
   const rule = useFooterLeadingRule("identity");
   const queryClient = useQueryClient();
-  const appVersion = resolveAppVersion();
-  // In Live dev, committed work since the running version's release shows as `+N`.
-  const versionText = `${formatVersionWithPrefix(
-    appVersion,
-  )}${formatLiveVersionSuffix(appVersion)}`;
+  // Committed work since the running version's release shows as `+N`, in Live dev and in a
+  // published build alike; a build that could not be counted shows its commit.
+  const build = resolveInterfaceBuild(resolveAppVersion());
+  const versionText = formatBuildVersion(build);
+  const buildText = describeBuild(build);
+  const updatesHint = useMemo(
+    () => ({
+      label: CHECK_FOR_UPDATES_EXPLANATION.label,
+      description: `Interface ${buildText} ${CHECK_FOR_UPDATES_EXPLANATION.description}`,
+    }),
+    [buildText],
+  );
   const [rowWidth, setRowWidth] = useState(0);
   const [identityWidth, setIdentityWidth] = useState(0);
   const measureRow = useCallback((event: LayoutChangeEvent) => {
@@ -105,7 +112,7 @@ export function SidebarIdentityFooter({
     <>
       {rule ? <SidebarSectionRule /> : null}
       <View style={footerStyle} onLayout={measureRow} testID="sidebar-identity-footer">
-        <MarkHint {...CHECK_FOR_UPDATES_EXPLANATION}>
+        <MarkHint {...updatesHint}>
           <PressHighlight
             onPress={openUpdates}
             accessibilityRole="button"
