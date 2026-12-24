@@ -1,3 +1,4 @@
+import { useThreadCapabilitiesReview } from "@/thread-capabilities/review-modal";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
@@ -765,6 +766,8 @@ export function ExecutionNodesSection({
     [client, auditNodeId],
   );
 
+  const capabilitiesReview = useThreadCapabilitiesReview();
+
   if (!serverId || !supported) return null;
 
   const card = (
@@ -787,6 +790,15 @@ export function ExecutionNodesSection({
         >
           {loading ? "Refreshing..." : "Refresh"}
         </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={capabilitiesReview.open}
+          testID="settings-nodes-review-threads-btn"
+        >
+          Review thread capabilities…
+        </Button>
+        {capabilitiesReview.modal}
       </View>
 
       {error ? (

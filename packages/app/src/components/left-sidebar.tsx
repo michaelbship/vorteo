@@ -93,6 +93,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { Button } from "@/components/ui/button";
+import { useThreadCapabilitiesReview } from "@/thread-capabilities/review-modal";
 import { CompactProjectRail } from "./sidebar/compact-project-rail";
 import {
   resolveSidebarToolbarBesideWindow,
@@ -1041,6 +1042,7 @@ function SidebarToolbar({
     handleAddHost();
   }, [onBeforeNavigate, handleAddHost]);
   const openSetupGuide = useOpenVorteoSetupGuide();
+  const capabilitiesReview = useThreadCapabilitiesReview();
   const menuIcons = useMemo(
     () => ({
       settings: <Settings size={16} color={theme.colors.foregroundMuted} />,
@@ -1160,6 +1162,7 @@ function SidebarToolbar({
     () => (
       <View>
         {display.modal}
+        {capabilitiesReview.modal}
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1230,6 +1233,13 @@ function SidebarToolbar({
                 {t("vorteoSetup.reopen")}
               </DropdownMenuItem>
             ) : null}
+            <DropdownMenuItem
+              testID="sidebar-review-thread-capabilities"
+              onSelect={capabilitiesReview.open}
+              leading={menuIcons.settings}
+            >
+              Review thread capabilities…
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>Appearance</DropdownMenuLabel>
             <View style={styles.themeMenu}>
@@ -1266,6 +1276,7 @@ function SidebarToolbar({
       handleOpenProject,
       openAddHost,
       openSetupGuide,
+      capabilitiesReview,
       handleNewWorkspace,
       handleNewFolder,
       labels.addProject,
