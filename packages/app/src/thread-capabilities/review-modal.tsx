@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
@@ -667,14 +667,65 @@ export function ThreadCapabilitiesReviewModal(props: {
   );
 }
 
-/** The modal and the action that opens it, for a menu entry. */
-export function useThreadCapabilitiesReview(): { open: () => void; modal: ReactNode } {
+const WATCH_REFRESH_MS = 60_000;
+
+/**
+ * Counts open threads that lack a node they should have, while the review is closed. It reads
+ * each connected Host again every minute, so a node brought online is noticed without a reload.
+ */
+function MissingNodesWatcher(props: { onCount: (count: number) => void }) {
+  const { onCount } = props;
+  const connected = useSessionStore((state) => Object.keys(state.sessions).join("|"));
+  const [tick, setTick] = useState(0);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const timer = setInterval(() => setTick((value) => value + 1), WATCH_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, []);
+  const collect = useCallback((review: HostReview) => {
+    // A Host still loading its nodes would read as nothing missing; keep the last full reading.
+    if (!review.ready) return;
+    const lacking = review.reviews.filter(
+      (entry) => entry.missingNodeIds.length + entry.blockedNodeIds.length > 0,
+    ).length;
+    setCounts((current) =>
+      current[review.serverId] === lacking ? current : { ...current, [review.serverId]: lacking },
+    );
+  }, []);
+  const serverIds = useMemo(() => connected.split("|").filter(Boolean), [connected]);
+  const total = serverIds.reduce((sum, id) => sum + (counts[id] ?? 0), 0);
+  useEffect(() => onCount(total), [onCount, total]);
+  return (
+    <>
+      {serverIds.map((serverId) => (
+        <HostReviewCollector key={`${serverId}:${tick}`} serverId={serverId} onChange={collect} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * The modal and the action that opens it, for a menu entry. With `watch`, it also counts the
+ * open threads missing a node, for a badge beside that entry.
+ */
+export function useThreadCapabilitiesReview(options?: { watch?: boolean }): {
+  open: () => void;
+  modal: ReactNode;
+  missingCount: number;
+} {
   const [visible, setVisible] = useState(false);
+  const [missingCount, setMissingCount] = useState(0);
   const open = useCallback(() => setVisible(true), []);
   const close = useCallback(() => setVisible(false), []);
-  // Mounted only while open, so a closed review reads nothing.
-  const modal = visible ? <ThreadCapabilitiesReviewModal visible onClose={close} /> : null;
-  return { open, modal };
+  const watch = options?.watch === true;
+  // One stable result, so a menu that holds it is not rebuilt on every render.
+  return useMemo(() => {
+    // The review is mounted only while open, and then does the reading itself.
+    let modal: ReactNode = null;
+    if (visible) modal = <ThreadCapabilitiesReviewModal visible onClose={close} />;
+    else if (watch) modal = <MissingNodesWatcher onCount={setMissingCount} />;
+    return { open, modal, missingCount };
+  }, [visible, watch, open, close, missingCount]);
 }
 
 function NodeFilterChip(props: {

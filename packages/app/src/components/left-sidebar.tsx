@@ -207,6 +207,7 @@ function isSidebarSkeletonLoading({
 }
 
 // Live dev already shows its floating marker at lower right, so the sidebar omits that label.
+const WATCH_THREAD_CAPABILITIES = { watch: true };
 const RAW_DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
 const DEV_BUILD_LABEL = RAW_DEV_BUILD_LABEL === "Live dev" ? null : RAW_DEV_BUILD_LABEL;
 
@@ -1042,7 +1043,7 @@ function SidebarToolbar({
     handleAddHost();
   }, [onBeforeNavigate, handleAddHost]);
   const openSetupGuide = useOpenVorteoSetupGuide();
-  const capabilitiesReview = useThreadCapabilitiesReview();
+  const capabilitiesReview = useThreadCapabilitiesReview(WATCH_THREAD_CAPABILITIES);
   const menuIcons = useMemo(
     () => ({
       settings: <Settings size={16} color={theme.colors.foregroundMuted} />,
@@ -1173,6 +1174,13 @@ function SidebarToolbar({
                 testID="sidebar-footer-overflow"
               >
                 <MoreVertical size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
+                {capabilitiesReview.missingCount > 0 ? (
+                  <View
+                    style={styles.capabilitiesDot}
+                    testID="sidebar-thread-capabilities-dot"
+                    accessibilityLabel={`${capabilitiesReview.missingCount} threads are missing nodes`}
+                  />
+                ) : null}
               </DropdownMenuTrigger>
             </TooltipTrigger>
             <TooltipContent side={rail ? "right" : "bottom"}>
@@ -1238,7 +1246,9 @@ function SidebarToolbar({
               onSelect={capabilitiesReview.open}
               leading={menuIcons.settings}
             >
-              Review thread capabilities…
+              {capabilitiesReview.missingCount > 0
+                ? `Review thread capabilities… (${capabilitiesReview.missingCount} missing nodes)`
+                : "Review thread capabilities…"}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>Appearance</DropdownMenuLabel>
@@ -2396,6 +2406,16 @@ const styles = StyleSheet.create((theme) => ({
   touchIconButton: { width: SIDEBAR_TOUCH_CONTROL_HEIGHT, height: SIDEBAR_TOUCH_CONTROL_HEIGHT },
   // The rows' quiet hover and selected fills, so toolbar icons never outshine the list.
   footerIconHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
+  capabilitiesDot: {
+    position: "absolute",
+    top: theme.spacing[1],
+    right: theme.spacing[1],
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: theme.colors.statusWarning,
+    pointerEvents: "none",
+  },
   footerIconTint: hoverStyle(
     { color: theme.colors.foreground },
     { color: theme.colors.foregroundMuted },
