@@ -18,12 +18,14 @@ import { TASK_CARD_BODY_INSET, taskCardStyles } from "@/agent-stream/task-card-s
 import { useCardDisclosure } from "@/agent-stream/use-card-disclosure";
 import { ComposerTrackMark, ComposerTrackRow } from "@/composer/tracks";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { ThreadProjectBadge } from "@/projects/thread-project-badge";
 import {
   IDENTITY_COLOR_NAMES,
   identityForeground,
   identityTint,
   type IdentityColorName,
 } from "@/styles/identity-colors";
+import { useThemeUsesColorProjectIcons } from "@/styles/project-colors";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { formatTimeOfDay } from "@/utils/time";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -194,13 +196,21 @@ function EnvironmentSection({ environment }: { environment: BuildQueueEnvironmen
   );
 }
 
-function colorName(colorIndex: number | null): IdentityColorName | null {
-  return colorIndex === null
-    ? null
-    : IDENTITY_COLOR_NAMES[colorIndex % IDENTITY_COLOR_NAMES.length];
+/** A thread's own colour, "neutral" where its Project's badge carries the colour, null for none. */
+type JobColorName = IdentityColorName | "neutral" | null;
+
+function useJobColorName(): (colorIndex: number | null | undefined) => JobColorName {
+  const projectsHaveColors = useThemeUsesColorProjectIcons();
+  return (colorIndex) => {
+    if (colorIndex === null || colorIndex === undefined) return null;
+    return projectsHaveColors
+      ? "neutral"
+      : IDENTITY_COLOR_NAMES[colorIndex % IDENTITY_COLOR_NAMES.length];
+  };
 }
 
 function CapacityBar({ capacity }: { capacity: BuildQueueCapacity }) {
+  const colorName = useJobColorName();
   const share = (cores: number) => percent(Math.min(100, (cores / capacity.cores) * 100));
   return (
     <View style={styles.bar} testID="build-queue-capacity">
@@ -377,7 +387,7 @@ function Timeline({ environment }: { environment: BuildQueueEnvironment }) {
 
 /** Solid from start to now, then a dashed outline to the usual end, or a stub when unknown. */
 function RunningBar({ row, window }: { row: BuildQueueRow; window: TimelineWindow }) {
-  const name = colorName(row.thread?.colorIndex ?? null);
+  const name = useJobColorName()(row.thread?.colorIndex);
   const start = row.startedAt ?? row.arrivedAt ?? window.now;
   const end = row.typicalSeconds ? start + row.typicalSeconds * 1000 : null;
   const nowX = positionOf(window, window.now);
@@ -412,7 +422,7 @@ function RunningBar({ row, window }: { row: BuildQueueRow; window: TimelineWindo
 
 /** An outlined, tinted bar from arrival to now: how long the job has waited. */
 function WaitingBar({ row, window }: { row: BuildQueueRow; window: TimelineWindow }) {
-  const name = colorName(row.thread?.colorIndex ?? null);
+  const name = useJobColorName()(row.thread?.colorIndex);
   const nowX = positionOf(window, window.now);
   const sinceX = positionOf(window, row.arrivedAt ?? window.now);
   return (
@@ -474,7 +484,7 @@ function TimelineRow({
   const open = useCallback(() => {
     if (thread) navigateToAgent({ serverId: thread.serverId, agentId: thread.agentId });
   }, [thread]);
-  const name = colorName(thread?.colorIndex ?? null);
+  const name = useJobColorName()(thread?.colorIndex);
   const nowX = positionOf(window, window.now);
   let threadName: string | null = null;
   if (row.hasThread) threadName = thread?.title ?? t("buildQueue.unknownThread");
@@ -509,9 +519,18 @@ function TimelineRow({
           <Text style={styles.jobLabel} numberOfLines={1}>
             {row.label}
           </Text>
-          <Text style={[styles.threadName, styles.threadText(name)]} numberOfLines={2}>
-            {threadName ?? t("buildQueue.noThread")}
-          </Text>
+          <View style={styles.threadLine}>
+            {thread ? (
+              <ThreadProjectBadge
+                serverId={thread.serverId}
+                agentId={thread.agentId}
+                testID={`build-queue-project-${row.id}`}
+              />
+            ) : null}
+            <Text style={[styles.threadName, styles.threadText(name)]} numberOfLines={2}>
+              {threadName ?? t("buildQueue.noThread")}
+            </Text>
+          </View>
         </View>
         <View style={styles.track}>
           <View style={[styles.nowLine, inlineUnistylesStyle({ left: percent(nowX) })]} />
@@ -586,8 +605,10 @@ function holdText(t: Translate, kind: BuildQueueWait["kind"], until: number | nu
 const HEADING_ICON = <TaskCardIcon kind="buildQueue" />;
 
 const styles = StyleSheet.create((theme) => {
-  const threadColor = (name: IdentityColorName | null) =>
-    name ? identityForeground(name, theme.colorScheme) : theme.colors.foregroundExtraMuted;
+  const threadColor = (name: JobColorName) => {
+    if (name === "neutral") return theme.colors.foregroundMuted;
+    return name ? identityForeground(name, theme.colorScheme) : theme.colors.foregroundExtraMuted;
+  };
   return {
     body: { gap: theme.spacing[3], paddingBottom: theme.spacing[2] },
     inset: { paddingHorizontal: TASK_CARD_BODY_INSET },
@@ -680,12 +701,13 @@ const styles = StyleSheet.create((theme) => {
       justifyContent: "center",
     }),
     jobLabel: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-    threadName: { fontSize: theme.fontSize.sm },
-    threadText: (name: IdentityColorName | null) => ({ color: threadColor(name) }),
-    threadFill: (name: IdentityColorName | null) => ({ backgroundColor: threadColor(name) }),
-    threadBorder: (name: IdentityColorName | null) => ({ borderColor: threadColor(name) }),
-    threadTint: (name: IdentityColorName | null) => ({
-      backgroundColor: name ? identityTint(name) : theme.colors.surface2,
+    threadLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+    threadName: { flexShrink: 1, fontSize: theme.fontSize.sm },
+    threadText: (name: JobColorName) => ({ color: threadColor(name) }),
+    threadFill: (name: JobColorName) => ({ backgroundColor: threadColor(name) }),
+    threadBorder: (name: JobColorName) => ({ borderColor: threadColor(name) }),
+    threadTint: (name: JobColorName) => ({
+      backgroundColor: name && name !== "neutral" ? identityTint(name) : theme.colors.surface2,
     }),
     track: { flex: 1, alignSelf: "stretch", position: "relative", overflow: "hidden" },
     nowLine: {

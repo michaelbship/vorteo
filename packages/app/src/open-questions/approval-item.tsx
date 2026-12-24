@@ -13,6 +13,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { LinkedText } from "@/components/ui/linked-text";
 import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
@@ -285,9 +286,9 @@ function ApprovalContext({ approval }: { approval: ThreadApproval }) {
         </Text>
       ) : null}
       {approval.cwd ? (
-        <Text selectable={isNative || undefined} style={styles.muted} numberOfLines={1}>
+        <FadeText selectable={isNative || undefined} style={styles.muted}>
           {`Working directory: ${approval.cwd}`}
-        </Text>
+        </FadeText>
       ) : null}
       <ApprovalReason
         requestId={approval.request.id}

@@ -7,6 +7,7 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import { Button } from "@/components/ui/button";
+import { FadeText } from "@/components/ui/fade-text";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -230,9 +231,7 @@ function RailItem({
         />
       </View>
       {entry.railSubtitle ? (
-        <Text style={styles.railSubtitle} numberOfLines={1}>
-          {entry.railSubtitle}
-        </Text>
+        <FadeText style={styles.railSubtitle}>{entry.railSubtitle}</FadeText>
       ) : null}
     </PressHighlight>
   );
@@ -683,8 +682,9 @@ export function ExpandedOpenQuestionsModal({
       onClose={onClose}
       header={header}
       snapPoints={FULL_SHEET_SNAP_POINTS}
-      desktopMaxWidth={1240}
-      desktopHeight="92%"
+      desktopMaxWidth={100_000}
+      desktopHeight="95%"
+      desktopEdgePadding="compact"
       scrollable={false}
       contentStyle={styles.sheetContentFlush}
       contextBridge={contextBridge}
