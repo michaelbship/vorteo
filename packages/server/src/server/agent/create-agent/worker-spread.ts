@@ -74,6 +74,31 @@ function sameReading(entry: Placement, readingAt: number | null, nowMs: number):
 /** The daemon's ledger. Tests pass their own. */
 export const workerSpreadLedger = new WorkerSpreadLedger();
 
+/**
+ * One launch with no router walk: the usable account with the most room per worker already
+ * placed there, counted at once so launches that start together divide. Null when no account
+ * has a reading with room, which leaves the choice to the picker.
+ */
+export function placeByHeadroom(
+  candidates: readonly WorkerSpreadCandidate[],
+  ledger: WorkerSpreadLedger,
+  nowMs: number,
+): string | null {
+  const usable = candidates.filter(
+    (candidate) => candidate.exclusionReason === null && candidate.eligibility === "eligible",
+  );
+  const [first] = spreadByHeadroom(
+    usable,
+    (candidate) => candidate.provider,
+    usable,
+    ledger,
+    nowMs,
+  );
+  if (!first) return null;
+  ledger.record(first.provider, readingTimeOf(first, nowMs), nowMs);
+  return first.provider;
+}
+
 function readingTimeOf(candidate: WorkerSpreadCandidate, nowMs: number): number | null {
   return candidate.readingAgeMs === null ? null : nowMs - candidate.readingAgeMs;
 }
