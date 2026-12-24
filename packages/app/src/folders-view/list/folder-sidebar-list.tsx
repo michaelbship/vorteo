@@ -41,11 +41,10 @@ import { useThreadFoldersSupported } from "@/sidebar-folders/actions";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import type { Agent } from "@/stores/session-store";
 import type { FolderSidebarThread } from "../state/folder-view-threads";
-import { forgetSpaceFold, useSpaceFolds } from "../state/space-folds";
 import { useFolderThreadFoldStore } from "../state/thread-fold-store";
 import { useDrawnTreeState } from "../state/use-drawn-tree-state";
 import { useFolderSetupInFlight } from "../state/use-folder-setup";
-import { foldByHand, useThreadReveal } from "../state/reveal-on-open";
+import { chooseFold } from "../state/choose-fold";
 import { useRevealOnOpen } from "../state/use-reveal-on-open";
 import { useFolderSidebar } from "../state/folder-sidebar-provider";
 import { useFolderSummaries, type FolderSummaries } from "../state/folder-summaries";
@@ -545,8 +544,7 @@ export function FolderSidebarListForDemo({
 }: FolderSidebarDemoProps) {
   const [treeCollapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const setFolderCollapsed = useCallback(({ folderId, collapsed }: FolderCollapseInput) => {
-    useThreadReveal.setState((state) => foldByHand(state, { folderId, collapsed }));
-    useSpaceFolds.setState((state) => forgetSpaceFold(state, folderId));
+    chooseFold({ folderId, collapsed });
     setCollapsed((current) => ({ ...current, [folderId]: collapsed }));
   }, []);
   const treeState = useMemo(

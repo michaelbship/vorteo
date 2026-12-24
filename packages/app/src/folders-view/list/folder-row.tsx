@@ -57,9 +57,11 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 
 const FOLDER_VIEW_ROW_HOVER_GROUP = "folder-view-row";
 
-/** The width under the arrow's target, and how far the arrow's target reaches past it on each side. */
-const ICON_WIDTH = ICON_SIZE.md;
-const ARROW_REACH = { touch: { before: 12, after: 6 }, pointer: { before: 4, after: 4 } };
+/** The arrow's target: how far it starts before the row's content, and how wide it is. */
+const ARROW_TARGET = {
+  touch: { before: 12, width: 44 },
+  pointer: { before: 4, width: ICON_SIZE.md + 8 },
+};
 
 /** A name up to this long is about as wide as the least a longer one keeps, so it stays whole. */
 const SHORT_NAME_LENGTH = 8;
@@ -457,16 +459,17 @@ function FolderArrow({
   const { t } = useTranslation();
   const touch = useVortonTouch();
   const compact = useIsCompactFormFactor();
-  const reach = touch || compact || isNative ? ARROW_REACH.touch : ARROW_REACH.pointer;
+  const target = touch || compact || isNative ? ARROW_TARGET.touch : ARROW_TARGET.pointer;
   const style = useMemo(
     () => [
       styles.arrow,
       inlineUnistylesStyle({
-        left: sidebarIndent(depth) - reach.before,
-        width: reach.before + ICON_WIDTH + reach.after,
+        // Never past the row's edge, which would cut the target.
+        left: Math.max(0, sidebarIndent(depth) - target.before),
+        width: target.width,
       }),
     ],
-    [depth, reach],
+    [depth, target],
   );
   return (
     <PressHighlight

@@ -10,6 +10,8 @@ import { showDrawnRow, showListedRowOnPage } from "../state/row-position";
 // that leaves out the tall top of the sidebar. A far row, not drawn yet, takes some steps to reach.
 const MEASURED_MS = 50;
 const MAX_STEPS = 5;
+// A row that has not joined the list by now is folded away or filtered out.
+const GIVE_UP_MS = 1000;
 const VIEWABILITY = { itemVisiblePercentThreshold: 90 };
 
 interface ScrollFailure {
@@ -79,6 +81,14 @@ export function useShowOpenThread<Row extends { key: string }>(input: {
         });
     useThreadReveal.setState({ toShow: null });
   }, [active, animated, index, plainRows, toShow]);
+
+  // Without this a row the owner unfolds much later would still pull the list to it.
+  const missing = active && toShow !== null && index < 0;
+  useEffect(() => {
+    if (!missing) return;
+    const timer = setTimeout(() => useThreadReveal.setState({ toShow: null }), GIVE_UP_MS);
+    return () => clearTimeout(timer);
+  }, [missing, toShow]);
 
   useEffect(() => () => cancel.current?.(), []);
 

@@ -43,8 +43,7 @@ import {
 } from "./folder-view-threads";
 import { holdFolderSidebarActions } from "./held-actions";
 import { createUnchangedKeeper } from "./keep-unchanged";
-import { foldByHand, useThreadReveal } from "./reveal-on-open";
-import { forgetSpaceFold, useSpaceFolds } from "./space-folds";
+import { chooseFold } from "./choose-fold";
 import { useDrawnTreeState } from "./use-drawn-tree-state";
 import { isFolderSetupInFlight } from "./use-folder-setup";
 import { newEditId } from "./edit-id";
@@ -174,8 +173,7 @@ function useFolderSidebarActions(shown: {
         return folderId;
       },
       setFolderCollapsed(input) {
-        useThreadReveal.setState((state) => foldByHand(state, input));
-        useSpaceFolds.setState((state) => forgetSpaceFold(state, input.folderId));
+        chooseFold(input);
         return editable.setFolderCollapsed(input);
       },
     };

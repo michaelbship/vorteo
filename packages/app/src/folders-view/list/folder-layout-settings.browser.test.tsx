@@ -42,6 +42,7 @@ import {
 } from "../state/reveal-on-open";
 import { NO_SPACE_FOLDS, useSpaceFolds } from "../state/space-folds";
 import { FOLDER_LIST_SCROLL_ID } from "../state/row-position";
+import { useFolderCollapseAllState } from "./folder-requests";
 import { FolderSidebarSwitch } from "./folder-sidebar-mount";
 import { useShowOpenThread } from "./use-show-open-thread";
 
@@ -471,6 +472,9 @@ it("shows a thread opened from elsewhere, leaves Focus for it, and folds its fol
     });
   const roof = () => find(container, "folder-sidebar-folder-roof")!;
 
+  // The thread restored at start leaves Focus alone; one that is asked for does not.
+  await act(async () => openTab("shingles"));
+  expect(useSidebarFocusStore.getState().focus).not.toBeNull();
   await askedIn("shingles");
   await expect.poll(() => inView("shingles")).toBe(true);
   expect(useSidebarFocusStore.getState().focus).toBeNull();
@@ -575,6 +579,16 @@ it("opens a Space by its name and folds the others on this device alone, while t
   // The Project folds by hand around the open Space.
   await press("folder", "homes");
   expect(find(container, "folder-sidebar-folder-s:host:oak")).toBeNull();
+
+  // Expand all and Collapse all count over the folds made here and the folders held open.
+  const setAll = (collapsed: boolean) =>
+    act(async () => useFolderCollapseAllState.getState().setAllCollapsed!(collapsed));
+  await press("folder", "homes");
+  await press("folder", "s:host:elm");
+  await setAll(false);
+  expect(open()).toEqual(["s:host:oak", "s:host:elm"]);
+  await setAll(true);
+  expect(find(container, "folder-sidebar-folder-s:host:elm")).toBeNull();
 });
 
 interface DrawerRow {

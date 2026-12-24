@@ -132,7 +132,9 @@ export function useRevealOnOpen<T extends FolderViewThread>(input: {
     const hidden = focusedThread
       ? !threadHolds(focusedThread, key)
       : focused !== null && !folders.includes(focused);
-    if (hidden) leaveFocus();
+    // The thread restored at start was not asked for, so a reload keeps the owner's Focus.
+    const restored = before.shown === null && requestId === null;
+    if (hidden && !restored) leaveFocus();
   }, [key, requestId, ready]);
 
   // A file, a diff or a draft in front has no row; the open Space's folder stands for it.

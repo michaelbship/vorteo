@@ -24,15 +24,30 @@ export function drawnRowTop(key: string): number | null {
   return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom ? box.top : null;
 }
 
+/** The thread's row in the Pinned section shows, as when it was pressed there. Web only. */
+function showsAmongPins(key: string, scroller: HTMLElement): boolean {
+  const threadId = parseTreeThreadEntry(key)?.threadId;
+  if (threadId === undefined) return false;
+  const box = scroller
+    .querySelector(
+      `[data-testid="global-pinned-list"] [data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,
+    )
+    ?.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  return !!box && box.height > 0 && box.top >= view.top && box.bottom <= view.bottom;
+}
+
 /**
  * Brings a row into view with one more row's height beside it, and leaves the list still when it
  * already shows. A row that was in view stays where it was first, so folders that open or close
- * above it do not move it from under the pointer. Returns the cancel of a running scroll.
+ * above it do not move it from under the pointer. A thread that shows in the Pinned section leaves the
+ * list there too. Returns the cancel of a running scroll.
  */
 export function showDrawnRow({ key, top }: RowToShow, animated: boolean): (() => void) | null {
   const drawn = drawnRow(key);
   if (drawn === null) return null;
   const { row, scroller } = drawn;
+  if (top === null && showsAmongPins(key, scroller)) return null;
   const view = scroller.getBoundingClientRect();
   // The interface zoom scales what is measured, and not the scroll position.
   const scale = view.height / scroller.offsetHeight || 1;
@@ -59,6 +74,7 @@ export function showDrawnRow({ key, top }: RowToShow, animated: boolean): (() =>
 export function showListedRowOnPage(key: string, scroller: HTMLElement): boolean | null {
   const threadId = parseTreeThreadEntry(key)?.threadId;
   if (threadId === undefined) return null;
+  if (showsAmongPins(key, scroller)) return true;
   const rows = scroller.querySelectorAll(
     `[data-testid="sidebar-workspace-thread-${CSS.escape(threadId)}"]`,
   );
