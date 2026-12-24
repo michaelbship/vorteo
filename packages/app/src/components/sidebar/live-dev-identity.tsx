@@ -1,11 +1,10 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   Text,
   View,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
   type StyleProp,
-  type TextStyle,
   type ViewStyle,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -75,7 +74,8 @@ function interfaceOptions(mark: LiveDevMark) {
   ];
 }
 
-function LiveDevGlyph({ mark }: { mark: LiveDevMark }) {
+/** The small mark beside the installation's name. */
+export function LiveDevGlyph({ mark }: { mark: LiveDevMark }) {
   const Glyph = GLYPHS[STATE_GLYPH[mark.state]];
   return (
     <View testID="sidebar-live-dev-mark" pointerEvents="none">
@@ -89,12 +89,12 @@ interface LiveDevIdentityProps {
   versionText: string;
   mark: LiveDevMark;
   style: (state: PressableStateCallbackType) => StyleProp<ViewStyle>;
-  nameStyle: StyleProp<TextStyle>;
-  versionStyle: StyleProp<TextStyle>;
   onLayout: (event: LayoutChangeEvent) => void;
   onOpenUpdates: () => void;
   onOpenInstallationType: () => void;
   testID: string;
+  /** The logo, the name with its mark, and the version, drawn as outside Live dev. */
+  children: ReactNode;
 }
 
 /**
@@ -162,12 +162,11 @@ function LiveDevIdentityTrigger({
   versionText,
   mark,
   style,
-  nameStyle,
-  versionStyle,
   onLayout,
   testID,
   open,
   onOpenChange,
+  children,
 }: LiveDevIdentityProps & { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { anchorTo } = useSidebarPopoverAnchor("LiveDevIdentity");
   const accessibilityState = useMemo(() => ({ expanded: open }), [open]);
@@ -191,27 +190,12 @@ function LiveDevIdentityTrigger({
       onLayout={onLayout}
       testID={testID}
     >
-      <View style={styles.nameRow}>
-        <Text style={[nameStyle, styles.name]} numberOfLines={1} testID="sidebar-installation-name">
-          {name}
-        </Text>
-        <LiveDevGlyph mark={mark} />
-      </View>
-      <Text style={versionStyle} numberOfLines={1}>
-        {versionText}
-      </Text>
+      {children}
     </PressHighlight>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  nameRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    minWidth: 0,
-  },
-  name: { flexShrink: 1 },
   framed: { borderWidth: theme.borderWidth[1], borderColor: theme.colors.border },
   panel: { padding: theme.spacing[3], gap: theme.spacing[2] },
   heading: { flexDirection: "row", alignItems: "flex-start", gap: theme.spacing[2] },

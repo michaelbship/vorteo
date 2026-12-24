@@ -7,7 +7,8 @@ import {
   type PressableStateCallbackType,
   type ViewStyle,
 } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { Hourglass } from "lucide-react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { taskCardStyles, TASK_CARD_BODY_INSET } from "@/agent-stream/task-card-styles";
 import {
   sectionDividerBleedStyle,
@@ -21,7 +22,7 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePanelStore } from "@/stores/panel-store";
 import { hoverStyle } from "@/styles/hover";
-import { ICON_SIZE } from "@/styles/theme";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 import { compareAccounts } from "@/agent-profiles/account-presets";
 
@@ -39,6 +40,7 @@ import { LIMIT_OBSERVATION_DETAIL_ID } from "./quota-reading";
 import { quotaCellSeries } from "./quota-timeline";
 import { ProviderReconnectControl } from "./reconnect-control";
 import { ProviderResetControl } from "./reset-control";
+import { resetExpiryCountdown, type ExpiringReset } from "./reset-state";
 import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-time";
 import {
   accountPast,
@@ -55,6 +57,10 @@ import {
 import { DayAxis, LANE_ROW_HEIGHT, RunwayLane } from "./runway-lane";
 import { usageTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
+import { resetAccountIds, useExpiringResets } from "./use-reset-expiry";
+
+const ExpiryIcon = withUnistyles(Hourglass);
+const expiryIconColor = (theme: Theme) => ({ color: theme.colors.destructive });
 
 const OBSERVED_NOTE = "From last limit message";
 
@@ -79,6 +85,9 @@ const ROW_HOVER_BLEED = 8;
 const CARET_GAP = 4;
 /** Room reserved in the name column for the trailing disclosure arrow. */
 const CARET_ROOM = ICON_SIZE.sm + CARET_GAP;
+/** A reset-expiry hourglass and the space before it, at the far right of every row. */
+const EXPIRY_ICON = 11;
+const EXPIRY_SLOT = EXPIRY_ICON + 4;
 /** The list width from which a row holds the whole name and what comes next beside its lane. */
 const ROOMY_WIDTH = 640;
 /** Room for a reset with its window, such as "5-hour window resets 3:26 PM", on one line. */
@@ -98,11 +107,12 @@ interface RowColumns {
   axis: ViewStyle;
 }
 
-function rowColumns(width: number): RowColumns {
+function rowColumns(width: number, expirySlot: boolean): RowColumns {
   // Unmeasured counts as roomy: the popover is, and a narrow host settles a frame later.
   const roomy = width === 0 || width >= ROOMY_WIDTH;
   const name = CARET_ROOM + 184;
-  const trail = roomy ? NEXT_WIDTH + COLUMN_GAP + 84 : 56;
+  // The hourglass slot is added to every row at once, so the readings stay in one column.
+  const trail = (roomy ? NEXT_WIDTH + COLUMN_GAP + 84 : 56) + (expirySlot ? EXPIRY_SLOT : 0);
   return {
     roomy,
     name: { width: roomy ? name : "100%" },
@@ -160,7 +170,10 @@ export function QuotaAccountList({
   const measure = useCallback((event: LayoutChangeEvent) => {
     setWidth(Math.round(event.nativeEvent.layout.width));
   }, []);
-  const columns = useMemo(() => rowColumns(width), [width]);
+  const resetIds = useMemo(() => resetAccountIds(accounts), [accounts]);
+  const expiring = useExpiringResets(serverId, resetIds, now);
+  const expirySlot = expiring.size > 0;
+  const columns = useMemo(() => rowColumns(width, expirySlot), [width, expirySlot]);
   return (
     <View style={styles.list} onLayout={measure}>
       {top === "order" && line ? <AccountOrderBox line={line} now={now} /> : null}
@@ -173,6 +186,8 @@ export function QuotaAccountList({
           key={row.account.providerId}
           row={row}
           shortLabel={shortLabels.get(row.account.providerId) ?? null}
+          expiring={expiring.get(row.account.providerId) ?? null}
+          expirySlot={expirySlot}
           only={rows.length === 1}
           serverId={serverId}
           view={view}
@@ -261,9 +276,45 @@ function useConnection(account: QuotaAccount, serverId: string | null, view: Pro
   return { action, usage };
 }
 
+/**
+ * The far-right slot every row keeps while any account has a reset credit about to expire: a red
+ * hourglass on the rows that do, nothing on the rest. Its tooltip and label say how long is left.
+ */
+function ResetExpirySlot({
+  expiring,
+  now,
+  testID,
+}: {
+  expiring: ExpiringReset | null;
+  now: number;
+  testID: string;
+}) {
+  if (!expiring) return <View style={styles.expirySlot} />;
+  const message = `Reset expires in ${resetExpiryCountdown(expiring, now)}`;
+  return (
+    <Tooltip delayDuration={200} enabledOnDesktop enabledOnMobile>
+      <TooltipTrigger asChild>
+        <View
+          style={styles.expirySlot}
+          accessibilityRole="image"
+          accessibilityLabel={message}
+          testID={testID}
+        >
+          <ExpiryIcon size={EXPIRY_ICON} strokeWidth={2} uniProps={expiryIconColor} />
+        </View>
+      </TooltipTrigger>
+      <TooltipContent maxWidth={260}>
+        <TooltipText label={message} />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function AccountRow({
   row,
   shortLabel,
+  expiring,
+  expirySlot,
   only,
   serverId,
   view,
@@ -273,6 +324,10 @@ function AccountRow({
 }: {
   row: RankedAccount;
   shortLabel: string | null;
+  /** The account's reset credit that expires within the week, when it has one. */
+  expiring: ExpiringReset | null;
+  /** Whether rows keep the hourglass slot, which they do together. */
+  expirySlot: boolean;
   only: boolean;
   serverId: string | null;
   view: ProviderUsageView;
@@ -311,6 +366,9 @@ function AccountRow({
     ) : null;
   const past = useMemo(() => accountPast(account, runway, now), [account, runway, now]);
   const summary = runwaySummary(account, runway, now);
+  const expiryLabel = expiring
+    ? `, reset credit expires in ${resetExpiryCountdown(expiring, now)}`
+    : "";
   const description = [
     `${account.name}, 7-day runway centered on now: ${runwayDescription(runway, now)}`,
     ...limits.gaps.map((gap) => gap.label),
@@ -350,7 +408,7 @@ function AccountRow({
           style={rowToggleStyle}
           accessibilityRole="button"
           accessibilityState={toggleState}
-          accessibilityLabel={`${account.name}, ${summary}`}
+          accessibilityLabel={`${account.name}, ${summary}${expiryLabel}`}
           testID={`global-quota-toggle-${account.providerId}`}
         >
           <View style={[styles.nameCell, columns.name]}>
@@ -390,6 +448,13 @@ function AccountRow({
                   testIDPrefix={`global-quota-${account.providerId}`}
                 />
               </View>
+              {expirySlot ? (
+                <ResetExpirySlot
+                  expiring={expiring}
+                  now={now}
+                  testID={`global-quota-reset-expiry-${account.providerId}`}
+                />
+              ) : null}
             </View>
           )}
           {columns.roomy ? null : next}
@@ -496,6 +561,7 @@ function AccountDetail({
             serverId={serverId}
             providerId={account.providerId}
             name={account.name}
+            now={now}
             compact
           />
         </View>
@@ -822,6 +888,14 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ["tabular-nums"],
   },
   nextMuted: { color: theme.colors.foregroundExtraMuted },
+  // Pulled in against the trail's gap, so the slot costs exactly what the column grew by.
+  expirySlot: {
+    width: EXPIRY_ICON,
+    marginLeft: EXPIRY_SLOT - EXPIRY_ICON - COLUMN_GAP,
+    flexShrink: 0,
+    alignItems: "flex-end",
+    justifyContent: "center",
+  },
   reconnectBelow: { flexDirection: "row", justifyContent: "flex-end", paddingBottom: 4 },
   detail: { gap: theme.spacing[3], paddingTop: theme.spacing[1], paddingBottom: theme.spacing[3] },
   status: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm - 1 },

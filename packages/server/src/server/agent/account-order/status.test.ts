@@ -144,6 +144,17 @@ describe("account order status", () => {
     expect(status.rows.map(({ threads }) => threads)).toEqual([2, 0, 0, 0, 0, 0, 0]);
   });
 
+  it("counts accounts that would take a thread on a model no account lists any more", async () => {
+    const retired = options(order);
+    retired.readProviders = async () =>
+      ACCOUNTS.map((id) => snapshot(id, ["another-model"])) as never;
+    const status = await readAccountOrderStatus(retired);
+    expect(status.model).toBe(MODEL);
+    expect(
+      status.rows.filter(({ eligible }) => eligible).map(({ providerId }) => providerId),
+    ).toEqual(["claude-home", "claude-endgame", "claude-studio"]);
+  });
+
   it("judges rows for a requested model and reports an order that is off", async () => {
     const status = await readAccountOrderStatus(options({ ...order, enabled: false }), "other");
     expect(status.enabled).toBe(false);

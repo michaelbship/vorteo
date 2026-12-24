@@ -15,14 +15,15 @@ import { router } from "expo-router";
 import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { useFooterLeadingRule } from "@/components/sidebar/footer-rules";
 import { SidebarInsetContext, SidebarSectionRule } from "@/components/sidebar/sidebar-separator";
-import { LiveDevIdentity } from "@/components/sidebar/live-dev-identity";
+import { LiveDevGlyph, LiveDevIdentity } from "@/components/sidebar/live-dev-identity";
+import type { LiveDevMark } from "@/execution-installation/live-dev-mark";
 import { useLiveDevMark } from "@/execution-installation/use-live-dev-mark";
 import { useInstallationName } from "@/execution-installation/installation-name";
 import { resolveAppVersion } from "@/utils/app-version";
-import { formatLiveVersionSuffix } from "@/utils/live-revision";
+import { describeBuild, formatBuildVersion } from "@/utils/build-version";
+import { resolveInterfaceBuild } from "@/utils/live-revision";
 import { useQueryClient } from "@tanstack/react-query";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { triggerVortonUpdateCheck } from "@/vorton-updates/use-update";
@@ -30,6 +31,7 @@ import { useThemeDimension } from "@/appearance/shape";
 import { SidebarFooterQuota } from "@/provider-usage/footer-quota";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
+import { VorteoLogo } from "@/components/icons/paseo-logo";
 
 /**
  * On a phone the sidebar fills the screen, so this last row sits in the display's rounded bottom
@@ -39,9 +41,10 @@ const SCREEN_CORNER_ALLOWANCE = 20;
 
 /**
  * The same compact row closes the main and settings sidebars. On the left, one block names the
- * installation over its version and opens Maintenance, where update status lives. In Live dev it
- * also carries the Live dev mark and opens the panel that belongs to it. On the right,
- * the quota timelines open every account's quotas.
+ * installation over its version, behind the product logo at the height of those two lines, and
+ * opens Maintenance, where update status lives. In Live dev it also carries the Live dev mark and
+ * opens the panel that belongs to it. On the right, the quota timelines open every account's
+ * quotas, or wrap beneath when the block leaves them no room.
  */
 export function SidebarIdentityFooter({
   onBeforeNavigate,
@@ -92,11 +95,11 @@ export function SidebarIdentityFooter({
   );
   const rule = useFooterLeadingRule("identity");
   const queryClient = useQueryClient();
-  const appVersion = resolveAppVersion();
-  // In Live dev, committed work since the running version's release shows as `+N`.
-  const versionText = `${formatVersionWithPrefix(
-    appVersion,
-  )}${formatLiveVersionSuffix(appVersion)}`;
+  // Committed work since the running version's release shows as `+N`, in Live dev and in a
+  // published build alike; a build that could not be counted shows its commit.
+  const build = resolveInterfaceBuild(resolveAppVersion());
+  const versionText = formatBuildVersion(build);
+  const buildText = describeBuild(build);
   const [rowWidth, setRowWidth] = useState(0);
   const [identityWidth, setIdentityWidth] = useState(0);
   const measureRow = useCallback((event: LayoutChangeEvent) => {
@@ -126,6 +129,7 @@ export function SidebarIdentityFooter({
         <FooterIdentity
           name={name}
           versionText={versionText}
+          buildText={buildText}
           style={identityStyle}
           onLayout={measureIdentity}
           onOpenUpdates={openUpdates}
@@ -145,6 +149,8 @@ export function SidebarIdentityFooter({
 interface FooterIdentityProps {
   name: string;
   versionText: string;
+  /** The interface's version and commit in words, for the hover. */
+  buildText: string;
   style: (state: PressableStateCallbackType) => StyleProp<ViewStyle>;
   onLayout: (event: LayoutChangeEvent) => void;
   onOpenUpdates: () => void;
@@ -153,21 +159,25 @@ interface FooterIdentityProps {
 }
 
 /** Its own component, so a change in Live dev does not redraw the quota beside it. */
-function FooterIdentity(props: FooterIdentityProps) {
+function FooterIdentity({ buildText, onOpenInstallationType, ...props }: FooterIdentityProps) {
   const { name, versionText, style, onLayout, onOpenUpdates, testID } = props;
   const mark = useLiveDevMark();
+  const updatesHint = useMemo(
+    () => ({
+      label: CHECK_FOR_UPDATES_EXPLANATION.label,
+      description: `Interface ${buildText} ${CHECK_FOR_UPDATES_EXPLANATION.description}`,
+    }),
+    [buildText],
+  );
   if (mark) {
     return (
-      <LiveDevIdentity
-        {...props}
-        mark={mark}
-        nameStyle={styles.name}
-        versionStyle={styles.version}
-      />
+      <LiveDevIdentity {...props} mark={mark} onOpenInstallationType={onOpenInstallationType}>
+        <IdentityText name={name} versionText={versionText} mark={mark} />
+      </LiveDevIdentity>
     );
   }
   return (
-    <MarkHint {...CHECK_FOR_UPDATES_EXPLANATION}>
+    <MarkHint {...updatesHint}>
       <PressHighlight
         onPress={onOpenUpdates}
         accessibilityRole="button"
@@ -176,20 +186,58 @@ function FooterIdentity(props: FooterIdentityProps) {
         onLayout={onLayout}
         testID={testID}
       >
-        <Text style={styles.name} numberOfLines={1} testID="sidebar-installation-name">
-          {name}
-        </Text>
+        <IdentityText name={name} versionText={versionText} mark={null} />
+      </PressHighlight>
+    </MarkHint>
+  );
+}
+
+/** The logo, then the name over the version; in Live dev its mark follows the name. */
+function IdentityText({
+  name,
+  versionText,
+  mark,
+}: {
+  name: string;
+  versionText: string;
+  mark: LiveDevMark | null;
+}) {
+  // The logo stands as tall as the name and version together, whatever the text size setting.
+  const [textHeight, setTextHeight] = useState(0);
+  const measureText = useCallback((event: LayoutChangeEvent) => {
+    setTextHeight(Math.round(event.nativeEvent.layout.height));
+  }, []);
+  return (
+    <>
+      {textHeight > 0 ? (
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no"
+          testID="sidebar-installation-logo"
+        >
+          <VorteoLogo size={textHeight} />
+        </View>
+      ) : null}
+      <View style={styles.identityText} onLayout={measureText}>
+        <View style={styles.nameRow}>
+          <Text style={styles.name} numberOfLines={1} testID="sidebar-installation-name">
+            {name}
+          </Text>
+          {mark ? <LiveDevGlyph mark={mark} /> : null}
+        </View>
         <Text style={styles.version} numberOfLines={1}>
           {versionText}
         </Text>
-      </PressHighlight>
-    </MarkHint>
+      </View>
+    </>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
   footer: {
     flexDirection: "row",
+    // The account charts take a row of their own when they do not fit beside the name.
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[1],
@@ -202,17 +250,22 @@ const styles = StyleSheet.create((theme) => ({
   // Ghost-button chrome around a two-line block, with the toolbar buttons' radius.
   identity: {
     flexShrink: 0,
-    maxWidth: "48%",
-    justifyContent: "center",
+    // Never cut short to make room: the account charts wrap beneath instead.
+    maxWidth: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
     borderRadius: theme.shape.controlRadius,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: 2,
   },
+  identityText: { flexShrink: 1, minWidth: 0, justifyContent: "center" },
   identityHovered: { backgroundColor: theme.colors.surfaceSidebarHover },
   identityHoverable: hoverStyle({
     backgroundColor: theme.colors.surfaceSidebarHover,
   }),
-  name: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
+  nameRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1], minWidth: 0 },
+  name: { flexShrink: 1, fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   version: {
     fontSize: theme.fontSize.sm - 1,
     color: theme.colors.foregroundExtraMuted,
