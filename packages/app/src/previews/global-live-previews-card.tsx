@@ -853,7 +853,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
       icon={HEADING_ICON}
       count={visibleItems.length}
       countTone={runningCount > 0 ? "attention" : undefined}
-      countLabel={`${visibleItems.length} shown, ${runningCount} running across all workspaces`}
+      countLabel={`${visibleItems.length} shown, ${runningCount} running across all threads`}
       actions={headerActions}
       actionsOnlyWhenExpanded
       testID="global-live-previews-card"

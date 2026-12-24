@@ -25,6 +25,8 @@ import {
   routeNewThreadProfile,
 } from "./profile-route-launch.js";
 import { ProfileLaunchError } from "./profile.js";
+import { projectLibraryToProviders } from "../../execution-installation/profiles/library.js";
+import { launchDelegationOff } from "../worker-limit.js";
 import { WorkerSpreadLedger, spreadWorkerLaunch } from "./worker-spread.js";
 import { pickWorkerAccount } from "../account-pool/worker-account.js";
 
@@ -1028,6 +1030,28 @@ describe("N4: a profile that crosses provider type runs the chosen entry", () =>
       expect(created.profileLaunch?.profile.nodeAccess).toEqual(nodeAccess);
     },
   );
+
+  it("a saved profile with delegation off starts a thread that cannot start workers", async () => {
+    const saved = { ...reviewer, delegation: "off", workerProfileIds: [] };
+    // The Host's own conversion from the saved list to the per-provider data launches read.
+    const [workflow] = projectLibraryToProviders({ ...library, profiles: [saved] }, {}).claude!
+      .workflows;
+    expect(workflow).toMatchObject({ delegation: "off" });
+    const created = await createThroughCommand({
+      options: world({
+        order: ["claude-work"],
+        providers: [entry("claude-work", [OPUS])],
+        readings: [claudeReading("claude-work", 10, 0)],
+      }),
+      provider: "claude-work",
+      routeProfile: true,
+      workflow: workflow!,
+      profile: saved,
+    });
+    expect(created.profileLaunch?.profile.delegation).toBe("off");
+    expect(launchDelegationOff(created.profileLaunch)).toBe(true);
+    expect(created.systemPrompt).toContain("Delegation is disabled for this thread.");
+  });
 
   it("the Claude entry is out, so the Codex entry runs with its own settings and metadata", async () => {
     const options = world({

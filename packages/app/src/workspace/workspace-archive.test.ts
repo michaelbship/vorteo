@@ -202,7 +202,7 @@ it.each([true, false])(
           : [target({ workspaceId: ordinary.id })],
         getClient: () => ({ archiveWorkspace, removeProject }),
       }),
-    ).rejects.toThrow("protected workspace");
+    ).rejects.toThrow("protected thread");
     expect(archiveWorkspace).not.toHaveBeenCalled();
     expect(removeProject).not.toHaveBeenCalled();
   },

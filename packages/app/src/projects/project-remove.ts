@@ -80,7 +80,7 @@ interface ProjectRemoveInput {
 function assertProjectUnprotected(input: ProjectRemoveInput): void {
   const sessionState = useSessionStore.getState();
   const protectionError =
-    "This project contains a protected workspace. Remove protection before removing the project.";
+    "This project contains a protected thread. Remove protection before removing the project.";
   for (const workspace of input.workspaces ?? []) {
     if (
       systemWorkspaceKind(
