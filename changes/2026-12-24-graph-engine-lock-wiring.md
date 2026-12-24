@@ -1,0 +1,8 @@
+### Maintenance
+
+- A graph run can name what it works on, an issue or a one-at-a-time job, and the files it plans to change. The run then takes the shared lock before it starts, keeps it across a daemon restart, gives it back when it ends, and ends with "Lost the claim" when the lock is lost. No Host supplies locks yet, so a run that names a work item is refused, and graph runs stay off unless `daemon.graphRuns` is set.
+- The shared lock now reports a lost claim when the claim runs out even if a call to the remote never answers, says truthfully whether a push landed, and keeps renewing when a listener throws. A job claim states how long it lasts and can carry facts older Hosts ignore. Factory's issue claims are unchanged.
+
+## Maintenance review
+
+An independent review of the shared lock compared Factory's old and new claim code over thousands of random sequences, with Hosts swapping versions, and found every stored byte, result and error the same. It found seven faults on the graph engine's side, all fixed here before any run can hold a lock, plus three smaller ones. One is left as a written rule and not code: Factory and a run on one Host must not share an issue, which has to be enforced where a Host supplies locks. The "Graph engine, first step" inventory entry is unchanged in scope: the locks are built and no Host supplies them. The run record gains an optional work item, optional planned files and a `claim-lost` move, which an older daemon cannot read; no such record can exist until a Host supplies locks. No wire message, setting or app change. The fixes and the wiring have not had their own second review yet. README is unchanged because nothing a user can see changed.
