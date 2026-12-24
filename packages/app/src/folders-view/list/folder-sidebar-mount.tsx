@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { StyleSheet } from "react-native-unistyles";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import {
   useSidebarListReachReporter,
@@ -403,10 +404,12 @@ export function FolderSidebarHost({
   children: ReactNode;
 }) {
   const active = structure === "folders" && !isDemo();
+  // Other themes keep the letter on a Project's folder.
+  const docked = useIsDockedChrome();
   useCloseFolderRequestsUnless(active);
   return (
     <FolderSidebarProvider active={active} workspaceEntries={workspaceEntries}>
-      <PlaceIconsProvider active={active}>{children}</PlaceIconsProvider>
+      <PlaceIconsProvider active={active && docked}>{children}</PlaceIconsProvider>
       {active ? <FolderDialogs workspaceEntries={workspaceEntries} /> : null}
     </FolderSidebarProvider>
   );

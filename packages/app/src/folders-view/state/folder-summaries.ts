@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { shallow } from "zustand/shallow";
+import { useIsDockedChrome } from "@/appearance/shape";
 import { sumFoldedFolders } from "@/folders-view/model/rollup";
 import type { FolderTree } from "@/folders-view/model/rows";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
@@ -168,6 +169,9 @@ export function summarizeFoldedFolders({
 
 export type FolderSummaries = ReadonlyMap<string, FolderSummary>;
 
+const NO_SHARES: readonly AgentShare[] = [];
+const NO_SUMMARIES: FolderSummaries = new Map();
+
 export function createSummaryKeeper() {
   const keep = createUnchangedKeeper<readonly [string, FolderSummary]>({
     keyOf: ([folderId]) => folderId,
@@ -185,7 +189,8 @@ export function createSummaryKeeper() {
 
 /**
  * The folded folders' summaries, beside the tree and not in it: a checklist tick or a queued message
- * changes one folder's summary, and neither the tree nor any other row.
+ * changes one folder's summary, and neither the tree nor any other row. Only the docked look draws
+ * them, so nothing is added up without it.
  */
 export function useFolderSummaries({
   tree,
@@ -195,12 +200,18 @@ export function useFolderSummaries({
 }: Omit<FolderSummariesInput, "shares"> & { agentsByServer: AgentsByServer }): FolderSummaries {
   const [readShares] = useState(createShareReader);
   const [keepUnchangedSummaries] = useState(createSummaryKeeper);
-  const shares = useMemo(() => readShares(agentsByServer), [agentsByServer, readShares]);
+  const docked = useIsDockedChrome();
+  const shares = useMemo(
+    () => (docked ? readShares(agentsByServer) : NO_SHARES),
+    [agentsByServer, docked, readShares],
+  );
   return useMemo(
     () =>
-      keepUnchangedSummaries(
-        summarizeFoldedFolders({ tree, shares, pendingArchiveByServer, workspaceEntries }),
-      ),
-    [keepUnchangedSummaries, pendingArchiveByServer, shares, tree, workspaceEntries],
+      docked
+        ? keepUnchangedSummaries(
+            summarizeFoldedFolders({ tree, shares, pendingArchiveByServer, workspaceEntries }),
+          )
+        : NO_SUMMARIES,
+    [docked, keepUnchangedSummaries, pendingArchiveByServer, shares, tree, workspaceEntries],
   );
 }

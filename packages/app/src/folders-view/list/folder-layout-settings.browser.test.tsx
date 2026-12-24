@@ -364,14 +364,18 @@ async function moveMouse(clientX: number, clientY: number): Promise<void> {
   });
 }
 
-it("closes a docked thread's hover card when its menu opens or it is dragged", async () => {
-  // The browser tests' stand-in for Unistyles has one theme object and no way to update it.
+/** The browser tests' stand-in for Unistyles has one theme object and no way to update it. */
+function dockLook(): void {
   const theme = UnistylesRuntime.getTheme();
   const { chrome } = theme;
   Object.assign(theme, { chrome: "docked" });
   onTestFinished(() => {
     Object.assign(theme, { chrome });
   });
+}
+
+it("closes a docked thread's hover card when its menu opens or it is dragged", async () => {
+  dockLook();
   // Beside the row there is room for the card only in a wide window.
   await page.viewport(1280, 800);
   await expect.poll(() => Dimensions.get("window").width).toBe(1280);
@@ -525,7 +529,8 @@ it("shows an opened thread behind the finished lines above it, and leaves what i
   expect(row("wall")).toBeNull();
 });
 
-it("opens a Space by its name and folds the others on this device alone, while the arrow only folds", async () => {
+it("opens a docked Space by its name and folds the others on this device alone, while the arrow only folds", async () => {
+  dockLook();
   const elm = { ...space, id: "elm", name: "Elm St Bath" };
   listedSpaces
     .set("oak", entry)

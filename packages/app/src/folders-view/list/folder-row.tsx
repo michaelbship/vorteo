@@ -98,10 +98,8 @@ export function FolderPlaceIcon({
 
 interface FolderRowProps {
   folder: TreeFolder;
-  /** A Project's own folder, which offers Focus on its row; the others have it in their menu. */
+  /** A Project's own folder. In a docked frame only its row offers Focus; others have it in their menu. */
   isProject: boolean;
-  /** A Space's own folder. */
-  isSpace: boolean;
   collapsed: boolean;
   /** Something is drawn under the folder; an empty one offers no arrow. */
   hasChildren: boolean;
@@ -125,7 +123,6 @@ interface FolderRowProps {
 export function FolderRow({
   folder,
   isProject,
-  isSpace,
   collapsed,
   hasChildren,
   depth,
@@ -181,7 +178,7 @@ export function FolderRow({
     <FolderControls
       folder={folder}
       isHovered={isHovered}
-      offersFocus={isProject}
+      offersFocus={isProject || !docked}
       focusStandsApart={docked && isProject}
     >
       {newButton}
@@ -218,7 +215,7 @@ export function FolderRow({
       </View>
     );
   };
-  const arrowAtRest = docked || (isSpace && inlineActions);
+  const arrowAtRest = docked;
   const main = (
     <PressHighlight
       ref={renameRef}
@@ -507,8 +504,12 @@ function FolderName({
     [docked, short],
   );
   const title = useMemo(
-    () => [sidebarContainerRowStyles.title, lit && styles.nameLit, ofOpen && styles.nameOfOpen],
-    [lit, ofOpen],
+    () => [
+      sidebarContainerRowStyles.title,
+      lit && styles.nameLit,
+      docked && ofOpen && styles.nameOfOpen,
+    ],
+    [docked, lit, ofOpen],
   );
   if (outlined) {
     return (

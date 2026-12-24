@@ -130,7 +130,7 @@ interface FolderSidebarRowsProps extends FolderSidebarRenderers {
   /** True while a Host is still connecting or loading and no row stands in the list yet. */
   showLoadingBars?: boolean;
   onBeforeNavigate?: () => void;
-  openSpace: (space: SidebarWorkspaceEntry) => void;
+  openSpace?: (space: SidebarWorkspaceEntry) => void;
   setFolderCollapsed: (input: FolderCollapseInput) => void;
 }
 
@@ -163,7 +163,7 @@ type FolderListRowProps = Omit<
   row: DrawnFolderListRow;
   /** The drag has lifted this row. */
   isDragging: boolean;
-  openSpace: (space: SidebarWorkspaceEntry) => void;
+  openSpace?: (space: SidebarWorkspaceEntry) => void;
   onBeforeNavigate?: () => void;
   setFolderCollapsed: (input: FolderCollapseInput) => void;
 };
@@ -186,7 +186,6 @@ const FolderListRow = memo(function FolderListRow({
     const folderRow = createElement(FolderRow, {
       folder: row.folder,
       isProject: row.isProject,
-      isSpace: row.space !== undefined,
       collapsed: row.collapsed,
       hasChildren: row.hasChildren,
       depth: row.level,
@@ -197,7 +196,7 @@ const FolderListRow = memo(function FolderListRow({
       placeKey: row.placeKey,
       placeName: row.placeName,
       onToggle: () => setFolderCollapsed({ folderId: id, collapsed: !row.collapsed }),
-      onOpen: space ? () => openSpace(space) : undefined,
+      onOpen: space && openSpace ? () => openSpace(space) : undefined,
       newButton: renderNewButton?.(id) ?? null,
       renderMenu: renderFolderMenu ? (state) => renderFolderMenu(row, state) : undefined,
     });

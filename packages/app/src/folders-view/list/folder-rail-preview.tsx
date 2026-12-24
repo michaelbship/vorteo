@@ -46,7 +46,6 @@ import type {
   FolderTreeNode,
   FolderViewRow,
 } from "@/folders-view/model/rows";
-import { treeFolderIdForProject, treeFolderIdForSpace } from "@/folders-view/model/tree-wire";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
 import { hasActiveOverlay, useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
@@ -157,8 +156,6 @@ function initialNestedCollapsed(root: FolderTreeFolderNode<FolderSidebarThread>)
 
 function PreviewSubfolderRow({
   node,
-  isProject,
-  isSpace,
   depth,
   rollup,
   placeKey,
@@ -166,8 +163,6 @@ function PreviewSubfolderRow({
   onToggleFolder,
 }: {
   node: FolderTreeFolderNode<FolderSidebarThread>;
-  isProject: boolean;
-  isSpace: boolean;
   depth: number;
   rollup: FolderRollup<SidebarStatusKeyState> | undefined;
   placeKey: string | null;
@@ -179,14 +174,13 @@ function PreviewSubfolderRow({
   return (
     <FolderRow
       folder={node.folder}
-      isProject={isProject}
-      isSpace={isSpace}
+      isProject={false}
       collapsed={node.collapsed}
       hasChildren={node.children.length > 0}
       depth={depth}
       state={rollup?.state ?? null}
       threadCount={rollup?.threadCount ?? 0}
-      // Previews exist in floating frames only, where a row shows the count instead of the marks.
+      // Previews exist in floating frames only, where every row offers Focus and shows a plain count.
       summary={null}
       wantsYou={rollup?.wantsYou ?? false}
       placeKey={placeKey}
@@ -274,18 +268,6 @@ function FolderRailPreviewBody({
     }
     return map;
   }, [previewData.workspaceEntries]);
-  // Which subfolders are a Project's or a Space's own, so their rows offer what the list's do.
-  const ownFolders = useMemo(
-    () => ({
-      projects: new Set([...previewData.placeNames.keys()].map(treeFolderIdForProject)),
-      spaces: new Set(
-        [...previewData.workspaceEntries.values()].map((entry) =>
-          treeFolderIdForSpace(entry.serverId, entry.workspaceId),
-        ),
-      ),
-    }),
-    [previewData.placeNames, previewData.workspaceEntries],
-  );
   const rows = useMemo(
     () => flattenFolderPreviewChildren(folder, collapsedIds),
     [collapsedIds, folder],
@@ -352,8 +334,6 @@ function FolderRailPreviewBody({
                   <PreviewSubfolderRow
                     key={item.key}
                     node={item.node}
-                    isProject={ownFolders.projects.has(id)}
-                    isSpace={ownFolders.spaces.has(id)}
                     depth={item.depth}
                     rollup={previewData.rollups.get(id)}
                     placeKey={placeKey}
