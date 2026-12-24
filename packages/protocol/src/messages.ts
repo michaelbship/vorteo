@@ -5252,6 +5252,15 @@ export const ServerInfoStatusPayloadSchema = z
     // `features.ownerCommand`.
     ownerCommandAccount: z.string().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
+    // COMPAT(serverBuildRevision): added 2026-12-23. The source commit the daemon was built
+    // from and, when its builder could count them, the commits it carries after its version's
+    // release commit. Display only; absent on older daemons and on builds without a record.
+    build: z
+      .object({
+        commit: z.string().regex(/^[a-f0-9]{40}$/),
+        ahead: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
       .object({

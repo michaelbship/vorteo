@@ -263,6 +263,7 @@ import type {
   SavedTimelineRows,
 } from "./agent/agent-manager.js";
 import { createAgentCommand } from "./agent/create-agent/create.js";
+import { logLaunchFailure } from "./agent/create-agent/launch-log.js";
 import {
   resolveThreadExecutionNodeBinding,
   validateAndPinCreateNodes,
@@ -7865,6 +7866,19 @@ export class Session {
       );
       return { agent: await this.buildAgentPayload(liveSnapshot), initialPromptStarted };
     } catch (error) {
+      // Failures inside the create command are already recorded with their stage; this adds the
+      // ones before it (directory, workspace intent, Node binding, preset fence).
+      logLaunchFailure(
+        this.sessionLogger,
+        {
+          path: "session",
+          callerAgentId: msg.callerAgentId,
+          profileId: config.profileId,
+          provider: config.provider,
+          stage: "request",
+        },
+        error,
+      );
       await this.createAgentLifecycleDispatch.cleanupCreatedWorktreeAfterFailedAgentCreate({
         createdWorktree: createdWorktreeForCleanup,
         createdAgentId,
