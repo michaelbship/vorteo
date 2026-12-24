@@ -295,7 +295,7 @@ function CallerRow({
       onPress={press}
       accessibilityRole="radio"
       accessibilityState={checked}
-      style={selected ? CALLER_SELECTED_STYLE : styles.caller}
+      style={selected ? [styles.caller, styles.callerSelected] : styles.caller}
       testID={`launch-self-test-caller-${caller.id}`}
     >
       <Text style={styles.rowTitle} numberOfLines={1}>
@@ -415,5 +415,3 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.statusDanger,
   },
 }));
-
-const CALLER_SELECTED_STYLE = [styles.caller, styles.callerSelected];
