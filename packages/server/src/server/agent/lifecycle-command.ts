@@ -18,7 +18,7 @@ export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycl
   labels?: Record<string, string>;
   config?: Pick<
     ManagedAgent["config"],
-    "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints"
+    "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "toolAccess"
   >;
 };
 
@@ -282,6 +282,8 @@ interface AgentNodeScope {
   parentAgentId: string | null;
   detached?: boolean;
   creatorId?: string | null;
+  /** Has no tools, so it may let go of Nodes but not take one. */
+  chatOnly?: boolean;
 }
 
 async function loadAgentNodeScope(
@@ -300,6 +302,7 @@ async function loadAgentNodeScope(
       detached: Boolean(
         liveAgent.createdByAgentId && !getParentAgentIdFromLabels(liveAgent.labels),
       ),
+      chatOnly: liveAgent.config.toolAccess === "none",
     };
   }
   const stored = agentStorage ? await agentStorage.get(agentId) : null;
@@ -310,6 +313,7 @@ async function loadAgentNodeScope(
     parentAgentId: nodeParent(stored),
     creatorId: stored.createdByAgentId,
     detached: Boolean(stored.createdByAgentId && !getParentAgentIdFromLabels(stored.labels)),
+    chatOnly: stored.config?.toolAccess === "none",
   };
 }
 
@@ -400,8 +404,17 @@ function checkPrimaryAndRepinMembership(
 
 function resolveNodeAccess(
   existing: AgentNodeScope,
-  nodeFields: Pick<ReturnType<typeof normalizeNodeUpdateFields>, "nodePolicy" | "attachedNodeIds">,
+  nodeFields: Pick<
+    ReturnType<typeof normalizeNodeUpdateFields>,
+    "nodePolicy" | "attachedNodeIds" | "primaryNodeId" | "repinNodeIds"
+  >,
 ): { error: string } | { parentId: string | null } {
+  const asksForNode =
+    Boolean(nodeFields.attachedNodeIds?.length) ||
+    Boolean(nodeFields.repinNodeIds?.length) ||
+    Boolean(nodeFields.primaryNodeId);
+  if (existing.chatOnly && asksForNode)
+    return { error: "Execution nodes cannot be attached to a chat-only thread." };
   if (nodeFields.nodePolicy && !nodeFields.attachedNodeIds)
     return { error: "Apply Node access with an explicit selection." };
   if (nodeFields.nodePolicy?.independent && !existing.detached)
