@@ -592,13 +592,17 @@ const styles = StyleSheet.create((theme) => ({
       : {}),
   },
   iconButtonHovered: {
-    backgroundColor: theme.colors.surface3,
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
   },
   iconButtonDestructiveHovered: {
-    backgroundColor: theme.colors.surface3,
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
   },
-  iconButtonHover: hoverStyle({ backgroundColor: theme.colors.surface3 }),
-  iconButtonDestructiveHover: hoverStyle({ backgroundColor: theme.colors.surface3 }),
+  iconButtonHover: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
+  }),
+  iconButtonDestructiveHover: hoverStyle({
+    backgroundColor: theme.appearance ? theme.colors.hoverFill : theme.colors.surface3,
+  }),
   editorBlock: {
     minHeight: INLINE_REVIEW_EDITOR_HEIGHT,
     backgroundColor: theme.colors.surface2,

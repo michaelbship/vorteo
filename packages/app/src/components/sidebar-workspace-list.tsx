@@ -4056,11 +4056,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Small actions inside sidebar rows hover one step above the row's own hover, like the kebab.
   projectIconActionButtonHoverable: hoverStyle({
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
     color: theme.colors.foreground,
   }),
   projectIconActionButtonPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
     _web: { color: theme.colors.foreground },
   },
   // Project actions stay mounted; CSS shows them while the project row is hovered or focused.
@@ -4098,7 +4098,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     // The kebab strokes with this color on web.
     ...hoverStyle(
-      { backgroundColor: theme.colors.surface2, color: theme.colors.foreground },
+      { backgroundColor: theme.colors.hoverFill, color: theme.colors.foreground },
       { color: theme.colors.foregroundMuted },
     ),
   },

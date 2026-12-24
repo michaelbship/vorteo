@@ -13,7 +13,7 @@ import { UsageMeter } from "@/usage/meter";
 import { isWeb } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useTimeAgo } from "@/hooks/use-time-ago";
-import { hoverStyle } from "@/styles/hover";
+import { filledHoverStyle, hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 import {
@@ -1279,9 +1279,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface2,
   },
-  prioritizeButtonHover: hoverStyle({
-    backgroundColor: theme.colors.surface3,
-  }),
+  prioritizeButtonHover: filledHoverStyle(theme, theme.colors.surface3),
   prioritizeLabel: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,

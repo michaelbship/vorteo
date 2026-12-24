@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
-import { hoverStyle } from "@/styles/hover";
+import { filledHoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { formatDuration } from "@/utils/duration";
 import { settingsStyles } from "@/styles/settings";
@@ -871,9 +871,8 @@ const styles = StyleSheet.create((theme) => ({
   borderedOutlineButton: {
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.controlBorder,
-    ...hoverStyle({
+    ...filledHoverStyle(theme, theme.colors.surface3, {
       borderColor: theme.colors.controlBorderAccent,
-      backgroundColor: theme.colors.surface3,
     }),
   },
   borderedDesktopButton: {

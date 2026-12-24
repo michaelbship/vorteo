@@ -3590,7 +3590,7 @@ const styles = StyleSheet.create((theme) => ({
   // The command box is the copy icon's hover group; CSS hover clears without pointer movement.
   passwordCommandHover: { position: "relative", ...hoverGroup("password-command") },
   passwordCopyHighlighted: groupHoverStyle("password-command", {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.hoverFill,
   }),
   passwordCopy: {
     position: "absolute",

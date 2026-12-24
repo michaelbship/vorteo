@@ -28,7 +28,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import { SUPPORTING_CARD_DEFAULTS } from "@/stores/panel-store/state";
 import { useSessionStore } from "@/stores/session-store";
 import { ArtifactLinkProvider } from "@/previews/inline-artifact";
-import { hoverStyle } from "@/styles/hover";
+import { filledHoverStyle, hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
@@ -695,9 +695,8 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     flexShrink: 0,
   },
-  nextQuestionPillHoverable: hoverStyle({
+  nextQuestionPillHoverable: filledHoverStyle(theme, theme.colors.surface3, {
     borderColor: theme.colors.controlBorderAccent,
-    backgroundColor: theme.colors.surface3,
   }),
   nextQuestionPillText: {
     color: theme.colors.foreground,
