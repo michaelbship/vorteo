@@ -256,6 +256,7 @@ func New(jobsDir string, store *identity.Store, aud *audit.Logger) (*Scheduler, 
 		lastCalmAt:    time.Now(),
 		stopCh:        make(chan struct{}),
 		now:           time.Now,
+		powerStatus:   sys.PowerStatus{Unknown: true, BatteryPercent: -1},
 		powerFn:       sys.CollectPowerStatus,
 	}, nil
 }
@@ -304,7 +305,7 @@ func (s *Scheduler) PowerPolicy() (sys.PowerStatus, bool) {
 //
 // A failed or timed-out probe keeps the previous reading, so a slow `pmset` on a loaded laptop
 // never releases a battery pause or starts keep-awake. Before the first successful probe the
-// previous reading is the zero value (AC).
+// source is unknown and the existing startup policy applies.
 func (s *Scheduler) applyPowerPolicy(probe bool) (sys.PowerStatus, bool) {
 	s.powerMu.Lock()
 	if probe {
@@ -316,7 +317,9 @@ func (s *Scheduler) applyPowerPolicy(probe bool) (sys.PowerStatus, bool) {
 			probed = fn()
 		}
 		s.mu.Lock()
-		if !probed.Unknown {
+		if probed.Unknown {
+			s.powerStatus.Unknown = true
+		} else {
 			s.powerStatus = probed
 		}
 		s.powerProbedAt = s.now()

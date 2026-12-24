@@ -111,6 +111,14 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 		t.Fatalf("unexpected initial status: %+v", st)
 	}
 
+	// An unavailable Linux supply and a battery with only a capacity reading
+	// both leave the scheduler unpaused, but neither establishes AC power.
+	for _, sample := range []sys.PowerStatus{{BatteryPercent: -1}, st.Power} {
+		if power := sample.NodePower(st.BatteryPaused); power.Source != "unknown" || power.BatteryPaused {
+			t.Fatalf("inconclusive power sample reported a source or hold: %+v", power)
+		}
+	}
+
 	// Toggle manual local pause ON via POST /local/pause
 	resp, err := client.Post("http://unix/local/pause", "application/json", bytes.NewBufferString(`{"paused":true}`))
 	if err != nil {
@@ -160,6 +168,9 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	if !st.PauseOnBattery || !st.BatteryPaused || !st.Power.OnBattery {
 		t.Fatalf("expected pauseOnBattery=true and batteryPaused=true on battery, got %+v", st)
 	}
+	if power := st.Power.NodePower(st.BatteryPaused); power.Source != "battery" || !power.BatteryPaused {
+		t.Fatalf("battery power and pause must still be reported: %+v", power)
+	}
 	if got := probes.Load(); got != probesAtTick {
 		t.Fatalf("status polls must reuse the tick's power reading, but probed %d more time(s)", got-probesAtTick)
 	}
@@ -205,6 +216,9 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	st = afterTick()
 	if !st.BatteryPaused || !st.Power.OnBattery || st.QueuedJobs != 1 || st.ActiveJobs != 0 {
 		t.Fatalf("failed power probe released the battery pause: %+v", st)
+	}
+	if power := st.Power.NodePower(st.BatteryPaused); power.Source != "unknown" || !power.BatteryPaused || power.BatteryPercent != nil {
+		t.Fatalf("stale power sample reported as current: %+v", power)
 	}
 	probeFails.Store(false)
 

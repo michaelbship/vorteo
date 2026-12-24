@@ -117,7 +117,19 @@ func CollectPowerStatus() PowerStatus {
 	for _, ent := range entries {
 		base := filepath.Join("/sys/class/power_supply", ent.Name())
 		typ, err := os.ReadFile(filepath.Join(base, "type"))
-		if err != nil || !strings.EqualFold(strings.TrimSpace(string(typ)), "Battery") {
+		if err != nil {
+			continue
+		}
+		supply := strings.TrimSpace(string(typ))
+		if strings.EqualFold(supply, "Mains") {
+			online, err := os.ReadFile(filepath.Join(base, "online"))
+			if err == nil && strings.TrimSpace(string(online)) == "1" {
+				ps.ACOnline = true
+			}
+			continue
+		}
+		// Keep the first battery for job policy, but look for mains in any order.
+		if ps.HasBattery || !strings.EqualFold(supply, "Battery") {
 			continue
 		}
 		ps.HasBattery = true
@@ -131,7 +143,6 @@ func CollectPowerStatus() PowerStatus {
 				ps.BatteryPercent = pct
 			}
 		}
-		break
 	}
 	return ps
 }
