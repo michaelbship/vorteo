@@ -193,7 +193,6 @@ describe("workspace placement", () => {
         updatedAt: "2026-03-01T00:00:00.000Z",
       }),
       systemMembership: { role: "builds-runner" },
-      standing: true,
       protected: true,
     };
 

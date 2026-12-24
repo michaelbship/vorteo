@@ -38,12 +38,7 @@ function findWorkspace(
 }
 
 function isDurableWorkspace(workspace: WorkspaceDescriptor): boolean {
-  return Boolean(
-    workspace.standing ||
-    workspace.protected ||
-    workspace.systemMembership ||
-    workspace.factoryMembership,
-  );
+  return Boolean(workspace.protected || workspace.systemMembership || workspace.factoryMembership);
 }
 
 function hasDistinctExplicitProjectMembership(

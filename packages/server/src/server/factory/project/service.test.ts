@@ -478,7 +478,6 @@ async function seedSystemProject() {
       updatedAt: T0,
     }),
     systemMembership: { role: "optimization-runner" },
-    standing: true,
     protected: true,
   });
   agents.add({
@@ -999,7 +998,6 @@ describe("enable", () => {
         updatedAt: T0,
       }),
       systemMembership: { role: "builds-runner" },
-      standing: true,
       protected: true,
     });
     agents.add({
@@ -1035,7 +1033,6 @@ describe("enable", () => {
         updatedAt: T0,
       }),
       systemMembership: { role: "builds-runner" },
-      standing: true,
       protected: true,
     });
 

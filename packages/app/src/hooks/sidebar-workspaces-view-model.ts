@@ -63,7 +63,6 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
   // Prefills the rename input and signals whether a reset is available.
   title: string | null;
   pinnedAt?: string | null;
-  standing?: boolean;
   factoryMembership?: WorkspaceDescriptor["factoryMembership"];
   /** Set when every agent in the workspace works one Factory issue; it then lists under Factory. */
   factoryIssue?: WorkspaceFactoryIssue;
@@ -211,7 +210,6 @@ export function createSidebarWorkspaceEntry(input: {
     name: input.workspace.name,
     title: input.workspace.title ?? null,
     pinnedAt: input.workspace.pinnedAt,
-    standing: input.workspace.standing,
     projectId: input.workspace.projectId,
     factoryMembership: matchesFactoryIdentity ? membership : undefined,
     ...(factoryIssue ? { factoryIssue } : {}),
@@ -397,12 +395,7 @@ export interface ManagedWorkspacePlacement {
 }
 
 function retainsNativeProject(workspace: WorkspaceDescriptor): boolean {
-  return Boolean(
-    workspace.protected ||
-    workspace.standing ||
-    workspace.systemMembership ||
-    workspace.factoryMembership,
-  );
+  return Boolean(workspace.protected || workspace.systemMembership || workspace.factoryMembership);
 }
 
 export function collectManagedWorkspacePlacements(input: {
