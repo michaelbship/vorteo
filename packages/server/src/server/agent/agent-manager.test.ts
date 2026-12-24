@@ -68,7 +68,11 @@ import {
 import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { attachAgentStoragePersistence } from "../persistence-hooks.js";
 
-import { archiveAgentCommand, cancelAgentRunCommand } from "./lifecycle-command.js";
+import {
+  archiveAgentCommand,
+  cancelAgentRunCommand,
+  updateAgentCommand,
+} from "./lifecycle-command.js";
 
 import { QuotaReservePolling } from "./quota-reserve/polling.js";
 import { usageLimitStopRowText } from "./quota-error.js";
@@ -25446,6 +25450,196 @@ test("a stored child with no provider session keeps a parent detach when opened 
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+/** Holds the first save of each thread named in `held`, so later changes to it queue up. */
+class HeldSaveStorage extends AgentStorage {
+  readonly held = new Map<string, { entered: () => void; released: Promise<void> }>();
+
+  override async upsert(record: StoredAgentRecord): Promise<void> {
+    await this.waitWhileHeld(record.id);
+    return super.upsert(record);
+  }
+
+  override async applySnapshot(
+    ...args: Parameters<AgentStorage["applySnapshot"]>
+  ): ReturnType<AgentStorage["applySnapshot"]> {
+    await this.waitWhileHeld(args[0].id);
+    return super.applySnapshot(...args);
+  }
+
+  private async waitWhileHeld(id: string): Promise<void> {
+    const hold = this.held.get(id);
+    if (!hold) return;
+    this.held.delete(id);
+    hold.entered();
+    await hold.released;
+  }
+}
+
+/** Reports each metadata change once it is waiting in its thread's queue. */
+class QueueReportingManager extends AgentManager {
+  onQueued: () => void = () => {};
+
+  override updateAgentMetadata(
+    ...args: Parameters<AgentManager["updateAgentMetadata"]>
+  ): ReturnType<AgentManager["updateAgentMetadata"]> {
+    const queued = super.updateAgentMetadata(...args);
+    this.onQueued();
+    return queued;
+  }
+}
+
+function queuedNodeChangeFixture() {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-node-queued-change-"));
+  const storage = new HeldSaveStorage(join(workdir, "agents"), logger);
+  const manager = new QueueReportingManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const certificates = new Map([
+    ["node_a", "fp_a_v1"],
+    ["node_b", "fp_b_v1"],
+  ]);
+  const executionNodes = {
+    listNodes: async () =>
+      Array.from(certificates, ([nodeId, fingerprint]) => ({ nodeId, fingerprint })),
+  };
+
+  /** Queues the changes in order behind a held save, runs `beforeTurn`, then lets them run. */
+  async function changeWhileBusy(
+    agentId: string,
+    changes: Array<Omit<Parameters<typeof updateAgentCommand>[1], "agentId">>,
+    beforeTurn: () => Promise<unknown> = async () => {},
+  ) {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    storage.held.set(agentId, { entered: entered.resolve, released: release.promise });
+    const busy = manager.updateAgentMetadata(agentId, { title: "Busy" });
+    try {
+      await entered.promise;
+      const results = [];
+      for (const change of changes) {
+        const queued = deferred<void>();
+        manager.onQueued = queued.resolve;
+        results.push(
+          updateAgentCommand(
+            { agentManager: manager, agentStorage: storage, executionNodes },
+            { agentId, ...change },
+          ),
+        );
+        await queued.promise;
+      }
+      await beforeTurn();
+      release.resolve();
+      await busy;
+      return await Promise.all(results);
+    } finally {
+      release.resolve();
+    }
+  }
+
+  async function cleanup() {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+
+  return { workdir, storage, manager, certificates, changeWhileBusy, cleanup };
+}
+
+test("a queued Node grant is refused whole once the parent has lost the Node", async () => {
+  const f = queuedNodeChangeFixture();
+  try {
+    const parent = await f.manager.createAgent(
+      { provider: "codex", cwd: f.workdir, attachedNodeIds: ["node_a", "node_b"] },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const child = await f.manager.createAgent(
+      { provider: "codex", cwd: f.workdir, attachedNodeIds: ["node_a"] },
+      undefined,
+      {
+        workspaceId: undefined,
+        labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+        createdByAgentId: parent.id,
+      },
+    );
+
+    let detach: Promise<unknown> = Promise.resolve();
+    const [grant] = await f.changeWhileBusy(
+      child.id,
+      [{ name: "With node_b", labels: { team: "infra" }, attachedNodeIds: ["node_a", "node_b"] }],
+      async () => {
+        // The detach also reaches the child, so it ends only after the child's queue has run.
+        detach = f.manager.updateAgentMetadata(parent.id, { attachedNodeIds: ["node_a"] });
+        await vi.waitFor(async () =>
+          expect(nodeScopeIds(await f.storage.get(parent.id))).toEqual(["node_a"]),
+        );
+      },
+    );
+    await detach;
+
+    expect(grant).toEqual({
+      accepted: false,
+      error: expect.stringMatching(/parent thread does not have this Node/i),
+    });
+    const stored = await f.storage.get(child.id);
+    expect(nodeScopeIds(stored)).toEqual(["node_a"]);
+    expect(stored?.title).toBe("Busy");
+    expect(stored?.labels.team).toBeUndefined();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+const REPIN_NODE_A = { repinNodeIds: ["node_a"] };
+const ATTACH_NODE_B = { attachedNodeIds: ["node_a", "node_b"] };
+
+test.each([
+  {
+    thread: "an open",
+    closed: false,
+    order: "re-pin first",
+    changes: [REPIN_NODE_A, ATTACH_NODE_B],
+  },
+  {
+    thread: "a closed",
+    closed: true,
+    order: "attach first",
+    changes: [ATTACH_NODE_B, REPIN_NODE_A],
+  },
+])(
+  "a re-pin and an attach queued together on $thread thread both hold ($order)",
+  async ({ closed, changes }) => {
+    const f = queuedNodeChangeFixture();
+    try {
+      const thread = await f.manager.createAgent(
+        {
+          provider: "codex",
+          cwd: f.workdir,
+          attachedNodeIds: ["node_a"],
+          attachedNodeFingerprints: { node_a: "fp_a_v1" },
+        },
+        undefined,
+        { workspaceId: undefined },
+      );
+      if (closed) await f.manager.closeAgent(thread.id);
+      await f.storage.flush();
+      f.certificates.set("node_a", "fp_a_v2");
+
+      const results = await f.changeWhileBusy(thread.id, changes);
+
+      expect(results.map((result) => result.accepted)).toEqual([true, true]);
+      expect((await f.storage.get(thread.id))?.config).toMatchObject({
+        attachedNodeIds: ["node_a", "node_b"],
+        attachedNodeFingerprints: { node_a: "fp_a_v2", node_b: "fp_b_v1" },
+      });
+    } finally {
+      await f.cleanup();
+    }
+  },
+);
 
 class SkillRefreshTestSession extends TestAgentSession {
   readonly given: Array<SkillSnapshot | null> = [];

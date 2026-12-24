@@ -165,11 +165,9 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
 
   async updateAgentMetadata(
     agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-    },
+    change: Parameters<LifecycleAgentManager["updateAgentMetadata"]>[1],
   ): Promise<void> {
+    const updates = typeof change === "function" ? await change() : change;
     this.metadataUpdates.push({ agentId, updates });
   }
 }

@@ -1528,14 +1528,20 @@ interface WriteLabelsResult {
   skipped?: true;
 }
 
-interface AgentMetadataPatch {
+/** One change to a thread's title, labels or Nodes, as saved. */
+export interface AgentMetadataUpdate {
   title?: string;
-  labels?: AgentLabelPatch;
+  labels?: Record<string, string>;
   nodePolicy?: AgentSessionConfig["nodePolicy"];
   attachedNodeIds?: string[];
   attachedNodeFingerprints?: Record<string, string>;
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
+  repinnedNodeIds?: string[];
+}
+
+interface AgentMetadataPatch extends Omit<AgentMetadataUpdate, "labels" | "repinnedNodeIds"> {
+  labels?: AgentLabelPatch;
 }
 
 function applyStoredNodeBindingPatch(
@@ -10851,6 +10857,7 @@ export class AgentManager {
     const hasNodeUpdates =
       patch.nodePolicy !== undefined ||
       patch.attachedNodeIds !== undefined ||
+      patch.attachedNodeFingerprints !== undefined ||
       patch.primaryNodeId !== undefined ||
       patch.hostExcluded !== undefined;
     const nextConfig = hasNodeUpdates
@@ -11342,23 +11349,21 @@ export class AgentManager {
   /**
    * Updates a thread's title and labels. labelWriteSkipped is true when a live thread already had
    * the labels and nothing was saved or broadcast, so the caller's view must be refreshed directly.
+   *
+   * A Node change depends on what the thread and its parents hold, which earlier queued changes can
+   * alter. Pass a function for it: it runs at this change's turn, and nothing is saved if it throws.
    */
   async updateAgentMetadata(
     agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-      nodePolicy?: AgentSessionConfig["nodePolicy"];
-      attachedNodeIds?: string[];
-      attachedNodeFingerprints?: Record<string, string>;
-      primaryNodeId?: string | null;
-      hostExcluded?: boolean;
-      repinnedNodeIds?: string[];
-    },
+    change: AgentMetadataUpdate | (() => Promise<AgentMetadataUpdate>),
   ): Promise<{ labelWriteSkipped: boolean }> {
-    const outcome = await this.runLifecycleMutation(agentId, () =>
-      this.updateAgentMetadataUnlocked(agentId, updates),
-    );
+    const { updates, outcome } = await this.runLifecycleMutation(agentId, async () => {
+      const current = typeof change === "function" ? await change() : change;
+      return {
+        updates: current,
+        outcome: await this.updateAgentMetadataUnlocked(agentId, current),
+      };
+    });
     // Never nest lifecycle lanes. Each worker checks its current parent and the
     // parent's latest grant again when its own turn to write arrives.
     if (updates.attachedNodeIds !== undefined || updates.repinnedNodeIds?.length) {
@@ -11699,14 +11704,7 @@ export class AgentManager {
 
   private async applyLiveAgentNodeUpdates(
     liveAgent: ManagedAgent,
-    updates: {
-      nodePolicy?: AgentSessionConfig["nodePolicy"];
-      attachedNodeIds?: string[];
-      attachedNodeFingerprints?: Record<string, string>;
-      primaryNodeId?: string | null;
-      hostExcluded?: boolean;
-      repinnedNodeIds?: string[];
-    },
+    updates: AgentMetadataUpdate,
   ): Promise<void> {
     if (updates.nodePolicy) liveAgent.config.nodePolicy = { ...updates.nodePolicy };
     if (updates.attachedNodeIds !== undefined) {
@@ -11745,16 +11743,7 @@ export class AgentManager {
 
   private async updateAgentMetadataUnlocked(
     agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-      nodePolicy?: AgentSessionConfig["nodePolicy"];
-      attachedNodeIds?: string[];
-      attachedNodeFingerprints?: Record<string, string>;
-      primaryNodeId?: string | null;
-      hostExcluded?: boolean;
-      repinnedNodeIds?: string[];
-    },
+    updates: AgentMetadataUpdate,
   ): Promise<{ labelWriteSkipped: boolean }> {
     const liveAgent = this.getAgent(agentId);
     if (liveAgent) {

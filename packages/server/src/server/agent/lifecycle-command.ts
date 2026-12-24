@@ -5,6 +5,7 @@ import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import {
   AgentRunCancellationError,
   type AgentConfigEditOptions,
+  type AgentMetadataUpdate,
   type AgentRunCancellationResult,
   type ManagedAgent,
 } from "./agent-manager.js";
@@ -58,16 +59,7 @@ export interface LifecycleAgentManager {
   ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
-    updates: {
-      title?: string;
-      labels?: Record<string, string>;
-      nodePolicy?: ManagedAgent["config"]["nodePolicy"];
-      attachedNodeIds?: string[];
-      attachedNodeFingerprints?: Record<string, string>;
-      primaryNodeId?: string | null;
-      hostExcluded?: boolean;
-      repinnedNodeIds?: string[];
-    },
+    change: AgentMetadataUpdate | (() => Promise<AgentMetadataUpdate>),
   ): Promise<{ labelWriteSkipped: boolean } | void>;
 }
 
@@ -549,6 +541,11 @@ function buildMetadataUpdatePayload(
   };
 }
 
+/** A Node change the thread may not make. The message is written for the person who asked. */
+class NodeUpdateRefusedError extends Error {
+  override readonly name = "NodeUpdateRefusedError";
+}
+
 export async function updateAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager"> & {
     agentStorage?: Pick<LifecycleAgentStorage, "get">;
@@ -578,23 +575,35 @@ export async function updateAgentCommand(
     };
   }
 
-  const validation = nodeFields.hasNodeUpdates
-    ? await validateNodeUpdateTargets(
-        dependencies.agentManager,
-        dependencies.agentStorage,
-        input.agentId,
-        nodeFields,
-        dependencies.executionNodes,
-      )
-    : {};
-  if (validation.error) {
-    return { accepted: false, error: validation.error };
+  let validation: NodeValidationResult = {};
+  // Runs at this change's turn in the thread's queue, so a parent that has lost a Node since the
+  // request, or another change to this thread, is taken into account before anything is saved.
+  async function planNodeUpdate() {
+    validation = await validateNodeUpdateTargets(
+      dependencies.agentManager,
+      dependencies.agentStorage,
+      input.agentId,
+      nodeFields,
+      dependencies.executionNodes,
+    );
+    if (validation.error) throw new NodeUpdateRefusedError(validation.error);
+    return buildMetadataUpdatePayload(title, labels, nodeFields, validation);
   }
 
-  const outcome = await dependencies.agentManager.updateAgentMetadata(
-    input.agentId,
-    buildMetadataUpdatePayload(title, labels, nodeFields, validation),
-  );
+  let outcome: { labelWriteSkipped: boolean } | void;
+  try {
+    outcome = await dependencies.agentManager.updateAgentMetadata(
+      input.agentId,
+      nodeFields.hasNodeUpdates
+        ? planNodeUpdate
+        : buildMetadataUpdatePayload(title, labels, nodeFields, validation),
+    );
+  } catch (error) {
+    if (error instanceof NodeUpdateRefusedError) {
+      return { accepted: false, error: error.message };
+    }
+    throw error;
+  }
 
   return {
     accepted: true,
