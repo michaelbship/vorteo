@@ -2894,6 +2894,8 @@ export class VoiceAssistantWebSocketServer {
         : {}),
       // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
       executionNodeUpdate: true,
+      // COMPAT(executionNodeRename): added in 26.12.2401, remove after 2027-06-24 once daemon floor >= 26.12.2401.
+      executionNodeRename: true,
     };
   }
 

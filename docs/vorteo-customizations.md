@@ -6880,6 +6880,8 @@ Threads with attached Nodes gain an owner-only **Computer Use** toggle (`compute
 
 ### Workers (`vorteo-worker` / `vorteo-node`)
 
+An owner can [rename a linked Node](nodes.md#host-websocket-rpcs-packagesprotocolsrcnodests) from Settings or with `vorteo node rename`. The name is the Host's own label, so it changes while the Node is offline and leaves the Node id and pinned fingerprint alone. Settings also explains in plain words why a Node could not update itself and which command to run on that machine; the wording is matched in the interface from the Node's existing error text, so Nodes already installed are covered. Limitation: a Host older than `features.executionNodeRename` hides Rename.
+
 [Node status](nodes.md#agent-tools-packagesserversrcservernodesagent-toolsts) reports power source, battery activity and queue holds separately. Agents can distinguish a plugged-in Mac at a charge limit from one running on battery. Linux requires an online mains reading to confirm AC power.
 
 Owners can [share pinned Nodes](nodes.md) with current and future direct workers. Detached threads can manage access independently. Revocation reaches live and closed descendants until it meets an independent thread.
