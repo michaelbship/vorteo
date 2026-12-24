@@ -267,9 +267,13 @@ it("a big folder's preview draws what fits, and the rest as it is scrolled", asy
   expect(panel.height).toBeLessThan(list.element().scrollHeight);
 
   await expect
-    .poll(() => {
-      list.element().scrollTop = list.element().scrollHeight;
-      return list.element().textContent;
-    })
+    .poll(
+      () => {
+        list.element().scrollTop = list.element().scrollHeight;
+        return list.element().textContent;
+      },
+      // Two more batches of rows are drawn on the way, which a loaded machine takes seconds for.
+      { timeout: 15_000 },
+    )
     .toContain("Shelf 119");
 });
