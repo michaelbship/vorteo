@@ -18,6 +18,7 @@ import { LinkedText } from "@/components/ui/linked-text";
 import { isNative, isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { onOneLine } from "@/utils/one-line";
 import { filledHoverStyle, hoverStyle } from "@/styles/hover";
 import { useVortonTouch } from "@/vorton-touch";
 import { openConversationTarget } from "./conversation-target";
@@ -288,9 +289,10 @@ function ApprovalContext({
   return (
     <>
       <View style={styles.header}>
-        {/* The title is the agent's own: quoted, so it can't read as reassurance. */}
+        {/* The title is the agent's own: quoted and without line breaks, so it can't read as
+            reassurance. */}
         <Text selectable={isNative || undefined} style={styles.title} numberOfLines={2}>
-          {`Thread “${visibleText(approval.threadTitle)}” is stopped until you answer.`}
+          {`Thread “${onOneLine(visibleText(approval.threadTitle))}” is stopped until you answer.`}
         </Text>
         {onGoToThread ? (
           <Button
